@@ -604,6 +604,9 @@ Hit closestGeometry(vec3 origin,vec3 direction,float maximum,bool motion) {
 #if WAVEFRONT_PASS==3 && !defined(WAVEFRONT_PLAIN)
 Hit wavefrontPeeled(Hit hit);
 #endif
+// The nearest distance closest() meets a surface at (nextLayer: the layer
+// behind one found along the same ray). Zero for every other query.
+float rayMinimum=0;
 Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   Hit hit;
   Intersection receiver;
@@ -623,7 +626,7 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   // one mesh). `run` is that surface while its layers follow each other
   // (~0u: none), runBase what reached it and runTint its tint so far.
   uint run=~0u;vec3 runBase=vec3(1),runTint=vec3(1);
-  float lastDecal=0,minimum=0,end=maximum;
+  float lastDecal=0,minimum=rayMinimum,end=maximum;
   const float attach=frame.visibilityProbe.y;
   const uint mask=traceMask;
 #ifdef WAVEFRONT_PLAIN
@@ -643,7 +646,7 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
       // bounce ray's receiver, found by the trace kernel. (The peel kernel's too.)
       receiver=wavefrontReceiver;
 #else
-      receiver=nearest(origin,direction,maximum,0);
+      receiver=nearest(origin,direction,maximum,rayMinimum);
 #endif
       if(!paint)break;
 #if WAVEFRONT_PASS==3 && !defined(WAVEFRONT_PLAIN)
@@ -786,6 +789,27 @@ Hit cameraHit(vec3 origin,vec3 direction) {
   }
   backdropQuery=false;
   traceMask=cameraMask;cameraCut=0u;cameraRay=false;passOriginPaint=true;return hit;
+}
+// The distance just past a layer met at hit.t: a few float steps of its
+// position (a raster layer's distance, from its G-buffer position, differs
+// from the traced one by about as much).
+float pastLayer(Hit hit) {
+  const float scale=max(max(abs(hit.p.x),abs(hit.p.y)),max(abs(hit.p.z),hit.t));
+  return hit.t+scale*5e-7;
+}
+// The layer behind `hit` along a camera ray from `from`: the same ray, past
+// hit.t. A ray started anew from the layer (sheetOrigin: offset off it, by an
+// amount that grows with the world's coordinates, centimetres 200 units out)
+// skipped what lay within the offset: of two additive shells one inside the
+// other (the jump ball's), one vanished in patches, flickering with which the
+// raster's depth test kept in front. A ray the layers bend (`straight` false:
+// a thick body's refraction) or a dielectric sheet's goes on from the layer.
+Hit nextLayer(Hit hit,vec3 from,vec3 direction,bool straight) {
+  if(!straight||hit.sheetIndex!=0u)return cameraHit(sheetOrigin(hit,direction),direction);
+  rayMinimum=pastLayer(hit);
+  Hit next=cameraHit(from,direction);
+  rayMinimum=0;
+  return next;
 }
 // Bounce rays may ignore blended layers (frame.pathConfig.w; see
 // skipBlendedSecondaryRays). Camera and transparency rays keep every instance.
@@ -1079,6 +1103,7 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
   front=vec3(0);layers=0;
   bool raster=frame.target.w!=0,bent=false,body=false,trace=!raster,first=true,record=false;
   vec3 traceOrigin=origin,traceDirection=direction;
+  float traceMinimum=0; // the next trace's rayMinimum (past the last layer)
   uint portals=0u,chain=0u;
   Hit hit;
   if(raster) {
@@ -1095,7 +1120,9 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
   for(uint step=0;step<66u;++step) {
     if(trace) {
       primaryTraced=true;
+      rayMinimum=traceMinimum;
       Hit traced=cameraHit(traceOrigin,traceDirection);trace=false;
+      rayMinimum=0;traceMinimum=0;
       if(body) {
         body=false;
         vec2 thick=traced.t<1e30&&traced.blended?traced.thick:vec2(0);
@@ -1127,7 +1154,11 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
       }
       if(hit.thick.x>=1){direction=bodyDirection(hit,direction,hit.thick.x);bent=true;}
     }
-    origin=sheetOrigin(hit,direction);traceOrigin=origin;traceDirection=direction;trace=true;++layers;
+    // The layer behind: along the same ray past this one (nextLayer), unless
+    // the ray was bent or the sheet is a dielectric one.
+    if(!bent&&hit.sheetIndex==0u)traceMinimum=pastLayer(hit);
+    else{origin=sheetOrigin(hit,direction);traceOrigin=origin;}
+    traceDirection=direction;trace=true;++layers;
   }
   return hit;
 }
@@ -4329,6 +4360,8 @@ void main() {
   // Layers past a translucent body follow its refracted ray; the first
   // sheet's distance bounds the medium a camera inside a body looks through.
   vec3 layerDirection=direction;
+  // Whether the layers so far left the camera ray straight (nextLayer).
+  bool straight=true;
   float firstSheet=sheetCount!=0&&primary.blended?primary.t:-1;
   vec4 sharedIndirect=vec4(0);
 #ifdef SINGLE_SHEET_PASS
@@ -4351,9 +4384,10 @@ void main() {
     // behind it: nothing to light, no transmittance.
     if(additiveLayer(hit)) {
       transparent+=tint*hit.emission;
-      if(layer+1<sheetCount)primary=cameraHit(sheetOrigin(primary,layerDirection),layerDirection);
+      if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
       continue;
     }
+    const vec3 entering=layerDirection;
     vec3 surfaceSpecular=vec3(0);
 #ifdef SINGLE_SHEET_PASS
       float surfaceDistance=0;vec3 surfaceLight;
@@ -4436,7 +4470,8 @@ void main() {
       if(frame.firefly.z!=0)transparentMaterial+=tint*hit.color.a*(hit.color.rgb+hit.self);
       transparent+=tint*(sheetSpecular+hit.color.a*(surfaceLight-sheetSpecular));
       tint*=through;opacityProduct*=hit.sheetIndex!=0u?dot(through,vec3(.2126,.7152,.0722)):1-hit.color.a;
-    if(layer+1<sheetCount)primary=cameraHit(sheetOrigin(primary,layerDirection),layerDirection);
+    straight=straight&&layerDirection==entering;
+    if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
   }
   if(frame.firefly.z!=0) {
     vec4 behind=imageLoad(meterMaterial,pixel);
