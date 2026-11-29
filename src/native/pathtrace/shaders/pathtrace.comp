@@ -815,7 +815,14 @@ float layerBand(Hit hit) {
 // traversal meets them in (past the layer's distance only the first was
 // found, varying per pixel). Its own small query: in queryScene, inlined in
 // every query, the bookkeeping overflowed the larger variants' SPIR-V ids.
-void tieScene(accelerationStructureEXT scene,vec3 origin,vec3 direction,float t,float band,uvec2 after,
+// A coplanar group is walked from the layer it was entered at (`entry`, the
+// one traversal met first) in key order, wrapping round: the keys above the
+// entry's, then those below, so each of the group is met once whichever it
+// was entered at (from the entry upward only, those below it were never
+// found: which, varying per pixel, flickered). Rank: (below the entry, key).
+uvec3 tieRank(uvec2 key,uvec2 entry){return uvec3(key.x<entry.x||(key.x==entry.x&&key.y<entry.y)?1u:0u,key);}
+bool rankAfter(uvec3 a,uvec3 b){return a.x>b.x||(a.x==b.x&&(a.y>b.y||(a.y==b.y&&a.z>b.z)));}
+void tieScene(accelerationStructureEXT scene,vec3 origin,vec3 direction,float t,float band,uvec2 after,uvec2 entry,
               inout bool found,inout uvec2 next) {
   rayQueryEXT query;
   rayQueryInitializeEXT(query,scene,gl_RayFlagsNoOpaqueEXT,cameraMask,origin,max(t-band,0),direction,t+band);
@@ -824,8 +831,9 @@ void tieScene(accelerationStructureEXT scene,vec3 origin,vec3 direction,float t,
     const uvec2 key=uvec2(rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+
                           rayQueryGetIntersectionGeometryIndexEXT(query,false),
                           rayQueryGetIntersectionPrimitiveIndexEXT(query,false));
-    if(!(key.x>after.x||(key.x==after.x&&key.y>after.y)))continue;
-    if(found&&!(key.x<next.x||(key.x==next.x&&key.y<next.y)))continue;
+    const uvec3 rank=tieRank(key,entry);
+    if(!rankAfter(rank,tieRank(after,entry)))continue;
+    if(found&&!rankAfter(tieRank(next,entry),rank))continue;
     Surface s=surfaces[key.x];
     s.indices=s.traceIndices;
     if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false))continue;
@@ -836,18 +844,25 @@ void tieScene(accelerationStructureEXT scene,vec3 origin,vec3 direction,float t,
 // The next query, past the layer `hit` along the ray from `from`: the next
 // coplanar layer (tieSearch: the receiver query limited to it), else past
 // the layer's distance. endNextLayer after it.
+// The walk's coplanar group: the layer it was entered at, and whether the
+// last step stayed in the group (a tie).
+uvec2 tieEntry=uvec2(0);
+bool tieStep=false;
 void beginNextLayer(Hit hit,vec3 from,vec3 direction) {
   const float band=layerBand(hit);
   bool found=false;uvec2 next=uvec2(0);
   if(hit.surface>=0) {
     const uvec2 after=uvec2(uint(hit.surface),hit.primitive);
-    if((frame.target.z&1)!=0)tieScene(staticScene,from,direction,hit.t,band,after,found,next);
-    if((frame.target.z&2)!=0)tieScene(dynamicScene,from,direction,hit.t,band,after,found,next);
+    // A layer not reached by a tie step (the one before chose it) enters a
+    // new group.
+    if(!tieStep||after!=layerOnlyKey)tieEntry=after;
+    if((frame.target.z&1)!=0)tieScene(staticScene,from,direction,hit.t,band,after,tieEntry,found,next);
+    if((frame.target.z&2)!=0)tieScene(dynamicScene,from,direction,hit.t,band,after,tieEntry,found,next);
   }
   if(found){rayMinimum=max(hit.t-band,0);rayOnly=true;layerOnlyKey=next;}
   else rayMinimum=hit.t+band;
 }
-void endNextLayer(){rayMinimum=0;rayOnly=false;}
+void endNextLayer(){tieStep=rayOnly;rayMinimum=0;rayOnly=false;} // (layerOnlyKey kept: the step's choice)
 // The layer behind `hit` along a camera ray from `from`: the same ray, past
 // hit.t. A ray started anew from the layer (sheetOrigin: offset off it, by an
 // amount that grows with the world's coordinates, centimetres 200 units out)
