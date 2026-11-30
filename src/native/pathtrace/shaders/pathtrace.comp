@@ -3717,6 +3717,11 @@ void main() {
   Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;
   uint passed;
   if(front)hit=primarySurface(pixel,origin,direction,false,passed);
+  // Additive layers in front pass everything behind them: the sheet this pass
+  // lights is the first behind them (the composition pass's frontLit layer;
+  // unlit, it and the layers reusing its light would compose black).
+  for(uint layer=1;front&&layer<uint(abs(signedCount))&&additiveLayer(hit);++layer)
+    hit=cameraHit(sheetOrigin(hit,direction),direction);
   hit.wo=-direction;
   // An additive layer reflects nothing: only its emission is composed.
   bool lit=inBounds&&front&&hit.blended&&!additiveLayer(hit);
@@ -4373,6 +4378,11 @@ void main() {
   // Without traced sheet indirect, deeper sheets reuse the front sheet's direct
   // light (per unit albedo): one set of light samples and shadow rays per pixel.
   vec3 reusedDirect=vec3(-1);
+#ifdef SINGLE_SHEET_PASS
+  // Whether the sheet the sheet lighting pass lit (the first that is not an
+  // additive layer) was composed: those behind it reuse its light.
+  bool frontLit=false;
+#endif
   // With layer reuse (rtx.native.pathtrace.layerReuse), every layer behind
   // the front one takes the front layer's whole light per unit material
   // factor: one set of light samples and paths per pixel, however many
@@ -4392,7 +4402,8 @@ void main() {
     vec3 surfaceSpecular=vec3(0);
 #ifdef SINGLE_SHEET_PASS
       float surfaceDistance=0;vec3 surfaceLight;
-      if(layer==0) {
+      if(!frontLit) {
+        frontLit=true;
         // Lit by the sheet lighting pass (SHEET_LIGHTING_PASS): its direct
         // light and paths or reused GI, as one radiance, specular and hit distance.
         surfaceLight=unpackSheet(SheetResults(frame.sheetResults).pixels[uint(pixel.x)+uint(pixel.y)*frame.target.x],
