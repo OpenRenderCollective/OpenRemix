@@ -217,7 +217,7 @@ bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
 }
 // color: what the surface reflects. self: the part of its colour that emits
 // instead (remixapi_MaterialInfoSelfIlluminationEXT), set with the emission.
-struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; };
+struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; };
 // An additively blended layer (scene.glsl additiveHit): zero coverage, its
 // emission added whole and everything behind it passed. A coverage layer
 // never has zero coverage (visibleAlpha; the G-buffer keeps at least 1/255).
@@ -406,6 +406,10 @@ vec2 peelParameters=vec2(0);float peelRemaining=1;
 vec2 peelFinish=vec2(-1,0);vec4 peelFilm=vec4(0);
 Intersection peelFirst;
 #endif
+// The receiver query of closest() limited to one triangle (layerOnly:
+// its (surface, triangle) key): the coplanar layer tieSearch chose.
+bool layerOnly=false;
+uvec2 layerOnlyKey=uvec2(0);
 void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, inout Intersection x,float minimum) {
   rayQueryEXT query;
   profileRay(0);
@@ -415,6 +419,9 @@ void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, ino
   while (rayQueryProceedEXT(query)) {
     if (rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
     profileRay(1);
+    if(layerOnly&&uvec2(rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+
+                        rayQueryGetIntersectionGeometryIndexEXT(query,false),
+                        rayQueryGetIntersectionPrimitiveIndexEXT(query,false))!=layerOnlyKey)continue;
     Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+rayQueryGetIntersectionGeometryIndexEXT(query,false)];
     uint backdrop=(s.state.w>>27)&3u;
     if(backdrop==3u) {
@@ -495,7 +502,7 @@ void surfaceSubsurface(Surface s,vec2 uv,inout Hit hit) {
 void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   profileRay(5);
   hit.t=x.t;
-  hit.surface=int(x.surface);
+  hit.surface=int(x.surface);hit.primitive=x.primitive;
   Surface s=surfaces[x.surface];
   s.indices=s.traceIndices;
   uint tri=x.primitive*3;
@@ -604,6 +611,11 @@ Hit closestGeometry(vec3 origin,vec3 direction,float maximum,bool motion) {
 #if WAVEFRONT_PASS==3 && !defined(WAVEFRONT_PLAIN)
 Hit wavefrontPeeled(Hit hit);
 #endif
+// The nearest distance closest() meets a surface at (nextLayer: the layer
+// behind one found along the same ray). Zero for every other query. With
+// rayOnly, its receiver query meets only the triangle keyed layerOnlyKey.
+float rayMinimum=0;
+bool rayOnly=false;
 Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   Hit hit;
   Intersection receiver;
@@ -623,7 +635,7 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   // one mesh). `run` is that surface while its layers follow each other
   // (~0u: none), runBase what reached it and runTint its tint so far.
   uint run=~0u;vec3 runBase=vec3(1),runTint=vec3(1);
-  float lastDecal=0,minimum=0,end=maximum;
+  float lastDecal=0,minimum=rayMinimum,end=maximum;
   const float attach=frame.visibilityProbe.y;
   const uint mask=traceMask;
 #ifdef WAVEFRONT_PLAIN
@@ -643,7 +655,9 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
       // bounce ray's receiver, found by the trace kernel. (The peel kernel's too.)
       receiver=wavefrontReceiver;
 #else
-      receiver=nearest(origin,direction,maximum,0);
+      layerOnly=rayOnly;
+      receiver=nearest(origin,direction,maximum,rayMinimum);
+      layerOnly=false;
 #endif
       if(!paint)break;
 #if WAVEFRONT_PASS==3 && !defined(WAVEFRONT_PLAIN)
@@ -786,6 +800,82 @@ Hit cameraHit(vec3 origin,vec3 direction) {
   }
   backdropQuery=false;
   traceMask=cameraMask;cameraCut=0u;cameraRay=false;passOriginPaint=true;return hit;
+}
+// How far from a layer met at hit.t lies what is at its distance: a few
+// float steps of its position (a raster layer's distance, from its G-buffer
+// position, differs from the traced one by about as much).
+float layerBand(Hit hit) {
+  const float scale=max(max(abs(hit.p.x),abs(hit.p.y)),max(abs(hit.p.z),hit.t));
+  return scale*5e-7;
+}
+// Coplanar layers (two additive quads centred on one point: the Shadow
+// fight's pink orb's disc and ring): of the triangles at a layer's distance
+// (within `band` of t) that show there, the one keyed (surface, triangle)
+// next after `after`. Each is then found once, in that order, whatever order
+// traversal meets them in (past the layer's distance only the first was
+// found, varying per pixel). Its own small query: in queryScene, inlined in
+// every query, the bookkeeping overflowed the larger variants' SPIR-V ids.
+// A coplanar group is walked from the layer it was entered at (`entry`, the
+// one traversal met first) in key order, wrapping round: the keys above the
+// entry's, then those below, so each of the group is met once whichever it
+// was entered at (from the entry upward only, those below it were never
+// found: which, varying per pixel, flickered). Rank: (below the entry, key).
+uvec3 tieRank(uvec2 key,uvec2 entry){return uvec3(key.x<entry.x||(key.x==entry.x&&key.y<entry.y)?1u:0u,key);}
+bool rankAfter(uvec3 a,uvec3 b){return a.x>b.x||(a.x==b.x&&(a.y>b.y||(a.y==b.y&&a.z>b.z)));}
+void tieScene(accelerationStructureEXT scene,vec3 origin,vec3 direction,float t,float band,uvec2 after,uvec2 entry,
+              inout bool found,inout uvec2 next) {
+  rayQueryEXT query;
+  rayQueryInitializeEXT(query,scene,gl_RayFlagsNoOpaqueEXT,cameraMask,origin,max(t-band,0),direction,t+band);
+  while(rayQueryProceedEXT(query)) {
+    if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
+    const uvec2 key=uvec2(rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+
+                          rayQueryGetIntersectionGeometryIndexEXT(query,false),
+                          rayQueryGetIntersectionPrimitiveIndexEXT(query,false));
+    const uvec3 rank=tieRank(key,entry);
+    if(!rankAfter(rank,tieRank(after,entry)))continue;
+    if(found&&!rankAfter(tieRank(next,entry),rank))continue;
+    Surface s=surfaces[key.x];
+    s.indices=s.traceIndices;
+    if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false))continue;
+    if(!acceptCandidate(s,key.y,rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
+    found=true;next=key;
+  }
+}
+// The next query, past the layer `hit` along the ray from `from`: the next
+// coplanar layer (tieSearch: the receiver query limited to it), else past
+// the layer's distance. endNextLayer after it.
+// The walk's coplanar group: the layer it was entered at, and whether the
+// last step stayed in the group (a tie).
+uvec2 tieEntry=uvec2(0);
+bool tieStep=false;
+void beginNextLayer(Hit hit,vec3 from,vec3 direction) {
+  const float band=layerBand(hit);
+  bool found=false;uvec2 next=uvec2(0);
+  if(hit.surface>=0) {
+    const uvec2 after=uvec2(uint(hit.surface),hit.primitive);
+    // A layer not reached by a tie step (the one before chose it) enters a
+    // new group.
+    if(!tieStep||after!=layerOnlyKey)tieEntry=after;
+    if((frame.target.z&1)!=0)tieScene(staticScene,from,direction,hit.t,band,after,tieEntry,found,next);
+    if((frame.target.z&2)!=0)tieScene(dynamicScene,from,direction,hit.t,band,after,tieEntry,found,next);
+  }
+  if(found){rayMinimum=max(hit.t-band,0);rayOnly=true;layerOnlyKey=next;}
+  else rayMinimum=hit.t+band;
+}
+void endNextLayer(){tieStep=rayOnly;rayMinimum=0;rayOnly=false;} // (layerOnlyKey kept: the step's choice)
+// The layer behind `hit` along a camera ray from `from`: the same ray, past
+// hit.t. A ray started anew from the layer (sheetOrigin: offset off it, by an
+// amount that grows with the world's coordinates, centimetres 200 units out)
+// skipped what lay within the offset: of two additive shells one inside the
+// other (the jump ball's), one vanished in patches, flickering with which the
+// raster's depth test kept in front. A ray the layers bend (`straight` false:
+// a thick body's refraction) or a dielectric sheet's goes on from the layer.
+Hit nextLayer(Hit hit,vec3 from,vec3 direction,bool straight) {
+  if(!straight||hit.sheetIndex!=0u)return cameraHit(sheetOrigin(hit,direction),direction);
+  beginNextLayer(hit,from,direction);
+  Hit next=cameraHit(from,direction);
+  endNextLayer();
+  return next;
 }
 // Bounce rays may ignore blended layers (frame.pathConfig.w; see
 // skipBlendedSecondaryRays). Camera and transparency rays keep every instance.
@@ -1079,11 +1169,15 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
   front=vec3(0);layers=0;
   bool raster=frame.target.w!=0,bent=false,body=false,trace=!raster,first=true,record=false;
   vec3 traceOrigin=origin,traceDirection=direction;
+  bool tieNext=false; // the next trace is the layer behind `hit` (beginNextLayer)
   uint portals=0u,chain=0u;
   Hit hit;
   if(raster) {
     hit=rasterSurface(pixel,origin,true);
     if(hit.decal||hit.film.x<0){trace=true;record=!hit.decal;traceDirection=normalize(hit.p-origin);}
+    // A blended raster layer is traced for its triangle: the layers behind it
+    // are found in order after it (beginNextLayer), coplanar ones included.
+    else if(hit.blended&&hit.t<1e30){trace=true;record=true;}
 #if defined(TEMPORAL) && !defined(PSR_PASS)
     // A sheet seen through ray portals (replaceScreen keeps the first): the
     // layers behind it lie along the line it is seen on, from the camera
@@ -1095,7 +1189,9 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
   for(uint step=0;step<66u;++step) {
     if(trace) {
       primaryTraced=true;
+      if(tieNext)beginNextLayer(hit,traceOrigin,traceDirection);
       Hit traced=cameraHit(traceOrigin,traceDirection);trace=false;
+      endNextLayer();tieNext=false;
       if(body) {
         body=false;
         vec2 thick=traced.t<1e30&&traced.blended?traced.thick:vec2(0);
@@ -1127,7 +1223,11 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
       }
       if(hit.thick.x>=1){direction=bodyDirection(hit,direction,hit.thick.x);bent=true;}
     }
-    origin=sheetOrigin(hit,direction);traceOrigin=origin;traceDirection=direction;trace=true;++layers;
+    // The layer behind: along the same ray past this one (nextLayer), unless
+    // the ray was bent or the sheet is a dielectric one.
+    if(!bent&&hit.sheetIndex==0u)tieNext=true;
+    else{origin=sheetOrigin(hit,direction);traceOrigin=origin;}
+    traceDirection=direction;trace=true;++layers;
   }
   return hit;
 }
@@ -4369,6 +4469,8 @@ void main() {
   // Layers past a translucent body follow its refracted ray; the first
   // sheet's distance bounds the medium a camera inside a body looks through.
   vec3 layerDirection=direction;
+  // Whether the layers so far left the camera ray straight (nextLayer).
+  bool straight=true;
   float firstSheet=sheetCount!=0&&primary.blended?primary.t:-1;
   vec4 sharedIndirect=vec4(0);
 #ifdef SINGLE_SHEET_PASS
@@ -4396,9 +4498,10 @@ void main() {
     // behind it: nothing to light, no transmittance.
     if(additiveLayer(hit)) {
       transparent+=tint*hit.emission;
-      if(layer+1<sheetCount)primary=cameraHit(sheetOrigin(primary,layerDirection),layerDirection);
+      if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
       continue;
     }
+    const vec3 entering=layerDirection;
     vec3 surfaceSpecular=vec3(0);
 #ifdef SINGLE_SHEET_PASS
       float surfaceDistance=0;vec3 surfaceLight;
@@ -4482,7 +4585,8 @@ void main() {
       if(frame.firefly.z!=0)transparentMaterial+=tint*hit.color.a*(hit.color.rgb+hit.self);
       transparent+=tint*(sheetSpecular+hit.color.a*(surfaceLight-sheetSpecular));
       tint*=through;opacityProduct*=hit.sheetIndex!=0u?dot(through,vec3(.2126,.7152,.0722)):1-hit.color.a;
-    if(layer+1<sheetCount)primary=cameraHit(sheetOrigin(primary,layerDirection),layerDirection);
+    straight=straight&&layerDirection==entering;
+    if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
   }
   if(frame.firefly.z!=0) {
     vec4 behind=imageLoad(meterMaterial,pixel);
