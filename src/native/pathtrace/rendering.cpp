@@ -1326,8 +1326,8 @@ namespace remix {
       }
     }
     {
-      // The sheet lighting pass's transport.
-      const VkDeviceSize bytes = VkDeviceSize(extent.width) * extent.height * 16;
+      // The sheet lighting pass's transport, then the camera fog pass's.
+      const VkDeviceSize bytes = VkDeviceSize(extent.width) * extent.height * 32;
       if (!sheetResults || sheetResults->size < bytes) {
         auto next = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
         if (sheetResults)
@@ -1938,11 +1938,36 @@ namespace remix {
     const auto multiSheetPipeline = forceFallback ? VK_NULL_HANDLE
                                     : denoiser    ? temporalTransparencyCompute
                                                   : transparencyCompute;
+    // The camera's media (the traced medium, or raster fog and its glow, and
+    // light shafts) in front of every pixel's first surface that is not a
+    // sheet, in a stage of their own: inlined in the composition stages they
+    // ran at the occupancy of the sheets' code (glass filling the screen:
+    // 8.1 ms of single-sheet composition, 3 ms without the media) and cost
+    // the plain tiles most of theirs. The composition stages read the result
+    // (featureCameraFogPass); without a medium they compose none.
+    const bool rasterFog = frame.volumeConfig[0] == 0 && frame.volumeConfig[1] == 1;
+    const bool media = (frame.volumeConfig[0] & 1) || rasterFog || frame.volumeShaftConfig[0];
+    // (It compiles with the raw or the temporal lighting passes; never a frame
+    // without the media for want of it.)
+    if (media && !cameraFogCompute)
+      awaitLightingPipelines({{trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false}});
+    const bool cameraFog = media && cameraFogCompute;
+    if (cameraFog) {
+      gpu::GpuScope scope(command, "Camera fog (volumetrics)", extent);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+      bindTrace(command, cameraFogCompute, layout, defaultFeatures);
+      vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+      barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    const uint32_t fogFeatures = cameraFog ? featureCameraFogPass : 0u;
     // Sheet tiles (sheet_tiles.cpp): the sheet passes launch over the tiles
     // with a sheet, the plain composition over the rest.
     const bool tiled = sheetTiles.active;
-    if (tiled) {
+    if (tiled)
       recordSheetTiles(command, extent);
+    if (tiled || cameraFog) {
+      // (Both bind the tracer's set with the base layout.)
       if (denoiser) {
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 0, 1, &set, 0, nullptr);
         auto inputs = denoiser->inputs();
@@ -1974,6 +1999,7 @@ namespace remix {
         selectLightingPipeline(denoiser ? singleTemporalTransparencyCompute : singleTransparencyCompute);
     if (!multiSheetPipeline)
       selectedFeatures |= featureMultiSheetFallback;
+    selectedFeatures |= fogFeatures; // (the plain tiles' too)
     {
       gpu::GpuScope scope(command, "Trace transparency (single sheet)", extent);
       bindSelected(command, singleTransparencyPipeline);
@@ -1993,6 +2019,7 @@ namespace remix {
     const auto transparencyKey = selectedLightingKey;
     if (transparencyPipeline) {
       gpu::GpuScope scope(command, "Trace transparency (multi-sheet)", extent);
+      selectedFeatures |= fogFeatures;
       bindSelected(command, transparencyPipeline);
       launchSheets(0);
     }

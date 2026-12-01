@@ -18,6 +18,9 @@ ROOT = generate.ROOT
 LOCK = json.loads(Path(__file__).with_name('toolchain.lock.json').read_text())['spirv-cross-msl']
 # MSL 3.0 / macOS 13: the authored deployment target of the macOS builds.
 MSL_VERSION, METAL_STD, MACOS_MIN = '30000', 'metal3.0', '13.0'
+# The composition stages compose the camera's media themselves here: the Vulkan backend's
+# camera fog pass (pathtrace.comp cameraFog) has no Metal dispatch.
+INLINE_FOG = ['-DCAMERA_FOG_INLINE=1']
 # Metal stage name: (SPIR-V backend, SPIR-V stage).
 STAGES = {
     'rasterVert': ('raster', 'vert'), 'rasterFrag': ('raster', 'frag'),
@@ -33,13 +36,13 @@ STAGES = {
     'compositeVert': ('pathtrace', 'vert'), 'compositeFrag': ('pathtrace', 'frag'),
     'gbufferVert': ('pathtrace', 'gbufferVert'), 'gbufferFrag': ('pathtrace', 'gbufferFrag'),
     'depthFrag': ('pathtrace', 'depthFrag'),
-    'trace': ('pathtrace', 'comp'), 'transparency': ('pathtrace', 'transparency'),
-    'singleTransparency': ('pathtrace', 'singleTransparency'),
+    'trace': ('pathtrace', 'comp'), 'transparency': ('pathtrace', 'transparency', INLINE_FOG),
+    'singleTransparency': ('pathtrace', 'singleTransparency', INLINE_FOG),
     'postMeter': ('postfx', 'meter'), 'postResolve': ('postfx', 'resolve'),
     'postDown': ('postfx', 'down'), 'postUp': ('postfx', 'up'),
     # Temporal tracing (NRD/TAA inputs at set 1) and the denoiser's passes.
-    'temporal': ('pathtrace', 'temporal'), 'temporalTransparency': ('pathtrace', 'temporalTransparency'),
-    'singleTemporalTransparency': ('pathtrace', 'singleTemporalTransparency'),
+    'temporal': ('pathtrace', 'temporal'), 'temporalTransparency': ('pathtrace', 'temporalTransparency', INLINE_FOG),
+    'singleTemporalTransparency': ('pathtrace', 'singleTemporalTransparency', INLINE_FOG),
     'frontGuides': ('pathtrace', 'frontGuides'), 'regirPresample': ('pathtrace', 'regirPresample'),
     'psr': ('pathtrace', 'psr'), 'confidence': ('pathtrace', 'confidence'),
     'sigmaTemporal': ('pathtrace', 'sigmaTemporal'), 'localTemporal': ('pathtrace', 'localTemporal'),
@@ -64,11 +67,11 @@ STAGES = {
     # SHARC's lock buffer (pathtrace/shaders/sharc.glsl).
     'sharcUpdate': ('pathtrace', 'sharcUpdate', ['-DHASH_GRID_ENABLE_64_BIT_ATOMICS=0']),
     'sharcResolve': ('pathtrace', 'sharcResolve'), 'sharcQuery': ('pathtrace', 'sharcQuery'),
-    'sharcTransparency': ('pathtrace', 'sharcTransparency'),
-    'sharcSingleTransparency': ('pathtrace', 'sharcSingleTransparency'),
+    'sharcTransparency': ('pathtrace', 'sharcTransparency', INLINE_FOG),
+    'sharcSingleTransparency': ('pathtrace', 'sharcSingleTransparency', INLINE_FOG),
     'sharcTemporal': ('pathtrace', 'sharcTemporal'),
-    'sharcTemporalTransparency': ('pathtrace', 'sharcTemporalTransparency'),
-    'sharcSingleTemporalTransparency': ('pathtrace', 'sharcSingleTemporalTransparency'),
+    'sharcTemporalTransparency': ('pathtrace', 'sharcTemporalTransparency', INLINE_FOG),
+    'sharcSingleTemporalTransparency': ('pathtrace', 'sharcSingleTemporalTransparency', INLINE_FOG),
     'sharcConfidence': ('pathtrace', 'sharcConfidence'), 'sharcSigmaTemporal': ('pathtrace', 'sharcSigmaTemporal'),
     'sharcLocalTemporal': ('pathtrace', 'sharcLocalTemporal'),
     'sharcLocalSigmaTemporal': ('pathtrace', 'sharcLocalSigmaTemporal'),

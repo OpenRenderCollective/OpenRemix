@@ -207,6 +207,9 @@ namespace remix {
     forgetLightingPipeline(sheetCompute);
     if (sheetCompute)
       pipeline::destroyPipeline(device, sheetCompute, nullptr);
+    forgetLightingPipeline(cameraFogCompute);
+    if (cameraFogCompute)
+      pipeline::destroyPipeline(device, cameraFogCompute, nullptr);
     sheetResults.reset();
     forgetLightingPipeline(orca.sparse);
     if (orca.sparse)
@@ -664,15 +667,17 @@ namespace remix {
 
   void PathTracer::Gpu::createRawPipelines() {
     const bool separateIndirect = indirectPlanned(lightingOptions);
-    if (compute && transparencyCompute && singleTransparencyCompute && sheetCompute &&
+    if (compute && transparencyCompute && singleTransparencyCompute && sheetCompute && cameraFogCompute &&
         (!separateIndirect || indirectPass.pipeline))
       return;
-    // One batch: the raw lighting passes compile concurrently.
+    // One batch: the raw lighting passes compile concurrently. The camera fog
+    // pass with them: the composition stages compose no media without it.
     std::vector<LightingRequest> requests = {
         {lightingStage(trace::Stage::comp), layout, &compute, true, true, false, true, separateIndirect},
         {lightingStage(trace::Stage::transparency), layout, &transparencyCompute, false},
         {lightingStage(trace::Stage::singleTransparency), layout, &singleTransparencyCompute, false},
         {lightingStage(trace::Stage::sheetLighting), layout, &sheetCompute, false},
+        {trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false},
     };
     if (separateIndirect)
       requests.push_back({lightingStage(trace::Stage::indirect), layout, &indirectPass.pipeline, true});

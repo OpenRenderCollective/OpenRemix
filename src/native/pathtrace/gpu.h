@@ -43,6 +43,8 @@ namespace remix::trace::detail {
     featureResampling = 512,
     // The opaque pipeline over the split primary producer's list (pathtrace.comp primaryListLaunch).
     featurePrimaryList = 1024,
+    // The composition stages take the media from the camera fog pass (pathtrace.comp cameraFogPass).
+    featureCameraFogPass = 2048,
   };
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.
@@ -399,8 +401,10 @@ namespace remix {
     VkPipeline transparencyCompute{}, temporalTransparencyCompute{};
     VkPipeline singleTransparencyCompute{}, singleTemporalTransparencyCompute{}, frontGuidesCompute{}, psrCompute{};
     // The front sheet's lighting (SHEET_LIGHTING_PASS) for the single-sheet
-    // composition pass, and its transport (16 bytes a pixel).
-    VkPipeline sheetCompute{}, sheetTemporalCompute{};
+    // composition pass, and its transport (16 bytes a pixel), then the camera
+    // fog pass's (CAMERA_FOG_PASS: the media and depth for every composition
+    // stage, 16 bytes a pixel).
+    VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{};
     bool multiSheetFailed = false; // the multi-sheet pass's compile failed: the composition pass composes layers
     std::unique_ptr<Buffer> sheetResults;
     // rtx.native.pathtrace.splitPrimary: the producer's results for the
