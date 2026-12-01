@@ -45,6 +45,8 @@ namespace remix::trace::detail {
     featurePrimaryList = 1024,
     // The composition stages take the media from the camera fog pass (pathtrace.comp cameraFogPass).
     featureCameraFogPass = 2048,
+    // Its scattered light at half resolution (TraceOptions::volumetricHalfResolution, pathtrace.comp cameraFogHalf).
+    featureCameraFogHalf = 4096,
   };
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.

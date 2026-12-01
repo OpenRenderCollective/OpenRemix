@@ -1086,6 +1086,11 @@ namespace remix {
         ImGui::SetTooltip("Fog and haze lit by the sun, the sky and every local light. Uses the game's fog\n"
                           "unless the override below is on.");
       if (options.volumetrics) {
+        ui::Checkbox("Half-resolution scattering", &options.volumetricHalfResolution);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The light the fog scatters (the glow, light shafts, the traced medium) at a quarter\n"
+                            "of the pixels, a different one of each 2x2 block every frame, filled in by depth.\n"
+                            "Raster fog's own colour stays exact per pixel.");
         ui::Checkbox("Raster fog", &options.volumetricRaster);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("The fog as the game draws it: each pixel blended towards the fog colour by its depth.\n"

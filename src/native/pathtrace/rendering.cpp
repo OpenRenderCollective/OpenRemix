@@ -1952,15 +1952,19 @@ namespace remix {
     if (media && !cameraFogCompute)
       awaitLightingPipelines({{trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false}});
     const bool cameraFog = media && cameraFogCompute;
+    // The scattered light at half resolution: a sample of each 2x2 block
+    // (rtx.native.pathtrace.volumetricHalfResolution).
+    const bool fogHalf = options.volumetricHalfResolution;
+    const uint32_t fogFeatures = cameraFog ? featureCameraFogPass | (fogHalf ? featureCameraFogHalf : 0u) : 0u;
     if (cameraFog) {
-      gpu::GpuScope scope(command, "Camera fog (volumetrics)", extent);
+      const VkExtent2D fogExtent = fogHalf ? VkExtent2D{(extent.width + 1) / 2, (extent.height + 1) / 2} : extent;
+      gpu::GpuScope scope(command, "Camera fog (volumetrics)", fogExtent);
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-      bindTrace(command, cameraFogCompute, layout, defaultFeatures);
-      vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+      bindTrace(command, cameraFogCompute, layout, defaultFeatures | fogFeatures);
+      vkCmdDispatch(command, (fogExtent.width + 7) / 8, (fogExtent.height + 7) / 8, 1);
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
-    const uint32_t fogFeatures = cameraFog ? featureCameraFogPass : 0u;
     // Sheet tiles (sheet_tiles.cpp): the sheet passes launch over the tiles
     // with a sheet, the plain composition over the rest.
     const bool tiled = sheetTiles.active;

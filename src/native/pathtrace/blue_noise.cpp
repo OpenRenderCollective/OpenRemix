@@ -13,7 +13,9 @@ namespace remix {
     const bool sky = options.blueNoiseSky && denoiser && postReblur && !options.accumulate;
     // Sparse rendering selects its pixels from the same tables.
     const bool selection = options.sparseRendering && rrActive();
-    if ((!sun && !local && !sky && !selection) || blueNoiseFailed)
+    // The camera fog pass's glow and shaft offsets along camera rays.
+    const bool media = options.volumetrics;
+    if ((!sun && !local && !sky && !selection && !media) || blueNoiseFailed)
       return;
     try {
       if (!blueNoise) {

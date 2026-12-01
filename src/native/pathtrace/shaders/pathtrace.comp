@@ -3733,57 +3733,115 @@ float mediumFar(ivec2 pixel,vec3 origin,float depth) {
   }
   return far;
 }
-// Volumetrics: the medium in front of the first surface that is not a
-// blended sheet (to `far`), laid over everything the composition composes:
-// what it adds (light) and lets through (transmittance). The traced medium
-// (volumeMarch), or raster fog and its glow; light shafts' glowing air added
-// over either like its own glow. Its own pass (cameraFog) on Vulkan: inlined
-// in the composition stages it cost as much as their sheets' code, at their
-// occupancy, over every pixel.
-void cameraFog(ivec2 pixel,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
+// Volumetrics: the media in front of the first surface that is not a blended
+// sheet (to `far`), laid over everything the composition composes: what they
+// add (light) and let through (transmittance). Two parts:
+// Raster fog's own colour (volume_policy.h rasterFog): as a raster game
+// blends it, by view depth (along the camera's axis, from the eye-relative
+// matrix: the absolute one loses directions to rounding far from the
+// origin), the sky left clear. Closed form, exact per pixel.
+float rasterFogForward(vec3 direction) {
+  vec4 axisNear=frame.inverseCameraRelative*vec4(0,0,0,1),axisFar=frame.inverseCameraRelative*vec4(0,0,.99999,1);
+  return max(dot(direction,normalize(axisFar.xyz/axisFar.w-axisNear.xyz/axisNear.w)),0);
+}
+void rasterFogFlat(vec3 direction,float far,out vec3 light,out float transmittance) {
+  light=vec3(0);transmittance=1;
+  if(!rasterFogActive||far>=1e30)return;
+  float amount=rasterFogAmount(far*rasterFogForward(direction));
+  transmittance=1-amount;light=frame.volumeMedium.rgb*amount;
+}
+// What the media scatter towards the camera: the traced medium (volumeMarch,
+// with its transmittance), or raster fog's glow (rasterFogGlow: the lights',
+// the sun's and the sky's); light shafts' glowing air added over either like
+// its own glow. The costly part: the camera fog pass's, at half resolution
+// (cameraFogHalf) or full. `noise`: the pixel of the grid the samples are
+// taken on (the half resolution one's own: a pattern spreads its offsets
+// evenly only over neighbouring pixels, and read at every other pixel it drew
+// diagonal streaks along the glow's shadow edges).
+// The samples' offset along the ray: blue noise (Owen-scrambled Sobol, its
+// 32-frame sequence), else interleaved gradient noise, whose diagonal
+// structure the few samples printed into the glow as waves. Moving every
+// frame (rasterGlowTemporal) the upscaler's history averages the samples;
+// held, a fixed fine pattern with nothing to trail.
+float cameraFogJitter(ivec2 noise,bool moving) {
+  if(frame.blueNoise!=0)return blueNoiseSample(noise+ivec2(37,113),moving?frame.config.z:0u,16392u,31u).x;
+  // (IGN: the pattern shifted 5.588 pixels a frame over 64 frames, as Jimenez's does.)
+  vec2 noisePixel=vec2(noise);
+  if(moving)noisePixel+=5.588238*float(frame.config.z&63u);
+  return fract(52.9829189*fract(dot(noisePixel,vec2(.06711056,.00583715))));
+}
+void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
   light=vec3(0);transmittance=1;
   if((frame.volumeConfig.x&1u)!=0u) {
     volumeMarch(origin,direction,far,light,transmittance);
   } else if(rasterFogActive) {
-    // Raster fog (volume_policy.h rasterFog): as a raster game blends it, by
-    // view depth (along the camera's axis, from the eye-relative matrix: the
-    // absolute one loses directions to rounding far from the origin), the sky
-    // left clear; and the glow of the local lights in it (rasterFogGlow), the
-    // sky's included.
-    vec4 axisNear=frame.inverseCameraRelative*vec4(0,0,0,1),axisFar=frame.inverseCameraRelative*vec4(0,0,.99999,1);
-    float forward=max(dot(direction,normalize(axisFar.xyz/axisFar.w-axisNear.xyz/axisNear.w)),0);
-    if(far<1e30) {
-      float amount=rasterFogAmount(far*forward);
-      transmittance=1-amount;light=frame.volumeMedium.rgb*amount;
-    }
-    // Interleaved gradient noise. Moving every frame (rasterGlowTemporal; the
-    // pattern shifted 5.588 pixels a frame over 64 frames, as Jimenez's IGN
-    // does) the upscaler's history averages the samples; held, a fixed fine
-    // pattern with nothing to trail.
-    vec2 noisePixel=vec2(pixel);
-    if(frame.volumeGrid!=0&&rasterGlowTemporal())noisePixel+=5.588238*float(frame.config.z&63u);
-    float jitter=fract(52.9829189*fract(dot(noisePixel,vec2(.06711056,.00583715))));
-    light+=rasterFogGlow(origin,direction,far,forward,jitter);
+    float jitter=cameraFogJitter(noise,frame.volumeGrid!=0&&rasterGlowTemporal());
+    light=rasterFogGlow(origin,direction,far,rasterFogForward(direction),jitter);
   }
-  // Light shafts (remixapi_DrawVolumeShaftsEXT): glowing air in front of the
-  // first surface, added over the medium like its own glow.
-  if(frame.volumeShaftConfig.x!=0u) {
-    float jitter=fract(52.9829189*fract(dot(vec2(pixel),vec2(.06711056,.00583715))));
-    light+=volumeShaftGlow(origin,direction,far,jitter);
-  }
+  if(frame.volumeShaftConfig.x!=0u)light+=volumeShaftGlow(origin,direction,far,cameraFogJitter(noise,false));
 }
-// The camera fog pass's result for the composition stages, 16 bytes a pixel
-// after the sheet lighting pass's in the same buffer (frame.sheetResults):
-// the media's light and transmittance as halves, and the composition's depth.
+// Both parts (the Metal backend's composition, which has no camera fog pass).
+void cameraFog(ivec2 pixel,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
+  vec3 flatLight;float flatTransmittance;
+  rasterFogFlat(direction,far,flatLight,flatTransmittance);
+  cameraFogScatter(pixel,origin,direction,far,light,transmittance);
+  light+=flatLight;transmittance*=flatTransmittance;
+}
+// The camera fog pass (Vulkan): the scattered part for the composition
+// stages, which add raster fog's own colour themselves. Its result, 16 bytes
+// a sample after the sheet lighting pass's in the same buffer
+// (frame.sheetResults): the light and transmittance as halves, and the
+// sampled pixel's medium distance (mediumFar) for the bilateral upsample.
 // Written over the screen when the composition stages take it
-// (featureCameraFogPass).
+// (featureCameraFogPass); with cameraFogHalf, one sample per 2x2 block, at
+// the block's pixel cameraFogOffset (another of the four each frame, so the
+// upscaler's history gathers them all).
 #define cameraFogPass ((features.bits&2048u)!=0u)
-struct CameraFogTransport { uint rg,bt; float depth; uint pad; };
+#define cameraFogHalf ((features.bits&4096u)!=0u)
+struct CameraFogTransport { uint rg,bt; float far; uint pad; };
 layout(buffer_reference, std430, buffer_reference_align=16) buffer CameraFogResults {
   CameraFogTransport pixels[];
 };
 CameraFogResults cameraFogResults() {
   return CameraFogResults(frame.sheetResults+uint64_t(frame.target.x)*frame.target.y*16u);
+}
+ivec2 cameraFogSize() { return cameraFogHalf?(ivec2(frame.target.xy)+1)/2:ivec2(frame.target.xy); }
+ivec2 cameraFogOffset() {
+  // A diagonal pair, then the other: (0,0) (1,1) (1,0) (0,1).
+  const uint k=frame.config.z&3u;
+  return ivec2(k==1u||k==2u?1:0,k==1u||k==3u?1:0);
+}
+void unpackCameraFog(CameraFogTransport t,out vec3 light,out float transmittance) {
+  vec2 rg=unpackHalf2x16(t.rg),bt=unpackHalf2x16(t.bt);
+  light=vec3(rg,bt.x);transmittance=bt.y;
+}
+// The scattered part at full resolution pixel `pixel`, whose media reach
+// `far`: its own sample, or with cameraFogHalf the four samples around it,
+// bilinear weights times how alike their medium distances are (a silhouette
+// takes its own side's), else the nearest in distance.
+void cameraFogFetch(ivec2 pixel,float far,out vec3 light,out float transmittance) {
+  CameraFogResults results=cameraFogResults();
+  if(!cameraFogHalf) {
+    unpackCameraFog(results.pixels[uint(pixel.x)+uint(pixel.y)*frame.target.x],light,transmittance);
+    return;
+  }
+  ivec2 size=cameraFogSize();
+  vec2 q=(vec2(pixel-cameraFogOffset()))*.5;
+  ivec2 base=ivec2(floor(q));vec2 f=q-vec2(base);
+  vec3 sum=vec3(0);float sumT=0,total=0,closest=1e38;
+  vec3 nearestLight=vec3(0);float nearestT=1;
+  for(int i=0;i<4;++i) {
+    ivec2 tap=clamp(base+ivec2(i&1,i>>1),ivec2(0),size-1);
+    CameraFogTransport t=results.pixels[uint(tap.x)+uint(tap.y)*uint(size.x)];
+    vec3 l;float tr;unpackCameraFog(t,l,tr);
+    // Sky against sky alike; otherwise by the relative difference.
+    float difference=far>=1e30||t.far>=1e30?(far>=1e30&&t.far>=1e30?0.:1e30):abs(t.far-far)/max(far,1e-3);
+    if(difference<closest){closest=difference;nearestLight=l;nearestT=tr;}
+    float w=(((i&1)!=0?f.x:1-f.x)*((i>>1)!=0?f.y:1-f.y)+.01)*exp(-difference*20.);
+    sum+=w*l;sumT+=w*tr;total+=w;
+  }
+  if(total>1e-4){light=sum/total;transmittance=sumT/total;}
+  else{light=nearestLight;transmittance=nearestT;}
 }
 #endif
 #if !defined(TRANSPARENCY_PASS) && !defined(SPLIT_LIGHTING_PASS) && !defined(INDIRECT_PASS) && WAVEFRONT_PASS==0
@@ -4218,20 +4276,25 @@ void main() {
   imageStore(movingA,pixel,movingDelta);
   imageStore(gradientA,pixel,vec4(delta,encodeNormal(normal),min(z,65000)));return;
 #elif defined(CAMERA_FOG_PASS)
-  // The media in front of every pixel's first surface that is not a blended
-  // sheet, and the composition's depth, for the composition stages (cameraFog).
-  if(any(greaterThanEqual(pixel,ivec2(frame.target.xy))))return;
+  // What the media scatter in front of the first surface that is not a
+  // blended sheet, for the composition stages (cameraFogScatter): a sample a
+  // pixel, or with cameraFogHalf one of each 2x2 block's pixels.
+  ivec2 size=cameraFogSize();
+  if(any(greaterThanEqual(pixel,size)))return;
+  ivec2 at=pixel;
+  if(cameraFogHalf)at=min(pixel*2+cameraFogOffset(),ivec2(frame.target.xy)-1);
+  shadingPixel=at;
   // The composition's random state (the opaque pass's last): the traced
   // medium's jitter draws from it as it did there.
-  rng=imageLoad(backgroundTransmission,pixel).a;
+  rng=imageLoad(backgroundTransmission,at).a;
   vec3 origin,direction;
-  ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
-  float depth=compositionDepth(pixel);
+  ray((vec2(at)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
+  float far=mediumFar(at,origin,compositionDepth(at));
   vec3 light;float transmittance;
-  cameraFog(pixel,origin,direction,mediumFar(pixel,origin,depth),light,transmittance);
+  cameraFogScatter(pixel,origin,direction,far,light,transmittance);
   light=min(light,vec3(65504));
-  cameraFogResults().pixels[uint(pixel.x)+uint(pixel.y)*frame.target.x]=
-      CameraFogTransport(packHalf2x16(light.rg),packHalf2x16(vec2(light.b,transmittance)),depth,0u);
+  cameraFogResults().pixels[uint(pixel.x)+uint(pixel.y)*uint(size.x)]=
+      CameraFogTransport(packHalf2x16(light.rg),packHalf2x16(vec2(light.b,transmittance)),far,0u);
   return;
 #else
 #ifdef TRANSPARENCY_PASS
@@ -4716,19 +4779,22 @@ void main() {
   // Volumetrics (cameraFog): the medium in front of the first surface that is
   // not a blended sheet, over everything composed here. The material guides
   // stay as they are: the medium has no albedo to demodulate.
-  vec3 guideTint=tint,fogLight=vec3(0);float fogTransmittance=1,depth;
+  vec3 guideTint=tint,fogLight=vec3(0);float fogTransmittance=1;
+  float depth=compositionDepth(pixel);
 #ifdef CAMERA_FOG_INLINE
   // (The Metal backend: the media composed here.)
-  depth=compositionDepth(pixel);
   if(cameraFogActive)cameraFog(pixel,origin,direction,mediumFar(pixel,origin,depth),fogLight,fogTransmittance);
 #else
-  // The camera fog pass's media and depth (its own stage: the composition
-  // stages keep none of the media's code); without it, no media.
+  // The scattered part from the camera fog pass (its own stage: the
+  // composition stages keep none of its code), raster fog's own colour here,
+  // exact per pixel; without the pass, no media.
   if(cameraFogPass) {
-    CameraFogTransport fog=cameraFogResults().pixels[uint(pixel.x)+uint(pixel.y)*frame.target.x];
-    vec2 rg=unpackHalf2x16(fog.rg),bt=unpackHalf2x16(fog.bt);
-    fogLight=vec3(rg,bt.x);fogTransmittance=bt.y;depth=fog.depth;
-  } else depth=compositionDepth(pixel);
+    float far=mediumFar(pixel,origin,depth);
+    vec3 flatLight;float flatTransmittance;
+    rasterFogFlat(direction,far,flatLight,flatTransmittance);
+    cameraFogFetch(pixel,far,fogLight,fogTransmittance);
+    fogLight+=flatLight;fogTransmittance*=flatTransmittance;
+  }
 #endif
   transparent=fogLight+fogTransmittance*transparent;tint*=fogTransmittance;
   // A camera inside a translucent body (under water): its medium up to the
