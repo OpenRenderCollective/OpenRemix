@@ -185,6 +185,10 @@ namespace remix {
     if (sheetTiles.plainTemporal)
       pipeline::destroyPipeline(device, sheetTiles.plainTemporal, nullptr);
     sheetTiles.plainTemporal = VK_NULL_HANDLE;
+    forgetLightingPipeline(sheetTiles.frontTemporal);
+    if (sheetTiles.frontTemporal)
+      pipeline::destroyPipeline(device, sheetTiles.frontTemporal, nullptr);
+    sheetTiles.frontTemporal = VK_NULL_HANDLE;
     forgetLightingPipeline(temporalTransparencyCompute);
     forgetLightingPipeline(temporalCompute);
     forgetLightingPipeline(confidenceCompute);

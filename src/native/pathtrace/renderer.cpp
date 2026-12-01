@@ -219,7 +219,7 @@ namespace remix {
     if (regir.presample)
       pipeline::destroyPipeline(device, regir.presample, nullptr);
     for (auto pipeline : {sparse.compact, sparse.arguments, volume.update, sheetTiles.classify, sheetTiles.plain,
-                          sheetTiles.plainTemporal}) {
+                          sheetTiles.plainTemporal, sheetTiles.front, sheetTiles.frontTemporal}) {
       forgetLightingPipeline(pipeline);
       if (pipeline)
         pipeline::destroyPipeline(device, pipeline, nullptr);

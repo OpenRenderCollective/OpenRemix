@@ -2004,7 +2004,23 @@ namespace remix {
     if (!multiSheetPipeline)
       selectedFeatures |= featureMultiSheetFallback;
     selectedFeatures |= fogFeatures; // (the plain tiles' too)
-    {
+    if (tiled) {
+      // The sheet tiles' pixels with one sheet: the front composition, a
+      // fraction of the single-sheet stage, whose layers' walk and lighting
+      // (the multi-sheet fallback's, inlined paths and all) set its registers
+      // for every pixel. The layered tiles' layered pixels: the single-sheet
+      // stage (layeredComposition), while it composes them.
+      {
+        gpu::GpuScope scope(command, "Trace transparency (single sheet)", extent);
+        bindTrace(command, frontComposition(denoiser != nullptr), selectedLayout, selectedFeatures);
+        launchSheets(0);
+      }
+      if (!multiSheetPipeline) {
+        gpu::GpuScope scope(command, "Trace transparency (layered fallback)", extent);
+        bindTrace(command, singleTransparencyPipeline, selectedLayout, selectedFeatures | featureLayeredComposition);
+        launchSheets(32);
+      }
+    } else {
       gpu::GpuScope scope(command, "Trace transparency (single sheet)", extent);
       bindSelected(command, singleTransparencyPipeline);
       launchSheets(0);
