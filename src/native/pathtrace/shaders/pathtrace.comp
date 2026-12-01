@@ -1165,6 +1165,12 @@ vec3 bodyDirection(Hit hit,vec3 direction,float ior) {
 // primary ray, the decal re-query, every sheet layer and a raster sheet's
 // translucent body (sheetBody): each site inlines the scene queries.
 // front: the first surface's geometry diagnostic (with `diagnose`).
+// primaryLayerKeys: whether the caller walks past the front layer itself
+// (nextLayer, without `sheets`), so a blended raster layer is traced for its
+// triangle. Callers that take the front layer alone clear it: over glass
+// filling the screen that camera ray, a whole closest() a pixel, was most of
+// the single-sheet composition's and the sheet lighting pass's cost.
+bool primaryLayerKeys=true;
 Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheets,out uint layers,bool diagnose,out vec3 front) {
   front=vec3(0);layers=0;
   bool raster=frame.target.w!=0,bent=false,body=false,trace=!raster,first=true,record=false;
@@ -1177,7 +1183,8 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
     if(hit.decal||hit.film.x<0){trace=true;record=!hit.decal;traceDirection=normalize(hit.p-origin);}
     // A blended raster layer is traced for its triangle: the layers behind it
     // are found in order after it (beginNextLayer), coplanar ones included.
-    else if(hit.blended&&hit.t<1e30){trace=true;record=true;}
+    // (Measured sheets and retraced materials are traced by rasterSurface.)
+    else if(hit.blended&&hit.t<1e30&&(sheets||primaryLayerKeys)){trace=true;record=true;}
 #if defined(TEMPORAL) && !defined(PSR_PASS)
     // A sheet seen through ray portals (replaceScreen keeps the first): the
     // layers behind it lie along the line it is seen on, from the camera
@@ -3955,6 +3962,8 @@ void main() {
   if(any(greaterThanEqual(pixel,ivec2(frame.target.xy))))return;
   vec3 origin,direction;
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
+  // The front layer alone.
+  primaryLayerKeys=false;
   uint passed;Hit primary=primarySurface(pixel,origin,direction,false,passed);
   frontGuides(primary,pixel);
   return;
@@ -3979,6 +3988,8 @@ void main() {
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
   Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;
   uint passed;
+  // The layers past the front one are walked only past additive layers in front.
+  primaryLayerKeys=abs(signedCount)>1;
   if(front)hit=primarySurface(pixel,origin,direction,false,passed);
   // Additive layers in front pass everything behind them: the sheet this pass
   // lights is the first behind them (the composition pass's frontLit layer;
@@ -4649,7 +4660,7 @@ void main() {
 #ifdef SINGLE_SHEET_PASS
       &&(sheetCount==1||multiSheetFallback)
 #endif
-     ){uint passed;primary=primarySurface(pixel,origin,direction,false,passed);}
+     ){uint passed;primaryLayerKeys=sheetCount>1;primary=primarySurface(pixel,origin,direction,false,passed);}
   // Layers past a translucent body follow its refracted ray; the first
   // sheet's distance bounds the medium a camera inside a body looks through.
   vec3 layerDirection=direction;
