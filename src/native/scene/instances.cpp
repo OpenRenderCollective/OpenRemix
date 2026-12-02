@@ -527,6 +527,9 @@ namespace remix {
                 merged->compare = mod->compare;
                 merged->reference = mod->reference;
                 merged->drawAlpha = mod->drawAlpha;
+                merged->blendOverride = mod->blendOverride;
+                merged->blendSrc = mod->blendSrc;
+                merged->blendDst = mod->blendDst;
               }
               if (p & ModParts::sampling) {
                 merged->filter = mod->filter;
@@ -573,6 +576,9 @@ namespace remix {
               merged->compare = original->compare;
               merged->reference = original->reference;
               merged->drawAlpha = original->drawAlpha;
+              merged->blendOverride = original->blendOverride;
+              merged->blendSrc = original->blendSrc;
+              merged->blendDst = original->blendDst;
               merged->filter = original->filter;
               merged->wrapU = original->wrapU;
               merged->wrapV = original->wrapV;
@@ -684,6 +690,14 @@ namespace remix {
           }
         }
         draw.blend = d.blend;
+        // A material's own blend type replaces the draw call's colour blend
+        // (Material::blendOverride); alpha keeps the draw's factors.
+        if (draw.material->blendOverride) {
+          draw.blend.enabled = true;
+          draw.blend.src = draw.material->blendSrc;
+          draw.blend.dst = draw.material->blendDst;
+          draw.blend.op = 0;
+        }
         if (d.hasRasterState && d.disableColorWrites)
           draw.blend.mask = 0;
         draw.blend.enabled |= draw.material->translucent;

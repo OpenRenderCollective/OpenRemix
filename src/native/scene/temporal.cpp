@@ -48,6 +48,9 @@ namespace remix::scene {
     add(m.compare);
     add(m.reference);
     add(m.drawAlpha);
+    add(m.blendOverride);
+    add(m.blendSrc);
+    add(m.blendDst);
     add(m.translucent);
     add(m.transmission);
     add(m.filter);
