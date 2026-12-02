@@ -33,12 +33,14 @@ namespace remix {
     if (s.inactiveReason)
       return;
     VkPipeline &plain = temporal ? s.plainTemporal : s.plain;
-    if (!s.classify || !plain) {
+    VkPipeline &front = temporal ? s.frontTemporal : s.front;
+    if (!s.classify || !plain || !front) {
       try {
-        createLightingPipelines(
-            {{trace::Stage::sheetTiles, layout, &s.classify, false, false, false, false},
-             {temporal ? trace::Stage::plainCompositionTemporal : trace::Stage::plainComposition,
-              temporal ? temporalLayout : layout, &plain, false, false, false, false}});
+        createLightingPipelines({{trace::Stage::sheetTiles, layout, &s.classify, false, false, false, false},
+                                 {temporal ? trace::Stage::plainCompositionTemporal : trace::Stage::plainComposition,
+                                  temporal ? temporalLayout : layout, &plain, false, false, false, false},
+                                 {temporal ? trace::Stage::frontCompositionTemporal : trace::Stage::frontComposition,
+                                  temporal ? temporalLayout : layout, &front, false, false, false, false}});
       } catch (VkResult error) {
         // Still compiling in the background: retry on a later frame.
         if (error == VK_ERROR_DEVICE_LOST)
@@ -48,14 +50,14 @@ namespace remix {
           s.error = int(error);
         }
       }
-      if (!s.classify || !plain) {
+      if (!s.classify || !plain || !front) {
         s.inactiveReason = s.pipelineFailed ? "its passes failed to compile" : "its passes are compiling";
         return;
       }
     }
     try {
       const VkDeviceSize tiles = VkDeviceSize((extent.width + 7) / 8) * ((extent.height + 7) / 8);
-      const VkDeviceSize bytes = 32 + 4 * tiles;
+      const VkDeviceSize bytes = 48 + 8 * tiles; // three dispatches, the tiles, the layered tiles
       if (!s.buffer || s.buffer->size < bytes) {
         auto next = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -86,7 +88,7 @@ namespace remix {
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    const uint32_t dispatches[8] = {0, 1, 1, 0, 0, 1, 1, 0};
+    const uint32_t dispatches[12] = {0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0};
     vkCmdUpdateBuffer(command, s.buffer->handle, 0, sizeof(dispatches), dispatches);
     barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);

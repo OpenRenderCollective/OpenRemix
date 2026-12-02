@@ -227,6 +227,11 @@ namespace remix {
     // volumetricScattering scales the scattered light; the medium fills at
     // most the first volumetricMaxDistance meters of a camera ray.
     bool volumetrics = false, volumetricOverride = true;
+    // The light the media scatter towards the camera (the traced medium, raster
+    // fog's glow, light shafts) at half resolution, one pixel of each 2x2
+    // block (another each frame), brought up by depth; raster fog's own colour
+    // by depth stays exact per pixel. (Vulkan's camera fog pass.)
+    bool volumetricHalfResolution = true;
     float volumetricDistance = 2000, volumetricColor[3] = {1, 1, 1};
     float volumetricHeightFalloff = 0, volumetricBaseHeight = 0;
     uint32_t volumetricUpAxis = 3;

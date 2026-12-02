@@ -43,6 +43,13 @@ namespace remix::trace::detail {
     featureResampling = 512,
     // The opaque pipeline over the split primary producer's list (pathtrace.comp primaryListLaunch).
     featurePrimaryList = 1024,
+    // The composition stages take the media from the camera fog pass (pathtrace.comp cameraFogPass).
+    featureCameraFogPass = 2048,
+    // Its scattered light at half resolution (TraceOptions::volumetricHalfResolution, pathtrace.comp cameraFogHalf).
+    featureCameraFogHalf = 4096,
+    // The single-sheet composition over the layered tiles, their layered pixels alone (pathtrace.comp
+    // layeredComposition).
+    featureLayeredComposition = 8192,
   };
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.
@@ -399,8 +406,10 @@ namespace remix {
     VkPipeline transparencyCompute{}, temporalTransparencyCompute{};
     VkPipeline singleTransparencyCompute{}, singleTemporalTransparencyCompute{}, frontGuidesCompute{}, psrCompute{};
     // The front sheet's lighting (SHEET_LIGHTING_PASS) for the single-sheet
-    // composition pass, and its transport (16 bytes a pixel).
-    VkPipeline sheetCompute{}, sheetTemporalCompute{};
+    // composition pass, and its transport (16 bytes a pixel), then the camera
+    // fog pass's (CAMERA_FOG_PASS: the media and depth for every composition
+    // stage, 16 bytes a pixel).
+    VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{};
     bool multiSheetFailed = false; // the multi-sheet pass's compile failed: the composition pass composes layers
     std::unique_ptr<Buffer> sheetResults;
     // rtx.native.pathtrace.splitPrimary: the producer's results for the
@@ -882,7 +891,9 @@ namespace remix {
     // denoiser.
     struct SheetTilesState {
       VkPipeline classify = VK_NULL_HANDLE, plain = VK_NULL_HANDLE, plainTemporal = VK_NULL_HANDLE;
-      std::unique_ptr<Buffer> buffer; // SheetTiles: the two dispatches, then the tiles
+      // The front composition (SINGLE_FRONT_PASS): the sheet tiles' pixels with one sheet.
+      VkPipeline front = VK_NULL_HANDLE, frontTemporal = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> buffer; // SheetTiles: the three dispatches, then the tiles and the layered tiles
       bool active = false, pipelineFailed = false;
       int error = 0; // what the pipelines failed with
       const char *inactiveReason = "not requested";
@@ -891,6 +902,7 @@ namespace remix {
     void recordSheetTiles(VkCommandBuffer command, VkExtent2D extent);
     // The plain composition's pipeline for the composition's layout.
     VkPipeline plainComposition(bool temporal) const { return temporal ? sheetTiles.plainTemporal : sheetTiles.plain; }
+    VkPipeline frontComposition(bool temporal) const { return temporal ? sheetTiles.frontTemporal : sheetTiles.front; }
     // Volumetrics (volume.cpp): the medium's scattered light in nested
     // world-space grids, one buffer for every level's cells.
     struct Volume {

@@ -185,6 +185,10 @@ namespace remix {
     if (sheetTiles.plainTemporal)
       pipeline::destroyPipeline(device, sheetTiles.plainTemporal, nullptr);
     sheetTiles.plainTemporal = VK_NULL_HANDLE;
+    forgetLightingPipeline(sheetTiles.frontTemporal);
+    if (sheetTiles.frontTemporal)
+      pipeline::destroyPipeline(device, sheetTiles.frontTemporal, nullptr);
+    sheetTiles.frontTemporal = VK_NULL_HANDLE;
     forgetLightingPipeline(temporalTransparencyCompute);
     forgetLightingPipeline(temporalCompute);
     forgetLightingPipeline(confidenceCompute);
@@ -306,6 +310,9 @@ namespace remix {
                                       &restir.spatial,        &confidenceCompute};
         auto requests = temporalRequests(postSplit, postSigma, postLocal, postSplit && options.restir, reblur,
                                          separateIndirect, targets);
+        // The camera fog pass (the base layout's, as without the denoiser):
+        // the composition stages compose no media without it.
+        requests.push_back({trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false});
         // The wavefront kernels compile with the pass they replace.
         if (separateIndirect && options.wavefrontIndirect && options.samples == 1)
           for (const auto &request : wavefrontRequests())

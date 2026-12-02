@@ -394,6 +394,7 @@ namespace remix::config {
         TRACE(sparseMaxRate, .0625f, 1);
         TRACE(volumetrics, 0, 1);
         TRACE(volumetricOverride, 0, 1);
+        TRACE(volumetricHalfResolution, 0, 1);
         TRACE(volumetricRaster, 0, 1);
         TRACE(volumetricRasterBrightness, 0, 1000);
         TRACE(volumetricFogDensityScale, 0, 100);
