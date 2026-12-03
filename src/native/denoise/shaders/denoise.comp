@@ -214,7 +214,9 @@ void main() {
     float z=depthAt(p);vec4 material=imageLoad(guideAlbedo,p);vec3 color;
     // The tracer's resolved sky (directLight on sky pixels): the raster sky
     // layer alone (skyColor) is its clear colour wherever a dome shows.
-    if(z>=500000)color=imageLoad(directLight,p).rgb;
+    // material.a == 0 also catches sky seen through a screen camera, whose
+    // guide depth is the monitor's rather than 1e10.
+    if(z>=500000||material.a==0)color=imageLoad(directLight,p).rgb;
     else {
       vec3 indirect=imageLoad(lighting,p).rgb,specular=vec3(0);
       bool pbr=material.a>1.5;
