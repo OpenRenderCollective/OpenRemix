@@ -1484,6 +1484,11 @@ namespace remix {
       ImGui::TextUnformatted("Forward+ brightness");
       auto &options = settings.forward;
       ui::Checkbox("Prism tone mapping", &options.prism);
+      if (options.prism) {
+        int primaries = int(settings.trace.prismPrimaries);
+        if (ui::Combo("Prism primaries", &primaries, "OpenRemix\0BT.709\0"))
+          settings.trace.prismPrimaries = uint32_t(primaries);
+      }
       ui::Checkbox("Gamma 2.2 output", &options.gamma22);
       ui::Checkbox("Automatic exposure", &options.autoExposure);
       ui::DragFloat("Exposure multiplier", &options.exposure, .01f, .0001f, 10000.f);
@@ -1502,7 +1507,13 @@ namespace remix {
     auto &options = settings.trace;
     if (ui::Panel panel{"Exposure", ImGuiTreeNodeFlags_DefaultOpen}) {
       ui::Checkbox("Prism tonemapping", &options.prism);
-      if (!options.prism) {
+      if (options.prism) {
+        int primaries = int(options.prismPrimaries);
+        if (ui::Combo("Prism primaries", &primaries, "OpenRemix\0BT.709\0"))
+          options.prismPrimaries = uint32_t(primaries);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The primaries the tone curve runs in, per channel: OpenRemix's own, or BT.709.");
+      } else {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .65f, .45f, 1));
         ImGui::TextWrapped("%s", "Warning: without Prism the output is clipped at the display's peak; highlights "
                                  "lose detail and bright colours shift in hue.");

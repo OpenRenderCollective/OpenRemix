@@ -4,7 +4,7 @@
 #include "metal/gpu.h"
 
 namespace remix {
-  void PresentedScreenshot::record(void *commandBuffer, void *source, HdrNits nits) {
+  void PresentedScreenshot::record(void *commandBuffer, void *source, HdrNits nits, bool prismBt709) {
     if (m_requested.empty() || !m_captured.empty())
       return;
     id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)commandBuffer;
@@ -12,6 +12,7 @@ namespace remix {
     m_half = texture.pixelFormat == MTLPixelFormatRGBA16Float;
     m_bgra = texture.pixelFormat == MTLPixelFormatBGRA8Unorm || texture.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB;
     m_nits = nits;
+    m_prismBt709 = prismBt709;
     const uint32_t width = uint32_t(texture.width), height = uint32_t(texture.height);
     const size_t rowBytes = size_t(width) * (m_half ? 8 : 4), size = rowBytes * height;
     if (!size || size > 512u * 1024u * 1024u) {

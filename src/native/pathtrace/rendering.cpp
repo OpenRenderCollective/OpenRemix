@@ -24,13 +24,14 @@ namespace remix {
     // contrast, then pathtrace/shaders/display.glsl) shows as `shown`: its
     // gamma, the prism tone map and the contrast undone. The tone map nears
     // 1 only asymptotically, so a channel shows at most .99 (252 of 255).
-    std::array<float, 3> displayedRadiance(const float shown[3], bool prism, float contrast) {
+    std::array<float, 3> displayedRadiance(const float shown[3], bool prism, bool bt709, float contrast) {
       std::array<float, 3> linear;
       for (int k = 0; k < 3; ++k)
         linear[k] = std::pow(std::clamp(shown[k], 0.f, .99f), 2.2f);
       if (prism) {
         // display.glsl: outset * reinhardPiecewiseSmooth(inset * c, 1, .18),
-        // outset being inset's inverse (both column-major there).
+        // outset being inset's inverse (both column-major there); in BT.709,
+        // the curve alone.
         static constexpr float inset[3][3] = {{.72634649f, .16665483f, .10699868f},
                                               {.13423698f, .70013888f, .16562414f},
                                               {.07263955f, .06012051f, .86723994f}};
@@ -44,7 +45,7 @@ namespace remix {
         };
         constexpr float anchor = .18f, range = 1 - anchor;
         auto curve = [&](float t) { return anchor + range * t / (1 + t * std::exp(-.01f / (t * t))); };
-        auto tone = apply(inset, linear);
+        auto tone = bt709 ? linear : apply(inset, linear);
         for (float &y : tone) {
           if (y <= anchor)
             continue;
@@ -55,7 +56,7 @@ namespace remix {
           }
           y = anchor + range * hi;
         }
-        linear = apply(outset, tone);
+        linear = bt709 ? tone : apply(outset, tone);
       }
       for (float &c : linear) {
         c = std::max(c, 0.f);
@@ -1359,7 +1360,7 @@ namespace remix {
     // The backdrop's radiance: what displays as its colour at this exposure.
     std::array<float, 3> backdropRadiance{};
     if (backdrop) {
-      backdropRadiance = displayedRadiance(options.backdropColor, options.prism,
+      backdropRadiance = displayedRadiance(options.backdropColor, options.prism, options.prismPrimaries == 1,
                                            options.contrast ? options.contrastAmount : 0.f);
       for (float &c : backdropRadiance)
         c /= std::max(exposure, 1e-12f);

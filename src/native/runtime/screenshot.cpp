@@ -80,7 +80,7 @@ namespace remix {
       return anchor + range * t / (1 + t * std::exp(-.01f / (t * t)));
     }
     // HDR10's prism tone curve with its peak (peak / paper white nits) undone
-    // and SDR's (peak 1) applied, per channel in the inset space: the SDR
+    // and SDR's (peak 1) applied, per channel in the curve's primaries: the SDR
     // image SDR output would have shown. A table over the curve's range above
     // the anchor (identity below it).
     class SdrCurve {
@@ -264,6 +264,7 @@ namespace remix {
       bool set = false, half = false;
       ScreenshotFormats formats;
       HdrNits nits;
+      bool prismBt709 = false;
       uint32_t width = 0, height = 0;
       std::vector<unsigned char> bytes; // 8-bit RGBA
       std::vector<uint16_t> halves;     // RGBA16F
@@ -303,7 +304,7 @@ namespace remix {
         if (job.half) {
           // SDR output's image of the HDR10 frame.
           job.bytes.resize(pixels * 4);
-          sdrFromHdr10(job.halves.data(), pixels, job.nits, job.bytes.data());
+          sdrFromHdr10(job.halves.data(), pixels, job.nits, job.prismBt709, job.bytes.data());
         }
         save(job.set ? withSuffix(".png") : job.single, sdrPng(job.bytes, job.width, job.height));
       }
@@ -365,7 +366,7 @@ namespace remix {
     }
   } // namespace
 
-  void sdrFromHdr10(const uint16_t *halves, size_t pixels, HdrNits nits, uint8_t *rgba) {
+  void sdrFromHdr10(const uint16_t *halves, size_t pixels, HdrNits nits, bool bt709, uint8_t *rgba) {
     nits = nits.clamped();
     const SdrCurve curve(nits.peak / nits.paperWhite);
     for (size_t i = 0; i < pixels; ++i) {
@@ -374,10 +375,12 @@ namespace remix {
         const float v = halfFloat(halves[i * 4 + k]);
         c[k] = v == v ? std::copysign(std::pow(std::abs(v), 2.2f), v) : 0;
       }
-      c = inset * c;
+      if (!bt709)
+        c = inset * c;
       for (auto &v : c)
         v = curve(v);
-      c = outset * c;
+      if (!bt709)
+        c = outset * c;
       for (int k = 0; k < 3; ++k)
         rgba[i * 4 + k] = uint8_t(std::lround(std::pow(std::clamp(c[k], 0.f, 1.f), 1 / 2.2f) * 255));
       rgba[i * 4 + 3] = 255;
@@ -425,11 +428,13 @@ namespace remix {
 
 #if !defined(REMIX_METAL)
   void PresentedScreenshot::record(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer command, VkImage image,
-                                   VkExtent2D extent, VkFormat format, VkImageLayout layout, HdrNits nits) {
+                                   VkExtent2D extent, VkFormat format, VkImageLayout layout, HdrNits nits,
+                                   bool prismBt709) {
     if (m_requested.empty() || !m_captured.empty())
       return;
     m_half = format == VK_FORMAT_R16G16B16A16_SFLOAT;
     m_nits = nits;
+    m_prismBt709 = prismBt709;
     const VkDeviceSize size = VkDeviceSize(extent.width) * extent.height * (m_half ? 8 : 4);
     if (!size || size > 512u * 1024u * 1024u) {
       SDL_Log("Screenshot dimensions exceed the readback limit");
@@ -546,6 +551,7 @@ namespace remix {
     job.half = m_half;
     job.formats = m_formats;
     job.nits = m_nits;
+    job.prismBt709 = m_prismBt709;
     job.width = m_extent.width;
     job.height = m_extent.height;
     // Allocate before reading, so allocation failure cannot leave memory mapped.
