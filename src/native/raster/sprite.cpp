@@ -125,7 +125,7 @@ namespace remix {
     struct Block {
       float worldFromClip[16];
       float eye[4];       // the cells' eye; w: a cell of the first level (world units)
-      uint32_t config[4]; // lit, cells a side, levels, display bits (1: HDR10)
+      uint32_t config[4]; // lit, cells a side, levels, display bits (1: HDR10, 8: prism in BT.709)
       float display[4];   // exposure, peak nits, paper white nits
     } block = {};
     const bool lit = l.cells != VK_NULL_HANDLE && l.cellsPerSide && l.levels;

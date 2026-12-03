@@ -440,7 +440,8 @@ namespace remix::forward {
       uint32_t prism, encode, samples, reflections, background, gamma22, hardwareSrgb, viewModel;
       uint32_t hdr10;
       float peakNits, paperWhiteNits;
-    } push{uint32_t(g.options.prism), uint32_t(g.encodeOutput), uint32_t(g.samples),
+    } push{g.options.prism ? (g.displayOutput.prismBt709 ? 2u : 1u) : 0u, uint32_t(g.encodeOutput),
+           uint32_t(g.samples),
            uint32_t(bool(g.reflections) && !frame.waterComposed && g.options.debugView == 0),
            uint32_t(background), uint32_t(g.options.gamma22), uint32_t(g.hardwareSrgb),
            uint32_t(!frame.viewModelCommands.empty()), uint32_t(g.displayOutput.hdr10),

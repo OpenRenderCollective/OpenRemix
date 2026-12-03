@@ -325,6 +325,8 @@ namespace remix::config {
         TRACE(blueNoiseLocalLights, 0, 1);
         TRACE(blueNoiseSky, 0, 1);
         TRACE(prism, 0, 1);
+        result.push_back(
+            choices("rtx.native.pathtrace.prismPrimaries", FIELD(trace.prismPrimaries), {"openremix", "bt709"}));
         TRACE(autoExposure, 0, 1);
         TRACE(exposure, .05, 8);
         TRACE(autoExposureTarget, .02, .6);

@@ -916,6 +916,13 @@ int main() {
   require(settings.forward.autoExposure, "Forward+ runtime profiles enable automatic exposure by default");
   require(settings.forward.prism && settings.forward.gamma22,
           "Forward+ defaults to the shared path-traced Prism and gamma display transform");
+  require(settings.trace.prismPrimaries == 0 &&
+              config::set(settings, "rtx.native.pathtrace.prismPrimaries", "bt709") == config::SetResult::Success &&
+              settings.trace.prismPrimaries == 1 &&
+              config::set(settings, "rtx.native.pathtrace.prismPrimaries", "openremix") == config::SetResult::Success &&
+              settings.trace.prismPrimaries == 0 &&
+              config::set(settings, "rtx.native.pathtrace.prismPrimaries", "p3") == config::SetResult::Invalid,
+          "Prism's curve defaults to OpenRemix's primaries, with BT.709 selectable");
   const auto beforeExposure = settings.forward;
   require(config::set(settings, "rtx.native.forward.prism", "false") == config::SetResult::Success &&
               config::set(settings, "rtx.native.forward.gamma22", "false") == config::SetResult::Success &&

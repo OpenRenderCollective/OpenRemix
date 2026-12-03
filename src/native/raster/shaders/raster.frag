@@ -121,7 +121,7 @@ void main() {
   if ((sprite & 0x200u) != 0u && spriteLight.x >= 0.0) {
     // What it scatters of the light around it, shown as the composite shows
     // the scene (its exposure and tone mapping); the encoding below follows.
-    result.rgb = linearColor(displayColor(result.rgb * spriteLight * lighting.display.x, lighting.config.w & 1u,
+    result.rgb = linearColor(displayColor(result.rgb * spriteLight * lighting.display.x, lighting.config.w & 9u,
                                           lighting.display.y, lighting.display.z));
   }
   if ((sprite & 0x40u) != 0u) {
