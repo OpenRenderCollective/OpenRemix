@@ -39,6 +39,8 @@
 #include "runtime/pipelines.h"
 #include "runtime/profiles.h"
 #include "runtime/screenshot.h"
+#include "runtime/xr_resolve.h"
+#include "runtime/xr_session.h"
 #include "ui/menu_shortcut.h"
 #include "ui/profiles.h"
 #include "ui/status.h"
@@ -46,6 +48,7 @@
 #include "scene/up_axis.h"
 #include <remix/remix_c.h>
 #include <remix/remix_editor_ext.h>
+#include <remix/remix_xr_ext.h>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -246,6 +249,18 @@ namespace remix {
     scene::FreeCameraState &freeCamera() { return m_freeCamera; }
     const scene::FreeCameraState &freeCamera() const { return m_freeCamera; }
 
+    // OpenXR (runtime/xr_session.h, remix_xr_ext.h).
+    bool xrActive() const { return m_xr && m_xr->status().session; }
+    xr::Status xrStatus() const { return m_xr ? m_xr->status() : xr::Status{}; }
+    remixapi_ErrorCode xrHandles(remixapi_XrHandlesEXT &handles) const;
+    remixapi_ErrorCode xrBeginFrame(remixapi_XrFrameEXT &frame);
+    remixapi_ErrorCode xrClaimSession(bool &renewed);
+    void xrSetUnitsPerMeter(float unitsPerMeter) { m_xrUnitsPerMeter = unitsPerMeter; }
+    void xrRecenter() {
+      if (m_xr)
+        m_xr->recenter();
+    }
+
   private:
     struct QueueSelection {
       VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
@@ -436,6 +451,14 @@ namespace remix {
     // The UI's input, fed to ImGui where its frame is built (drawUi).
     void applyUiEvents();
     void updateFreeCamera();
+    // OpenXR per frame (runtime/xr_frame.cpp): begin the frame where no host
+    // module did and apply its cameras; the eyes' resolve before the HUD; the
+    // frame's end after it is submitted (or abandoned).
+    void xrWaitFrame();
+    void xrPrepareFrame();
+    void xrRecord(VkCommandBuffer buffer, VkImage target, VkImageLayout layout);
+    void xrEndFrame();
+    bool xrResolving() const;
     // Particle emitters (runtime/particles.cpp). publishParticles: Present
     // setup (render thread idle): the registry's frame for the render thread
     // and the last completed frame's statistics for the registry.
@@ -555,6 +578,7 @@ namespace remix {
     bool m_traceSupported = false;
     bool m_forwardSupported = false;
     bool m_forwardRaySupported = false;
+    bool m_fragmentAtomics = false;
     bool m_textureCompression = false; // textureCompressionBC enabled on m_device.
     bool m_opacityMicromaps = false;   // VK_EXT_opacity_micromap enabled on m_device.
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.
@@ -773,6 +797,10 @@ namespace remix {
     // ST.2084. m_hdr10Requested: the swapchain was asked for it, which a change
     // of wantsHdr10() recreates; m_hdrStatus: why it is inactive.
     HdrOutput m_hdrOutput;
+    std::unique_ptr<xr::Session> m_xr;
+    xr::Resolve m_xrResolve;
+    bool m_xrRecorded = false, m_xrDriverSeen = false;
+    float m_xrUnitsPerMeter = 0; // set by a host module; 0: rtx.native.xr.unitsPerMeter
     bool m_swapchainColorSpace = false, m_hdr10Requested = false, m_swapchainHdr10 = false;
     std::string m_hdrStatus;
     VkExtent2D m_swapchainExtent = {};

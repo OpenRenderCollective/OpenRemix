@@ -610,6 +610,14 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.sky.radianceScale", FIELD(sky.radianceScale), 1e-6, 1e6));
         result.push_back(scalar("rtx.native.sky.rasterExposure", FIELD(sky.rasterExposure), .01, 100));
         result.push_back(scalar("rtx.native.sky.ignoreGameControl", FIELD(sky.ignoreGameControl), 0, 1));
+        result.push_back(scalar("rtx.native.xr.enable", FIELD(xr.enable), 0, 1));
+        result.push_back(scalar("rtx.native.xr.headLook", FIELD(xr.headLook), 0, 1));
+        result.push_back(scalar("rtx.native.xr.unitsPerMeter", FIELD(xr.unitsPerMeter), .001, 100000));
+        result.push_back(scalar("rtx.native.xr.parallaxMargin", FIELD(xr.parallaxMargin), 0, 1));
+        result.push_back(scalar("rtx.native.xr.renderScale", FIELD(xr.renderScale), .25, 2));
+        result.push_back(scalar("rtx.native.xr.depthTolerance", FIELD(xr.depthTolerance), .001, .5));
+        result.push_back(scalar("rtx.native.xr.mirror", FIELD(xr.mirror), 0, 2));
+        result.push_back(scalar("rtx.native.xr.eyeTrace", FIELD(xr.eyeTrace), 0, 1));
         result.push_back(scalar("rtx.native.particles.enabled", FIELD(particles.enabled), 0, 1));
         result.push_back(scalar("rtx.native.particles.budget", FIELD(particles.budget), 1024, 262144));
         result.push_back(scalar("rtx.native.particles.spawnBudget", FIELD(particles.spawnBudget), 64, 65536));

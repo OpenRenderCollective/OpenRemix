@@ -438,7 +438,9 @@ namespace remix {
     }
     // "rtx.native.asyncPresent". The headless editor acknowledges each frame
     // only once it is complete, so it always presents synchronously.
-    const bool async = m_profiles.current().asyncPresent && !m_headless;
+    // OpenXR pairs each frame's xrBeginFrame with its xrEndFrame on this
+    // thread: synchronous too.
+    const bool async = m_profiles.current().asyncPresent && !m_headless && !xrActive();
     if (!async && !m_asyncActive) {
       if (latencyWanted() != latencyActive())
         applyLatencyMode();
@@ -862,6 +864,12 @@ namespace remix {
         measured(release, [&] { raster.finishFrame(); });
       }
     } endFrame{m_raster, m_frameBreakdown.presentReleaseMilliseconds};
+    // OpenXR: the frame begun for this Present ends on every way out, after
+    // its commands were submitted (shown) or without them (not shown).
+    struct XrEnd {
+      RemixNativeRuntime &runtime;
+      ~XrEnd() { runtime.xrEndFrame(); }
+    } xrEnd{*this};
     Stopwatch setupTime{m_frameBreakdown.presentSetupMilliseconds};
     if (!m_headless && !m_window.isVulkanSurfaceCurrent()) {
       m_recreateSurface = true;
@@ -886,9 +894,12 @@ namespace remix {
       if (!m_swapchain && !m_sharedImage) {
         return REMIXAPI_ERROR_CODE_SUCCESS;
       }
+      // OpenXR: xrWaitFrame paces this frame to the headset, outside the lock.
+      xrWaitFrame();
       queueLock.lock();
       updateFreeCamera();
       m_raster.applyFreeCamera(m_freeCamera);
+      xrPrepareFrame();
       publishParticles();
       prepareSettings();
       {
@@ -1626,9 +1637,11 @@ namespace remix {
       const bool masks = !m_loading && raster.maskRuns() != 0;
       // Frame generation takes the frame as it is before the UI layer.
       const bool hudless = generated.count && m_frameGeneration && !m_loading;
+      // OpenXR: the eyes are resolved from the frame without its HUD.
+      const bool xrResolve = xrResolving();
       // Particles draw between the world and the view model (with frame
       // generation, after the frame it takes, as the UI).
-      const bool split = halos || masks || hudless || particles || rasterSky;
+      const bool split = halos || masks || hudless || particles || rasterSky || xrResolve;
       // The host's screen-space passes (remixapi_HostPassEXT) take the frame,
       // view model included, between render passes before its UI layer.
       const bool hostPasses = !m_loading && m_snapshotSupported && m_hostPasses.pending();
@@ -1759,13 +1772,20 @@ namespace remix {
       }
       if (particles && !hudless)
         drawParticles(buffer, pass);
-      if (split && !hudless && !hudApart) {
+      if (split && !hudless && !hudApart && !xrResolve) {
         gpu::GpuScope overlay(buffer, "Raster overlay (view model, HUD)", m_swapchainExtent);
         raster.record(buffer, false, true, nullptr, {}, 2, 3);
       } else if (split) {
         {
           gpu::GpuScope overlay(buffer, "Raster overlay (view model)", m_swapchainExtent);
           raster.record(buffer, false, true, nullptr, {}, 2, 2);
+        }
+        if (xrResolve) {
+          // The scene's depth stays in the target's depth attachment.
+          vkCmdEndRenderPass(buffer);
+          xrRecord(buffer, target, layout);
+          pass.renderPass = m_resumePass;
+          vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
         if (hostPasses)
           recordHostPasses();

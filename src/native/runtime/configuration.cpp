@@ -166,7 +166,8 @@ namespace remix {
     m_vsync = settings.vsync;
     m_lowLatencyRequested = (m_lowLatencySupported || m_antiLagSupported) && !m_headless &&
                             (settings.lowLatency || settings.frameGeneration);
-    m_frameGenerationRequested = settings.frameGeneration && !m_headless
+    // OpenXR shows rendered frames only.
+    m_frameGenerationRequested = settings.frameGeneration && !m_headless && !xrActive()
                                      ? std::clamp(settings.frameGenerationFrames, 1u, FrameGeneration::maxGenerated)
                                      : 0;
     // Takes effect in prepareFrameGeneration, through a new swapchain.

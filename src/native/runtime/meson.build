@@ -18,5 +18,8 @@ runtime_sources = files(
   'screenshot.cpp',
   'swapchain.cpp',
   'ui_status.cpp',
+  'xr_frame.cpp',
+  'xr_resolve.cpp',
+  'xr_session.cpp',
 )
 shell_deps += [jxrlib_dep]

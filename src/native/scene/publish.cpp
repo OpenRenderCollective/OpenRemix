@@ -36,6 +36,8 @@ namespace remix {
     frame.m_views = m_views;
     frame.m_authoredViews = m_authoredViews; // the host's own (applyViewModel ignores the free camera)
     frame.m_projections = m_projections;
+    frame.m_authoredProjections = m_authoredProjections;
+    frame.m_stereo = m_stereo;
     frame.m_reverseDepth = m_reverseDepth;
     frame.m_cameraValid = m_cameraValid;
     frame.m_temporalEpoch = m_temporalEpoch;

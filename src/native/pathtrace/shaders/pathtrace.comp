@@ -75,7 +75,18 @@ layout(set=0,binding=16,rgba16f) uniform image2D viewEffects;
 // Per-dispatch switches, pushed with the pipeline (Gpu::bindTrace). They were
 // specialization constants: as variants each cost a 20-45 s compile, while
 // trimming code only, not registers (168 on Turing with all five dynamic).
+#ifdef XR_EYE_PASS
+// The eye's camera (PathTracer::setXrEyes): its inverse (Vulkan Y), position,
+// and the pixels' output (XrEyeTexels).
+layout(push_constant) uniform Features {
+  layout(offset=28) uint bits;
+  layout(offset=32) mat4 worldFromClip;
+  vec4 position;
+  uvec4 target; // width, height, output address low, high
+} features;
+#else
 layout(push_constant) uniform Features { layout(offset=28) uint bits; } features;
+#endif
 // Paint and subsurface scattering are variants too (Gpu::selectLightingPipeline
 // turns them off in scenes without either): compiled in, the decal peel in
 // every closest() and the subsurface copy of a Hit spill on every trace
@@ -3895,6 +3906,9 @@ void opaqueLocal(Hit lit,bool sssMoved,vec3 sssTint,float sssSpecular,out vec3 l
   }
 }
 #endif
+#ifdef XR_EYE_PASS
+layout(buffer_reference,std430,buffer_reference_align=16) buffer XrEyeTexels { uvec4 data[]; };
+#endif
 void main() {
   ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
   shadingPixel=pixel;
@@ -3919,6 +3933,85 @@ void main() {
     for(uint i=0u;i<(lane>>5);++i)rank+=uint(bitCount(sparseMask[i]));
     SparseList(frame.sparseList).pixels[sparseBase+rank]=uint(pixel.x)|(uint(pixel.y)<<16);
   }
+  return;
+#elif defined(XR_EYE_PASS)
+  // OpenXR eye visibility (runtime/xr_resolve.h): the surface this eye pixel
+  // sees, from the eye itself, and its light from the radiance cache. The
+  // resolve takes the traced center view's colour where the center saw that
+  // surface, and this where it did not (a disocclusion).
+  // Per pixel four half pairs: the cache's light per unit of the surface's
+  // material factor (r, g), (b, t), then that factor (r, g), (b, seen: 1 where
+  // the center camera sees the hit); t the hit
+  // distance, negative without a cache entry, 65504 for the sky. The resolve
+  // averages the first over neighbours (the cache's cells are blocks on
+  // screen) and multiplies by the pixel's own factor (its texture).
+  if(any(greaterThanEqual(pixel,ivec2(features.target.xy))))return;
+  rng=hash(uint(pixel.x)*9781u+uint(pixel.y)*6271u+frame.config.z);
+  vec2 eyeNdc=(vec2(pixel)+.5)/vec2(features.target.xy)*2-1;
+  vec4 eyeOnRay=features.worldFromClip*vec4(eyeNdc,.5,1);
+  vec3 eyeOrigin=features.position.xyz;
+  vec3 eyeDirection=normalize(eyeOnRay.xyz/eyeOnRay.w-eyeOrigin);
+  // As cameraHit, without camera culling (it hides what the center does not
+  // see: here, what matters) or the backdrop pass.
+  Hit eyeSurface;eyeSurface.t=1e30;
+  if((frame.pathConfig.w&0x100u)!=0u) {
+    traceMask=viewModelInstanceMask;eyeSurface=closest(eyeOrigin,eyeDirection);
+    viewModelPath=eyeSurface.t<1e30;
+  }
+  if(!(eyeSurface.t<1e30)){traceMask=cameraMask;eyeSurface=closest(eyeOrigin,eyeDirection);}
+  traceMask=cameraMask;
+  vec3 eyeLight=vec3(0),eyeFactor=vec3(0);float eyeT=65504;bool eyeSeen=false;
+  if(eyeSurface.t<1e30) {
+    eyeT=min(eyeSurface.t,60000.);
+    // Looked up a random point of the hit's plane within a cell of it: the
+    // cells' edges become noise the resolve's average removes.
+    SharcParameters eyeCache=cacheParameters();
+    vec3 eyeNormal=cacheNormal(eyeSurface);
+    float eyeCell=HashGridGetVoxelSize(HashGridGetLevel(cachePosition(eyeSurface),eyeCache.hashGridParameters),
+                                       eyeCache.hashGridParameters);
+    vec3 eyeTangent=normalize(cross(eyeNormal,abs(eyeNormal.y)<.9?vec3(0,1,0):vec3(1,0,0)));
+    vec3 eyeBitangent=cross(eyeNormal,eyeTangent);
+    Hit eyeJittered=eyeSurface;
+    // Fixed per pixel: a jitter that changed every frame boiled.
+    uint eyeNoise=hash(uint(pixel.x)*9781u+uint(pixel.y)*6271u+features.target.x*7u);
+    vec2 eyeOffset=vec2(eyeNoise&0xffffu,eyeNoise>>16)/65536.-.5;
+    eyeJittered.p+=(eyeTangent*eyeOffset.x+eyeBitangent*eyeOffset.y)*eyeCell;
+    vec3 cached;
+    // The factor even without an entry: the resolve lights it from neighbours.
+    eyeFactor=cacheHit(eyeSurface).materialDemodulation;
+    if(cacheRadiance(eyeJittered,1.,true,cached))eyeLight=(cached+eyeSurface.emission)/eyeFactor;
+    else eyeT=-eyeT;
+    // Whether the center camera sees this point: a ray from it, short of the
+    // point, meets nothing (view models first, as its camera rays do). The
+    // resolve takes the center's colour there; depth alone can't tell (the
+    // depth copy may not hold the view model).
+    vec3 toEyeHit=eyeSurface.p-frame.eye.xyz;
+    float centerDistance=length(toEyeHit);
+    if(centerDistance>1e-3) {
+      vec3 centerDirection=toEyeHit/centerDistance;
+      float reach=max(centerDistance*.99-.05,0.);
+      bool eyeOnViewModel=viewModelPath;
+      traceMask=viewModelInstanceMask;
+      bool blocked=(frame.pathConfig.w&0x100u)!=0u&&nearest(frame.eye.xyz,centerDirection,reach,0.).surface!=~0u;
+      traceMask=cameraMask;
+      if(!blocked&&!eyeOnViewModel)blocked=nearest(frame.eye.xyz,centerDirection,reach,0.).surface!=~0u;
+      eyeSeen=!blocked;
+    }
+  } else {
+    // The sky: seen by the center in this direction unless something it
+    // sees (a view model, say) is in the way.
+    eyeFactor=vec3(1);
+    traceMask=viewModelInstanceMask;
+    bool blocked=(frame.pathConfig.w&0x100u)!=0u&&nearest(frame.eye.xyz,eyeDirection,1e30,0.).surface!=~0u;
+    traceMask=cameraMask;
+    if(!blocked)blocked=nearest(frame.eye.xyz,eyeDirection,1e30,0.).surface!=~0u;
+    eyeSeen=!blocked;
+  }
+  eyeLight=clamp(eyeLight,vec3(0),vec3(60000));
+  uint64_t eyeAddress=uint64_t(features.target.z)|(uint64_t(features.target.w)<<32);
+  XrEyeTexels(eyeAddress).data[uint(pixel.y)*features.target.x+uint(pixel.x)]=
+      uvec4(packHalf2x16(eyeLight.rg),packHalf2x16(vec2(eyeLight.b,eyeT)),packHalf2x16(eyeFactor.rg),
+            packHalf2x16(vec2(eyeFactor.b,eyeSeen?1.:0.)));
   return;
 #elif defined(SHEET_TILES_PASS)
   // Whether the tile has a pixel with a sheet in front (the opaque pass's

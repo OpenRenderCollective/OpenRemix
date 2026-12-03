@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "scene/free_camera.h"
+#include "scene/stereo.h"
 #include "scene/volume_shaft.h"
 #include "platform/utf8_path.h"
 
@@ -171,6 +172,11 @@ namespace remix {
     bool refreshGeometry() const { return m_refreshGeometry; }
     void setupCamera(const remixapi_CameraInfo &info);
     void applyFreeCamera(const scene::FreeCameraState &freeCam);
+    // OpenXR (scene/stereo.h): after applyFreeCamera, the world and sky
+    // cameras become the traced center view covering both eyes, and the eyes'
+    // cameras are kept for their resolve. Inactive input restores the host's.
+    void applyStereoCamera(const scene::StereoInput &input);
+    const scene::StereoCameras &stereoCameras() const { return m_stereo; }
     void drawInstance(const remixapi_InstanceInfo &info, remixapi_MaterialHandle materialOverride = nullptr);
     // Scene instances (remixapi_AddSceneInstancesEXT). Handles are nonzero and never reused.
     uint64_t createRetained(const remixapi_InstanceInfo &info);
@@ -443,6 +449,8 @@ namespace remix {
     std::array<scene::Matrix, 3> m_authoredCameras, m_authoredViews;
     std::array<std::array<float, 4>, 3> m_reverseDepth, m_authoredReverseDepth;
     bool m_freeCamActive = false;
+    std::array<scene::Matrix, 3> m_authoredProjections;
+    scene::StereoCameras m_stereo;
     struct LightDefinition {
       uint64_t revision = 0;
       bool dynamic = false;

@@ -7,3 +7,6 @@
 [submodule "third_party/xess/xess"]
 	path = third_party/xess/xess
 	url = https://github.com/intel/xess.git
+[submodule "third_party/openxr/OpenXR-SDK"]
+	path = third_party/openxr/OpenXR-SDK
+	url = https://github.com/KhronosGroup/OpenXR-SDK.git

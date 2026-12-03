@@ -27,7 +27,8 @@ for manifest, base in [(root / 'tests/abi/headers.sha256', root),
 # A submodule has no checksum manifest: its gitlink and checkout must match the pin.
 numos = json.loads((root / 'third_party/numos/upstream.json').read_text())
 fidelityfx = json.loads((root / 'third_party/fidelityfx/upstream.json').read_text())
-for name, pin in [('NUMOS', numos), ('FidelityFX SDK', fidelityfx)]:
+openxr = json.loads((root / 'third_party/openxr/upstream.json').read_text())
+for name, pin in [('NUMOS', numos), ('FidelityFX SDK', fidelityfx), ('OpenXR SDK', openxr)]:
     if not (root / '.git').exists():
         break
     gitlink = subprocess.check_output(['git', '-C', root, 'ls-files', '-s', pin['path']], text=True).split()
@@ -55,6 +56,8 @@ required_exports += ['remixapi_AddSceneInstancesEXT', 'remixapi_SetSceneInstance
 required_exports += ['remixapi_UpdateTextureEXT', 'remixapi_GetTextureStatisticsEXT', 'remixapi_UpdateMeshVerticesEXT',
              'remixapi_ReadPresentedImageEXT', 'remixapi_DrawVolumeShaftsEXT']
 required_exports += ['remixapi_GetRayPortalCapabilities']
+required_exports += ['remixapi_XrIsActiveEXT', 'remixapi_XrGetHandlesEXT', 'remixapi_XrClaimSessionEXT', 'remixapi_XrBeginFrameEXT',
+             'remixapi_XrSetUnitsPerMeterEXT', 'remixapi_XrRecenterEXT']
 required_exports += ['remixapi_CreateParticleEmitterEXT', 'remixapi_UpdateParticleEmitterEXT',
              'remixapi_SetParticleEmitterTransformEXT', 'remixapi_SetParticleEmitterEnabledEXT',
              'remixapi_BurstParticleEmitterEXT', 'remixapi_ClearParticleEmitterEXT',

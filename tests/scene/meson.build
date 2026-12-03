@@ -65,3 +65,6 @@ test('Surface chart capture, content identity and ownership', bake_charts_test)
 particles_test = executable('remix-particles-test', 'particles.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Particle emitters: validation, presets, slices and spawns', particles_test)
+stereo_test = executable('remix-stereo-test', 'stereo.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Stereo center camera, eyes and head look', stereo_test)

@@ -442,7 +442,7 @@ namespace remix {
   }
 
   bool RemixNativeRuntime::wantsHdr10() const {
-    return !m_headless && m_swapchainColorSpace && m_profiles.current().hdr && m_window.hdrEnabled();
+    return !m_headless && !xrActive() && m_swapchainColorSpace && m_profiles.current().hdr && m_window.hdrEnabled();
   }
 
   PathTracer::DisplayOutput RemixNativeRuntime::displayOutput() const {
