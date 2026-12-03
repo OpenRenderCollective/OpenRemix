@@ -41,6 +41,11 @@ namespace remix::xr {
     bool driver = false;  // a host module began the latest frame (remixapi_XrBeginFrameEXT)
   };
 
+  // REMIX_XR set (not "0") in the process's environment. On Windows the
+  // operating system's block is read, not this module's C runtime copy: a host
+  // with its own runtime (a JNI library) may set it just before loading this.
+  bool environmentSwitch();
+
   class Session {
   public:
     Session();

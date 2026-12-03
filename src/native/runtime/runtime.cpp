@@ -127,9 +127,7 @@ namespace remix {
       // OpenXR (rtx.native.xr.enable, REMIX_XR=1): its instance comes first;
       // the XR runtime then makes the Vulkan instance and device.
       {
-        const char *xrSwitch = std::getenv("REMIX_XR");
-        const bool xrWanted = !m_headless && (m_profiles.current().xr.enable ||
-                                              (xrSwitch && xrSwitch[0] && xrSwitch[0] != '0'));
+        const bool xrWanted = !m_headless && (m_profiles.current().xr.enable || xr::environmentSwitch());
         m_xr.reset();
         if (xrWanted) {
           m_xr = std::make_unique<xr::Session>();

@@ -8,6 +8,7 @@
 #include <openxr/openxr_platform.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -122,6 +123,17 @@ namespace remix::xr {
               {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w}};
     }
   } // namespace
+
+  bool environmentSwitch() {
+#if defined(_WIN32)
+    char value[16] = {};
+    const DWORD length = GetEnvironmentVariableA("REMIX_XR", value, DWORD(sizeof(value)));
+    return length > 0 && length < sizeof(value) && value[0] != '0';
+#else
+    const char *value = std::getenv("REMIX_XR");
+    return value && value[0] && value[0] != '0';
+#endif
+  }
 
   Session::Session() = default;
   Session::~Session() { destroy(); }
