@@ -150,6 +150,9 @@ namespace remix::scene {
         copy(result->compare, source->compare);
         copy(result->reference, source->reference);
         copy(result->drawAlpha, source->drawAlpha);
+        copy(result->blendOverride, source->blendOverride);
+        copy(result->blendSrc, source->blendSrc);
+        copy(result->blendDst, source->blendDst);
         copy(result->translucent, source->translucent);
         copy(result->transmission, source->transmission);
         copy(result->filter, source->filter);

@@ -325,6 +325,8 @@ namespace remix::config {
         TRACE(blueNoiseLocalLights, 0, 1);
         TRACE(blueNoiseSky, 0, 1);
         TRACE(prism, 0, 1);
+        result.push_back(
+            choices("rtx.native.pathtrace.prismPrimaries", FIELD(trace.prismPrimaries), {"openremix", "bt709"}));
         TRACE(autoExposure, 0, 1);
         TRACE(exposure, .05, 8);
         TRACE(autoExposureTarget, .02, .6);
@@ -394,6 +396,7 @@ namespace remix::config {
         TRACE(sparseMaxRate, .0625f, 1);
         TRACE(volumetrics, 0, 1);
         TRACE(volumetricOverride, 0, 1);
+        TRACE(volumetricHalfResolution, 0, 1);
         TRACE(volumetricRaster, 0, 1);
         TRACE(volumetricRasterBrightness, 0, 1000);
         TRACE(volumetricFogDensityScale, 0, 100);
@@ -409,6 +412,8 @@ namespace remix::config {
         TRACE(volumetricRasterGlowSun, 0, 1);
         TRACE(volumetricRasterGlowSky, 0, 1);
         TRACE(volumetricRasterClearSky, 0, 1);
+        TRACE(volumetricRasterTemporal, 0, 1);
+        TRACE(volumetricRasterBudget, 0, 1024);
         TRACE(volumetricRasterSunSize, 64, 2048);
         TRACE(volumetricRasterSunSteps, 1, 64);
         TRACE(volumetricRasterSunExtent, 1, 10000);

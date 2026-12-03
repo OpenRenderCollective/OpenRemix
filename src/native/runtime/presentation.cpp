@@ -1704,7 +1704,7 @@ namespace remix {
           sprites.cellsPerSide = lighting.volumeCellsPerSide;
           sprites.levels = lighting.volumeLevels;
           const auto display = displayOutput();
-          sprites.hdr10 = display.hdr10 ? 1u : 0u;
+          sprites.hdr10 = (display.hdr10 ? 1u : 0u) | (display.prismBt709 ? 8u : 0u);
           sprites.peakNits = display.peakNits;
           sprites.paperWhiteNits = display.paperWhiteNits;
           sprites.exposure =
@@ -1853,7 +1853,7 @@ namespace remix {
       // and SDR tone mapped from it).
       if (hdr)
         m_screenshot.record(m_physicalDevice, m_device, buffer, target, m_swapchainExtent, targetFormat,
-                            VK_IMAGE_LAYOUT_GENERAL, nits);
+                            VK_IMAGE_LAYOUT_GENERAL, nits, displayOutput().prismBt709);
       else
         m_screenshot.record(m_physicalDevice, m_device, buffer, m_swapchainImages[shown], m_swapchainExtent,
                             m_swapchainFormat, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -1905,7 +1905,7 @@ namespace remix {
       std::vector<uint16_t> halves(pixels * 4);
       std::memcpy(halves.data(), texels.data(), halves.size() * sizeof(uint16_t));
       sdrFromHdr10(halves.data(), pixels, {settings.hdrPeakNits, settings.hdrPaperWhiteNits, settings.hdrUiNits},
-                   rgba.data());
+                   displayOutput().prismBt709, rgba.data());
     } else {
       rgba = std::move(texels);
       bgra = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;

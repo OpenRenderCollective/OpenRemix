@@ -20,6 +20,8 @@ namespace remix {
     uint32_t dlssRayReconstructionPreset = 5;
     uint32_t dlssQuality = 3;
     bool prism = true; // prism tonemapping (scene/display.h), else clipped
+    // The primaries prism's curve runs in: 0 OpenRemix's own, 1 BT.709.
+    uint32_t prismPrimaries = 0;
     bool autoExposure = true, bloom = true;
     float exposure = .98f, autoExposureTarget = .2f, autoExposureSpeed = 2;
     float autoExposureCentre = .75f, autoExposureMinEv = -16.3f, autoExposureMaxEv = 3.1f;
@@ -227,6 +229,11 @@ namespace remix {
     // volumetricScattering scales the scattered light; the medium fills at
     // most the first volumetricMaxDistance meters of a camera ray.
     bool volumetrics = false, volumetricOverride = true;
+    // The light the media scatter towards the camera (the traced medium, raster
+    // fog's glow, light shafts) at half resolution, one pixel of each 2x2
+    // block (another each frame), brought up by depth; raster fog's own colour
+    // by depth stays exact per pixel. (Vulkan's camera fog pass.)
+    bool volumetricHalfResolution = true;
     float volumetricDistance = 2000, volumetricColor[3] = {1, 1, 1};
     float volumetricHeightFalloff = 0, volumetricBaseHeight = 0;
     uint32_t volumetricUpAxis = 3;
@@ -266,6 +273,16 @@ namespace remix {
     // sky's glow too, as of the fog colour (a light's halo still shows).
     bool volumetricRasterGlowLights = true, volumetricRasterGlowEmissive = true;
     bool volumetricRasterGlowSun = true, volumetricRasterGlowSky = true, volumetricRasterClearSky = false;
+    // The glow's samples move along camera rays every frame, so the upscaler's
+    // history averages them (a few samples read as many); off, each pixel keeps
+    // the same offsets, a fixed pattern that never trails.
+    bool volumetricRasterTemporal = true;
+    // The lights' samples a camera ray takes in all, shared out by how much
+    // each light sends along it unshadowed (at most a light's own
+    // volumetricRasterSteps or volumetricRasterSoftSteps); a light whose
+    // share is under one sample is taken at random that often, weighted to
+    // match. 0: every light the ray crosses takes all of its own.
+    uint32_t volumetricRasterBudget = 32;
     // Each source's share of the scattered light, on top of a light's own
     // volumetricRadianceScale: the sun, lights (sphere, rect, disk, cylinder),
     // emissive surfaces, the sky.

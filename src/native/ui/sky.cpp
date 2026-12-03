@@ -32,15 +32,19 @@ namespace remix::ui {
 
     // Groups, in display order: a setting goes to the first group whose key
     // prefixes match.
-    const char *const groups[] = {"World and units",    "Sun and time",       "Atmosphere",    "Clouds",
-                                  "Cloud layer 2",      "Cloud shadows",      "Cloud quality", "Lightning",
-                                  "Aerial perspective", "Night sky and moon", "Moons",         "Caching and debug"};
+    const char *const groups[] = {"World and units",    "Sun and time",
+                                  "Atmosphere",         "Clouds",
+                                  "Cloud layer 2",      "Cirrus",
+                                  "Cloud shadows",      "Cloud quality",
+                                  "Lightning",          "Aerial perspective",
+                                  "Night sky and moon", "Moons",
+                                  "Caching and debug"};
     int groupOf(std::string_view key) {
       const auto any = [&](std::initializer_list<std::string_view> prefixes) {
         return std::any_of(prefixes.begin(), prefixes.end(), [&](auto p) { return key.starts_with(p); });
       };
       if (key.starts_with("moon") && key.size() > 5 && key[5] == '.')
-        return 10;
+        return 11;
       if (any({"unitsPerMeter", "worldScale", "hazeWorldScale", "groundLevel", "groundSmoothing", "cloudVerticalOffset",
                "useCameraWorldOverride", "cameraWorldOverride", "cloudAnchorCut", "seaLevel", "altitudeScale",
                "viewAltitude", "flipUpAxis"}))
@@ -49,22 +53,24 @@ namespace remix::ui {
                "directionalLight"}))
         return 1;
       if (any({"debug", "skyView", "skyLut", "cloudProfiling"}))
-        return 11;
+        return 12;
       if (any({"lightning"}))
-        return 7;
-      if (any({"aerialPerspective", "fog"}))
         return 8;
-      if (any({"night", "star", "realMoon", "moonlight", "moonDisc"}))
+      if (any({"aerialPerspective", "fog"}))
         return 9;
+      if (any({"night", "star", "realMoon", "moonlight", "moonDisc"}))
+        return 10;
       if (any({"cloudLayer2"}))
         return 4;
-      if (any({"cloudShadow", "cloudVoxelShadows", "cloudVoxelGrid", "cloudSkyAmbient"}))
+      if (any({"cloudCirrus"}))
         return 5;
+      if (any({"cloudShadow", "cloudVoxelShadows", "cloudVoxelGrid", "cloudSkyAmbient"}))
+        return 6;
       if (any({"cloudTemporal", "cloudHistory", "cloudSpatial", "cloudMarch", "cloudPerformance", "cloudViewSamples",
                "cloudViewStep", "cloudSecondary", "cloudDetailLod", "cloudLightingLod", "nvdfStepScale",
                "nubis3AdaptiveStep", "nubis3Jitter", "cloudRenderRT", "cloudWeatherJump", "cloudFullRate",
                "cloudQuarterMarch", "cloudCrossTile", "cloudEmptyPixel", "qualityLevel"}))
-        return 6;
+        return 7;
       if (any({"cloud", "nvdf", "nubis3"}))
         return 3;
       return 2;

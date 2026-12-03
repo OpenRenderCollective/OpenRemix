@@ -246,6 +246,105 @@ namespace remix::usd {
             {"single_scattering_texture", texture(shader, "inputs:subsurface_single_scattering_texture", warnings)},
             {"radius_texture", texture(shader, "inputs:subsurface_radius_texture", warnings)}};
       }
+      // OpenRemix's material extensions (remix_native_ext.h), authored as
+      // openremix:* attributes outside the MDL inputs. Each is read only where
+      // its attributes are authored, and only where the runtime accepts it:
+      // otherwise it is left out with a warning, and the material still loads.
+      const auto authored = [&](const std::string &name) {
+        const auto attr = shader.GetAttribute(TfToken(name));
+        return attr && attr.HasAuthoredValue();
+      };
+      const auto vec2 = [](const GfVec2f &v) { return Json::array({v[0], v[1]}); };
+      const auto vec3 = [](const GfVec3f &v) { return Json::array({v[0], v[1], v[2]}); };
+      const auto skip = [&](const char *what, const char *why) {
+        warnings.push_back(std::string("Ignored ") + what + " on " + prim.GetPath().GetString() + ": " + why);
+      };
+      const bool film = result.contains("iridescence");
+      Json extensions = Json::object();
+      if (!translucent) {
+        if (authored("openremix:metal:color"))
+          extensions["metal_color"] = vec3(attribute(shader, "openremix:metal:color", GfVec3f(1.f)));
+        for (const char *map : {"roughness", "metallic"}) {
+          const std::string base = std::string("openremix:remap:") + map + ":";
+          bool any = false;
+          for (const char *field : {"channel", "invert", "curve", "exponent", "bias", "scale"})
+            any = any || authored(base + field);
+          if (any)
+            extensions["remap"][map] = {{"channel", int(number_attribute(shader, (base + "channel").c_str(), 0, 3))},
+                                        {"invert", attribute(shader, (base + "invert").c_str(), false)},
+                                        {"curve", int(number_attribute(shader, (base + "curve").c_str(), 0, 1))},
+                                        {"exponent", attribute(shader, (base + "exponent").c_str(), 1.0f)},
+                                        {"bias", attribute(shader, (base + "bias").c_str(), 0.0f)},
+                                        {"scale", attribute(shader, (base + "scale").c_str(), 1.0f)}};
+        }
+        if (authored("openremix:roughness:blurLod"))
+          extensions["pbr_blur"] = attribute(shader, "openremix:roughness:blurLod", 0.0f);
+        if (attribute(shader, "openremix:paint:finish", false))
+          extensions["paint_finish"] = true;
+        if (authored("openremix:directSpecular"))
+          extensions["direct_specular"] = attribute(shader, "openremix:directSpecular", true);
+        const auto gradient = texture(shader, "openremix:gradient:texture", warnings);
+        if (!gradient.empty()) {
+          const auto range = attribute(shader, "openremix:gradient:bloodRange", GfVec2f(0.f, 1.f));
+          if (film)
+            skip("gradient map", "a gradient map cannot share a material with a thin film");
+          else if (!(range[0] < range[1]))
+            skip("gradient map", "openremix:gradient:bloodRange must rise");
+          else
+            extensions["gradient"] = {
+                {"texture", gradient},
+                {"detail_texture", texture(shader, "openremix:gradient:detailTexture", warnings)},
+                {"burn_texture", texture(shader, "openremix:gradient:burnTexture", warnings)},
+                {"skin_row", attribute(shader, "openremix:gradient:skinRow", 0.25f)},
+                {"cloth_row", attribute(shader, "openremix:gradient:clothRow", 0.75f)},
+                {"sprite_offset", vec2(attribute(shader, "openremix:gradient:spriteOffset", GfVec2f(0.f)))},
+                {"detail_u", vec2(attribute(shader, "openremix:gradient:detailU", GfVec2f(1.f, 0.f)))},
+                {"detail_v", vec2(attribute(shader, "openremix:gradient:detailV", GfVec2f(0.f, 1.f)))},
+                {"blood_color", vec3(attribute(shader, "openremix:gradient:bloodColor", GfVec3f(.5f, 0.f, 0.f)))},
+                {"blood_range", vec2(range)},
+                {"burn_strength", attribute(shader, "openremix:gradient:burnStrength", 0.0f)}};
+        }
+        const auto mask = texture(shader, "openremix:blendModulation:mask", warnings);
+        if (!mask.empty()) {
+          if (film || extensions.contains("gradient"))
+            skip("blend modulation", "blend modulation cannot share a material with a thin film or a gradient map");
+          else
+            extensions["blend_modulation"] = {
+                {"mask", mask},
+                {"u", vec3(attribute(shader, "openremix:blendModulation:uRow", GfVec3f(1.f, 0.f, 0.f)))},
+                {"v", vec3(attribute(shader, "openremix:blendModulation:vRow", GfVec3f(0.f, 1.f, 0.f)))}};
+        }
+      } else {
+        // A measured body (no thin wall): water whose depth fades to its colour.
+        const bool thin = attribute(shader, "inputs:thin_walled", false);
+        const float distance = attribute(shader, "inputs:transmittance_measurement_distance", 1.0f),
+                    wall = attribute(shader, "inputs:thin_wall_thickness", 1.0f);
+        if (authored("openremix:fog:end")) {
+          const float start = attribute(shader, "openremix:fog:start", 0.0f),
+                      end = attribute(shader, "openremix:fog:end", 0.0f);
+          if (thin || !(distance > 0))
+            skip("translucent fog", "fog needs a body: thin-walled off and a measurement distance above zero");
+          else if (film)
+            skip("translucent fog", "fog cannot share a material with a thin film");
+          else if (!(end > 0) || !(start < end))
+            skip("translucent fog", "openremix:fog:end must be above zero and above openremix:fog:start");
+          else
+            extensions["translucent_fog"] = {
+                {"start", start},
+                {"end", end},
+                {"refract_tint", vec3(attribute(shader, "openremix:fog:refractTint", GfVec3f(1.f)))}};
+        }
+        if (authored("openremix:transmittance:scroll")) {
+          if (!thin || !(wall > 0) || !(distance > 0))
+            skip("transmittance scroll",
+                 "scrolling needs a thin wall with a thickness and a measurement distance above zero");
+          else
+            extensions["transmittance_scroll"] =
+                vec2(attribute(shader, "openremix:transmittance:scroll", GfVec2f(0.f)));
+        }
+      }
+      if (!extensions.empty())
+        result["extensions"] = extensions;
       return result;
     }
     int element_index(const TfToken &interpolation, int face, int corner, int vertex) {

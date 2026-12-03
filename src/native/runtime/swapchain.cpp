@@ -449,6 +449,7 @@ namespace remix {
     const auto &settings = m_profiles.current();
     PathTracer::DisplayOutput display;
     display.prism = settings.trace.prism;
+    display.prismBt709 = settings.trace.prismPrimaries == 1;
     if (!m_hdrOutput.active())
       return display;
     const auto nits = HdrNits{settings.hdrPeakNits, settings.hdrPaperWhiteNits, settings.hdrUiNits}.clamped();

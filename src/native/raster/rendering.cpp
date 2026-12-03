@@ -416,6 +416,26 @@ namespace remix {
       out.push.factor[1] = linear(float((b.factor >> 8) & 255) / 255);
       out.push.factor[2] = linear(float(b.factor & 255) / 255);
       out.push.factor[3] = float(b.factor >> 24) / 255;
+      if (sprite) {
+        // A sprite overlay's factor push constant holds its parameters
+        // (spriteParameters, at record), so a blend argument that is the
+        // texture factor would read those: the factor goes in the tint
+        // instead, the argument becomes one. Exact for SELECTARG and the
+        // MODULATE operations; ADD and colour operation 7 keep the parameters.
+        auto fold = [&](uint32_t op, uint32_t arg1, uint32_t arg2, uint32_t shift1, uint32_t shift2, int first,
+                        int count) {
+          const bool use1 = op == 1 || (op >= 3 && op <= 5), use2 = op >= 2 && op <= 5;
+          for (int pass = 0; pass < 2; ++pass) {
+            if (!(pass == 0 ? use1 && arg1 == 3 : use2 && arg2 == 3))
+              continue;
+            for (int c = first; c < first + count; ++c)
+              out.push.tint[c] *= out.push.factor[c];
+            out.push.state[0] &= ~(3u << (pass == 0 ? shift1 : shift2));
+          }
+        };
+        fold(b.colorOp, b.color1, b.color2, 2, 4, 0, 3);
+        fold(b.alphaOpTexture, b.alpha1, b.alpha2, 8, 10, 3, 1);
+      }
       if (!silhouette) {
         g.commands.push_back(out);
         return;

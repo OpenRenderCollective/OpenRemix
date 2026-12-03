@@ -20,7 +20,7 @@ layout(set = 0, binding = 3, std140) uniform Sky {
 layout(set = 0, binding = 4) uniform sampler2D dome;
 layout(set = 0, binding = 6) uniform sampler2D viewModel;
 layout(push_constant) uniform Display {
-  uint prism;
+  uint prism; // 0: off, 1: in OpenRemix's primaries, 2: in BT.709
   uint encodeOutput;
   uint samples;
   uint hasReflections;
@@ -39,9 +39,10 @@ vec3 tonemap(vec3 color) {
   color = postColor(color, gl_FragCoord.xy / sky.target.xy);
   // Share the path tracer's tone curve and HDR working-space encoding.
   if (display.hdr10 != 0u)
-    return displayColor(color, displayHdr10 | (display.prism != 0u ? 0u : displayNoPrism), display.peakNits,
+    return displayColor(color, displayHdr10 | (display.prism != 0u ? 0u : displayNoPrism) |
+                            (display.prism == 2u ? displayPrismBt709 : 0u), display.peakNits,
                         display.paperWhiteNits);
-  if (display.prism != 0u) color = prismToneMap(color, 1.0);
+  if (display.prism != 0u) color = prismToneMap(color, 1.0, display.prism == 2u);
   if (display.gamma22 != 0u && (display.encodeOutput != 0u || display.hardwareSrgb != 0u)) {
     color = gammaEncodeSafe(color, 2.2);
     // Cancel the attachment's later sRGB encode, keeping UI blending linear.

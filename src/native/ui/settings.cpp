@@ -1086,6 +1086,11 @@ namespace remix {
         ImGui::SetTooltip("Fog and haze lit by the sun, the sky and every local light. Uses the game's fog\n"
                           "unless the override below is on.");
       if (options.volumetrics) {
+        ui::Checkbox("Half-resolution scattering", &options.volumetricHalfResolution);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The light the fog scatters (the glow, light shafts, the traced medium) at a quarter\n"
+                            "of the pixels, a different one of each 2x2 block every frame, filled in by depth.\n"
+                            "Raster fog's own colour stays exact per pixel.");
         ui::Checkbox("Raster fog", &options.volumetricRaster);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("The fog as the game draws it: each pixel blended towards the fog colour by its depth.\n"
@@ -1141,6 +1146,18 @@ namespace remix {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("No sun or sky glow over the sky, as the game's fog leaves it clear; the lights'\n"
                             "halos still show against it.");
+        ui::Checkbox("Samples move every frame", &options.volumetricRasterTemporal);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The glow's samples shift along each camera ray every frame, so the upscaler's\n"
+                            "history averages them: a few samples look like many. Off: a fixed fine pattern\n"
+                            "that never trails.");
+        int glowBudget = int(options.volumetricRasterBudget);
+        if (ui::SliderInt("Sample budget (0 = all)", &glowBudget, 0, 256))
+          options.volumetricRasterBudget = uint32_t(glowBudget);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The lights' samples each pixel takes in all, shared out by how much light each\n"
+                            "sends along it; the samples below are then each light's most. Dim lights take\n"
+                            "one sample now and then, weighted to match. 0: every light takes all of its own.");
         int glowLights = int(options.volumetricRasterLights), glowSize = int(options.volumetricRasterShadowSize),
             glowSteps = int(options.volumetricRasterSteps);
         if (ui::SliderInt("Primary lights", &glowLights, 0, 64))
@@ -1467,6 +1484,11 @@ namespace remix {
       ImGui::TextUnformatted("Forward+ brightness");
       auto &options = settings.forward;
       ui::Checkbox("Prism tone mapping", &options.prism);
+      if (options.prism) {
+        int primaries = int(settings.trace.prismPrimaries);
+        if (ui::Combo("Prism primaries", &primaries, "OpenRemix\0BT.709\0"))
+          settings.trace.prismPrimaries = uint32_t(primaries);
+      }
       ui::Checkbox("Gamma 2.2 output", &options.gamma22);
       ui::Checkbox("Automatic exposure", &options.autoExposure);
       ui::DragFloat("Exposure multiplier", &options.exposure, .01f, .0001f, 10000.f);
@@ -1485,7 +1507,13 @@ namespace remix {
     auto &options = settings.trace;
     if (ui::Panel panel{"Exposure", ImGuiTreeNodeFlags_DefaultOpen}) {
       ui::Checkbox("Prism tonemapping", &options.prism);
-      if (!options.prism) {
+      if (options.prism) {
+        int primaries = int(options.prismPrimaries);
+        if (ui::Combo("Prism primaries", &primaries, "OpenRemix\0BT.709\0"))
+          options.prismPrimaries = uint32_t(primaries);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The primaries the tone curve runs in, per channel: OpenRemix's own, or BT.709.");
+      } else {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .65f, .45f, 1));
         ImGui::TextWrapped("%s", "Warning: without Prism the output is clipped at the display's peak; highlights "
                                  "lose detail and bright colours shift in hue.");
