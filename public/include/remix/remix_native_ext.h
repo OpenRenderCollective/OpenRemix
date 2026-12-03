@@ -1557,6 +1557,11 @@ remixapi_GetBackendCapabilitiesEXT(remixapi_BackendCapabilitiesEXT *capabilities
 // flag as an invalid argument): returns SUCCESS.
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SpriteLitSupportedEXT)(void);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SpriteLitSupportedEXT(void);
+// remixapi_MaterialColorModulationEXT is implemented (a runtime without it
+// ignores the structure: the material shows its first texture alone):
+// returns SUCCESS.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_MaterialColorModulationSupportedEXT)(void);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_MaterialColorModulationSupportedEXT(void);
 // remixapi_InstanceInfoBackdropEXT is implemented: returns SUCCESS.
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_InstanceBackdropSupportedEXT)(void);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_InstanceBackdropSupportedEXT(void);
@@ -2003,6 +2008,31 @@ typedef struct remixapi_MaterialBlendModulationEXT {
   remixapi_Path maskTexture;
   float transform[2][3];
 } remixapi_MaterialBlendModulationEXT;
+
+// Optional pNext on an opaque MaterialInfo: the material's colour (what it
+// reflects and what it emits) is multiplied by a second texture's, read at
+// coordinates of its own that move at a constant rate, as Source's
+// UnlitTwoTexture multiplies $basetexture by $texture2 through
+// $texture2transform (a monitor's picture under scan lines that run down it).
+// The coordinates are the mesh's texture coordinates (before
+// remixapi_InstanceInfoTexcoordTransformEXT, which moves the first texture
+// alone) through `transform` (rows u and v of (u, v, 1)) plus scroll x t, t
+// the runtime's clock in seconds; the texture repeats. Both textures are
+// sampled as material textures are, with their mips, so nothing is made per
+// frame for either to move. Its alpha is not used. The light a material casts
+// is estimated without it (as if white).
+// Not with a gradient map, a portal rim, SolidEnergy, blend modulation, a
+// thin film or a portal; the texture is named as material textures are and
+// required; every value finite and at most 65504 in magnitude (kept as half
+// floats). Path tracing backend.
+#define REMIXAPI_STRUCT_TYPE_MATERIAL_COLOR_MODULATION_EXT ((remixapi_StructType)0x7fff107b)
+typedef struct remixapi_MaterialColorModulationEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Path texture;
+  float transform[2][3];
+  float scroll[2];
+} remixapi_MaterialColorModulationEXT;
 
 // Optional pNext on a translucent MaterialInfo that makes a body (a
 // measurement distance above zero, no thin wall: water): what lies behind its

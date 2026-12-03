@@ -201,6 +201,19 @@ namespace remix {
         return mask == o.mask && std::equal(&transform[0][0], &transform[0][0] + 6, &o.transform[0][0]);
       }
     };
+    // remixapi_MaterialColorModulationEXT: the second texture (a colour
+    // texture) and its sampler material, the mesh UV -> its UV rows and its
+    // scroll in UV a second.
+    struct ColorModulation {
+      std::shared_ptr<Texture> texture;
+      std::shared_ptr<Material> sampler;
+      float transform[2][3] = {{1, 0, 0}, {0, 1, 0}};
+      float scroll[2] = {};
+      bool operator==(const ColorModulation &o) const {
+        return texture == o.texture && std::equal(&transform[0][0], &transform[0][0] + 6, &o.transform[0][0]) &&
+               scroll[0] == o.scroll[0] && scroll[1] == o.scroll[1];
+      }
+    };
     // remixapi_InstanceInfoWoundCutEXT, validated. A description keeps the
     // texture's name (path); the draws built from it hold the texture and
     // its sampler material (bilinear, clipped: black outside 0..1).
@@ -252,6 +265,8 @@ namespace remix {
       std::shared_ptr<const SolidEnergy> solidEnergy;
       // remixapi_MaterialBlendModulationEXT (null: none).
       std::shared_ptr<const BlendModulation> blendModulation;
+      // remixapi_MaterialColorModulationEXT (null: none).
+      std::shared_ptr<const ColorModulation> colorModulation;
       // remixapi_MaterialNormalScrollEXT (normal encoding 5): layers, then the
       // base, layer 1 and layer 2 rates.
       uint32_t scrollLayers = 1;
@@ -363,6 +378,11 @@ namespace remix {
       // (remixapi_MaterialTranslucentFogEXT) in the film's fields, which such
       // a material lacks (frame_tables.h).
       static constexpr uint32_t refractTint = 16384;
+      // remixapi_MaterialColorModulationEXT (frame_tables.h
+      // colorModulationFields: the texture, its transform and scroll in the
+      // film's fields, which such a material lacks). (32768 is the path
+      // tracer's own: material_optics.h.)
+      static constexpr uint32_t colorModulation = 65536;
       uint32_t flags = 0, pbrWord = 0;
       float selfIlluminationScale = 0;
     };

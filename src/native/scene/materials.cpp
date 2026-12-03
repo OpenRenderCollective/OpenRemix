@@ -38,6 +38,8 @@ namespace remix::scene {
       d.flags |= MaterialDecode::solidEnergy;
     if (m.blendModulation)
       d.flags |= MaterialDecode::blendModulation;
+    if (m.colorModulation)
+      d.flags |= MaterialDecode::colorModulation;
     if (m.fogBody && (m.refractTint[0] != 1 || m.refractTint[1] != 1 || m.refractTint[2] != 1 || m.fogStart != 0))
       d.flags |= MaterialDecode::refractTint;
     return d;
@@ -324,6 +326,28 @@ namespace remix {
       std::copy_n(&modulation->transform[0][0], 6, &out->transform[0][0]);
       material->blendModulation = std::move(out);
     }
+    if (const auto *second = static_cast<const remixapi_MaterialColorModulationEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_COLOR_MODULATION_EXT))) {
+      // The texture, its transform and scroll take the film's fields
+      // (frame_tables.h colorModulationFields): half floats.
+      if (!opaque || gradient || rim || portal || material->solidEnergy || material->blendModulation ||
+          opaque->thinFilmThickness_hasvalue || opaque->alphaIsThinFilmThickness ||
+          extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_IRIDESCENCE_EXT) || !second->texture || !*second->texture)
+        throw invalid;
+      float values[8];
+      std::copy_n(&second->transform[0][0], 6, values);
+      std::copy_n(second->scroll, 2, values + 6);
+      finite(values, 8);
+      for (const float v : values)
+        if (std::fabs(v) > 65504)
+          throw invalid;
+      auto out = std::make_shared<ColorModulation>();
+      out->texture = texturePath(second->texture);
+      out->sampler = samplerMaterial(out->texture, 1, 1);
+      std::copy_n(&second->transform[0][0], 6, &out->transform[0][0]);
+      std::copy_n(second->scroll, 2, out->scroll);
+      material->colorModulation = std::move(out);
+    }
     if (gradient) {
       // B.a is luminance, not coverage: an opaque material without alpha test
       // or a film (the film's fields hold the gradient's parameters), whose
@@ -570,6 +594,8 @@ namespace remix {
              (a.solidEnergy == b.solidEnergy || (a.solidEnergy && b.solidEnergy && *a.solidEnergy == *b.solidEnergy)) &&
              (a.blendModulation == b.blendModulation ||
               (a.blendModulation && b.blendModulation && *a.blendModulation == *b.blendModulation)) &&
+             (a.colorModulation == b.colorModulation ||
+              (a.colorModulation && b.colorModulation && *a.colorModulation == *b.colorModulation)) &&
              a.pbr == b.pbr && a.suppressDirectSpecular == b.suppressDirectSpecular && std::equal(a.emission, a.emission + 3, b.emission) &&
              std::equal(a.tint, a.tint + 4, b.tint) && a.compare == b.compare && a.reference == b.reference &&
              a.drawAlpha == b.drawAlpha && a.translucent == b.translucent && a.transmission == b.transmission &&
