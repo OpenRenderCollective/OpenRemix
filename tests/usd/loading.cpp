@@ -79,6 +79,68 @@ int main(int argc, char **argv) {
       std::filesystem::remove(filmed);
     }
     {
+      // OpenRemix's material extensions as openremix:* attributes, read into
+      // the material JSON and submitted; one the runtime would refuse beside
+      // another is left out with a warning, and the material still loads.
+      std::ifstream in(fixture / "capture.usda");
+      const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      const std::string shader = "int inputs:alpha_test_type = 7";
+      const auto at = text.find(shader);
+      require(at != std::string::npos, "capture fixture shader");
+      auto load_with = [&](const std::string &inputs) {
+        auto edited = text;
+        edited.insert(at + shader.size(), inputs);
+        const auto path =
+            std::filesystem::temp_directory_path() / ("openremix-usd-extensions-" + std::to_string(getpid()) + ".usda");
+        std::ofstream(path) << edited;
+        auto loaded = usd::load({path.string()});
+        std::filesystem::remove(path);
+        return loaded;
+      };
+      auto loaded = load_with("\ncolor3f openremix:metal:color = (0.9, 0.8, 0.5)"
+                              "\nint openremix:remap:roughness:channel = 3"
+                              "\nbool openremix:remap:roughness:invert = true"
+                              "\nfloat openremix:roughness:blurLod = 3"
+                              "\nbool openremix:paint:finish = true"
+                              "\nbool openremix:directSpecular = false");
+      const auto &extensions = loaded.scene["materials"].at(0).at("extensions");
+      require(extensions.contains("metal_color") && extensions["remap"]["roughness"]["channel"] == 3 &&
+                  extensions["pbr_blur"] == 3 && extensions["paint_finish"] == true &&
+                  extensions["direct_specular"] == false,
+              "extensions in the material JSON");
+      NativeResources resources;
+      usd::Submission submitted(resources, loaded, 1);
+      submitted.draw(false, 1);
+      require(!resources.draws().empty(), "extended material submission");
+      const auto &drawn = *resources.draws()[0].material;
+      require(drawn.metalColored && std::abs(drawn.metalColor[2] - .5f) < 1e-6f && drawn.remap[0].channel == 3 &&
+                  drawn.remap[0].invert && drawn.pbrBlur == 3 && drawn.paintFinish && drawn.suppressDirectSpecular,
+              "extensions submitted to the material");
+      resources.finishFrame();
+      // A gradient map cannot share a material with a thin film.
+      const auto ramp =
+          std::filesystem::temp_directory_path() / ("openremix-usd-ramp-" + std::to_string(getpid()) + ".dds");
+      std::ofstream(ramp) << "ramp";
+      auto conflicting = load_with("\nbool inputs:enable_thin_film = true"
+                                   "\nasset openremix:gradient:texture = @" +
+                                   ramp.generic_string() + "@");
+      std::filesystem::remove(ramp);
+      require(!conflicting.scene["materials"].at(0).contains("extensions") && !conflicting.scene["warnings"].empty(),
+              "a refused extension is left out with a warning");
+      // Water fog: a translucent body fades to its colour with depth.
+      auto water = load_with("\nuniform asset info:mdl:sourceAsset = @AperturePBR_Translucent.mdl@"
+                             "\nfloat inputs:transmittance_measurement_distance = 4"
+                             "\nfloat openremix:fog:start = 1"
+                             "\nfloat openremix:fog:end = 30");
+      NativeResources waterResources;
+      usd::Submission watered(waterResources, water, 1);
+      watered.draw(false, 1);
+      require(!waterResources.draws().empty() && waterResources.draws()[0].material->fogBody &&
+                  waterResources.draws()[0].material->fogStart == 1,
+              "translucent fog submitted");
+      waterResources.finishFrame();
+    }
+    {
       // AperturePBR_Translucent's thin wall and body, read into the material
       // JSON and submitted: a thin wall is the tinted sheet, a body refracts
       // and absorbs over its measurement distance.
