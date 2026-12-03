@@ -308,6 +308,12 @@ namespace remix {
       uint32_t compare = 7;
       float reference = 0;
       bool drawAlpha = false, translucent = false, transmission = false;
+      // remixapi_MaterialInfoOpaqueEXT's blend type (RTX Remix's BlendType) on a
+      // material with its own alpha state (useDrawCallAlphaState off): the
+      // colour blend factors it stands for (scene/blend_type.h)
+      // replace the draw call's, and the draw blends (instances.cpp).
+      bool blendOverride = false;
+      uint32_t blendSrc = 6, blendDst = 7;
       // Light through it draws caustics: translucent, with a normal map.
       bool caustics = false;
       // remixapi_MaterialInfoPaintFinishEXT: as multiplicative paint, its

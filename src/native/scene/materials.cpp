@@ -1,5 +1,6 @@
 #include "scene/images.h"
 #include "scene/bake_material.h"
+#include "scene/blend_type.h"
 #include "scene/portals.h"
 #include "scene/resources.h"
 #include "scene/validation.h"
@@ -144,6 +145,16 @@ namespace remix {
       material->reference = float(opaque->alphaReferenceValue) / 255;
       material->drawAlpha = opaque->useDrawCallAlphaState != 0;
       material->translucent = opaque->opacityConstant < 1;
+      // Without the draw call's alpha state, a material may set its own blend
+      // type, as RTX Remix's AperturePBR_Opacity blend_type does.
+      if (!material->drawAlpha && opaque->blendType_hasvalue) {
+        if (opaque->blendType_value < 0 || opaque->blendType_value > 10)
+          throw invalid;
+        const auto factors = scene::blendTypeFactors(uint32_t(opaque->blendType_value), opaque->invertedBlend != 0);
+        material->blendOverride = true;
+        material->blendSrc = factors[0];
+        material->blendDst = factors[1];
+      }
       if (const auto *effects = static_cast<const remixapi_MaterialInfoViewEffectsEXT *>(
               extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_VIEW_EFFECTS_EXT))) {
         finite(&effects->tint.x, 3);
@@ -176,7 +187,7 @@ namespace remix {
         film.fromAlpha = true;
         material->tint[3] = 1;
         material->compare = 7;
-        material->drawAlpha = material->translucent = false;
+        material->drawAlpha = material->translucent = material->blendOverride = false;
       }
     } else if (translucent) {
       material->tint[0] = translucent->transmittanceColor.x;
@@ -572,7 +583,8 @@ namespace remix {
               (a.blendModulation && b.blendModulation && *a.blendModulation == *b.blendModulation)) &&
              a.pbr == b.pbr && a.suppressDirectSpecular == b.suppressDirectSpecular && std::equal(a.emission, a.emission + 3, b.emission) &&
              std::equal(a.tint, a.tint + 4, b.tint) && a.compare == b.compare && a.reference == b.reference &&
-             a.drawAlpha == b.drawAlpha && a.translucent == b.translucent && a.transmission == b.transmission &&
+             a.drawAlpha == b.drawAlpha && a.blendOverride == b.blendOverride && a.blendSrc == b.blendSrc &&
+             a.blendDst == b.blendDst && a.translucent == b.translucent && a.transmission == b.transmission &&
              a.caustics == b.caustics && a.paintFinish == b.paintFinish && a.screenCamera == b.screenCamera && a.rayPortal == b.rayPortal &&
              a.filter == b.filter && a.wrapU == b.wrapU && a.wrapV == b.wrapV && a.rows == b.rows &&
              a.columns == b.columns && a.fps == b.fps;
