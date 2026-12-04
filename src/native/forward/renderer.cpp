@@ -212,10 +212,11 @@ namespace remix::forward {
     next->createPipelines(output);
     if (options.depthPrepass && next->depthBatchPipeline && multiDrawIndirect &&
         std::getenv("REMIX_DEBUG_FORWARD_DEPTH_BATCH_INDIRECT")) {
+      next->depthBatchGpuFrustum = std::getenv("REMIX_DEBUG_FORWARD_DEPTH_BATCH_FRUSTUM") != nullptr;
       next->depthBatchIndirectLimit = uint32_t(std::min({
           uint64_t(properties.limits.maxDrawIndirectCount),
           uint64_t(next->maxComputeGroupsX) * 64,
-          uint64_t(next->maxStorageBufferRange / sizeof(VkDrawIndexedIndirectCommand))}));
+          uint64_t(next->maxStorageBufferRange / depth_batch::indirectRangeBytes)}));
       if (next->depthBatchIndirectLimit) next->createDepthBatchIndirect();
     }
     if (next->opaqueResumePass) next->createOpaqueVisibility();

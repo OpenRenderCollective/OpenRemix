@@ -8,8 +8,18 @@ namespace remix::forward::depth_batch {
     bool sameGeometry(const Source &a, const Source &b) {
       return a.vertices == b.vertices && a.indices == b.indices && a.stride == b.stride &&
           a.firstIndex == b.firstIndex && a.indexCount == b.indexCount &&
-          a.vertexOffset == b.vertexOffset && a.owner == b.owner;
+          a.vertexOffset == b.vertexOffset && a.owner == b.owner && a.frustumBounds == b.frustumBounds;
     }
+    uint8_t visibilityMask(const Source &source) {
+      return source.frustumBounds ? (source.rasterVisible ? 2 : 0) : uint8_t(source.visible);
+    }
+    struct IndirectRange {
+      Position minimum;
+      uint32_t firstIndex;
+      Position maximum;
+      uint32_t indexCount;
+    };
+    static_assert(sizeof(IndirectRange) == indirectRangeBytes);
     void ensure(std::unique_ptr<Buffer> &buffer, VkPhysicalDevice physical, VkDevice device, size_t bytes,
                 VkBufferUsageFlags usage, Buffer::Memory memory = Buffer::Memory::Host) {
       if (!buffer || buffer->capacity != bytes) {
@@ -32,6 +42,7 @@ namespace remix::forward::depth_batch {
     std::vector<Range> ranges;
     std::vector<uint32_t> allIndices;
     uint64_t requiredBytes = 0;
+    uint32_t frustumSources = 0;
 
     bool matches(std::span<const Source> input) const {
       return std::equal(input.begin(), input.end(), sources.begin(), sources.end(), sameGeometry);
@@ -74,13 +85,17 @@ namespace remix::forward::depth_batch {
     geometry->positions.create(m_physical, m_device, positions.size() * sizeof(Position),
                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     geometry->positions.write(positions.data(), positions.size() * sizeof(Position));
-    const uint64_t indirectBytes = sources.size() * (sizeof(std::array<uint32_t, 2>) +
+    const uint64_t indirectBytes = sources.size() * (sizeof(IndirectRange) +
         sizeof(uint32_t) + sizeof(VkDrawIndexedIndirectCommand));
     if (sources.size() <= m_indirectLimit && geometry->requiredBytes + indirectBytes <= m_budget) {
-      std::vector<std::array<uint32_t, 2>> ranges;
+      std::vector<IndirectRange> ranges;
       ranges.reserve(sources.size());
-      for (const auto &range : geometry->ranges)
-        ranges.push_back({range.index, range.indices});
+      for (size_t i = 0; i < sources.size(); ++i) {
+        const auto &range = geometry->ranges[i];
+        const auto box = sources[i].frustumBounds.value_or(FrustumBounds{});
+        ranges.push_back({box.minimum, range.index, box.maximum, range.indices});
+        geometry->frustumSources += sources[i].frustumBounds.has_value();
+      }
       geometry->indirectRanges.create(m_physical, m_device, ranges.size() * sizeof(ranges.front()),
                                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
       geometry->indirectRanges.write(ranges.data(), ranges.size() * sizeof(ranges.front()));
@@ -99,6 +114,7 @@ namespace remix::forward::depth_batch {
       m_geometry.reset();
       m_uploadedTags.clear();
       m_lastVisibility.clear();
+      m_lastMask.clear();
       m_tags.reset();
       m_indices.reset();
       m_visibility.reset();
@@ -148,6 +164,7 @@ namespace remix::forward::depth_batch {
         }
         m_uploadedTags.assign(sources.size(), {});
         m_lastVisibility.assign(sources.size(), 0);
+        m_lastMask.assign(m_visibility ? sources.size() : 0, 0);
         m_indicesCurrent = false;
         m_geometry = std::move(geometry);
         cache = m_geometry;
@@ -163,19 +180,22 @@ namespace remix::forward::depth_batch {
     // Each frame slot retains its own completed upload. Camera motion and
     // material tags can change independently of immutable source geometry.
     bool visibilityChanged = !m_indicesCurrent;
+    bool maskChanged = m_visibility && !m_indicesCurrent;
     bool tagsChanged = false;
     auto *tags = static_cast<uint32_t *>(m_tags->mapped);
     for (size_t i = 0; i < sources.size(); ++i) {
       const auto &source = sources[i];
       const auto &range = m_geometry->ranges[i];
       // Newly built ranges have no tag until they first emit indices.
-      if (source.visible && m_uploadedTags[i] != source.vertexTag) {
+      const auto mask = m_visibility ? visibilityMask(source) : uint8_t(source.visible);
+      if (mask && m_uploadedTags[i] != source.vertexTag) {
         std::fill_n(tags + range.vertex, range.vertices, source.vertexTag);
         tagsChanged = true;
       }
       visibilityChanged |= source.visible != bool(m_lastVisibility[i]);
+      if (m_visibility) maskChanged |= mask != m_lastMask[i];
     }
-    if (!tagsChanged && !visibilityChanged) return true;
+    if (!tagsChanged && !visibilityChanged && !maskChanged) return true;
     if (tagsChanged) {
       try {
         m_tags->flush();
@@ -183,22 +203,28 @@ namespace remix::forward::depth_batch {
         for (auto &tag : m_uploadedTags) tag.reset();
         throw;
       }
-      for (size_t i = 0; i < sources.size(); ++i)
-        if (sources[i].visible) m_uploadedTags[i] = sources[i].vertexTag;
+      for (size_t i = 0; i < sources.size(); ++i) {
+        const auto &source = sources[i];
+        if (m_visibility ? visibilityMask(source) != 0 : source.visible)
+          m_uploadedTags[i] = source.vertexTag;
+      }
     }
-    if (visibilityChanged) {
+    if (visibilityChanged || maskChanged) {
       m_indicesCurrent = false;
       uint32_t visibleIndices = 0, visibleSources = 0;
       if (m_visibility) {
         auto *mask = static_cast<uint32_t *>(m_visibility->mapped);
         for (size_t i = 0; i < sources.size(); ++i) {
-          mask[i] = sources[i].visible;
+          if (maskChanged) mask[i] = visibilityMask(sources[i]);
           if (sources[i].visible) {
             visibleIndices += m_geometry->ranges[i].indices;
             ++visibleSources;
           }
         }
-        m_visibility->flush();
+        if (maskChanged) {
+          m_visibility->flush();
+          for (size_t i = 0; i < sources.size(); ++i) m_lastMask[i] = uint8_t(mask[i]);
+        }
       } else {
         auto *destination = static_cast<uint32_t *>(m_indices->mapped);
         // Copy contiguous visible runs without changing primitive order.
@@ -236,6 +262,9 @@ namespace remix::forward::depth_batch {
   const Buffer &Batch::indirectRanges() const { return m_geometry->indirectRanges; }
   uint32_t Batch::indirectCount() const {
     return m_indirect ? uint32_t(m_geometry->ranges.size()) : 0;
+  }
+  uint32_t Batch::frustumSources() const {
+    return m_indirect ? m_geometry->frustumSources : 0;
   }
   uint64_t Batch::residentBytes() const {
     return m_geometry ? m_geometry->positions.allocationBytes + m_geometry->residentIndices.allocationBytes +

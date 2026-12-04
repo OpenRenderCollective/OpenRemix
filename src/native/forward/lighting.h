@@ -89,6 +89,7 @@ namespace remix::forward {
   public:
     explicit ClipFrustum(const Matrix &clip);
     bool intersects(const Bounds &bounds) const;
+    const std::array<Vec4, 6> &coefficients() const { return planes; }
 
   private:
     std::array<Vec4, 6> planes;

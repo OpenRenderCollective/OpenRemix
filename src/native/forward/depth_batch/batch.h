@@ -13,6 +13,11 @@ namespace remix::forward::depth_batch {
   // carry raster flags instead of an index into the material table.
   constexpr uint32_t identityTransform = 1u << 31;
   constexpr uint32_t rejectBackfaces = 1u << 4;
+  constexpr uint32_t indirectRangeBytes = 32;
+  struct FrustumBounds {
+    Position minimum, maximum;
+    bool operator==(const FrustumBounds &) const = default;
+  };
   struct Source {
     const Buffer *vertices = nullptr, *indices = nullptr;
     uint32_t stride = 0, firstIndex = 0, indexCount = 0;
@@ -21,6 +26,8 @@ namespace remix::forward::depth_batch {
     bool visible = false;
     // Keeps immutable source buffers alive, including derived lightmap meshes.
     std::shared_ptr<const void> owner;
+    std::optional<FrustumBounds> frustumBounds;
+    bool rasterVisible = false;
   };
   // Each fenced slot owns its camera-dependent indices and transform tags.
   // Slots can share an immutable packed geometry generation.
@@ -42,6 +49,7 @@ namespace remix::forward::depth_batch {
     const Buffer &visibility() const { return *m_visibility; }
     const Buffer &indirect() const { return *m_indirect; }
     uint32_t indirectCount() const;
+    uint32_t frustumSources() const;
     uint32_t indexCount() const { return m_indexCount; }
     uint32_t visibleSources() const { return m_visibleSources; }
     uint64_t bytes() const;
@@ -57,6 +65,7 @@ namespace remix::forward::depth_batch {
     std::vector<Source> m_rejected;
     std::vector<std::optional<uint32_t>> m_uploadedTags;
     std::vector<uint8_t> m_lastVisibility;
+    std::vector<uint8_t> m_lastMask;
     std::chrono::steady_clock::time_point m_retryAt{};
     uint32_t m_indexCount = 0, m_visibleSources = 0;
     bool m_indicesCurrent = false;

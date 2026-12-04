@@ -1,6 +1,9 @@
 #include "forward/depth_batch/batch.h"
+#include "forward/lighting.h"
 #include "forward/options.h"
+#include "forward/shaders/embedded.h"
 #include "gpu_fixture.h"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
@@ -9,6 +12,106 @@
 using namespace remix::forward;
 using namespace remix::forward::test;
 namespace {
+  void verifyFrustumCommands(Fixture &fixture) {
+    struct Range {
+      Vec3 minimum;
+      uint32_t first;
+      Vec3 maximum;
+      uint32_t count;
+    };
+    constexpr uint32_t count = 137, lanes = 64;
+    std::array<Range, count> ranges{};
+    std::array<uint32_t, count> masks{};
+    for (uint32_t i = 0; i < count; ++i) {
+      const float x = i >= 60 && i <= 67 ? 0.f : float(int(i % 11) - 5) * .5f;
+      ranges[i] = {{x - .125f, -.25f, .2f}, i * 3, {x + .125f, .25f, .7f}, 3};
+      masks[i] = (i >= 60 && i <= 67) || i % 5 >= 2 ? 2 : i % 5;
+    }
+    Buffer input, eligibility, output;
+    input.create(fixture.physical, fixture.device, sizeof(ranges), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    eligibility.create(fixture.physical, fixture.device, sizeof(masks), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    std::array<VkDrawIndexedIndirectCommand, count> actual{};
+    output.create(fixture.physical, fixture.device, sizeof(actual), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                  Buffer::Memory::Readback);
+    input.write(ranges.data(), sizeof(ranges));
+    eligibility.write(masks.data(), sizeof(masks));
+    std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
+    for (uint32_t i = 0; i < bindings.size(); ++i)
+      bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()};
+    VkDescriptorSetLayout setLayout;
+    check(vkCreateDescriptorSetLayout(fixture.device, &setInfo, nullptr, &setLayout));
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
+    const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &poolSize};
+    VkDescriptorPool pool;
+    check(vkCreateDescriptorPool(fixture.device, &poolInfo, nullptr, &pool));
+    const VkDescriptorSetAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &setLayout};
+    VkDescriptorSet set;
+    check(vkAllocateDescriptorSets(fixture.device, &allocation, &set));
+    const VkDescriptorBufferInfo buffers[] = {input.descriptor(), eligibility.descriptor(), output.descriptor()};
+    std::array<VkWriteDescriptorSet, 3> writes{};
+    for (uint32_t i = 0; i < writes.size(); ++i)
+      writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
+                   .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers[i]};
+    vkUpdateDescriptorSets(fixture.device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+
+    struct Settings { std::array<Vec4, 6> planes; uint32_t count; };
+    const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Settings)};
+    const VkPipelineLayoutCreateInfo layoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1, .pSetLayouts = &setLayout, .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
+    VkPipelineLayout layout;
+    check(vkCreatePipelineLayout(fixture.device, &layoutInfo, nullptr, &layout));
+    const VkShaderModuleCreateInfo shaderInfo{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = sizeof(depthBatchIndirectShader), .pCode = depthBatchIndirectShader};
+    VkShaderModule shader;
+    check(vkCreateShaderModule(fixture.device, &shaderInfo, nullptr, &shader));
+    const VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main"}, .layout = layout};
+    VkPipeline pipeline;
+    check(vkCreateComputePipelines(fixture.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline));
+    vkDestroyShaderModule(fixture.device, shader, nullptr);
+
+    for (const float offset : {0.f, -.5f}) {
+      auto camera = remix::scene::identity();
+      camera[12] = offset;
+      const ClipFrustum frustum(camera);
+      const Settings settings{frustum.coefficients(), count};
+      fixture.begin();
+      vkCmdBindPipeline(fixture.command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+      vkCmdBindDescriptorSets(fixture.command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+      vkCmdPushConstants(fixture.command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(settings), &settings);
+      vkCmdDispatch(fixture.command, (count + lanes - 1) / lanes, 1, 1);
+      const VkMemoryBarrier barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+          .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+      vkCmdPipelineBarrier(fixture.command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                           0, 1, &barrier, 0, nullptr, 0, nullptr);
+      fixture.finish();
+      output.read(actual.data(), sizeof(actual));
+      std::array<bool, count> visible{};
+      for (uint32_t i = 0; i < count; ++i)
+        visible[i] = masks[i] == 1 || (masks[i] == 2 && frustum.intersects({ranges[i].minimum, ranges[i].maximum, true}));
+      for (uint32_t i = 0; i < count; ++i) {
+        const bool first = visible[i] && (i % lanes == 0 || !visible[i - 1]);
+        uint32_t end = i;
+        if (first) {
+          const uint32_t limit = std::min(count, i + lanes - i % lanes);
+          while (end < limit && visible[end]) ++end;
+        }
+        require(actual[i].indexCount == (end - i) * 3 && actual[i].firstIndex == (first ? i * 3 : 0) &&
+                    actual[i].instanceCount == 1 && actual[i].firstInstance == 0 && actual[i].vertexOffset == 0,
+                "GPU frustum and ordered runs match the CPU reference");
+      }
+    }
+    vkDestroyPipeline(fixture.device, pipeline, nullptr);
+    vkDestroyPipelineLayout(fixture.device, layout, nullptr);
+    vkDestroyDescriptorPool(fixture.device, pool, nullptr);
+    vkDestroyDescriptorSetLayout(fixture.device, setLayout, nullptr);
+  }
+
   struct Mesh {
     Buffer vertices, indices;
     std::vector<std::array<float, 4>> positions;
@@ -35,6 +138,7 @@ int main() try {
   require(defaults.opaqueOcclusionCulling && !defaults.sameTargets(ordinary),
           "Changing opaque culling recreates the depth-prepass targets");
   Fixture fixture(false, true);
+  verifyFrustumCommands(fixture);
   const uint32_t aIndices[]{99, 0, 2, 1, 2, 3, 1, 99}, bIndices[]{2, 1, 0};
   auto a = std::make_shared<Mesh>(fixture, 48, aIndices);
   auto b = std::make_shared<Mesh>(fixture, 112, bIndices);
@@ -105,6 +209,15 @@ int main() try {
     require(limitedIndirect.prepare(masked, indirectCache) && limitedIndirect.indirectCount() == 0 &&
                 std::memcmp(limitedIndirect.indices().mapped, expectedA, sizeof(expectedA)) == 0,
             "A device draw-count limit retains the direct batch path");
+    masked[1].frustumBounds = depth_batch::FrustumBounds{{-1, -1, -1}, {1, 1, 1}};
+    masked[1].rasterVisible = true;
+    require(indirect.prepare(masked, indirectCache) && indirect.frustumSources() == 1 &&
+                static_cast<const uint32_t *>(indirect.visibility().mapped)[1] == 2,
+            "The GPU receives a frustum candidate independently of CPU camera visibility");
+    masked[1].rasterVisible = false;
+    require(indirect.prepare(masked, indirectCache) &&
+                static_cast<const uint32_t *>(indirect.visibility().mapped)[1] == 0,
+            "The adapter's hidden flag suppresses a GPU frustum candidate");
   }
   {
     depth_batch::Batch sibling(fixture.physical, fixture.device);

@@ -67,6 +67,7 @@ namespace remix::forward {
     VkPipelineLayout depthBatchIndirectLayout = VK_NULL_HANDLE;
     VkDescriptorPool depthBatchIndirectPool = VK_NULL_HANDLE;
     uint32_t depthBatchIndirectLimit = 0;
+    bool depthBatchGpuFrustum = false;
     VkSampler sampler = VK_NULL_HANDLE, surfaceSampler = VK_NULL_HANDLE,
               skySampler = VK_NULL_HANDLE;
     std::weak_ptr<scene::Texture> classifiedSkyTexture;
