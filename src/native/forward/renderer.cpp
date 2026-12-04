@@ -159,7 +159,7 @@ namespace remix::forward {
                             std::shared_ptr<postfx::State> exposure, bool hardwareSrgb,
                             std::shared_ptr<probes::Authoring> authoredReflections,
                             std::shared_ptr<probes::StandaloneCapture> standaloneReflections,
-                            bool multiDrawIndirect, bool indirectFirstInstance) {
+                            bool multiDrawIndirect, bool indirectFirstInstance, bool shaderDrawParameters) {
     if (baking && !baking->compatible(physical, device, pipelines, hardwareRay, queueFamily))
       throw std::invalid_argument("Shared map bake belongs to another device or pipeline service");
     if (authoredReflections && !authoredReflections->compatible(physical, device, pipelines, hardwareRay, queueFamily))
@@ -213,16 +213,19 @@ namespace remix::forward {
       next->probeVisibility = std::make_unique<probe_batch::Cache>(physical, device);
       next->probeVisibility->prepare();
     }
-    if (next->opaqueResumePass && multiDrawIndirect && indirectFirstInstance &&
+    if (next->opaqueResumePass && multiDrawIndirect &&
         !next->techniquePlan.inlineReflections && !next->techniquePlan.liveDiffuse() &&
         std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR")) {
-      next->residentColorLimit = properties.limits.maxDrawIndirectCount;
-      if (const char *mode = std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR_MODE")) {
-        next->residentColorPushIndex = std::strcmp(mode, "packed") == 0;
-        next->residentColorUseArena = std::strcmp(mode, "shader") != 0;
-        if (next->residentColorPushIndex || !next->residentColorUseArena || std::strcmp(mode, "single") == 0)
-          next->residentColorLimit = 1;
-      }
+      const char *mode = std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR_MODE");
+      const auto is = [mode](const char *name) { return mode && std::strcmp(mode, name) == 0; };
+      next->residentColorPushIndex = is("packed");
+      next->residentColorDrawId = is("draw-id") || is("draw-id-single");
+      next->residentColorUseArena = !is("shader") && !is("draw-id-single");
+      const bool supported = next->residentColorPushIndex ||
+          (next->residentColorDrawId ? shaderDrawParameters : indirectFirstInstance);
+      if (supported)
+        next->residentColorLimit = next->residentColorPushIndex || !next->residentColorUseArena || is("single")
+            ? 1 : properties.limits.maxDrawIndirectCount;
     }
     next->createPipelines(output);
     if (options.depthPrepass && next->depthBatchPipeline && multiDrawIndirect &&

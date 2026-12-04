@@ -557,6 +557,7 @@ namespace remix {
     bool m_forwardRaySupported = false;
     bool m_multiDrawIndirect = false;
     bool m_indirectFirstInstance = false;
+    bool m_shaderDrawParameters = false;
     bool m_textureCompression = false; // textureCompressionBC enabled on m_device.
     bool m_opacityMicromaps = false;   // VK_EXT_opacity_micromap enabled on m_device.
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.

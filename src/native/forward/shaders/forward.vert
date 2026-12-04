@@ -1,5 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef RESIDENT_DRAW_ID
+#extension GL_ARB_shader_draw_parameters : require
+#endif
 #include "bindings.glsl"
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec2 texcoord;
@@ -29,7 +32,11 @@ layout(push_constant) uniform Draw {
 } draw;
 void main() {
 #ifdef RESIDENT_DRAW
+#ifdef RESIDENT_DRAW_ID
+  surfaceDrawIndex = draw.index + uint(gl_DrawIDARB);
+#else
   surfaceDrawIndex = uint(gl_InstanceIndex);
+#endif
   Material m = materials[surfaceDrawIndex];
 #else
   Material m = materials[draw.index];

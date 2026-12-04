@@ -19,6 +19,12 @@ namespace remix::forward {
     pipeline::nameCode(ssrFragShader, "forward.reflection-guides");
     pipeline::nameCode(prepassedFragShader, "forward.prepassed-fragment");
     pipeline::nameCode(prepassedSsrFragShader, "forward.prepassed-reflection-guides");
+    pipeline::nameCode(residentVertShader, "forward.resident-vertex");
+    pipeline::nameCode(residentLightmapVertShader, "forward.resident-lightmap-vertex");
+    pipeline::nameCode(residentDrawIdVertShader, "forward.resident-draw-id-vertex");
+    pipeline::nameCode(residentDrawIdLightmapVertShader, "forward.resident-draw-id-lightmap-vertex");
+    pipeline::nameCode(residentFragShader, "forward.resident-fragment");
+    pipeline::nameCode(residentSsrFragShader, "forward.resident-reflection-guides");
     pipeline::nameCode(viewModelFragShader, "forward.viewmodel-fragment");
     pipeline::nameCode(viewModelEarlyFragShader, "forward.viewmodel-early-fragment");
     pipeline::nameCode(opaqueDepthFragShader, "forward.opaque-depth");
@@ -43,8 +49,12 @@ namespace remix::forward {
     };
     const auto vertex = modules.add(vertShader, sizeof(vertShader));
     const auto lightmapVertex = modules.add(lightmapVertShader, sizeof(lightmapVertShader));
-    const auto residentLightmapVertex = residentColorLimit ?
-        modules.add(residentLightmapVertShader, sizeof(residentLightmapVertShader)) : VK_NULL_HANDLE;
+    const auto residentVertex = !residentColorLimit ? VK_NULL_HANDLE : residentColorDrawId
+        ? modules.add(residentDrawIdVertShader, sizeof(residentDrawIdVertShader))
+        : modules.add(residentVertShader, sizeof(residentVertShader));
+    const auto residentLightmapVertex = !residentColorLimit ? VK_NULL_HANDLE : residentColorDrawId
+        ? modules.add(residentDrawIdLightmapVertShader, sizeof(residentDrawIdLightmapVertShader))
+        : modules.add(residentLightmapVertShader, sizeof(residentLightmapVertShader));
     const auto fragment = [&] {
       if (techniquePlan.inlineReflections)
         return options.depthPrepass ? reflectionModule(inlinePrepassedFragShader, inlinePrepassedFragCubeShader)
@@ -171,15 +181,17 @@ namespace remix::forward {
           .vertexBindingDescriptionCount = 2, .pVertexBindingDescriptions = batchBindings,
           .vertexAttributeDescriptionCount = 2, .pVertexAttributeDescriptions = batchAttributes};
       const bool viewModel = mode == Pass::ViewModel;
+      const bool mappedVertices = vs == lightmapVertex || vs == residentLightmapVertex;
+      const bool unmappedVertices = vs == vertex || vs == residentVertex;
       const bool chartHighlights = mixed::chartHighlightsEnabled() && !techniquePlan.liveDiffuse() &&
-          !depthOnly && vs == lightmapVertex && coverage != Coverage::Unmapped;
+          !depthOnly && mappedVertices && coverage != Coverage::Unmapped;
       // Ordinary vertices have no chart coordinates. Lightmap vertex ranges
       // can specialize either coverage without changing their buffer stride.
       // Mixed triangles retain the generic lightmap/probe selection.
       const uint32_t view = localLightView && mode == Pass::Opaque ? localLightView : options.debugView;
       const uint32_t values[] = {view, uint32_t(bake::directionalFieldsRequested()),
                                   uint32_t(coverage == Coverage::Mapped),
-                                  uint32_t(coverage == Coverage::Unmapped || vs == vertex),
+                                  uint32_t(coverage == Coverage::Unmapped || unmappedVertices),
                                   uint32_t(probeVisibility != nullptr), uint32_t(options.bicubicLightmaps),
                                   uint32_t(chartHighlights),
                                   uint32_t(probe_batch::endpointCellsRequested()),
@@ -253,8 +265,7 @@ namespace remix::forward {
                                               .stageCount = 2,
                                               .pStages = stages,
                                               .pVertexInputState = batchedDepth ? &batchInput : composite ? &fullscreenInput
-                                                                   : vs == lightmapVertex || vs == residentLightmapVertex ? &mappedInput
-                                                                                          : &vertexInput,
+                                                                   : mappedVertices ? &mappedInput : &vertexInput,
                                               .pInputAssemblyState = &assembly,
                                               .pViewportState = &viewport,
                                               .pRasterizationState = &raster,
@@ -292,7 +303,6 @@ namespace remix::forward {
       indexedRoughDielectricPipeline =
           graphics(lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Mapped, true, true);
     if (residentColorLimit) {
-      const auto residentVertex = modules.add(residentVertShader, sizeof(residentVertShader));
       const auto residentFragment = techniquePlan.reflectionResolve ?
           modules.add(residentSsrFragShader, sizeof(residentSsrFragShader)) :
           modules.add(residentFragShader, sizeof(residentFragShader));

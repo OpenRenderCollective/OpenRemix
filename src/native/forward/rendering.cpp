@@ -147,7 +147,7 @@ namespace remix::forward {
     const auto flushResident = [&] {
       if (!resident.count) return;
       bindPipeline(resident.pipeline, resident.receiver);
-      if (residentColorPushIndex) {
+      if (residentColorPushIndex || residentColorDrawId) {
         const uint32_t push[] = {resident.drawIndex, 0};
         vkCmdPushConstants(command, drawLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(push), push);
@@ -194,7 +194,10 @@ namespace remix::forward {
         const auto pipeline = residentColorPushIndex ? selected
             : !mapped ? residentOpaquePipeline : roughDielectric ? residentRoughPipeline
                       : indexed ? residentIndexedPipeline : residentLightmapPipeline;
-        if (resident.count && (resident.pipeline != pipeline || resident.material != draw.material ||
+        // DrawID is relative to the first command. Sparse draw record indices
+        // (e.g. camera-hidden draws) begin a new group.
+        const bool contiguous = !residentColorDrawId || draw.index == resident.drawIndex + resident.count;
+        if (resident.count && (!contiguous || resident.pipeline != pipeline || resident.material != draw.material ||
                                resident.vertices != vertices || resident.indices != indices ||
                                resident.count == residentColorLimit))
           flushResident();

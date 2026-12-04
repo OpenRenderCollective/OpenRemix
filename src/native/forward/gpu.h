@@ -68,6 +68,7 @@ namespace remix::forward {
     uint32_t residentColorLimit = 0;
     bool residentColorPushIndex = false;
     bool residentColorUseArena = true;
+    bool residentColorDrawId = false;
     VkPipeline depthBatchIndirectPipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout depthBatchIndirectSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout depthBatchIndirectLayout = VK_NULL_HANDLE;

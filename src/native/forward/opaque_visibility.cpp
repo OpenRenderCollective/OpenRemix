@@ -199,7 +199,7 @@ namespace remix::forward {
           const auto originalFirst = draw.lightmap ? 0 : draw.source.firstIndex;
           range.firstIndex = draw.residentRange->firstIndex + (range.firstIndex - originalFirst);
           range.vertexOffset = draw.residentRange->vertexOffset;
-          range.firstInstance = residentColorPushIndex ? 0 : draw.index;
+          range.firstInstance = residentColorPushIndex || residentColorDrawId ? 0 : draw.index;
         }
         std::memcpy(commands + size_t(commandCount++) * sizeof(range), &range, sizeof(range));
       });
