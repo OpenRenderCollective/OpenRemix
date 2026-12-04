@@ -1,6 +1,7 @@
 #include "forward/depth_batch/batch.h"
 #include "forward/lighting.h"
 #include "forward/options.h"
+#include "forward/opaque_batch/arena.h"
 #include "forward/shaders/embedded.h"
 #include "gpu_fixture.h"
 #include <algorithm>
@@ -142,6 +143,22 @@ int main() try {
   const uint32_t aIndices[]{99, 0, 2, 1, 2, 3, 1, 99}, bIndices[]{2, 1, 0};
   auto a = std::make_shared<Mesh>(fixture, 48, aIndices);
   auto b = std::make_shared<Mesh>(fixture, 112, bIndices);
+  {
+    const opaque_batch::Source packedSources[]{
+        {&a->vertices, &a->indices, 1, 3, 1, a},
+        {&a->vertices, &a->indices, 4, 3, -1, a}};
+    const auto arena = opaque_batch::Arena::build(fixture.physical, fixture.device, 48, packedSources);
+    const uint32_t expected[]{0, 2, 1, 1, 2, 0};
+    require(arena && arena->matches(packedSources) && arena->range(0).firstIndex == 0 &&
+                arena->range(0).vertexOffset == 0 && arena->range(1).firstIndex == 3 &&
+                arena->range(1).vertexOffset == 3 &&
+                std::memcmp(arena->indices().mapped, expected, sizeof(expected)) == 0,
+            "Color arena preserves range order, winding and signed base vertices");
+    const auto *vertices = static_cast<const std::byte *>(arena->vertices().mapped);
+    require(std::memcmp(vertices, a->positions[1].data(), 12) == 0 &&
+                std::memcmp(vertices + 3 * 48, a->positions[0].data(), 12) == 0,
+            "Each color range retains its original full vertex layout");
+  }
   std::array<depth_batch::Source, 2> sources{{
       {&a->vertices, &a->indices, 48, 1, 6, 1, 11, true, a},
       {&b->vertices, &b->indices, 112, 0, 3, 0, 25, false, b}}};
