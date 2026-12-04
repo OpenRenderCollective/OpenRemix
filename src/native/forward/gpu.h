@@ -66,6 +66,8 @@ namespace remix::forward {
     VkPipeline residentOpaquePipeline = VK_NULL_HANDLE, residentLightmapPipeline = VK_NULL_HANDLE,
                residentIndexedPipeline = VK_NULL_HANDLE, residentRoughPipeline = VK_NULL_HANDLE;
     uint32_t residentColorLimit = 0;
+    bool residentColorPushIndex = false;
+    bool residentColorUseArena = true;
     VkPipeline depthBatchIndirectPipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout depthBatchIndirectSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout depthBatchIndirectLayout = VK_NULL_HANDLE;
