@@ -23,6 +23,7 @@ namespace remix::forward {
       struct Preparation {
         double selection = 0, draws = 0, lighting = 0;
         double uploads = 0, materials = 0, publication = 0;
+        uint32_t retainedDrawsReused = 0, retainedDrawsPrepared = 0;
       } preparation;
       struct OpaqueVisibility {
         double seedMilliseconds = 0;

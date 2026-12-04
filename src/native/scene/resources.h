@@ -151,6 +151,7 @@ namespace remix {
     }
     void applyDrawHidden(scene::Draw &draw) const {
       if (isDrawHidden(draw)) {
+        draw.retainedDrawVersion = 0;
         draw.rasterVisible = false;
         draw.alphaOverride = true;
         draw.compare = 0; // VK_COMPARE_OP_NEVER: ray tracing any-hit discards the hit

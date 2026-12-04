@@ -277,15 +277,20 @@ namespace remix::forward {
              options.bakedHighlightLights, seconds, options.bakedHighlightFade))
       highlightWeights[highlight.key] = highlight.value;
     step(cpu.selection);
+    const auto &sceneDraws = resources.draws();
     auto &draws = drawScratch;
     draws.clear();
-    draws.reserve(resources.draws().size());
+    draws.reserve(sceneDraws.size());
+    static const bool reuseRetained = std::getenv("REMIX_DEBUG_FORWARD_PREPARED_RETAINED_DRAWS") != nullptr;
+    constexpr size_t maxPreparedDraws = 8192;
+    if (reuseRetained)
+      preparedRetainedDraws.resize(std::min(sceneDraws.size(), maxPreparedDraws));
     std::vector<water::MaterialData> waterMaterials;
     Bounds casters;
     const auto *surfaces = publishedBake ? publishedBake->surfaces.get() : nullptr;
     const bool sharedCasterSource = surfaces && &surfaces->source() == shadowPlanner.source().get();
     auto append = [&](const scene::Draw &draw, std::vector<Command> &commands, bool staticOnly, bool liquid = false,
-                      const ClipFrustum *casterFrustum = nullptr) {
+                      const ClipFrustum *casterFrustum = nullptr, PreparedRetainedDraw *prepared = nullptr) {
       if (!(liquid ? water::accepts(draw) : accepts(draw) ||
             (!staticOnly && (acceptsSurfaceLayer(draw) || acceptsViewModel(draw)))))
         return;
@@ -293,11 +298,26 @@ namespace remix::forward {
       if (!count)
         return;
       Command out;
-      out.geometry = geometry(draw);
       out.source = draw;
       out.index = uint32_t(draws.size());
       out.count = count;
-      out.worldBounds = transformBounds(out.geometry->bounds, draw.model);
+      if (prepared && prepared->version == draw.retainedDrawVersion &&
+          prepared->instance == draw.instanceIndex && prepared->surface == draw.surfaceIndex) {
+        out.geometry = prepared->geometry.lock();
+        if (out.geometry) {
+          out.worldBounds = prepared->worldBounds;
+          ++cpu.retainedDrawsReused;
+        }
+      }
+      if (!out.geometry) {
+        out.geometry = geometry(draw);
+        out.worldBounds = transformBounds(out.geometry->bounds, draw.model);
+        if (prepared) {
+          *prepared = {draw.retainedDrawVersion, draw.instanceIndex, draw.surfaceIndex,
+                       out.geometry, out.worldBounds, std::nullopt};
+          ++cpu.retainedDrawsPrepared;
+        }
+      }
       if (casterFrustum && !casterFrustum->intersects(out.worldBounds)) return;
       out.cameraVisible = !staticOnly && draw.rasterVisible && cameraFrustum.intersects(out.worldBounds);
       const bool surfaceLayer = &commands == &frame.terrainCommands;
@@ -321,8 +341,15 @@ namespace remix::forward {
       }
       // Keep the table indices stable for the depth batch. Invisible sources
       // remain in its immutable geometry, but emit no indices this frame.
-      if (out.needsMaterial) draws.push_back(materialData(draw, seconds));
-      else draws.emplace_back();
+      if (!out.needsMaterial) {
+        draws.emplace_back();
+      } else if (prepared) {
+        if (!prepared->material) prepared->material = materialData(draw, seconds);
+        // Reflection and lightmap flags below are frame-specific.
+        draws.push_back(*prepared->material);
+      } else {
+        draws.push_back(materialData(draw, seconds));
+      }
       if (!liquid && !staticOnly) {
         const auto binding = resources.materialReflection(draw.reflectionMaterial);
         if (binding.volumeId) {
@@ -337,11 +364,17 @@ namespace remix::forward {
           (draw.cameraCull & REMIXAPI_INSTANCE_CAMERA_CULL_BACK_FACES_EXT) == 0;
       commands.push_back(std::move(out));
     };
-    for (const auto &draw : resources.draws()) {
+    for (size_t i = 0; i < sceneDraws.size(); ++i) {
+      const auto &draw = sceneDraws[i];
       const bool liquid = waterPass && water::accepts(draw);
-      append(draw, liquid ? frame.waterCommands
-                   : draw.viewModel ? frame.viewModelCommands
-                   : acceptsSurfaceLayer(draw) ? frame.terrainCommands : frame.commands, false, liquid);
+      auto &commands = liquid ? frame.waterCommands : draw.viewModel ? frame.viewModelCommands
+                                : acceptsSurfaceLayer(draw) ? frame.terrainCommands : frame.commands;
+      PreparedRetainedDraw *prepared = nullptr;
+      if (i < preparedRetainedDraws.size() && &commands == &frame.commands &&
+          draw.retainedDrawVersion && draw.classification == REMIXAPI_INSTANCE_STATIC_EXT &&
+          !draw.surface->bonesPerVertex && !draw.mesh->updateStream && !draw.scrolling() && !draw.material->fps)
+        prepared = &preparedRetainedDraws[i];
+      append(draw, commands, false, liquid, nullptr, prepared);
     }
     if (!frame.viewModelCommands.empty()) viewModelTarget->ensure();
     const uint32_t capturedCasters = uint32_t(std::count_if(frame.commands.begin(), frame.commands.end(),

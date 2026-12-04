@@ -72,6 +72,9 @@ namespace remix {
         << ", \"writes\": " << state.materialBindings.writes
         << ", \"reused\": " << state.materialBindings.reused
         << ", \"milliseconds\": " << state.cpuRecording.preparation.materials << '}'
+        << ",\n  \"retainedDrawPreparation\": {\"reused\": " << state.cpuRecording.preparation.retainedDrawsReused
+        << ", \"prepared\": " << state.cpuRecording.preparation.retainedDrawsPrepared
+        << ", \"drawMilliseconds\": " << state.cpuRecording.preparation.draws << '}'
         << ",\n  \"geometryDrawCalls\": {\"worldDepth\": " << state.drawCalls.worldDepth
         << ", \"worldColor\": " << state.drawCalls.worldColor
         << ", \"terrain\": " << state.drawCalls.terrain << ", \"water\": " << state.drawCalls.water

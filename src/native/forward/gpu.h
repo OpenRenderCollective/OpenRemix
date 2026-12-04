@@ -259,6 +259,14 @@ namespace remix::forward {
     // copies these records before returning; no submitted frame retains them.
     // Reuse capacity rather than reallocating/copying the draw table every frame.
     std::vector<DrawData> drawScratch;
+    struct PreparedRetainedDraw {
+      uint64_t version = 0;
+      uint32_t instance = 0, surface = 0;
+      std::weak_ptr<Geometry> geometry;
+      Bounds worldBounds;
+      std::optional<DrawData> material;
+    };
+    std::vector<PreparedRetainedDraw> preparedRetainedDraws;
     std::vector<LightData> lightScratch, probeLightScratch, bakedLightScratch;
     std::vector<scene::SphereLight> sourceLightScratch;
     std::vector<LightRange> lightRangeScratch;
