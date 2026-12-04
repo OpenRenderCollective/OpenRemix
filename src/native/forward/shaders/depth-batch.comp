@@ -1,0 +1,32 @@
+#version 450
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform BatchSettings { uint sourceCount; };
+layout(set = 0, binding = 0, std430) readonly buffer Ranges { uvec2 ranges[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Visibility { uint visible[]; };
+
+// Vulkan's indexed indirect command layout, with no per-source instance data.
+struct IndexedDraw {
+  uint indexCount;
+  uint instanceCount;
+  uint firstIndex;
+  int vertexOffset;
+  uint firstInstance;
+};
+layout(set = 0, binding = 2, std430) writeonly buffer Commands { IndexedDraw commands[]; };
+
+void main() {
+  uint source = gl_GlobalInvocationID.x;
+  if (source >= sourceCount) return;
+  uint firstIndex = 0;
+  uint indexCount = 0;
+  // One command per contiguous visible run, at its original source slot.
+  // These scans visit disjoint runs and preserve the original primitive order.
+  if (visible[source] != 0u && (source == 0u || visible[source - 1u] == 0u)) {
+    firstIndex = ranges[source].x;
+    uint end = source;
+    while (end + 1u < sourceCount && visible[end + 1u] != 0u) ++end;
+    indexCount = ranges[end].x + ranges[end].y - firstIndex;
+  }
+  commands[source] = IndexedDraw(indexCount, 1u, firstIndex, 0, 0u);
+}
