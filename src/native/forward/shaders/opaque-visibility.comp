@@ -6,6 +6,9 @@ layout(push_constant) uniform VisibilitySettings {
   mat4 camera;
   uvec2 extent;
   uint boundCount;
+#ifdef EMIT_COMMANDS
+  uint firstTemplate;
+#endif
 };
 const uint TileSize = 32u;
 const uint GroupWidth = 8u;
@@ -134,8 +137,20 @@ void main() {
   uint draw = gl_GlobalInvocationID.x;
   if (draw >= boundCount) return;
   DrawBounds box = bounds[draw];
+#ifdef EMIT_COMMANDS
+  // Inverted bounds describe commands that must remain visible. The
+  // template range is never written by compute.
+  bool rejected = !any(greaterThan(box.minimum, box.maximum)) && canReject(box);
+  for (uint i = 0u; i < box.commandCount; ++i) {
+    uint index = box.firstCommand + i;
+    IndexedDraw outputDraw = draws[firstTemplate + index];
+    if (rejected) outputDraw.indexCount = 0u;
+    draws[index] = outputDraw;
+  }
+#else
   if (!canReject(box)) return;
   for (uint i = 0u; i < box.commandCount; ++i)
     draws[box.firstCommand + i].indexCount = 0u;
+#endif
 }
 #endif

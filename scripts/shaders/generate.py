@@ -83,7 +83,7 @@ BACKENDS = {
                                                                'rayFrag', 'rayGuides', 'rayViewModel', 'rayViewModelEarly')),
     'bake': ('forward::bake', 'vulkan1.2', ('atlas', 'transport', 'parallel', 'radianceParallel', 'visibility', 'aggregate', 'aggregateParallel', 'receiverDirect', 'receiverDirectParallel', 'depth')),
     'forward_test': ('forward::test', 'vulkan1.2', ('comp', 'probes', 'water', 'coarseTransfer')),
-    'forward': ('forward', 'vulkan1.1', ('vert', 'lightmapVert', 'frag', 'prepassedFrag', 'inlineFrag', 'inlinePrepassedFrag', 'viewModelFrag', 'viewModelEarlyFrag', 'cluster', 'clusterCovered', 'shadowVert', 'shadowFrag', 'opaqueDepthFrag', 'localShadowVert', 'localShadowFrag', 'depthBatchVert', 'depthBatchFrag', 'depthBatchIndirect', 'residentVert', 'residentLightmapVert', 'residentDrawIdVert', 'residentDrawIdLightmapVert', 'residentFrag', 'residentSsrFrag', 'compositeVert', 'compositeFrag', 'compositeSingle', 'ssrFrag', 'prepassedSsrFrag', 'ssrResolve', 'ssrResolveSingle', 'ssrReduce', 'ssrTrace', 'ssrFilter', 'ssrFilterSingle', 'opaqueCull', 'opaqueTiles', 'opaqueTilesSingle')),
+    'forward': ('forward', 'vulkan1.1', ('vert', 'lightmapVert', 'frag', 'prepassedFrag', 'inlineFrag', 'inlinePrepassedFrag', 'viewModelFrag', 'viewModelEarlyFrag', 'cluster', 'clusterCovered', 'shadowVert', 'shadowFrag', 'opaqueDepthFrag', 'localShadowVert', 'localShadowFrag', 'depthBatchVert', 'depthBatchFrag', 'depthBatchIndirect', 'residentVert', 'residentLightmapVert', 'residentDrawIdVert', 'residentDrawIdLightmapVert', 'residentFrag', 'residentSsrFrag', 'compositeVert', 'compositeFrag', 'compositeSingle', 'ssrFrag', 'prepassedSsrFrag', 'ssrResolve', 'ssrResolveSingle', 'ssrReduce', 'ssrTrace', 'ssrFilter', 'ssrFilterSingle', 'opaqueCull', 'opaqueEmit', 'opaqueTiles', 'opaqueTilesSingle')),
     # Shared with the raster fallback, which supports Vulkan 1.1 devices.
     'postfx': ('postfx', 'vulkan1.1', ('meter', 'resolve', 'down', 'up')),
     'upscale': ('upscale', 'vulkan1.2', ('comp', 'vert', 'frag', 'hdr10', 'hdrUi', 'hostEdgeMask', 'hostEdge')),
@@ -308,9 +308,10 @@ def defines_for(backend, stage, stages):
             'prepassedSsrFrag': 'forward.frag', 'viewModelFrag': 'forward.frag', 'viewModelEarlyFrag': 'forward.frag', 'ssrResolve': 'reflections.comp',
             'ssrResolveSingle': 'reflections.comp', 'ssrReduce': 'reflections.comp',
             'ssrTrace': 'reflections.comp', 'ssrFilter': 'reflections.comp', 'ssrFilterSingle': 'reflections.comp',
-            'opaqueCull': 'opaque-visibility.comp', 'opaqueTiles': 'opaque-visibility.comp',
+            'opaqueCull': 'opaque-visibility.comp', 'opaqueEmit': 'opaque-visibility.comp', 'opaqueTiles': 'opaque-visibility.comp',
             'opaqueTilesSingle': 'opaque-visibility.comp',
         }[stage]
+        if stage == 'opaqueEmit': defines += ['-DEMIT_COMMANDS=1']
         if stage == 'clusterCovered': defines = ['-DCOVERED_CLUSTERS=1']
         if stage in ('lightmapVert', 'residentLightmapVert', 'residentDrawIdLightmapVert'): defines = ['-DSURFACE_LIGHTMAP=1']
         if stage in ('shadowVert', 'shadowFrag'): defines = ['-DSHADOW_PASS=1']

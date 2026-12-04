@@ -86,6 +86,7 @@ namespace remix::forward {
     VkPipelineLayout visibilityLayout = VK_NULL_HANDLE, coveredClusterLayout = VK_NULL_HANDLE;
     VkPipeline coveredClusterPipeline = VK_NULL_HANDLE;
     VkPipeline tileDepthPipeline = VK_NULL_HANDLE, visibilityPipeline = VK_NULL_HANDLE;
+    bool gpuOpaqueCommands = false;
     VkDescriptorPool visibilityPool = VK_NULL_HANDLE;
     VkFramebuffer worldFramebuffer = VK_NULL_HANDLE;
     std::unique_ptr<Image> color, depth, resolved;
@@ -207,6 +208,14 @@ namespace remix::forward {
       MaterialImages images{};
       uint64_t sampledGeneration = 0;
     };
+    struct VisibilityBounds {
+      Vec3 minimum;
+      uint32_t firstCommand;
+      Vec3 maximum;
+      uint32_t commandCount;
+    };
+    static_assert(sizeof(VisibilityBounds) == 32 && offsetof(VisibilityBounds, firstCommand) == 12 &&
+                  offsetof(VisibilityBounds, commandCount) == 28);
     struct Frame {
       VkDescriptorPool pool = VK_NULL_HANDLE;
       uint32_t poolCapacity = 0;
@@ -223,6 +232,9 @@ namespace remix::forward {
       bool visibilityDescriptorsCurrent = false;
       size_t visibleOpaqueRanges = 0, visibleOpaqueBounds = 0;
       std::unique_ptr<Buffer> visibilityTiles, visibilityBounds, indirectDraws;
+      std::vector<VisibilityBounds> uploadedVisibilityBounds;
+      std::vector<VkDrawIndexedIndirectCommand> uploadedOpaqueTemplates;
+      uint32_t opaqueTemplateOffset = 0;
       std::unique_ptr<Buffer> constants, lights, draws, clusters, skyConstants;
       std::vector<DrawUploadStamp> uploadedDraws;
       std::unique_ptr<Buffer> chartHighlightUpload;
@@ -284,14 +296,8 @@ namespace remix::forward {
     // The borrowed identity is used only within one frame's preparation.
     const std::vector<Matrix> *normalPoseSource = nullptr;
     std::vector<Matrix> poseNormals;
-    struct VisibilityBounds {
-      Vec3 minimum;
-      uint32_t firstCommand;
-      Vec3 maximum;
-      uint32_t commandCount;
-    };
-    static_assert(sizeof(VisibilityBounds) == 32 && offsetof(VisibilityBounds, firstCommand) == 12 &&
-                  offsetof(VisibilityBounds, commandCount) == 28);
+    std::vector<VisibilityBounds> visibilityBoundsScratch;
+    std::vector<VkDrawIndexedIndirectCommand> opaqueTemplatesScratch;
     std::unordered_map<const scene::Surface *, std::shared_ptr<Geometry>> geometries;
     // Finished immutable uploads can back a later transient mesh. Commands keep
     // their own references until their frame fence has completed.

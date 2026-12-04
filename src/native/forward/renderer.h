@@ -31,6 +31,7 @@ namespace remix::forward {
       struct OpaqueVisibility {
         double seedMilliseconds = 0;
         uint64_t boundsBytes = 0, indirectBytes = 0;
+        uint32_t gpuCommands = 0;
       } opaqueVisibility;
       double bake = 0, liveScene = 0, frame = 0, world = 0;
       double reflections = 0, waterExposure = 0, publication = 0;
