@@ -5,6 +5,13 @@
 #include <utility>
 
 namespace remix::forward {
+  namespace {
+    struct DepthBatchSettings {
+      std::array<Vec4, 6> clipPlanes;
+      uint32_t sourceCount;
+    };
+    static_assert(sizeof(DepthBatchSettings) == 100);
+  }
   void Renderer::Gpu::prepareDepthBatch(std::shared_ptr<const bake::Volume> source,
                                         std::span<const DrawData> materials) {
     if (!depthBatchPipeline || !options.depthPrepass) return;
@@ -23,17 +30,23 @@ namespace remix::forward {
       const auto *mapped = draw.lightmap;
       if (mapped && !source) continue;
       const auto &material = materials[draw.index];
-      const uint32_t tag = material.model == identity
+      const bool untransformed = material.model == identity;
+      const uint32_t tag = untransformed
           ? depth_batch::identityTransform | (material.state[3] & depth_batch::rejectBackfaces)
           : draw.index;
-      sources.push_back({mapped ? mapped->vertices.get() : draw.geometry->vertices.get(),
+      depth_batch::Source depthSource{mapped ? mapped->vertices.get() : draw.geometry->vertices.get(),
           mapped ? mapped->indices.get() : draw.geometry->indices.get(),
           uint32_t(mapped ? sizeof(lightmap::Vertex) : sizeof(scene::Vertex)),
           mapped ? 0 : draw.source.firstIndex, mapped ? mapped->count : draw.count,
           mapped ? 0 : draw.source.vertexOffset, tag,
           draw.cameraVisible,
           mapped ? std::static_pointer_cast<const void>(source) :
-                   std::static_pointer_cast<const void>(draw.geometry)});
+                   std::static_pointer_cast<const void>(draw.geometry)};
+      if (depthBatchGpuFrustum && untransformed && draw.worldBounds.valid) {
+        depthSource.frustumBounds = depth_batch::FrustumBounds{draw.worldBounds.minimum, draw.worldBounds.maximum};
+        depthSource.rasterVisible = draw.source.rasterVisible;
+      }
+      sources.push_back(std::move(depthSource));
       draws.push_back(&draw);
     }
     if (frame.depthBatch->prepare(sources, depthGeometryCache))
@@ -51,7 +64,7 @@ namespace remix::forward {
     const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()};
     check(pipeline::createDescriptorSetLayout(device, &setInfo, nullptr, &depthBatchIndirectSetLayout));
-    const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t)};
+    const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(DepthBatchSettings)};
     const VkPipelineLayoutCreateInfo layoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1, .pSetLayouts = &depthBatchIndirectSetLayout,
         .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
@@ -82,7 +95,8 @@ namespace remix::forward {
     const auto &batch = *frame.depthBatch;
     const uint32_t count = batch.indirectCount();
     if (!count) return;
-    gpu::GpuScope time(command, "Forward+ resident depth commands");
+    gpu::GpuScope time(command, batch.frustumSources() ? "Forward+ resident depth frustum" :
+                                                        "Forward+ resident depth commands");
     const VkDescriptorBufferInfo buffers[] = {
         batch.indirectRanges().descriptor(), batch.visibility().descriptor(), batch.indirect().descriptor()};
     std::array<VkWriteDescriptorSet, 3> writes{};
@@ -94,7 +108,8 @@ namespace remix::forward {
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, depthBatchIndirectPipeline);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, depthBatchIndirectLayout, 0, 1,
                             &frame.depthBatchIndirectSet, 0, nullptr);
-    vkCmdPushConstants(command, depthBatchIndirectLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(count), &count);
+    const DepthBatchSettings push{ClipFrustum(frame.data.camera).coefficients(), count};
+    vkCmdPushConstants(command, depthBatchIndirectLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(command, (count - 1) / 64 + 1, 1, 1);
     const VkBufferMemoryBarrier barrier{.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
