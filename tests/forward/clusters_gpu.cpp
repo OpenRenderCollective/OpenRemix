@@ -1,4 +1,5 @@
 #include "forward/bindings.h"
+#include "forward/mixed/map.h"
 #include "forward/shaders/embedded.h"
 #include "cluster_shaders/embedded.h"
 #include "gpu_fixture.h"
@@ -19,8 +20,10 @@ namespace {
     VkPipelineLayout layout{};
     VkPipeline build{}, query{};
     VkDescriptorPool pool{};
+    VkSampler sampler{};
     ~Gpu() {
       if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
+      if (sampler) vkDestroySampler(device, sampler, nullptr);
       if (build) vkDestroyPipeline(device, build, nullptr);
       if (query) vkDestroyPipeline(device, query, nullptr);
       if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
@@ -46,11 +49,22 @@ namespace {
 int main() try {
   Fixture fixture(false);
   Gpu gpu{fixture.device};
+  mixed::OcclusionMap occlusion(fixture.physical, gpu.device, {1, 1}, VK_FORMAT_R32_UINT, 1);
+  Buffer staging;
+  staging.create(fixture.physical, gpu.device, sizeof(uint32_t), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+  const uint32_t zero = 0;
+  staging.write(&zero, sizeof(zero));
+  fixture.begin();
+  occlusion.upload(fixture.command, staging.handle, 0);
+  fixture.finish();
+  const VkSamplerCreateInfo samplerInfo{.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  check(vkCreateSampler(gpu.device, &samplerInfo, nullptr, &gpu.sampler));
   const VkDescriptorSetLayoutBinding bindings[] = {
       {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
       {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
       {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-      {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+      {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+      {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
   const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
       .bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings};
   check(vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &gpu.setLayout));
@@ -66,9 +80,10 @@ int main() try {
                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
   gpu.results.create(fixture.physical, gpu.device, maximumCells * 2 * sizeof(UInt4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
   const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-                                        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}};
+                                        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3},
+                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}};
   const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-      .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = sizes};
+      .maxSets = 1, .poolSizeCount = uint32_t(std::size(sizes)), .pPoolSizes = sizes};
   check(vkCreateDescriptorPool(gpu.device, &poolInfo, nullptr, &gpu.pool));
   const VkDescriptorSetAllocateInfo allocate{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
       .descriptorPool = gpu.pool, .descriptorSetCount = 1, .pSetLayouts = &gpu.setLayout};
@@ -82,6 +97,12 @@ int main() try {
         .dstBinding = bindings[i].binding, .descriptorCount = 1, .descriptorType = bindings[i].descriptorType,
         .pBufferInfo = &buffers[i]};
   vkUpdateDescriptorSets(gpu.device, 4, writes, 0, nullptr);
+  auto occlusionImage = occlusion.descriptor();
+  occlusionImage.sampler = gpu.sampler;
+  const VkWriteDescriptorSet occlusionWrite{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
+      .dstBinding = 9, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      .pImageInfo = &occlusionImage};
+  vkUpdateDescriptorSets(gpu.device, 1, &occlusionWrite, 0, nullptr);
   uint32_t cases = 0;
   auto run = [&](std::span<const LightData> lights, uint32_t prefix, uint32_t capacity,
                  bool clustered, float sign, uint32_t columns = 2, bool membership = false) {
