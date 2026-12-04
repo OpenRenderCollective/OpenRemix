@@ -24,6 +24,10 @@ namespace remix::forward {
         double selection = 0, draws = 0, lighting = 0;
         double uploads = 0, materials = 0, publication = 0;
       } preparation;
+      struct OpaqueVisibility {
+        double seedMilliseconds = 0;
+        uint64_t boundsBytes = 0, indirectBytes = 0;
+      } opaqueVisibility;
       double bake = 0, liveScene = 0, frame = 0, world = 0;
       double reflections = 0, waterExposure = 0, publication = 0;
     } cpuRecording;
