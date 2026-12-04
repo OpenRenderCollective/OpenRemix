@@ -863,8 +863,19 @@ namespace remix::forward {
     if (waterPass) statistics.bufferBytes += waterPass->bufferBytes();
     if (reflections)
       statistics.bufferBytes += reflections->bufferBytes();
+    std::array<const Buffer *, gpuFrameCount> depthPositions{};
+    size_t depthPositionCount = 0;
     for (const auto &submitted : frames) {
-      if (submitted.depthBatch) statistics.bufferBytes += submitted.depthBatch->bytes();
+      if (submitted.depthBatch) {
+        statistics.bufferBytes += submitted.depthBatch->bytes();
+        if (const auto *positions = submitted.depthBatch->residentPositions()) {
+          const auto end = depthPositions.begin() + depthPositionCount;
+          if (std::find(depthPositions.begin(), end, positions) == end)
+            depthPositions[depthPositionCount++] = positions;
+          else
+            statistics.bufferBytes -= positions->allocationBytes;
+        }
+      }
       for (const auto *buffer : {submitted.constants.get(), submitted.lights.get(), submitted.draws.get(),
                                  submitted.clusters.get(), submitted.skyConstants.get(),
                                  submitted.chartHighlightUpload.get(),

@@ -238,6 +238,7 @@ namespace remix::forward {
     std::vector<scene::SphereLight> sourceLightScratch;
     std::vector<LightRange> lightRangeScratch;
     std::vector<depth_batch::Source> depthSourceScratch;
+    depth_batch::Batch::GeometryCache depthGeometryCache;
     std::vector<Command *> depthDrawScratch;
     // Mesh surfaces submitted by one instance share an immutable pose vector.
     // The borrowed identity is used only within one frame's preparation.

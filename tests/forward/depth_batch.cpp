@@ -42,7 +42,8 @@ int main() try {
       {&a->vertices, &a->indices, 48, 1, 6, 1, 11, true, a},
       {&b->vertices, &b->indices, 112, 0, 3, 0, 25, false, b}}};
   depth_batch::Batch batch(fixture.physical, fixture.device);
-  require(batch.prepare(sources) && batch.indexCount() == 6 && batch.visibleSources() == 1,
+  depth_batch::Batch::GeometryCache cache;
+  require(batch.prepare(sources, cache) && batch.indexCount() == 6 && batch.visibleSources() == 1,
           "Invisible source indices are excluded without discarding cached geometry");
   const auto positions = static_cast<const depth_batch::Position *>(batch.positions().mapped);
   for (uint32_t i = 0; i < 4; ++i)
@@ -54,7 +55,7 @@ int main() try {
   const VkBuffer originalPositions = batch.positions().handle;
   sources[0].visible = false;
   sources[1].visible = true;
-  require(batch.prepare(sources) && batch.positions().handle == originalPositions && batch.indexCount() == 3,
+  require(batch.prepare(sources, cache) && batch.positions().handle == originalPositions && batch.indexCount() == 3,
           "Camera changes reuse immutable geometry");
   const uint32_t expectedB[]{6, 5, 4};
   require(std::memcmp(batch.indices().mapped, expectedB, sizeof(expectedB)) == 0,
@@ -63,45 +64,60 @@ int main() try {
   require(tags[4] == 25 && tags[5] == 25 && tags[6] == 25,
           "First visibility initializes every tag even when the requested tag is unchanged");
   sources[1].vertexTag = 32;
-  require(batch.prepare(sources) && tags[4] == 32 && batch.indexCount() == 3 &&
+  require(batch.prepare(sources, cache) && tags[4] == 32 && batch.indexCount() == 3 &&
               std::memcmp(batch.indices().mapped, expectedB, sizeof(expectedB)) == 0,
           "A tag-only change preserves the visible draw and winding");
-  require(batch.prepare(sources) && batch.indexCount() == 3 && batch.visibleSources() == 1,
+  require(batch.prepare(sources, cache) && batch.indexCount() == 3 && batch.visibleSources() == 1,
           "An unchanged fenced slot retains its uploaded draw counts");
   sources[1].visible = false;
-  require(batch.prepare(sources) && batch.indexCount() == 0 && batch.visibleSources() == 0 &&
-              batch.prepare(sources) && batch.indexCount() == 0,
+  require(batch.prepare(sources, cache) && batch.indexCount() == 0 && batch.visibleSources() == 0 &&
+              batch.prepare(sources, cache) && batch.indexCount() == 0,
           "A cached empty visibility set cannot replay stale triangles");
   const uint32_t identityTag = depth_batch::identityTransform | depth_batch::rejectBackfaces;
   sources[1].vertexTag = identityTag;
-  require(batch.prepare(sources) && batch.indexCount() == 0 && tags[4] == 32,
+  require(batch.prepare(sources, cache) && batch.indexCount() == 0 && tags[4] == 32,
           "Hidden geometry defers its tag upload");
   sources[1].visible = true;
-  require(batch.prepare(sources) && batch.indexCount() == 3 && tags[4] == identityTag,
+  require(batch.prepare(sources, cache) && batch.indexCount() == 3 && tags[4] == identityTag,
           "Visibility restoration refreshes the identity and culling tag without rebuilding geometry");
   sources[0].visible = true;
   const uint32_t expectedBoth[]{0, 2, 1, 2, 3, 1, 6, 5, 4};
-  require(batch.prepare(sources) && batch.indexCount() == 9 && batch.visibleSources() == 2 &&
+  require(batch.prepare(sources, cache) && batch.indexCount() == 9 && batch.visibleSources() == 2 &&
               std::memcmp(batch.indices().mapped, expectedBoth, sizeof(expectedBoth)) == 0,
           "Adjacent visible ranges preserve source order and winding");
+  {
+    depth_batch::Batch sibling(fixture.physical, fixture.device);
+    auto next = sources;
+    next[0].visible = false;
+    next[1].vertexTag = 43;
+    require(sibling.prepare(next, cache) && sibling.positions().handle == originalPositions &&
+                sibling.indexCount() == 3 && batch.indexCount() == 9 &&
+                static_cast<const uint32_t *>(sibling.tags().mapped)[4] == 43 && tags[4] == identityTag,
+            "Fenced slots share positions and keep independent visibility and tags");
+    next[0].vertexOffset = 0;
+    require(sibling.prepare(next, cache) && sibling.positions().handle != originalPositions &&
+                batch.positions().handle == originalPositions &&
+                std::memcmp(batch.indices().mapped, expectedBoth, sizeof(expectedBoth)) == 0,
+            "A changed layout publishes new positions while another slot retains its generation");
+  }
   depth_batch::Batch limited(fixture.physical, fixture.device, 32);
-  require(!limited.prepare(sources) && limited.indexCount() == 0 && limited.bytes() == 0,
+  require(!limited.prepare(sources, cache) && limited.indexCount() == 0 && limited.bytes() == 0,
           "A bounded batch declines entirely before truncating geometry");
   auto malformed = sources;
   malformed[0].vertexOffset = -9;
-  require(!batch.prepare(malformed) && batch.indexCount() == 0 && batch.bytes() == 0,
+  require(!batch.prepare(malformed, cache) && batch.indexCount() == 0 && batch.bytes() == 0,
           "Invalid signed offsets retain the ordinary draw fallback");
   malformed = sources;
   malformed[0].indexCount = 5;
-  require(!batch.prepare(malformed), "Partial triangle lists cannot create cross-source triangles");
-  require(batch.prepare(sources), "A valid source set recovers after rejection");
-  limited.prepare({});
+  require(!batch.prepare(malformed, cache), "Partial triangle lists cannot create cross-source triangles");
+  require(batch.prepare(sources, cache), "A valid source set recovers after rejection");
+  limited.prepare({}, cache);
   std::weak_ptr<Mesh> retained = a;
   sources = {};
   malformed = {};
   a.reset(); b.reset();
   require(!retained.expired(), "Cached immutable geometry retains its source owners");
-  require(!batch.prepare({}) && batch.bytes() == 0 && retained.expired(),
+  require(!batch.prepare({}, cache) && batch.bytes() == 0 && retained.expired(),
           "An empty source set releases old map owners after the slot fence");
   require(validationErrors == 0, "Depth-batch buffers are validation clean");
   std::puts("Depth batch: exact positions, winding, culling, frame indices, budgets and ownership passed");
