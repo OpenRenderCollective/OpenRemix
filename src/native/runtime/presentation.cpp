@@ -1804,6 +1804,12 @@ namespace remix {
             drawParticles(buffer, pass);
         }
         recordHud();
+        if (xrResolve && xrUiWanted()) {
+          vkCmdEndRenderPass(buffer);
+          xrRecordUi(buffer);
+          pass.renderPass = m_resumePass;
+          vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+        }
       } else if (hudApart) {
         if (hostPasses)
           recordHostPasses();

@@ -93,6 +93,20 @@ namespace remix::xr {
 
     // The eyes' swapchains.
     const std::array<EyeTarget, 2> &targets() const { return m_targets; }
+
+    // The host's UI as a quad layer (remixapi_XrSetUiLayerEXT): where, and its
+    // swapchain (made for `format`'s sRGB twin, so a copy of the UI image shows
+    // its colours as on the desktop, at `extent`). False: not available.
+    struct UiLayer {
+      bool enabled = false, headLocked = false;
+      std::array<float, 7> pose{0, 0, -1, 0, 0, 0, 1};
+      float width = 1;
+    };
+    void setUiLayer(const UiLayer &layer) { m_ui = layer; }
+    const UiLayer &uiLayer() const { return m_ui; }
+    bool uiTarget(VkFormat format, VkExtent2D extent, EyeTarget &target);
+    // This frame's UI image (after acquire()); released with the eyes'.
+    bool acquireUi(uint32_t &index);
     // Acquire and wait for this frame's image of each eye (before the
     // commands writing them are submitted). False: the frame shows nothing.
     bool acquire(std::array<uint32_t, 2> &index);
@@ -131,6 +145,10 @@ namespace remix::xr {
     std::array<scene::StereoPose, 2> m_eyes;
     std::array<scene::StereoFov, 2> m_fov;
     std::array<EyeTarget, 2> m_targets;
+    UiLayer m_ui;
+    EyeTarget m_uiTarget;
+    VkFormat m_uiSource = VK_FORMAT_UNDEFINED;
+    bool m_uiAcquired = false;
     std::vector<std::string> m_extensions;
     std::vector<const char *> m_extensionNames;
   };

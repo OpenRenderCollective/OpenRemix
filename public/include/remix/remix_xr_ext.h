@@ -70,6 +70,19 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_XrSetUnitsPerMeterEXT(float u
 // Recentre head look on the current head pose.
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_XrRecenterEXT(void);
 
+// The host's UI (the HUD layer: its UI draw lists and HUD raster layer) as a
+// quad in the headset: the eyes show the world only, the compositor draws the
+// UI over it at this pose. The desktop keeps the UI as before.
+typedef struct remixapi_XrUiLayerEXT {
+  uint32_t structSize; // sizeof(remixapi_XrUiLayerEXT)
+  uint32_t enabled;
+  uint32_t headLocked; // the pose is relative to the head (VIEW), else in the session's space
+  float pose[7];       // the quad's centre: position (meters), orientation (xyzw); it faces +z
+  float width;         // meters; the height follows the UI's aspect
+} remixapi_XrUiLayerEXT;
+// Applies from the next frame; may be called every frame.
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_XrSetUiLayerEXT(const remixapi_XrUiLayerEXT *layer);
+
 #ifdef __cplusplus
 }
 #endif

@@ -255,6 +255,8 @@ namespace remix {
     remixapi_ErrorCode xrHandles(remixapi_XrHandlesEXT &handles) const;
     remixapi_ErrorCode xrBeginFrame(remixapi_XrFrameEXT &frame);
     remixapi_ErrorCode xrClaimSession(bool &renewed);
+    // remixapi_XrSetUiLayerEXT: taken by the next frame (xrWaitFrame).
+    void xrSetUiLayer(const remixapi_XrUiLayerEXT &layer);
     void xrSetUnitsPerMeter(float unitsPerMeter) { m_xrUnitsPerMeter = unitsPerMeter; }
     void xrRecenter() {
       if (m_xr)
@@ -458,6 +460,11 @@ namespace remix {
     void xrPrepareFrame();
     void xrRecord(VkCommandBuffer buffer, VkImage target, VkImageLayout layout);
     void xrEndFrame();
+    // The host's UI as the headset's quad layer (runtime/xr_ui.cpp): whether this
+    // frame draws it, and its recording (outside a render pass, after the HUD).
+    bool xrUiWanted() const;
+    void xrRecordUi(VkCommandBuffer buffer);
+    void xrDestroyUi();
     bool xrResolving() const;
     // Particle emitters (runtime/particles.cpp). publishParticles: Present
     // setup (render thread idle): the registry's frame for the render thread
@@ -799,6 +806,20 @@ namespace remix {
     HdrOutput m_hdrOutput;
     std::unique_ptr<xr::Session> m_xr;
     xr::Resolve m_xrResolve;
+    // The UI layer's pose (set by the API, taken by the frame), and its image:
+    // the HUD layer drawn again over transparent black, copied to the quad.
+    std::mutex m_xrUiMutex;
+    xr::Session::UiLayer m_xrUiLayer;
+    struct XrUiTarget {
+      VkImage image = VK_NULL_HANDLE;
+      VkDeviceMemory memory = VK_NULL_HANDLE;
+      VkImageView view = VK_NULL_HANDLE;
+      VkRenderPass pass = VK_NULL_HANDLE;
+      VkFramebuffer framebuffer = VK_NULL_HANDLE;
+      VkFormat format = VK_FORMAT_UNDEFINED;
+      VkExtent2D extent{};
+      VkImageView depth = VK_NULL_HANDLE;
+    } m_xrUi;
     bool m_xrRecorded = false, m_xrDriverSeen = false;
     float m_xrUnitsPerMeter = 0; // set by a host module; 0: rtx.native.xr.unitsPerMeter
     bool m_swapchainColorSpace = false, m_hdr10Requested = false, m_swapchainHdr10 = false;

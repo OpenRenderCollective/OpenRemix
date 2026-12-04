@@ -2,6 +2,8 @@
 #include "api/state.h"
 #include <remix/remix_xr_ext.h>
 
+#include <cmath>
+
 using namespace remix::api;
 
 extern "C" {
@@ -45,6 +47,21 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_XrSetUnitsPerMeterEXT(float u
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   std::lock_guard lock(g_apiMutex);
   g_runtime.xrSetUnitsPerMeter(unitsPerMeter);
+  return REMIXAPI_ERROR_CODE_SUCCESS;
+}
+
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_XrSetUiLayerEXT(const remixapi_XrUiLayerEXT *layer) {
+  if (!layer || layer->structSize < sizeof(remixapi_XrUiLayerEXT))
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  for (float v : layer->pose)
+    if (!std::isfinite(v))
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  if (!(layer->width > 0) || !(layer->width < 1000))
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  std::lock_guard lock(g_apiMutex);
+  if (!g_runtime.xrActive())
+    return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
+  g_runtime.xrSetUiLayer(*layer);
   return REMIXAPI_ERROR_CODE_SUCCESS;
 }
 

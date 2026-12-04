@@ -74,6 +74,7 @@ namespace remix::xr {
     std::array<XrViewConfigurationView, 2> views{};
     XrEnvironmentBlendMode blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     std::array<XrSwapchain, 2> swapchains{XR_NULL_HANDLE, XR_NULL_HANDLE};
+    XrSwapchain uiSwapchain = XR_NULL_HANDLE; // the host's UI quad (Session::uiTarget)
     std::array<XrView, 2> located{};
 
     template <class F> bool load(const char *name, F &out) {
@@ -372,6 +373,12 @@ namespace remix::xr {
         xr.xrDestroySwapchain(swapchain);
       swapchain = XR_NULL_HANDLE;
     }
+    if (xr.uiSwapchain)
+      xr.xrDestroySwapchain(xr.uiSwapchain);
+    xr.uiSwapchain = XR_NULL_HANDLE;
+    m_uiTarget = {};
+    m_uiSource = VK_FORMAT_UNDEFINED;
+    m_uiAcquired = false;
     if (xr.view)
       xr.xrDestroySpace(xr.view);
     if (xr.space)
@@ -543,9 +550,17 @@ namespace remix::xr {
         xr.xrReleaseSwapchainImage(swapchain, &release);
       }
     }
+    const bool ui = m_uiAcquired;
+    if (m_uiAcquired) {
+      XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+      xr.xrReleaseSwapchainImage(xr.uiSwapchain, &release);
+      m_uiAcquired = false;
+    }
     std::array<XrCompositionLayerProjectionView, 2> views{};
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-    const XrCompositionLayerBaseHeader *layers[] = {reinterpret_cast<XrCompositionLayerBaseHeader *>(&layer)};
+    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    const XrCompositionLayerBaseHeader *layers[] = {reinterpret_cast<XrCompositionLayerBaseHeader *>(&layer),
+                                                    reinterpret_cast<XrCompositionLayerBaseHeader *>(&quad)};
     const bool show = rendered && m_imagesAcquired && m_shouldRender;
     if (show) {
       for (int eye = 0; eye < 2; ++eye) {
@@ -561,15 +576,95 @@ namespace remix::xr {
       layer.space = xr.space;
       layer.viewCount = 2;
       layer.views = views.data();
+      if (ui) {
+        // The UI over the world, blended by its alpha (drawn over transparent
+        // black: premultiplied).
+        quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        quad.space = m_ui.headLocked ? xr.view : xr.space;
+        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quad.subImage.swapchain = xr.uiSwapchain;
+        quad.subImage.imageRect = {{0, 0},
+                                   {int32_t(m_uiTarget.extent.width), int32_t(m_uiTarget.extent.height)}};
+        const auto &p = m_ui.pose;
+        quad.pose = {{p[3], p[4], p[5], p[6]}, {p[0], p[1], p[2]}};
+        quad.size = {m_ui.width, m_ui.width * float(m_uiTarget.extent.height) / float(m_uiTarget.extent.width)};
+      }
     }
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime = m_displayTime;
     end.environmentBlendMode = xr.blend;
-    end.layerCount = show ? 1 : 0;
+    end.layerCount = show ? (ui ? 2 : 1) : 0;
     end.layers = show ? layers : nullptr;
     xr.xrEndFrame(xr.session, &end);
     ++(show ? m_status.frames : m_status.skipped);
     m_frameBegun = m_frameDriven = m_imagesAcquired = false;
+  }
+
+  bool Session::uiTarget(VkFormat format, VkExtent2D extent, EyeTarget &target) {
+    if (!m_xr || !m_xr->session)
+      return false;
+    auto &xr = *m_xr;
+    if (xr.uiSwapchain && m_uiSource == format && m_uiTarget.extent.width == extent.width &&
+        m_uiTarget.extent.height == extent.height) {
+      target = m_uiTarget;
+      return true;
+    }
+    if (m_uiAcquired)
+      return false;
+    if (xr.uiSwapchain)
+      xr.xrDestroySwapchain(xr.uiSwapchain);
+    xr.uiSwapchain = XR_NULL_HANDLE;
+    m_uiTarget = {};
+    m_uiSource = format;
+    // The UI image's bytes are display (gamma) values: its sRGB twin shows them so.
+    const VkFormat srgb = format == VK_FORMAT_B8G8R8A8_UNORM   ? VK_FORMAT_B8G8R8A8_SRGB
+                          : format == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_R8G8B8A8_SRGB
+                                                               : format;
+    uint32_t count = 0;
+    xr.xrEnumerateSwapchainFormats(xr.session, 0, &count, nullptr);
+    std::vector<int64_t> formats(count);
+    xr.xrEnumerateSwapchainFormats(xr.session, count, &count, formats.data());
+    if (std::find(formats.begin(), formats.end(), int64_t(srgb)) == formats.end())
+      return false;
+    XrSwapchainCreateInfo create{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    create.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+    create.format = srgb;
+    create.sampleCount = 1;
+    create.width = extent.width;
+    create.height = extent.height;
+    create.faceCount = 1;
+    create.arraySize = 1;
+    create.mipCount = 1;
+    if (XR_FAILED(xr.xrCreateSwapchain(xr.session, &create, &xr.uiSwapchain))) {
+      xr.uiSwapchain = XR_NULL_HANDLE;
+      return false;
+    }
+    uint32_t imageCount = 0;
+    xr.xrEnumerateSwapchainImages(xr.uiSwapchain, 0, &imageCount, nullptr);
+    std::vector<XrSwapchainImageVulkan2KHR> images(imageCount, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
+    xr.xrEnumerateSwapchainImages(xr.uiSwapchain, imageCount, &imageCount,
+                                  reinterpret_cast<XrSwapchainImageBaseHeader *>(images.data()));
+    m_uiTarget.extent = extent;
+    m_uiTarget.format = srgb;
+    for (const auto &image : images)
+      m_uiTarget.images.push_back(image.image);
+    SDL_Log("OpenRemix XR: UI layer %ux%u", extent.width, extent.height);
+    target = m_uiTarget;
+    return true;
+  }
+
+  bool Session::acquireUi(uint32_t &index) {
+    if (!m_imagesAcquired || m_uiAcquired || !m_xr || !m_xr->uiSwapchain)
+      return false;
+    auto &xr = *m_xr;
+    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    if (XR_FAILED(xr.xrAcquireSwapchainImage(xr.uiSwapchain, &acquire, &index)))
+      return false;
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = 1000000000; // 1 s
+    xr.xrWaitSwapchainImage(xr.uiSwapchain, &wait);
+    m_uiAcquired = true;
+    return true;
   }
 
   uint64_t Session::instanceHandle() const { return m_xr ? uint64_t(m_xr->instance) : 0; }

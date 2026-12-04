@@ -262,6 +262,7 @@ namespace remix {
     destroySharedFrame();
     // The XR session before the device it renders with.
     m_xrResolve.destroy();
+    xrDestroyUi();
     if (m_xr)
       m_xr->destroy();
     m_xr.reset();

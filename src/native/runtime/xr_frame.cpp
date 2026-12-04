@@ -57,8 +57,20 @@ namespace remix {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  void RemixNativeRuntime::xrSetUiLayer(const remixapi_XrUiLayerEXT &layer) {
+    std::lock_guard lock(m_xrUiMutex);
+    m_xrUiLayer.enabled = layer.enabled != 0;
+    m_xrUiLayer.headLocked = layer.headLocked != 0;
+    std::copy_n(layer.pose, 7, m_xrUiLayer.pose.begin());
+    m_xrUiLayer.width = layer.width;
+  }
+
   void RemixNativeRuntime::xrWaitFrame() {
     m_xrRecorded = false;
+    if (xrActive()) {
+      std::lock_guard lock(m_xrUiMutex);
+      m_xr->setUiLayer(m_xrUiLayer);
+    }
     if (!xrActive() || m_xr->frameBegun())
       return; // a host module began this frame
     m_xr->pollEvents();

@@ -19,6 +19,7 @@ runtime_sources = files(
   'swapchain.cpp',
   'ui_status.cpp',
   'xr_frame.cpp',
+  'xr_ui.cpp',
   'xr_resolve.cpp',
   'xr_session.cpp',
 )

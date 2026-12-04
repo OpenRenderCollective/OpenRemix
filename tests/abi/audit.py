@@ -57,7 +57,7 @@ required_exports += ['remixapi_UpdateTextureEXT', 'remixapi_GetTextureStatistics
              'remixapi_ReadPresentedImageEXT', 'remixapi_DrawVolumeShaftsEXT']
 required_exports += ['remixapi_GetRayPortalCapabilities']
 required_exports += ['remixapi_XrIsActiveEXT', 'remixapi_XrGetHandlesEXT', 'remixapi_XrClaimSessionEXT', 'remixapi_XrBeginFrameEXT',
-             'remixapi_XrSetUnitsPerMeterEXT', 'remixapi_XrRecenterEXT']
+             'remixapi_XrSetUnitsPerMeterEXT', 'remixapi_XrRecenterEXT', 'remixapi_XrSetUiLayerEXT']
 required_exports += ['remixapi_CreateParticleEmitterEXT', 'remixapi_UpdateParticleEmitterEXT',
              'remixapi_SetParticleEmitterTransformEXT', 'remixapi_SetParticleEmitterEnabledEXT',
              'remixapi_BurstParticleEmitterEXT', 'remixapi_ClearParticleEmitterEXT',
