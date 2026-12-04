@@ -48,6 +48,7 @@ namespace remix::forward {
       uint32_t viewModelSunShadow = 0, viewModelLocalShadow = 0;
       uint32_t capturedDepth = 0, unconditionalCapturedDepth = 0;
       uint32_t worldDepthLogical = 0, batchedDepthSources = 0;
+      uint32_t residentColorRanges = 0, residentColorCalls = 0, residentMappedRanges = 0;
     } drawCalls;
     uint32_t shadowedLights = 0, shadowOverflow = 0, staticShadowUpdates = 0;
     uint32_t movingLocalUpdates = 0, movingLocalReuses = 0;
@@ -110,7 +111,7 @@ namespace remix::forward {
                     std::shared_ptr<postfx::State> exposure = {}, bool hardwareSrgb = false,
                     std::shared_ptr<probes::Authoring> authoredReflections = {},
                     std::shared_ptr<probes::StandaloneCapture> standaloneReflections = {},
-                    bool multiDrawIndirect = false);
+                    bool multiDrawIndirect = false, bool indirectFirstInstance = false);
     // Target replacements may share the map bake. Only the active renderer
     // advances it, on the render thread after the owning frame-slot fence.
     std::shared_ptr<bake::Controller> bakeController() const;

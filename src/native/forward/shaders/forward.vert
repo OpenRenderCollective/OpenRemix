@@ -20,12 +20,20 @@ layout(location = 5) flat out uvec4 surfaceLights;
 layout(location = 6) flat out uint surfaceChart;
 layout(location = 7) flat out uvec4 surfaceDirectLights;
 layout(location = 8) flat out vec4 surfaceBounds;
+#ifdef RESIDENT_DRAW
+layout(location = 9) flat out uint surfaceDrawIndex;
+#endif
 layout(push_constant) uniform Draw {
   uint index;
   uint cascade;
 } draw;
 void main() {
+#ifdef RESIDENT_DRAW
+  surfaceDrawIndex = uint(gl_InstanceIndex);
+  Material m = materials[surfaceDrawIndex];
+#else
   Material m = materials[draw.index];
+#endif
   vec4 world = m.model * vec4(position, 1);
   worldPosition = world.xyz;
   worldNormal = mat3(m.normal) * normal;

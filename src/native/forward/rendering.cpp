@@ -122,6 +122,38 @@ namespace remix::forward {
       receiverKind = kind;
     };
     VkDeviceSize indirectOffset = 0;
+    struct ResidentGroup {
+      VkPipeline pipeline = VK_NULL_HANDLE, receiver = VK_NULL_HANDLE;
+      VkDescriptorSet material = VK_NULL_HANDLE;
+      const opaque_batch::Arena *arena = nullptr;
+      VkDeviceSize offset = 0;
+      uint32_t count = 0;
+    } resident;
+    auto bindPipeline = [&](VkPipeline pipeline, VkPipeline receiver) {
+      if (receiver == indexedRoughDielectricPipeline && debugDraws) {
+        static thread_local bool reportedRoughDielectric = false;
+        if (!reportedRoughDielectric) {
+          std::fprintf(stderr, "Forward indexed rough dielectric pipeline active\n");
+          reportedRoughDielectric = true;
+        }
+      }
+      selectReceiver(receiver);
+      if (pipeline != boundPipeline) {
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        boundPipeline = pipeline;
+      }
+    };
+    const auto flushResident = [&] {
+      if (!resident.count) return;
+      bindPipeline(resident.pipeline, resident.receiver);
+      bindings.bind(command, drawLayout, resident.material,
+                    resident.arena->vertices().handle, resident.arena->indices().handle);
+      vkCmdDrawIndexedIndirect(command, frame.indirectDraws->handle, resident.offset, resident.count,
+                               sizeof(VkDrawIndexedIndirectCommand));
+      ++statistics.drawCalls.worldColor;
+      ++statistics.drawCalls.residentColorCalls;
+      resident.count = 0;
+    };
     auto drawIndexed = [&](const VkDrawIndexedIndirectCommand &range) {
       if (indirect) {
         vkCmdDrawIndexedIndirect(command, frame.indirectDraws->handle, indirectOffset, 1,
@@ -148,20 +180,22 @@ namespace remix::forward {
           drawScratch[draw.index].pbr[0] == 1.f && drawScratch[draw.index].pbr[1] == 0.f;
       const VkPipeline drawMapped = roughDielectric ? indexedRoughDielectricPipeline : mappedPipeline;
       if (selected == mappedPipeline) selected = drawMapped;
-      auto bindPipeline = [&](VkPipeline pipeline) {
-        if (pipeline == indexedRoughDielectricPipeline) {
-          static thread_local bool reportedRoughDielectric = false;
-          if (!reportedRoughDielectric && debugDraws) {
-            std::fprintf(stderr, "Forward indexed rough dielectric pipeline active\n");
-            reportedRoughDielectric = true;
-          }
-        }
-        selectReceiver(pipeline);
-        if (pipeline != boundPipeline) {
-          vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-          boundPipeline = pipeline;
-        }
-      };
+      if (indirect && draw.residentRange) {
+        const auto *arena = frame.residentOpaque[mapped != nullptr].get();
+        const auto pipeline = !mapped ? residentOpaquePipeline : roughDielectric ? residentRoughPipeline
+                                      : indexed ? residentIndexedPipeline : residentLightmapPipeline;
+        if (resident.count && (resident.pipeline != pipeline || resident.material != draw.material ||
+                               resident.arena != arena || resident.count == residentColorLimit))
+          flushResident();
+        if (!resident.count)
+          resident = {pipeline, selected, draw.material, arena, indirectOffset, 0};
+        ++resident.count;
+        ++statistics.drawCalls.residentColorRanges;
+        statistics.drawCalls.residentMappedRanges += mapped != nullptr;
+        indirectOffset += sizeof(VkDrawIndexedIndirectCommand);
+        return;
+      }
+      flushResident();
       const uint32_t push[] = {draw.index, 0, draw.reflectionCandidates[0], draw.reflectionCandidates[1]};
       const uint32_t pushBytes = techniquePlan.inlineReflections && !depthOnly && !terrain ? 16u : 8u;
       vkCmdPushConstants(command, drawLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -174,7 +208,7 @@ namespace remix::forward {
             : *coverage == lightmap::ReceiverCoverage::Mapped ? drawMapped
             : *coverage == lightmap::ReceiverCoverage::Unmapped ? unmappedLightmapPipeline : partialLightmapPipeline;
         auto &calls = statistics.drawCalls;
-        bindPipeline(pipeline);
+        bindPipeline(pipeline, pipeline);
         drawIndexed(range);
         ++(depthOnly ? calls.worldDepth : terrain ? calls.terrain : calls.worldColor);
         if (depthOnly && draw.captured) {
@@ -191,6 +225,7 @@ namespace remix::forward {
     if (!receiverStatistics)
       fragmentStatistics->begin(command, depthOnly ? 3 : terrain ? 4 : 5);
     for (const auto &draw : terrain ? frame.terrainCommands : frame.commands) drawCommand(draw);
+    flushResident();
     receiverTime.reset();
     fragmentStatistics->end(command);
   }

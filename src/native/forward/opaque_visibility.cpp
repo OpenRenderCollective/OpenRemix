@@ -22,6 +22,62 @@ namespace remix::forward {
     uint32_t groups(uint32_t count, uint32_t size) { return (count + size - 1) / size; }
   }
 
+  void Renderer::Gpu::prepareResidentOpaque() {
+    if (!residentOpaquePipeline) return;
+    auto &frame = frames[slot];
+    const auto bake = baking->volume();
+    for (auto &draw : frame.commands) {
+      if (!draw.captured || !draw.opaqueDepth || draw.source.surface->bonesPerVertex != 0 ||
+          draw.source.classification != REMIXAPI_INSTANCE_STATIC_EXT) continue;
+      const auto *mapped = draw.lightmap;
+      const size_t family = mapped != nullptr;
+      if (mapped && (!bake || !mapped->fullyMapped || draw.receiverRuns().size() > 1))
+        continue;
+      const auto owner = mapped ? std::static_pointer_cast<const void>(bake) :
+                                  std::static_pointer_cast<const void>(draw.geometry);
+      residentOpaqueScratch[family].push_back({
+          mapped ? mapped->vertices.get() : draw.geometry->vertices.get(),
+          mapped ? mapped->indices.get() : draw.geometry->indices.get(),
+          mapped ? 0 : draw.source.firstIndex, mapped ? mapped->count : draw.count,
+          mapped ? 0 : draw.source.vertexOffset, owner});
+      residentOpaqueDrawScratch[family].push_back(&draw);
+    }
+    const uint32_t strides[] = {sizeof(scene::Vertex), sizeof(lightmap::Vertex)};
+    for (size_t family = 0; family < frame.residentOpaque.size(); ++family) {
+      auto &arena = frame.residentOpaque[family];
+      auto &sources = residentOpaqueScratch[family];
+      auto &draws = residentOpaqueDrawScratch[family];
+      auto &rejected = residentOpaqueRejected[family];
+      if (sources.empty()) {
+        arena.reset();
+        rejected.clear();
+      } else if (!arena || !arena->matches(sources)) {
+        arena = residentOpaqueCache[family].lock();
+        if (!arena || !arena->matches(sources)) {
+          arena.reset();
+          if (sources != rejected) {
+            try {
+              arena = opaque_batch::Arena::build(physical, device, strides[family], sources);
+            } catch (VkResult error) {
+              if (error != VK_ERROR_OUT_OF_HOST_MEMORY && error != VK_ERROR_OUT_OF_DEVICE_MEMORY)
+                throw;
+            } catch (const std::bad_alloc &) {
+              // The old per-mesh submission already owns everything it needs.
+            }
+            if (arena) {
+              rejected.clear();
+              residentOpaqueCache[family] = arena;
+            } else rejected.assign(sources.begin(), sources.end());
+          }
+        }
+      }
+      if (arena)
+        for (size_t i = 0; i < draws.size(); ++i) draws[i]->residentRange = arena->range(i);
+      sources.clear();
+      draws.clear();
+    }
+  }
+
   void Renderer::Gpu::createOpaqueVisibility() {
     VkDescriptorSetLayoutBinding bindings[4]{};
     for (uint32_t i = 0; i < 4; ++i)
@@ -88,7 +144,7 @@ namespace remix::forward {
   uint32_t Renderer::Gpu::prepareOpaqueVisibility(Statistics::CpuRecording::OpaqueVisibility &visibility) {
     auto &frame = frames[slot];
     // Small submissions use direct draws and need no indirect command list.
-    constexpr size_t minimumVisibilityDraws = 256;
+    static const size_t minimumVisibilityDraws = std::getenv("REMIX_DEBUG_FORCE_OPAQUE_VISIBILITY") ? 1 : 256;
     // At 4K with measured water, direct submission avoids an extra
     // depth-to-color split before the later water pass reads those attachments.
     static const bool keepVisibility = std::getenv("REMIX_DEBUG_KEEP_WATER_OPAQUE_VISIBILITY") != nullptr;
@@ -109,6 +165,7 @@ namespace remix::forward {
     if (tilesBytes > maxStorageBufferRange || boundsBytes > maxStorageBufferRange ||
         frame.visibleOpaqueBounds > uint64_t(maxComputeGroupsX) * cullGroupSize)
       return 0;
+    prepareResidentOpaque();
     const auto ensureVisibilityBuffer = [&](std::unique_ptr<Buffer> &buffer, VkDeviceSize bytes,
                                             VkBufferUsageFlags usage, Buffer::Memory memory) {
       if (buffer && buffer->capacity >= bytes) return;
@@ -131,8 +188,14 @@ namespace remix::forward {
     for (const auto &draw : frame.commands) {
       if (!draw.cameraVisible) continue;
       const auto firstCommand = commandCount;
-      draw.forEachIndexRange(true, [&](const VkDrawIndexedIndirectCommand &range, auto) {
+      draw.forEachIndexRange(true, [&](VkDrawIndexedIndirectCommand range, auto) {
         assert(commandCount < rangeCount);
+        if (draw.residentRange) {
+          const auto originalFirst = draw.lightmap ? 0 : draw.source.firstIndex;
+          range.firstIndex = draw.residentRange->firstIndex + (range.firstIndex - originalFirst);
+          range.vertexOffset = draw.residentRange->vertexOffset;
+          range.firstInstance = draw.index;
+        }
         std::memcpy(commands + size_t(commandCount++) * sizeof(range), &range, sizeof(range));
       });
       // Receiver runs occupy a contiguous range under one conservative bound.

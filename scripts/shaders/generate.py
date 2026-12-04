@@ -83,7 +83,7 @@ BACKENDS = {
                                                                'rayFrag', 'rayGuides', 'rayViewModel', 'rayViewModelEarly')),
     'bake': ('forward::bake', 'vulkan1.2', ('atlas', 'transport', 'parallel', 'radianceParallel', 'visibility', 'aggregate', 'aggregateParallel', 'receiverDirect', 'receiverDirectParallel', 'depth')),
     'forward_test': ('forward::test', 'vulkan1.2', ('comp', 'probes', 'water', 'coarseTransfer')),
-    'forward': ('forward', 'vulkan1.1', ('vert', 'lightmapVert', 'frag', 'prepassedFrag', 'inlineFrag', 'inlinePrepassedFrag', 'viewModelFrag', 'viewModelEarlyFrag', 'cluster', 'clusterCovered', 'shadowVert', 'shadowFrag', 'opaqueDepthFrag', 'localShadowVert', 'localShadowFrag', 'depthBatchVert', 'depthBatchFrag', 'depthBatchIndirect', 'compositeVert', 'compositeFrag', 'compositeSingle', 'ssrFrag', 'prepassedSsrFrag', 'ssrResolve', 'ssrResolveSingle', 'ssrReduce', 'ssrTrace', 'ssrFilter', 'ssrFilterSingle', 'opaqueCull', 'opaqueTiles', 'opaqueTilesSingle')),
+    'forward': ('forward', 'vulkan1.1', ('vert', 'lightmapVert', 'frag', 'prepassedFrag', 'inlineFrag', 'inlinePrepassedFrag', 'viewModelFrag', 'viewModelEarlyFrag', 'cluster', 'clusterCovered', 'shadowVert', 'shadowFrag', 'opaqueDepthFrag', 'localShadowVert', 'localShadowFrag', 'depthBatchVert', 'depthBatchFrag', 'depthBatchIndirect', 'residentVert', 'residentLightmapVert', 'residentFrag', 'residentSsrFrag', 'compositeVert', 'compositeFrag', 'compositeSingle', 'ssrFrag', 'prepassedSsrFrag', 'ssrResolve', 'ssrResolveSingle', 'ssrReduce', 'ssrTrace', 'ssrFilter', 'ssrFilterSingle', 'opaqueCull', 'opaqueTiles', 'opaqueTilesSingle')),
     # Shared with the raster fallback, which supports Vulkan 1.1 devices.
     'postfx': ('postfx', 'vulkan1.1', ('meter', 'resolve', 'down', 'up')),
     'upscale': ('upscale', 'vulkan1.2', ('comp', 'vert', 'frag', 'hdr10', 'hdrUi', 'hostEdgeMask', 'hostEdge')),
@@ -298,6 +298,8 @@ def defines_for(backend, stage, stages):
             'localShadowVert': 'forward.vert', 'localShadowFrag': 'forward.frag',
             'depthBatchVert': 'depth-batch.vert', 'depthBatchFrag': 'depth-batch.frag',
             'depthBatchIndirect': 'depth-batch.comp',
+            'residentVert': 'forward.vert', 'residentLightmapVert': 'forward.vert',
+            'residentFrag': 'forward.frag', 'residentSsrFrag': 'forward.frag',
             'compositeVert': 'composite.vert', 'compositeFrag': 'composite.frag',
             'compositeSingle': 'composite.frag',
             'ssrFrag': 'forward.frag', 'prepassedFrag': 'forward.frag',
@@ -309,13 +311,14 @@ def defines_for(backend, stage, stages):
             'opaqueTilesSingle': 'opaque-visibility.comp',
         }[stage]
         if stage == 'clusterCovered': defines = ['-DCOVERED_CLUSTERS=1']
-        if stage == 'lightmapVert': defines = ['-DSURFACE_LIGHTMAP=1']
+        if stage in ('lightmapVert', 'residentLightmapVert'): defines = ['-DSURFACE_LIGHTMAP=1']
         if stage in ('shadowVert', 'shadowFrag'): defines = ['-DSHADOW_PASS=1']
         if stage in ('localShadowVert', 'localShadowFrag'): defines = ['-DSHADOW_PASS=1', '-DLOCAL_SHADOW_PASS=1']
         if stage == 'compositeSingle': defines = ['-DSINGLE_SAMPLE=1']
-        if stage in ('ssrFrag', 'prepassedSsrFrag'): defines = ['-DREFLECTION_GUIDES=1']
+        if stage in ('ssrFrag', 'prepassedSsrFrag', 'residentSsrFrag'): defines = ['-DREFLECTION_GUIDES=1']
         if stage in ('inlineFrag', 'inlinePrepassedFrag'): defines += ['-DINLINE_WORLD_REFLECTIONS=1']
-        if stage in ('prepassedFrag', 'prepassedSsrFrag', 'inlinePrepassedFrag'): defines += ['-DPREPASSED_WORLD=1']
+        if stage in ('prepassedFrag', 'prepassedSsrFrag', 'inlinePrepassedFrag', 'residentFrag', 'residentSsrFrag'): defines += ['-DPREPASSED_WORLD=1']
+        if stage.startswith('resident'): defines += ['-DRESIDENT_DRAW=1']
         if stage in ('viewModelFrag', 'viewModelEarlyFrag'): defines = ['-DVIEWMODEL_PASS=1']
         if stage == 'viewModelEarlyFrag': defines += ['-DEARLY_OPAQUE=1']
         if stage in ('ssrResolve', 'ssrResolveSingle'): defines = ['-DSSR_RESOLVE=1']

@@ -43,6 +43,8 @@ namespace remix::forward {
     };
     const auto vertex = modules.add(vertShader, sizeof(vertShader));
     const auto lightmapVertex = modules.add(lightmapVertShader, sizeof(lightmapVertShader));
+    const auto residentLightmapVertex = residentColorLimit ?
+        modules.add(residentLightmapVertShader, sizeof(residentLightmapVertShader)) : VK_NULL_HANDLE;
     const auto fragment = [&] {
       if (techniquePlan.inlineReflections)
         return options.depthPrepass ? reflectionModule(inlinePrepassedFragShader, inlinePrepassedFragCubeShader)
@@ -251,7 +253,7 @@ namespace remix::forward {
                                               .stageCount = 2,
                                               .pStages = stages,
                                               .pVertexInputState = batchedDepth ? &batchInput : composite ? &fullscreenInput
-                                                                   : vs == lightmapVertex ? &mappedInput
+                                                                   : vs == lightmapVertex || vs == residentLightmapVertex ? &mappedInput
                                                                                           : &vertexInput,
                                               .pInputAssemblyState = &assembly,
                                               .pViewportState = &viewport,
@@ -289,6 +291,18 @@ namespace remix::forward {
         !std::getenv("REMIX_DEBUG_DISABLE_INDEXED_ROUGH_DIELECTRIC"))
       indexedRoughDielectricPipeline =
           graphics(lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Mapped, true, true);
+    if (residentColorLimit) {
+      const auto residentVertex = modules.add(residentVertShader, sizeof(residentVertShader));
+      const auto residentFragment = techniquePlan.reflectionResolve ?
+          modules.add(residentSsrFragShader, sizeof(residentSsrFragShader)) :
+          modules.add(residentFragShader, sizeof(residentFragShader));
+      residentOpaquePipeline = graphics(residentVertex, residentFragment, worldPass);
+      residentLightmapPipeline = graphics(residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped);
+      if (indexedLightmapPipeline)
+        residentIndexedPipeline = graphics(residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped, true);
+      if (indexedRoughDielectricPipeline)
+        residentRoughPipeline = graphics(residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped, true, true);
+    }
     partialLightmapPipeline = graphics(lightmapVertex, fragment, worldPass);
     unmappedLightmapPipeline = graphics(lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Unmapped);
     depthPipeline = graphics(vertex, depthFragment, worldPass, Pass::Depth);

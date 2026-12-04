@@ -42,6 +42,9 @@ layout(location = 5) flat in uvec4 surfaceLights;
 layout(location = 6) flat in uint surfaceChart;
 layout(location = 7) flat in uvec4 surfaceDirectLights;
 layout(location = 8) flat in vec4 surfaceBounds;
+#ifdef RESIDENT_DRAW
+layout(location = 9) flat in uint surfaceDrawIndex;
+#endif
 layout(push_constant) uniform Draw {
   uint index;
   uint cascade;
@@ -97,7 +100,11 @@ layout(constant_id = 1) const uint LightingView = ViewShaded;
 #include "../water/shaders/surface.glsl"
 #else
 void main() {
+#ifdef RESIDENT_DRAW
+  Material m = materials[surfaceDrawIndex];
+#else
   Material m = materials[draw.index];
+#endif
 #if !defined(SHADOW_PASS) && !defined(EARLY_OPAQUE)
   // Camera visibility is independent of double-sided light transport. Walls
   // still occlude bake/GI/shadow rays when viewed from their hidden side.

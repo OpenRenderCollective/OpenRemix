@@ -341,6 +341,8 @@ namespace remix {
       features.features.occlusionQueryPrecise = available.occlusionQueryPrecise;
       features.features.multiDrawIndirect = available.multiDrawIndirect;
       m_multiDrawIndirect = available.multiDrawIndirect == VK_TRUE;
+      features.features.drawIndirectFirstInstance = available.drawIndirectFirstInstance;
+      m_indirectFirstInstance = available.drawIndirectFirstInstance == VK_TRUE;
     }
     // Physical-device queries need only support, not device enablement.
     m_memoryBudget = m_instanceApiVersion >= VK_API_VERSION_1_1 &&

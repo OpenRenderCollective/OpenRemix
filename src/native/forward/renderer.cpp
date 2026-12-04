@@ -116,6 +116,7 @@ namespace remix::forward {
     geometries.clear();
     spareGeometry.clear();
     for (auto handle : {opaquePipeline, lightmapPipeline, indexedLightmapPipeline, indexedRoughDielectricPipeline, partialLightmapPipeline, unmappedLightmapPipeline,
+                        residentOpaquePipeline, residentLightmapPipeline, residentIndexedPipeline, residentRoughPipeline,
                         depthPipeline, depthLightmapPipeline, depthBatchPipeline, depthBatchIndirectPipeline,
                         shadowPipeline, localShadowPipeline,
                         clusterPipeline, coveredClusterPipeline, compositePipeline, viewModelPipeline, viewModelEarlyPipeline,
@@ -155,7 +156,7 @@ namespace remix::forward {
                             std::shared_ptr<postfx::State> exposure, bool hardwareSrgb,
                             std::shared_ptr<probes::Authoring> authoredReflections,
                             std::shared_ptr<probes::StandaloneCapture> standaloneReflections,
-                            bool multiDrawIndirect) {
+                            bool multiDrawIndirect, bool indirectFirstInstance) {
     if (baking && !baking->compatible(physical, device, pipelines, hardwareRay, queueFamily))
       throw std::invalid_argument("Shared map bake belongs to another device or pipeline service");
     if (authoredReflections && !authoredReflections->compatible(physical, device, pipelines, hardwareRay, queueFamily))
@@ -209,6 +210,10 @@ namespace remix::forward {
       next->probeVisibility = std::make_unique<probe_batch::Cache>(physical, device);
       next->probeVisibility->prepare();
     }
+    if (next->opaqueResumePass && multiDrawIndirect && indirectFirstInstance &&
+        !next->techniquePlan.inlineReflections && !next->techniquePlan.liveDiffuse() &&
+        std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR"))
+      next->residentColorLimit = properties.limits.maxDrawIndirectCount;
     next->createPipelines(output);
     if (options.depthPrepass && next->depthBatchPipeline && multiDrawIndirect &&
         std::getenv("REMIX_DEBUG_FORWARD_DEPTH_BATCH_INDIRECT")) {

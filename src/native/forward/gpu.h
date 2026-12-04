@@ -13,6 +13,7 @@
 #include "forward/probes/local_selection_preparation.h"
 #include "forward/probe_batch/batch.h"
 #include "forward/depth_batch/batch.h"
+#include "forward/opaque_batch/arena.h"
 #include "forward/renderer.h"
 #include "forward/resources.h"
 #include "forward/shadows/maps.h"
@@ -62,6 +63,9 @@ namespace remix::forward {
       return uint64_t(extent.width) * extent.height >= 3840ull * 2160;
     }
     VkPipeline depthBatchPipeline = VK_NULL_HANDLE;
+    VkPipeline residentOpaquePipeline = VK_NULL_HANDLE, residentLightmapPipeline = VK_NULL_HANDLE,
+               residentIndexedPipeline = VK_NULL_HANDLE, residentRoughPipeline = VK_NULL_HANDLE;
+    uint32_t residentColorLimit = 0;
     VkPipeline depthBatchIndirectPipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout depthBatchIndirectSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout depthBatchIndirectLayout = VK_NULL_HANDLE;
@@ -160,6 +164,7 @@ namespace remix::forward {
       VkDescriptorSet material = VK_NULL_HANDLE;
       uint64_t alphaSampler = 0;
       uint32_t index = 0, count = 0;
+      std::optional<opaque_batch::Arena::Range> residentRange;
       uint32_t waterIndex = 0;
       std::array<uint32_t, 2> reflectionCandidates{};
 
@@ -214,6 +219,7 @@ namespace remix::forward {
       std::shared_ptr<const probe_batch::Field> probeVisibility;
       std::shared_ptr<const styled_lighting::Publication> styledLighting;
       std::unique_ptr<depth_batch::Batch> depthBatch;
+      std::array<std::shared_ptr<const opaque_batch::Arena>, 2> residentOpaque;
       VkDescriptorSet depthBatchIndirectSet = VK_NULL_HANDLE;
       std::unique_ptr<Buffer> viewModelConstants, viewModelReflectionConstants;
       Matrix viewModelProjection = scene::identity();
@@ -246,6 +252,10 @@ namespace remix::forward {
     std::vector<LightRange> lightRangeScratch;
     std::vector<depth_batch::Source> depthSourceScratch;
     depth_batch::Batch::GeometryCache depthGeometryCache;
+    std::array<std::weak_ptr<const opaque_batch::Arena>, 2> residentOpaqueCache;
+    std::array<std::vector<opaque_batch::Source>, 2> residentOpaqueRejected;
+    std::array<std::vector<opaque_batch::Source>, 2> residentOpaqueScratch;
+    std::array<std::vector<Command *>, 2> residentOpaqueDrawScratch;
     std::vector<Command *> depthDrawScratch;
     // Mesh surfaces submitted by one instance share an immutable pose vector.
     // The borrowed identity is used only within one frame's preparation.
@@ -279,6 +289,7 @@ namespace remix::forward {
     void recordWorld(VkCommandBuffer command, Statistics::CpuRecording::OpaqueVisibility &visibility);
     void createOpaqueVisibility();
     uint32_t prepareOpaqueVisibility(Statistics::CpuRecording::OpaqueVisibility &visibility);
+    void prepareResidentOpaque();
     void recordOpaqueVisibility(VkCommandBuffer command, uint32_t boundCount);
     void recordWater(VkCommandBuffer command);
     void recordViewModels(VkCommandBuffer command);

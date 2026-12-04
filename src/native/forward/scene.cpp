@@ -865,7 +865,16 @@ namespace remix::forward {
       statistics.bufferBytes += reflections->bufferBytes();
     std::array<const Buffer *, gpuFrameCount> depthPositions{};
     size_t depthPositionCount = 0;
+    std::array<const opaque_batch::Arena *, gpuFrameCount * 2> opaqueArenas{};
+    size_t opaqueArenaCount = 0;
     for (const auto &submitted : frames) {
+      for (const auto &arena : submitted.residentOpaque) {
+        const auto end = opaqueArenas.begin() + opaqueArenaCount;
+        if (arena && std::find(opaqueArenas.begin(), end, arena.get()) == end) {
+          opaqueArenas[opaqueArenaCount++] = arena.get();
+          statistics.bufferBytes += arena->bytes();
+        }
+      }
       if (submitted.depthBatch) {
         statistics.bufferBytes += submitted.depthBatch->bytes();
         if (const auto *positions = submitted.depthBatch->residentPositions()) {
