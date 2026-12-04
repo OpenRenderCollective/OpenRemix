@@ -227,6 +227,7 @@ namespace remix {
       const bool hardwareRay = m_forwardRaySupported;
       const bool multiDrawIndirect = m_multiDrawIndirect;
       const bool indirectFirstInstance = m_indirectFirstInstance;
+      const bool shaderDrawParameters = m_shaderDrawParameters;
       const auto baking = m_forwardBaking;
       const auto reflections = m_forwardReflections;
       const auto standaloneReflections = m_forwardStandaloneReflections;
@@ -240,7 +241,7 @@ namespace remix {
         auto replacement = std::make_unique<forward::Renderer>();
         replacement->initialize(physical, device, output, extent, options, encode, pipelines, hardwareRay,
                                 baking, queueFamily, exposure, srgb, reflections, standaloneReflections,
-                                multiDrawIndirect, indirectFirstInstance);
+                                multiDrawIndirect, indirectFirstInstance, shaderDrawParameters);
         next->renderer = std::move(replacement);
       });
       m_forwardPreparation = std::move(next);

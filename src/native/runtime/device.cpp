@@ -318,8 +318,10 @@ namespace remix {
                        : !skyFeatures.shaderStorageImageReadWithoutFormat  ? "storage image reads without format"
                        : !skyFeatures.shaderStorageImageWriteWithoutFormat ? "storage image writes without format"
                                                                            : "";
+    const VkBool32 shaderDrawParameters = vulkan11.shaderDrawParameters;
     features.features = {};
-    vulkan11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &vulkan12};
+    vulkan11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &vulkan12,
+                .shaderDrawParameters = shaderDrawParameters};
     vulkan12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                 .pNext = hardwareRays ? &acceleration : nullptr};
     acceleration = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, .pNext = &ray};
@@ -387,8 +389,18 @@ namespace remix {
     // Physical-device queries need only support, not device enablement.
     m_memoryBudget = m_instanceApiVersion >= VK_API_VERSION_1_1 &&
                      supportsDeviceExtension(selection.physicalDevice, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-    if (!m_traceSupported)
+    VkPhysicalDeviceShaderDrawParametersFeatures drawParameters{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
+    if (!m_traceSupported) {
       features.pNext = nullptr;
+      if (m_instanceApiVersion >= VK_API_VERSION_1_1 && properties.apiVersion >= VK_API_VERSION_1_1) {
+        VkPhysicalDeviceFeatures2 available{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &drawParameters};
+        vkGetPhysicalDeviceFeatures2(selection.physicalDevice, &available);
+        if (drawParameters.shaderDrawParameters) features.pNext = &drawParameters;
+      }
+    }
+    m_shaderDrawParameters = (m_traceSupported ? vulkan11.shaderDrawParameters : drawParameters.shaderDrawParameters);
     const auto ngxExtensions = m_ngx->deviceExtensions(m_instance, selection.physicalDevice);
     if (m_ngx->capabilities().sdk) {
       // NGX initialization can create its own shaders even when the renderer's

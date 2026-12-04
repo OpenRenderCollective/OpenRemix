@@ -114,7 +114,8 @@ namespace remix::forward {
                     std::shared_ptr<postfx::State> exposure = {}, bool hardwareSrgb = false,
                     std::shared_ptr<probes::Authoring> authoredReflections = {},
                     std::shared_ptr<probes::StandaloneCapture> standaloneReflections = {},
-                    bool multiDrawIndirect = false, bool indirectFirstInstance = false);
+                    bool multiDrawIndirect = false, bool indirectFirstInstance = false,
+                    bool shaderDrawParameters = false);
     // Target replacements may share the map bake. Only the active renderer
     // advances it, on the render thread after the owning frame-slot fence.
     std::shared_ptr<bake::Controller> bakeController() const;
