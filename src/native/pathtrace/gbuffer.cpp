@@ -26,6 +26,11 @@ namespace remix {
     primaryLayout = VK_NULL_HANDLE;
     for (auto &target : primary)
       target.reset();
+    if (geometryFramebuffer)
+      vkDestroyFramebuffer(device, geometryFramebuffer, nullptr);
+    geometryFramebuffer = VK_NULL_HANDLE;
+    for (auto &target : geometry)
+      target.reset();
     primaryInitialized = false;
   }
 
@@ -117,6 +122,16 @@ namespace remix {
                                  .height = size.height,
                                  .layers = 1};
       check(vkCreateFramebuffer(device, &fb, nullptr, &primaryFramebuffer[pass]));
+      if (!pass && geometryExtent.width) {
+        // The same attachments at the geometry's size (TraceOptions::lightingScale).
+        for (unsigned i = 0; i < 6; ++i) {
+          geometry[i] = image(true, formats[i >= 4 ? i + 1 : i], geometryExtent);
+          views[i] = geometry[i]->view;
+        }
+        fb.width = geometryExtent.width;
+        fb.height = geometryExtent.height;
+        check(vkCreateFramebuffer(device, &fb, nullptr, &geometryFramebuffer));
+      }
 
       VkShaderModule modules[2] = {};
       const trace::ShaderCode code[] = {trace::shader(trace::Stage::gbufferVert),
@@ -232,12 +247,25 @@ namespace remix {
       if (!upscaler)
         return;
     }
-    for (unsigned pass = rasterPrimary ? 0 : 1; pass < 2; ++pass) {
-      const VkExtent2D size = pass ? displayExtent : extent;
+    // The G-buffer, the same at the geometry's size (TraceOptions::lightingScale),
+    // then the stable depth, which leaves the display's depth buffer.
+    for (unsigned step = 0; step < 3; ++step) {
+      const bool geometryPass = step == 1;
+      const unsigned pass = step == 2 ? 1 : 0;
+      if (!rasterPrimary && !pass)
+        continue;
+      if (geometryPass && !geometryFramebuffer)
+        continue;
+      const VkExtent2D size = pass ? displayExtent : geometryPass ? geometryExtent : extent;
       const unsigned colors = pass ? 1 : 6;
       // Pass 1 rasterizes the opaque draws again at output resolution for the
       // compositor's stable depth.
-      gpu::GpuScope scope(command, pass ? "Stable depth (raster, output res)" : "Primary G-buffer (raster)", size);
+      gpu::GpuScope scope(command,
+                          pass           ? "Stable depth (raster, output res)"
+                          : geometryPass ? "Geometry G-buffer (raster, above the lighting's res)"
+                                         : "Primary G-buffer (raster)",
+                          size);
+      const auto framebuffer = geometryPass ? geometryFramebuffer : primaryFramebuffer[pass];
       VkClearValue clear[7] = {};
       if (pass)
         clear[0].color.float32[0] = 1;
@@ -246,7 +274,7 @@ namespace remix {
       clear[colors].depthStencil.depth = 0;
       VkRenderPassBeginInfo begin{.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                                   .renderPass = primaryPass[pass],
-                                  .framebuffer = primaryFramebuffer[pass],
+                                  .framebuffer = framebuffer,
                                   .renderArea = {{0, 0}, size},
                                   .clearValueCount = colors + 1,
                                   .pClearValues = clear};
@@ -327,12 +355,20 @@ namespace remix {
                    : backdrops && !viewModels &&
                          (phase == 0 ? draw.backdrop != 0 : phase == 1 ? draw.backdrop != 3 : draw.backdrop != 1 && draw.backdrop != 2))
             continue;
+          if (outsideView(draw))
+            continue;
           // (Bit 2: the depth range is a part of the whole; see gbuffer.frag worldDepth.)
+          const float *jitter = geometryPass ? geometryJitter : temporalFrame.jitter;
           PrimaryPush push{draw.model,
-                           {pass ? 0.f : temporalFrame.jitter[0], pass ? 0.f : temporalFrame.jitter[1]},
+                           {pass ? 0.f : jitter[0], pass ? 0.f : jitter[1]},
                            draw.surfaceIndex,
                            pass | uint32_t(draw.viewModel) << 1 | (backdrops && !pass && !viewModels ? 4u : 0u),
                            primaryReverseDepth};
+          if (geometryPass)
+            push.geometry = {displayExtent.height && size.height < displayExtent.height
+                                 ? float(size.height) / float(displayExtent.height)
+                                 : 1.f,
+                             float(size.width), float(size.height), 0.f};
           vkCmdPushConstants(target, primaryLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                              sizeof(push), &push);
           vkCmdDraw(target, draw.count, 1, 0, 0);
@@ -344,7 +380,9 @@ namespace remix {
       bool viewModels = false;
       for (size_t i = 0; i < count && !viewModels; ++i)
         viewModels = primaryDraw(i).viewModel;
-      const size_t tasks = workers && count >= 4096 ? std::min<size_t>(workers->threads(), (count + 2047) / 2048) : 0;
+      // (The geometry pass is recorded inline: the secondary buffers are the two passes'.)
+      const size_t tasks =
+          !geometryPass && workers && count >= 4096 ? std::min<size_t>(workers->threads(), (count + 2047) / 2048) : 0;
       vkCmdBeginRenderPass(command, &begin,
                            tasks ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
       if (tasks) {

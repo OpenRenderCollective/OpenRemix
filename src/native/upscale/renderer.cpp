@@ -43,6 +43,15 @@ namespace remix::upscale {
     }
     Input input(const std::unique_ptr<Image> &image) { return image ? Input{image->image, image->view} : Input{}; }
   } // namespace
+  // lighting_upsample.comp's constants.
+  struct LightingPush {
+    scene::Matrix previousCamera;
+    scene::Matrix camera;
+    float jitter[4];
+    float config[4];
+    float history[4];
+  };
+  static_assert(sizeof(LightingPush) == 176);
   struct Renderer::Gpu {
     VkDevice device{};
     VkPhysicalDevice physical{};
@@ -61,6 +70,21 @@ namespace remix::upscale {
     VkDescriptorSet set{}, sets[gpuFrameCount]{};
     VkPipelineLayout layout{};
     VkPipeline prepare{};
+    // Lighting below the geometry's resolution (LightingGuides): the pass
+    // that brings the lit frame to the render size, and what it writes.
+    VkExtent2D lighting{};
+    std::unique_ptr<Image> litColor, litMotion, litTransmission;
+    // The upsampled light kept from frame to frame (LightingGuides::frames)
+    // and the depth it was at: this frame's and the last's, by turns.
+    std::unique_ptr<Image> litDepth[2], litHistory[2];
+    uint32_t litTurn{};
+    bool litKept{};
+    float litJitter[2]{};
+    VkDescriptorSetLayout lightingSetLayout{};
+    VkDescriptorPool lightingPool{};
+    VkDescriptorSet lightingSets[gpuFrameCount]{};
+    VkPipelineLayout lightingLayout{};
+    VkPipeline lightingPipeline{};
     VkDescriptorSetLayout compositeSetLayout{}, postSetLayout{};
     VkDescriptorPool compositePool{};
     VkDescriptorSet compositeSet{};
@@ -79,6 +103,14 @@ namespace remix::upscale {
 #if REMIX_HAS_XESS
       xess.reset();
 #endif
+      if (lightingPipeline)
+        pipeline::destroyPipeline(device, lightingPipeline, nullptr);
+      if (lightingLayout)
+        pipeline::destroyPipelineLayout(device, lightingLayout, nullptr);
+      if (lightingPool)
+        vkDestroyDescriptorPool(device, lightingPool, nullptr);
+      if (lightingSetLayout)
+        pipeline::destroyDescriptorSetLayout(device, lightingSetLayout, nullptr);
       if (tonemapCompositePipeline)
         pipeline::destroyPipeline(device, tonemapCompositePipeline, nullptr);
       if (compositePipeline)
@@ -176,7 +208,7 @@ namespace remix::upscale {
   }
   void Renderer::initialize(VkPhysicalDevice physical, VkDevice device, uint32_t queueFamily, VkExtent2D render,
                             VkExtent2D display, Backend backend, std::shared_ptr<Ngx> ngx, uint32_t quality,
-                            uint32_t rrPreset) {
+                            uint32_t rrPreset, VkExtent2D lighting) {
     auto &g = *m_gpu;
     g.stats.backend = backend;
     g.device = device;
@@ -260,6 +292,55 @@ namespace remix::upscale {
     auto result = pipeline::createComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &g.prepare);
     pipeline::destroyShaderModule(device, module, nullptr);
     check(result);
+    if (lighting.width && lighting.height) {
+      g.lighting = lighting;
+      g.litColor = g.image(VK_FORMAT_R16G16B16A16_SFLOAT, render);
+      for (unsigned i = 0; i < 2; ++i) {
+        g.litDepth[i] = g.image(VK_FORMAT_R32_SFLOAT, render);
+        g.litHistory[i] = g.image(VK_FORMAT_R16G16B16A16_SFLOAT, render);
+      }
+      g.litMotion = g.image(VK_FORMAT_R32G32B32A32_SFLOAT, render);
+      g.litTransmission = g.image(VK_FORMAT_R16G16B16A16_SFLOAT, render);
+      VkDescriptorSetLayoutBinding lit[17]{};
+      for (unsigned i = 0; i < 17; ++i)
+        lit[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+      VkDescriptorSetLayoutCreateInfo lsi{
+          .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 17, .pBindings = lit};
+      check(pipeline::createDescriptorSetLayout(device, &lsi, nullptr, &g.lightingSetLayout));
+      VkDescriptorPoolSize litSize{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 17 * gpuFrameCount};
+      VkDescriptorPoolCreateInfo lpi{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                                     .maxSets = gpuFrameCount,
+                                     .poolSizeCount = 1,
+                                     .pPoolSizes = &litSize};
+      check(vkCreateDescriptorPool(device, &lpi, nullptr, &g.lightingPool));
+      VkDescriptorSetAllocateInfo lai{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                      .descriptorPool = g.lightingPool,
+                                      .descriptorSetCount = 1,
+                                      .pSetLayouts = &g.lightingSetLayout};
+      for (auto &set : g.lightingSets)
+        check(vkAllocateDescriptorSets(device, &lai, &set));
+      VkPushConstantRange litPush{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(LightingPush)};
+      VkPipelineLayoutCreateInfo lli{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                     .setLayoutCount = 1,
+                                     .pSetLayouts = &g.lightingSetLayout,
+                                     .pushConstantRangeCount = 1,
+                                     .pPushConstantRanges = &litPush};
+      check(pipeline::createPipelineLayout(device, &lli, nullptr, &g.lightingLayout));
+      VkShaderModuleCreateInfo lmi{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                   .codeSize = sizeof(lightingShader),
+                                   .pCode = lightingShader};
+      VkShaderModule litModule{};
+      check(pipeline::createShaderModule(device, &lmi, nullptr, &litModule));
+      VkComputePipelineCreateInfo lci{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                                .module = litModule,
+                                                .pName = "main"},
+                                      .layout = g.lightingLayout};
+      auto litResult = pipeline::createComputePipelines(device, VK_NULL_HANDLE, 1, &lci, nullptr, &g.lightingPipeline);
+      pipeline::destroyShaderModule(device, litModule, nullptr);
+      check(litResult);
+    }
     uint32_t count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
@@ -301,7 +382,8 @@ namespace remix::upscale {
   Statistics Renderer::statistics() const { return m_gpu->stats; }
   void Renderer::record(VkCommandBuffer command, Input color, Input depth, Input motion, Input transmission,
                         const scene::Matrix &projection, const float *jitter, float milliseconds, float sharpness,
-                        bool reset, const ReconstructionGuides &guides, const scene::Matrix &view) {
+                        bool reset, const ReconstructionGuides &guides, const scene::Matrix &view,
+                        const LightingGuides *lighting) {
     auto &g = *m_gpu;
     if (g.timestamps) {
       uint64_t times[2]{};
@@ -316,7 +398,9 @@ namespace remix::upscale {
     barrier(command);
     if (!g.initialized) {
       for (auto image : {g.depth.get(), g.reactive.get(), g.composition.get(), g.output.get(), g.dilatedDepth.get(),
-                         g.dilatedMotion.get(), g.previousDepth.get(), g.motion.get(), g.exposure.get()}) {
+                         g.dilatedMotion.get(), g.previousDepth.get(), g.motion.get(), g.exposure.get(),
+                         g.litColor.get(), g.litDepth[0].get(), g.litDepth[1].get(), g.litHistory[0].get(),
+                         g.litHistory[1].get(), g.litMotion.get(), g.litTransmission.get()}) {
         if (!image)
           continue;
         VkImageMemoryBarrier b{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -337,6 +421,72 @@ namespace remix::upscale {
       const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
       vkCmdClearColorImage(command, g.exposure->image, VK_IMAGE_LAYOUT_GENERAL, &one, 1, &range);
       barrier(command);
+    }
+    if (g.lightingPipeline && lighting) {
+      // The lit frame at the geometry's size: what the rest of this function
+      // takes as the frame.
+      const uint32_t turn = g.litTurn, last = turn ^ 1u;
+      const VkImageView litViews[17] = {color.view,
+                                        lighting->lowPosition.view,
+                                        lighting->lowNormal.view,
+                                        lighting->lowAlbedo.view,
+                                        motion.view,
+                                        transmission.view,
+                                        lighting->position.view,
+                                        lighting->normal.view,
+                                        lighting->albedo.view,
+                                        lighting->previous.view,
+                                        g.litColor->view,
+                                        g.litDepth[turn]->view,
+                                        g.litMotion->view,
+                                        g.litTransmission->view,
+                                        g.litHistory[last]->view,
+                                        g.litHistory[turn]->view,
+                                        g.litDepth[last]->view};
+      VkDescriptorImageInfo litImages[17]{};
+      VkWriteDescriptorSet litWrites[17]{};
+      const auto litSet = g.lightingSets[g.frameIndex];
+      for (unsigned i = 0; i < 17; ++i) {
+        litImages[i] = {VK_NULL_HANDLE, litViews[i], VK_IMAGE_LAYOUT_GENERAL};
+        litWrites[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        .dstSet = litSet,
+                        .dstBinding = i,
+                        .descriptorCount = 1,
+                        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                        .pImageInfo = &litImages[i]};
+      }
+      vkUpdateDescriptorSets(g.device, 17, litWrites, 0, nullptr);
+      LightingPush push{};
+      push.previousCamera = lighting->previousCamera;
+      push.camera = lighting->camera;
+      push.jitter[0] = jitter[0];
+      push.jitter[1] = jitter[1];
+      push.jitter[2] = lighting->jitter[0];
+      push.jitter[3] = lighting->jitter[1];
+      push.config[0] = reset ? 1.f : 0.f;
+      push.config[1] = float(lighting->debug);
+      // What was kept is of the last frame: not after a reset, nor a frame
+      // that did not come through here.
+      const bool kept = g.litKept && !reset && lighting->frames > 1;
+      push.history[0] = kept ? float(lighting->frames) : 0.f;
+      push.history[1] = g.litJitter[0];
+      push.history[2] = g.litJitter[1];
+      g.litKept = true;
+      g.litJitter[0] = jitter[0];
+      g.litJitter[1] = jitter[1];
+      g.litTurn = last;
+      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, g.lightingPipeline);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, g.lightingLayout, 0, 1, &litSet, 0, nullptr);
+      vkCmdPushConstants(command, g.lightingLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+      {
+        gpu::GpuScope scope(command, "Lighting upsample (to the geometry's resolution)", g.render);
+        vkCmdDispatch(command, (g.render.width + 7) / 8, (g.render.height + 7) / 8, 1);
+      }
+      barrier(command);
+      color = input(g.litColor);
+      depth = input(g.litDepth[turn]);
+      motion = input(g.litMotion);
+      transmission = input(g.litTransmission);
     }
     VkDescriptorImageInfo images[9]{};
     VkImageView views[] = {depth.view,  transmission.view, g.depth->view, g.reactive->view, g.composition->view,

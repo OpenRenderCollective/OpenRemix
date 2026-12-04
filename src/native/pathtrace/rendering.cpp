@@ -1150,6 +1150,18 @@ namespace remix {
     }
     if (upscaler)
       upscale::jitter(temporalFrame.jitter, sequence, extent, displayExtent);
+    geometryJitter[0] = geometryJitter[1] = 0;
+    if (upscaler && geometryFramebuffer) {
+      upscale::jitter(geometryJitter, sequence, geometryExtent, displayExtent);
+      // The lighting's samples move with the geometry's: each geometry pixel
+      // keeps its place among the lit pixels around it, so what it takes from
+      // them does not change from frame to frame (a jitter of the lighting's
+      // own moved every pixel's weights, albedo ratios and edge fallbacks).
+      if (options.lightingScaleDebug != 3) {
+        temporalFrame.jitter[0] = geometryJitter[0] * float(extent.width) / float(geometryExtent.width);
+        temporalFrame.jitter[1] = geometryJitter[1] * float(extent.height) / float(geometryExtent.height);
+      }
+    }
     std::copy_n(temporalFrame.jitter, 2, frame.jitter);
 #if REMIX_HAS_NUMOS
     skyActive = false;
@@ -2138,12 +2150,32 @@ namespace remix {
     }
     frameGeneration = {};
     if (upscaler) {
+      // Lit below the geometry's resolution: the upscaler first brings the
+      // frame to the geometry's size (TraceOptions::lightingScale).
+      const bool scaled = geometryFramebuffer && options.rasterPrimary;
+      upscale::LightingGuides lit;
+      if (scaled) {
+        auto guide = [](const std::unique_ptr<Image> &image) { return upscale::Input{image->handle, image->view}; };
+        lit = {.lowPosition = guide(primary[0]),
+               .lowNormal = guide(primary[1]),
+               .lowAlbedo = guide(primary[2]),
+               .position = guide(geometry[0]),
+               .normal = guide(geometry[1]),
+               .albedo = guide(geometry[2]),
+               .previous = guide(geometry[3]),
+               .camera = frame.camera,
+               .previousCamera = temporalFrame.previousCamera,
+               .jitter = {temporalFrame.jitter[0], temporalFrame.jitter[1]},
+               .debug = options.lightingScaleDebug,
+               .frames = options.lightingScaleFrames};
+      }
       upscaler->record(command, denoiser->image(denoise::Composed), denoiser->image(denoise::Depth),
                        denoiser->image(denoise::Motion), denoiser->image(denoise::Transmission), pendingProjection,
-                       temporalFrame.jitter, temporalFrame.timing[0], options.fsrSharpness, temporalFrame.flags[0],
+                       scaled ? geometryJitter : temporalFrame.jitter, temporalFrame.timing[0], options.fsrSharpness,
+                       temporalFrame.flags[0],
                        {denoiser->image(denoise::RrDiffuse), denoiser->image(denoise::RrSpecular),
                         denoiser->image(denoise::RrNormal), denoiser->image(denoise::RrHitDistance)},
-                       resources.view());
+                       resources.view(), scaled ? &lit : nullptr);
       // Frame generation (runtime/frame_generation.h) interpolates the
       // finished frame with the depth and motion the upscaler just prepared.
       frameGeneration.images = upscaler->frameGenerationInputs();

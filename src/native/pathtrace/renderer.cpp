@@ -715,6 +715,7 @@ namespace remix {
       check(vkDeviceWaitIdle(device));
     destroyTarget();
     extent = displayExtent;
+    geometryExtent = {};
     for (auto backend = selectBackend(); backend != upscale::Backend::Native; backend = selectBackend()) {
       try {
         const bool dlss = backend == upscale::Backend::DlssSr || backend == upscale::Backend::DlssRr;
@@ -737,8 +738,17 @@ namespace remix {
         extent = dlss                                ? ngx->renderSize(displayExtent, fsrQuality, backend == upscale::Backend::DlssRr)
                  : backend == upscale::Backend::Xess ? upscale::xessRenderSize(displayExtent, fsrQuality)
                                                      : upscale::renderSize(displayExtent, fsrQuality);
+        // Lighting below the geometry's resolution: the upscaler's render
+        // size is the geometry's, and the tracer's a fraction of it.
+        geometryExtent = {};
+        const uint32_t scale = std::clamp(lightingScaleRequested, 1u, 4u);
+        if (scale > 1 && preparedRasterPrimary && backend != upscale::Backend::DlssRr) {
+          geometryExtent = extent;
+          extent = {std::max((extent.width + scale - 1) / scale, 1u), std::max((extent.height + scale - 1) / scale, 1u)};
+        }
         auto next = std::make_unique<upscale::Renderer>();
-        next->initialize(physical, device, queueFamily, extent, displayExtent, backend, ngx, fsrQuality, rrPreset);
+        next->initialize(physical, device, queueFamily, geometryExtent.width ? geometryExtent : extent, displayExtent,
+                         backend, ngx, fsrQuality, rrPreset, geometryExtent.width ? extent : VkExtent2D{});
         rrPresetCreated = rrPreset;
         upscaler = std::move(next);
         break;
@@ -757,6 +767,7 @@ namespace remix {
       failedBackends |= 1u << uint32_t(backend);
       ++reconstructionFailures;
       extent = displayExtent;
+      geometryExtent = {};
     }
     auto &g = *this;
     const auto pass = displayPass;

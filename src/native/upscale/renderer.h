@@ -17,6 +17,21 @@ namespace remix::upscale {
   struct ReconstructionGuides {
     Input diffuse, specular, normalRoughness, hitDistance;
   };
+  // rtx.native.pathtrace.lightingScale: the frame was lit at `lighting`'s
+  // size, below the geometry's (the upscaler's render size). The lit frame's
+  // G-buffer and the geometry's (position, normal and kind, albedo, previous
+  // position: PathTracer::Gpu::primary), the camera matrices and the
+  // lighting's jitter; record() is then given the lit frame's colour, motion
+  // and transmission, and the geometry's jitter.
+  struct LightingGuides {
+    Input lowPosition, lowNormal, lowAlbedo, position, normal, albedo, previous;
+    scene::Matrix camera{}, previousCamera{};
+    float jitter[2]{};
+    uint32_t debug{};
+    // The upsampled light is the mean of up to this many frames (reprojected
+    // by the geometry's motion); 0 or 1: this frame's alone.
+    uint32_t frames{};
+  };
   // What frame generation takes from the upscaler: the device depth and motion
   // vectors (render pixels) it prepared for this frame, both in GENERAL.
   struct FrameGenerationInputs {
@@ -66,7 +81,7 @@ namespace remix::upscale {
     ~Renderer();
     void initialize(VkPhysicalDevice physical, VkDevice device, uint32_t queueFamily, VkExtent2D render,
                     VkExtent2D display, Backend backend = Backend::Fsr31, std::shared_ptr<Ngx> ngx = {},
-                    uint32_t quality = 1, uint32_t rrPreset = 0);
+                    uint32_t quality = 1, uint32_t rrPreset = 0, VkExtent2D lighting = {});
     // viewEffects: the path tracer's per-pixel view effects (render resolution,
     // RGBA16F; PathTracer::Gpu::viewEffects), read when composite is told they are valid.
     void configureComposite(VkRenderPass pass, VkImageView stableDepth, VkRenderPass tonemapPass,
@@ -81,7 +96,8 @@ namespace remix::upscale {
     Input preparedMotion() const;
     void record(VkCommandBuffer command, Input color, Input depth, Input motion, Input transmission,
                 const scene::Matrix &projection, const float *jitter, float milliseconds, float sharpness, bool reset,
-                const ReconstructionGuides &guides = {}, const scene::Matrix &view = {});
+                const ReconstructionGuides &guides = {}, const scene::Matrix &view = {},
+                const LightingGuides *lighting = nullptr);
     Statistics statistics() const;
     bool finishInitialization(VkQueue queue);
 

@@ -400,6 +400,7 @@ namespace remix {
     g.rrRequested = options.dlssRayReconstruction;
     g.rrCnnRequested = options.dlssRayReconstructionModel == 1;
     g.rrPresetRequested = options.dlssRayReconstructionPresetOverride ? options.dlssRayReconstructionPreset : 0;
+    g.lightingScaleRequested = options.lightingScale;
     g.failedBackends = failedBackends;
     g.fsrFailure = failure;
     // Schedule every pass's lighting pipelines before awaiting any of them.
@@ -446,6 +447,8 @@ namespace remix {
       g.fsrFailure.clear();
     }
     changed |= backend != g.requestedBackend;
+    changed |= options.lightingScale != g.lightingScaleRequested;
+    g.lightingScaleRequested = options.lightingScale;
     // A model or preset change recreates Ray Reconstruction only.
     changed |= options.dlssRayReconstruction && backend == upscale::Backend::DlssSr &&
                (rrCnn != g.rrCnnRequested || rrPreset != g.rrPresetRequested);

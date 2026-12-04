@@ -11,6 +11,9 @@ layout(push_constant) uniform Draw {
   uint surfaceIndex;
   uint stableDepth;
   vec4 reverseDepth;
+  // The pass at the geometry's size (rtx.native.pathtrace.lightingScale;
+  // x > 0): its texture footprint's scale and its size, for the frame's.
+  vec4 geometry;
 } draw;
 layout(location=0) in vec3 interpolatedPosition;
 layout(location=1) flat in vec3 normal;
@@ -78,7 +81,7 @@ void main() {
 #ifdef STABLE_DEPTH
     vec2 screen=gl_FragCoord.xy/vec2(textureSize(textures[nonuniformEXT(frame.cutConfig.x-1u)],0));
 #else
-    vec2 screen=(gl_FragCoord.xy+draw.jitter)/vec2(frame.target.xy);
+    vec2 screen=(gl_FragCoord.xy+draw.jitter)/(draw.geometry.x>0?draw.geometry.yz:vec2(frame.target.xy));
 #endif
     if(cutSurface(s.state.w,cutCoverage(screen)))discard;
   }
@@ -110,8 +113,9 @@ void main() {
     if(cameraCulled(s.state.w,dot(normal,direction)>0,nearPoint.xyz/nearPoint.w,direction/distance,distance))discard;
   }
   // Footprint per output pixel (visibilityProbe.z: render/output size).
-  uvGradX=dFdx(uv)*frame.visibilityProbe.z;
-  uvGradY=dFdy(uv)*frame.visibilityProbe.z;
+  float footprint=draw.geometry.x>0?draw.geometry.x:frame.visibilityProbe.z;
+  uvGradX=dFdx(uv)*footprint;
+  uvGradY=dFdy(uv)*footprint;
 #ifdef STABLE_DEPTH
   // Blended sheets do not occlude raster particles or coplanar feedback.
   if((s.state.w&2)!=0)discard;

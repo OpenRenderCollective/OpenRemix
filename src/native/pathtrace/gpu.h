@@ -711,8 +711,11 @@ namespace remix {
       float jitter[2] = {};
       uint32_t surfaceIndex = 0, stableDepth = 0;
       std::array<float, 4> reverseDepth{};
+      // The geometry pass of TraceOptions::lightingScale (x > 0): the texture
+      // footprint's scale and the pass's size, in place of the frame's.
+      std::array<float, 4> geometry{};
     };
-    static_assert(sizeof(PrimaryPush) == 96);
+    static_assert(sizeof(PrimaryPush) == 112);
     std::array<float, 4> primaryReverseDepth{};
     // The frame's primary draws (the frame tables' static prefix, then the rest).
     size_t primaryCount() const { return tables.primaryCount(); }
@@ -727,6 +730,15 @@ namespace remix {
     bool viewEffectsValid = false;
     VkRenderPass primaryPass[2] = {};
     VkFramebuffer primaryFramebuffer[2] = {};
+    // TraceOptions::lightingScale: the G-buffer at the upscaler's render size
+    // (position, normal, albedo, previous position, emission, PBR; pass 0's
+    // render pass and pipeline), while `extent` and everything traced are
+    // 1/scale of it. Null and zero without.
+    std::unique_ptr<Image> geometry[6];
+    VkFramebuffer geometryFramebuffer = {};
+    VkExtent2D geometryExtent = {};
+    float geometryJitter[2] = {};
+    uint32_t lightingScaleRequested = 1;
     // 0, 1: the G-buffer's and the stable depth's; 2: the G-buffer's for
     // backdrop portals (remixapi_InstanceInfoBackdropEXT).
     VkPipeline primaryPipeline[3] = {};

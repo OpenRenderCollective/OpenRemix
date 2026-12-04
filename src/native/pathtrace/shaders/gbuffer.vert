@@ -12,6 +12,9 @@ layout(push_constant) uniform Draw {
   uint surfaceIndex;
   uint stableDepth;
   vec4 reverseDepth;
+  // The pass at the geometry's size (rtx.native.pathtrace.lightingScale;
+  // x > 0): its texture footprint's scale and its size, for the frame's.
+  vec4 geometry;
 } draw;
 layout(location=0) out vec3 position;
 layout(location=1) flat out vec3 normal;
@@ -73,5 +76,5 @@ void main() {
   // the scene: ordered by its own depth only (reverse, 1e-3/w: nearer is
   // larger), and seen nearer than the world camera's near plane.
   if((draw.stableDepth&2u)!=0u)gl_Position.z=1e-3;
-  gl_Position.xy-=2*draw.jitter/vec2(frame.target.xy)*gl_Position.w;
+  gl_Position.xy-=2*draw.jitter/(draw.geometry.x>0?draw.geometry.yz:vec2(frame.target.xy))*gl_Position.w;
 }

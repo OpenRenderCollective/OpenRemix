@@ -1,0 +1,155 @@
+#version 450
+// rtx.native.pathtrace.lightingScale: the path tracer lit the frame at a
+// fraction of the geometry's resolution. Each geometry pixel takes the lit
+// frame's pixels around it that lie on its surface (same kind, plane and
+// facing), with its own albedo in place of theirs, and its depth and motion
+// from the full-resolution G-buffer. What follows (the upscaler) sees a frame
+// of the geometry's size.
+layout(local_size_x=8,local_size_y=8) in;
+// The lit frame and its G-buffer (the lighting's size).
+layout(binding=0,rgba16f) readonly uniform image2D lowColor; // a: the sheets' coverage
+layout(binding=1,rgba32f) readonly uniform image2D lowPosition;
+layout(binding=2,rgba16f) readonly uniform image2D lowNormal; // w: the surface's kind (gbuffer.frag)
+layout(binding=3,rgba8) readonly uniform image2D lowAlbedo;
+layout(binding=4,rgba32f) readonly uniform image2D lowMotion;
+layout(binding=5,rgba16f) readonly uniform image2D lowTransmission;
+// The G-buffer at the geometry's size.
+layout(binding=6,rgba32f) readonly uniform image2D position;
+layout(binding=7,rgba16f) readonly uniform image2D normal;
+layout(binding=8,rgba8) readonly uniform image2D albedo;
+layout(binding=9,rgba32f) readonly uniform image2D previous;
+layout(binding=10,rgba16f) writeonly uniform image2D outColor;
+layout(binding=11,r32f) writeonly uniform image2D outDepth;
+layout(binding=12,rgba32f) writeonly uniform image2D outMotion;
+layout(binding=13,rgba16f) writeonly uniform image2D outTransmission;
+// The light kept from the last frame (rgb, over the albedo; a: the frames in
+// it), this frame's, and the last frame's depth.
+layout(binding=14,rgba16f) readonly uniform image2D keptLight;
+layout(binding=15,rgba16f) writeonly uniform image2D outLight;
+layout(binding=16,r32f) readonly uniform image2D keptDepth;
+layout(push_constant) uniform Frame {
+  mat4 previousCamera;
+  mat4 camera;
+  vec4 jitter;  // xy: the geometry's, zw: the lighting's (pixels of each)
+  vec4 config;  // x: history reset, y: debug view (1: weights, 2: no albedo exchange, 4: motion against the tracer's)
+  vec4 history; // x: frames the light is averaged over (0: none kept), yz: the last frame's geometry jitter
+} frame;
+
+// 0 background, 1 opaque, 2 and up sheets and decals (the low three bits).
+uint kindOf(float w) { return uint(w+.5)&7u; }
+// Albedo exchange: the lit pixel's colour times this pixel's albedo over its
+// own. The offset keeps dark texels (and what is not diffuse light in the
+// colour: fog, emission, highlights) from being scaled far.
+const float albedoFloor=.04;
+
+void main() {
+  const ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(outColor);
+  if(any(greaterThanEqual(p,size)))return;
+  const ivec2 lowSize=imageSize(lowColor),lowLast=lowSize-1;
+  const vec4 P=imageLoad(position,p),N=imageLoad(normal,p);
+  const vec3 A=imageLoad(albedo,p).rgb;
+  const uint kind=kindOf(N.w);
+  const float z=abs((frame.camera*vec4(P.xyz,1)).w);
+  // The scene point this pixel shows, in the lit frame's pixels.
+  const vec2 uv=(vec2(p)+.5+frame.jitter.xy)/vec2(size);
+  const vec2 q=uv*vec2(lowSize)-.5-frame.jitter.zw;
+  const ivec2 base=ivec2(floor(q));
+  const vec2 f=q-vec2(base);
+  vec4 color=vec4(0),through=vec4(0);
+  float sum=0;
+  // An opaque pixel's colour is gathered as light: over the lit pixel's albedo
+  // (times the floor, so it stays within the colour's range), and times this
+  // pixel's at the end. That is what is kept between frames.
+  const bool asLight=kind==1u&&frame.config.y!=2;
+  // The four around it first, as a bilinear tap; where none is of this
+  // surface (an edge, a thin part), the sixteen around those.
+  for(int ring=0;ring<2&&sum<1e-3;++ring) {
+    color=vec4(0);through=vec4(0);sum=0;
+    const int low=ring==0?0:-1,high=ring==0?1:2;
+    for(int y=low;y<=high;++y)for(int x=low;x<=high;++x) {
+      const ivec2 t=clamp(base+ivec2(x,y),ivec2(0),lowLast);
+      const vec4 n=imageLoad(lowNormal,t);
+      const uint tapKind=kindOf(n.w);
+      const vec2 d=abs(vec2(x,y)-f);
+      float w=ring==0?(1-d.x)*(1-d.y):1/(1+dot(d,d));
+      w=max(w,1e-4);
+      if((kind==0u)!=(tapKind==0u))w=0;
+      else if(kind!=0u) {
+        const vec3 tapP=imageLoad(lowPosition,t).xyz;
+        // On this pixel's plane, within a share of its distance, and facing its way.
+        const float off=abs(dot(N.xyz,tapP-P.xyz));
+        w*=max(1-off/(.02*z+.01),0);
+        const float facing=max(dot(N.xyz,n.xyz),0);
+        w*=facing*facing*facing*facing;
+        if(kind!=tapKind)w*=.05;
+      }
+      if(w<=0)continue;
+      vec4 c=imageLoad(lowColor,t);
+      if(asLight)
+        c.rgb*=tapKind==1u?min(albedoFloor/(imageLoad(lowAlbedo,t).rgb+albedoFloor),8*albedoFloor/(A+albedoFloor))
+                          :albedoFloor/(A+albedoFloor);
+      color+=w*c;through+=w*imageLoad(lowTransmission,t);sum+=w;
+    }
+  }
+  const ivec2 nearest=clamp(ivec2(round(q)),ivec2(0),lowLast);
+  if(sum<1e-3) {
+    // Nothing of this surface was lit: the nearest lit pixel as it is.
+    color=imageLoad(lowColor,nearest);through=imageLoad(lowTransmission,nearest);
+    if(frame.config.y==1)color=vec4(1,0,1,1);
+    if(asLight)color.rgb*=albedoFloor/(A+albedoFloor);
+  } else {
+    color/=sum;through/=sum;
+  }
+  vec4 motion=vec4(0,0,0,1);
+  vec4 was=vec4(0);
+  if(kind==0u) {
+    motion=imageLoad(lowMotion,nearest);
+    motion.xy*=vec2(size)/vec2(lowSize);
+  } else if(frame.config.x==0) {
+    // As the tracer's own (pathtrace.comp): both ends projected, no jitter.
+    const vec4 now=frame.camera*vec4(P.xyz,1);
+    was=frame.previousCamera*vec4(imageLoad(previous,p).xyz,1);
+    if(was.w>0&&now.w>0)motion=vec4((was.xy/was.w-now.xy/now.w)*.5*vec2(size),abs(was.w)-z,1);
+  }
+  vec4 light=vec4(0);
+  if(asLight) {
+    light=vec4(color.rgb,1);
+    if(frame.history.x>1&&was.w>0&&motion.w>0) {
+      // Where this point was among the last frame's pixels, and the light of
+      // those of them that were at its depth then.
+      const vec2 h=vec2(p)+.5+frame.jitter.xy+motion.xy-frame.history.yz-.5;
+      const ivec2 corner=ivec2(floor(h));
+      const vec2 g=h-vec2(corner);
+      vec4 kept=vec4(0);
+      float share=0;
+      for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
+        const ivec2 t=corner+ivec2(x,y);
+        if(any(lessThan(t,ivec2(0)))||any(greaterThanEqual(t,size)))continue;
+        const float tapZ=imageLoad(keptDepth,t).r;
+        if(abs(tapZ-was.w)>.04*was.w+.02)continue;
+        const vec4 k=imageLoad(keptLight,t);
+        if(k.a<1||any(isnan(k))||any(isinf(k)))continue;
+        const float w=(x==0?1-g.x:g.x)*(y==0?1-g.y:g.y);
+        kept+=w*k;share+=w;
+      }
+      if(share>.05) {
+        kept/=share;
+        const float frames=min(kept.a+1,frame.history.x);
+        light=vec4(mix(kept.rgb,light.rgb,1/frames),frames);
+      }
+    }
+    color.rgb=light.rgb*(A+albedoFloor)/albedoFloor;
+  }
+  imageStore(outLight,p,light);
+  imageStore(outColor,p,color);
+  imageStore(outTransmission,p,through);
+  if(frame.config.y==4&&kind!=0u) {
+    // This motion against the tracer's own at the nearest lit pixel, in
+    // geometry pixels: green within a quarter, red by how far beyond.
+    const vec4 theirs=imageLoad(lowMotion,nearest);
+    const float apart=length(motion.xy-theirs.xy*vec2(size)/vec2(lowSize));
+    imageStore(outColor,p,vec4(apart<.25?vec3(0,.2,0):vec3(.3*apart,0,theirs.w>0?0:.3),1));
+  }
+  imageStore(outMotion,p,motion);
+  imageStore(outDepth,p,vec4(kind==0u?1e8:z));
+}
