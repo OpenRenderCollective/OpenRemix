@@ -1819,6 +1819,14 @@ namespace remix {
       }
     }
     lap(breakdown.compositeMilliseconds);
+    if (!xrResolving() && xrUiWanted()) {
+      // OpenXR without the eyes this frame (a host's menu before its world): the
+      // UI layer alone, as a quad.
+      vkCmdEndRenderPass(buffer);
+      xrRecordUi(buffer);
+      pass.renderPass = m_resumePass;
+      vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+    }
     if (m_sharedDepthImage && !m_loading) {
       // The scene's depth for the consumer, before a later pass clears it.
       gpu::GpuScope scope(buffer, "Shared frame depth", m_swapchainExtent);

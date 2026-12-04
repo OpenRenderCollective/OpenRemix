@@ -563,6 +563,22 @@ namespace remix::xr {
     const XrCompositionLayerBaseHeader *layers[] = {reinterpret_cast<XrCompositionLayerBaseHeader *>(&layer),
                                                     reinterpret_cast<XrCompositionLayerBaseHeader *>(&quad)};
     const bool show = rendered && m_imagesAcquired && m_shouldRender;
+    // The UI quad is shown with the eyes, or alone (no world view this frame).
+    const bool quadShown = ui && m_shouldRender;
+    if (quadShown) {
+      // The UI over the world, blended by its alpha (drawn over transparent
+      // black: premultiplied).
+      quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+      quad.space = m_ui.headLocked ? xr.view : xr.space;
+      quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+      quad.subImage.swapchain = xr.uiSwapchain;
+      quad.subImage.imageRect = {{0, 0}, {int32_t(m_uiTarget.extent.width), int32_t(m_uiTarget.extent.height)}};
+      const auto &p = m_ui.pose;
+      quad.pose = {{p[3], p[4], p[5], p[6]}, {p[0], p[1], p[2]}};
+      const float aspect =
+          m_uiAspect > 0 ? m_uiAspect : float(m_uiTarget.extent.height) / float(m_uiTarget.extent.width);
+      quad.size = {m_ui.width, m_ui.width * aspect};
+    }
     if (show) {
       for (int eye = 0; eye < 2; ++eye) {
         views[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
@@ -577,27 +593,12 @@ namespace remix::xr {
       layer.space = xr.space;
       layer.viewCount = 2;
       layer.views = views.data();
-      if (ui) {
-        // The UI over the world, blended by its alpha (drawn over transparent
-        // black: premultiplied).
-        quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-        quad.space = m_ui.headLocked ? xr.view : xr.space;
-        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        quad.subImage.swapchain = xr.uiSwapchain;
-        quad.subImage.imageRect = {{0, 0},
-                                   {int32_t(m_uiTarget.extent.width), int32_t(m_uiTarget.extent.height)}};
-        const auto &p = m_ui.pose;
-        quad.pose = {{p[3], p[4], p[5], p[6]}, {p[0], p[1], p[2]}};
-        const float aspect =
-            m_uiAspect > 0 ? m_uiAspect : float(m_uiTarget.extent.height) / float(m_uiTarget.extent.width);
-        quad.size = {m_ui.width, m_ui.width * aspect};
-      }
     }
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime = m_displayTime;
     end.environmentBlendMode = xr.blend;
-    end.layerCount = show ? (ui ? 2 : 1) : 0;
-    end.layers = show ? layers : nullptr;
+    end.layerCount = show ? (quadShown ? 2 : 1) : quadShown ? 1 : 0;
+    end.layers = show ? layers : quadShown ? layers + 1 : nullptr;
     xr.xrEndFrame(xr.session, &end);
     ++(show ? m_status.frames : m_status.skipped);
     m_frameBegun = m_frameDriven = m_imagesAcquired = false;
@@ -671,7 +672,8 @@ namespace remix::xr {
   }
 
   bool Session::acquireUi(uint32_t &index) {
-    if (!m_imagesAcquired || m_uiAcquired || !m_xr || !m_xr->uiSwapchain)
+    // Also without the eyes (a host's menu before its world: the quad alone).
+    if (!shouldRender() || m_uiAcquired || !m_xr || !m_xr->uiSwapchain)
       return false;
     auto &xr = *m_xr;
     XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
