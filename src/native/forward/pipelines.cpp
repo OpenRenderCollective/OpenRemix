@@ -164,7 +164,9 @@ namespace remix::forward {
         std::strcmp(localLightWorkView, "uncovered-clusters") == 0 ? 13u : 8u;
     const bool directionalOwnershipMask = mixed::bakedLightMasksEnabled() ||
         std::getenv("REMIX_DEBUG_DIRECTIONAL_OWNERSHIP_MASK") != nullptr;
-    auto graphics = [&](VkShaderModule vs, VkShaderModule fs, VkRenderPass pass, Pass mode = Pass::Opaque,
+    pipeline::GraphicsBatch batch(device);
+    auto graphics = [&](VkPipeline &destination, VkShaderModule vs, VkShaderModule fs, VkRenderPass pass,
+                         Pass mode = Pass::Opaque,
                          Coverage coverage = Coverage::Mixed, bool indexedLightmap = false,
                          bool roughDielectric = false) {
       const bool shadow = mode == Pass::Shadow, composite = mode == Pass::Composite;
@@ -279,61 +281,61 @@ namespace remix::forward {
                                                                            : layout,
                                               .renderPass = pass,
                                               .subpass = terrain ? 1u : 0u};
-      VkPipeline result;
-      check(pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &result));
-      return result;
+      batch.add(info, destination);
     };
-    opaquePipeline = graphics(vertex, fragment, worldPass);
+    graphics(opaquePipeline, vertex, fragment, worldPass);
     const auto viewModelFragment = reflectionModule(viewModelFragShader, viewModelFragCubeShader);
-    viewModelPipeline = graphics(vertex, viewModelFragment, viewModelTarget->pass(), Pass::ViewModel);
+    graphics(viewModelPipeline, vertex, viewModelFragment, viewModelTarget->pass(), Pass::ViewModel);
     if (giViewModelFragment)
-      giViewModelPipeline = graphics(vertex, giViewModelFragment, viewModelTarget->pass(), Pass::ViewModel);
+      graphics(giViewModelPipeline, vertex, giViewModelFragment, viewModelTarget->pass(), Pass::ViewModel);
     if (!std::getenv("REMIX_DEBUG_DISABLE_VIEWMODEL_EARLY_DEPTH")) {
       const auto early = reflectionModule(viewModelEarlyFragShader, viewModelEarlyFragCubeShader);
-      viewModelEarlyPipeline = graphics(vertex, early, viewModelTarget->pass(), Pass::ViewModel);
+      graphics(viewModelEarlyPipeline, vertex, early, viewModelTarget->pass(), Pass::ViewModel);
       if (giViewModelEarlyFragment)
-        giViewModelEarlyPipeline = graphics(vertex, giViewModelEarlyFragment, viewModelTarget->pass(), Pass::ViewModel);
+        graphics(giViewModelEarlyPipeline, vertex, giViewModelEarlyFragment, viewModelTarget->pass(), Pass::ViewModel);
     }
-    lightmapPipeline = graphics(lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Mapped);
-    if (!techniquePlan.liveDiffuse() && bake::directionalFieldsRequested() &&
-        !std::getenv("REMIX_DEBUG_DISABLE_INDEXED_WORLD_PIPELINE"))
-      indexedLightmapPipeline = graphics(lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Mapped, true);
-    if (indexedLightmapPipeline && largeOpaqueTarget() &&
-        !std::getenv("REMIX_DEBUG_DISABLE_INDEXED_ROUGH_DIELECTRIC"))
-      indexedRoughDielectricPipeline =
-          graphics(lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Mapped, true, true);
+    graphics(lightmapPipeline, lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Mapped);
+    const bool useIndexedLightmap = !techniquePlan.liveDiffuse() && bake::directionalFieldsRequested() &&
+        !std::getenv("REMIX_DEBUG_DISABLE_INDEXED_WORLD_PIPELINE");
+    if (useIndexedLightmap)
+      graphics(indexedLightmapPipeline, lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Mapped, true);
+    const bool useRoughDielectric = useIndexedLightmap && largeOpaqueTarget() &&
+        !std::getenv("REMIX_DEBUG_DISABLE_INDEXED_ROUGH_DIELECTRIC");
+    if (useRoughDielectric)
+      graphics(indexedRoughDielectricPipeline, lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Mapped, true, true);
     if (residentColorLimit) {
       const auto residentFragment = techniquePlan.reflectionResolve ?
           modules.add(residentSsrFragShader, sizeof(residentSsrFragShader)) :
           modules.add(residentFragShader, sizeof(residentFragShader));
-      residentOpaquePipeline = graphics(residentVertex, residentFragment, worldPass);
-      residentLightmapPipeline = graphics(residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped);
-      if (indexedLightmapPipeline)
-        residentIndexedPipeline = graphics(residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped, true);
-      if (indexedRoughDielectricPipeline)
-        residentRoughPipeline = graphics(residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped, true, true);
+      graphics(residentOpaquePipeline, residentVertex, residentFragment, worldPass);
+      graphics(residentLightmapPipeline, residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped);
+      if (useIndexedLightmap)
+        graphics(residentIndexedPipeline, residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped, true);
+      if (useRoughDielectric)
+        graphics(residentRoughPipeline, residentLightmapVertex, residentFragment, worldPass, Pass::Opaque, Coverage::Mapped, true, true);
     }
-    partialLightmapPipeline = graphics(lightmapVertex, fragment, worldPass);
-    unmappedLightmapPipeline = graphics(lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Unmapped);
-    depthPipeline = graphics(vertex, depthFragment, worldPass, Pass::Depth);
-    depthLightmapPipeline = graphics(lightmapVertex, depthFragment, worldPass, Pass::Depth);
+    graphics(partialLightmapPipeline, lightmapVertex, fragment, worldPass);
+    graphics(unmappedLightmapPipeline, lightmapVertex, fragment, worldPass, Pass::Opaque, Coverage::Unmapped);
+    graphics(depthPipeline, vertex, depthFragment, worldPass, Pass::Depth);
+    graphics(depthLightmapPipeline, lightmapVertex, depthFragment, worldPass, Pass::Depth);
     if (options.staticDepthBatch) {
       const auto batchVertex = modules.add(depthBatchVertShader, sizeof(depthBatchVertShader));
       const auto batchFragment = modules.add(depthBatchFragShader, sizeof(depthBatchFragShader));
-      depthBatchPipeline = graphics(batchVertex, batchFragment, worldPass, Pass::DepthBatch);
+      graphics(depthBatchPipeline, batchVertex, batchFragment, worldPass, Pass::DepthBatch);
     }
-    terrainPipeline = graphics(vertex, terrainFragment, worldPass, Pass::Terrain);
-    terrainLightmapPipeline = graphics(lightmapVertex, terrainFragment, worldPass, Pass::Terrain, Coverage::Mapped);
-    terrainPartialLightmapPipeline = graphics(lightmapVertex, terrainFragment, worldPass, Pass::Terrain);
+    graphics(terrainPipeline, vertex, terrainFragment, worldPass, Pass::Terrain);
+    graphics(terrainLightmapPipeline, lightmapVertex, terrainFragment, worldPass, Pass::Terrain, Coverage::Mapped);
+    graphics(terrainPartialLightmapPipeline, lightmapVertex, terrainFragment, worldPass, Pass::Terrain);
     if (techniquePlan.liveDiffuse()) {
-      giOpaquePipeline = graphics(vertex, giFragment, worldPass);
-      giLightmapPipeline = graphics(lightmapVertex, giFragment, worldPass);
-      giTerrainPipeline = graphics(vertex, giTerrainFragment, worldPass, Pass::Terrain);
-      giTerrainLightmapPipeline = graphics(lightmapVertex, giTerrainFragment, worldPass, Pass::Terrain);
+      graphics(giOpaquePipeline, vertex, giFragment, worldPass);
+      graphics(giLightmapPipeline, lightmapVertex, giFragment, worldPass);
+      graphics(giTerrainPipeline, vertex, giTerrainFragment, worldPass, Pass::Terrain);
+      graphics(giTerrainLightmapPipeline, lightmapVertex, giTerrainFragment, worldPass, Pass::Terrain);
     }
-    shadowPipeline = graphics(shadowVertex, shadowFragment, shadowPass, Pass::Shadow);
-    localShadowPipeline = graphics(localVertex, localFragment, shadowPass, Pass::Shadow);
-    compositePipeline = graphics(compositeVertex, compositeFragment, output, Pass::Composite);
+    graphics(shadowPipeline, shadowVertex, shadowFragment, shadowPass, Pass::Shadow);
+    graphics(localShadowPipeline, localVertex, localFragment, shadowPass, Pass::Shadow);
+    graphics(compositePipeline, compositeVertex, compositeFragment, output, Pass::Composite);
+    check(batch.finish());
     const VkComputePipelineCreateInfo computeInfo{
         .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,

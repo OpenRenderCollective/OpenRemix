@@ -33,6 +33,20 @@ namespace remix::pipeline {
   // Names the SPIR-V at `code` in compile reports; the code stays alive.
   void nameCode(const void *code, const char *name);
 
+  // Collect independent graphics requests before waiting on any of them.
+  // Destination handles must outlive finish().
+  class GraphicsBatch {
+  public:
+    explicit GraphicsBatch(VkDevice device);
+    ~GraphicsBatch();
+    void add(const VkGraphicsPipelineCreateInfo &info, VkPipeline &destination);
+    VkResult finish();
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+  };
+
 // The wrappers intern immutable definitions, never images, descriptor pools or
 // histories. A main-thread cache miss schedules work and returns VK_NOT_READY.
 // The compiler worker can call these while preparing replacement resources.
