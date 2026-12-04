@@ -173,6 +173,7 @@ namespace remix {
     for (int c = 0; c < 4; ++c)
       projection[c * 4 + 1] = -projection[c * 4 + 1];
     m_projections[info.type] = projection;
+    m_authoredProjections[info.type] = projection;
     m_authoredReverseDepth[info.type] = reverseDepth;
     m_cameraValid[info.type] = true;
 
@@ -265,6 +266,64 @@ namespace remix {
     }
   }
 
+  void NativeResources::applyStereoCamera(const scene::StereoInput &input) {
+    constexpr uint32_t world = REMIXAPI_CAMERA_TYPE_WORLD, sky = REMIXAPI_CAMERA_TYPE_SKY;
+    auto reverseDepthOf = [](const Matrix &projection, const Matrix &view) {
+      std::array<float, 4> result{};
+      for (int c = 0; c < 4; ++c) {
+        double value = 0;
+        for (int k = 0; k < 4; ++k)
+          value += (double(projection[k * 4 + 3]) - projection[k * 4 + 2]) * view[c * 4 + k];
+        result[c] = float(value);
+      }
+      return result;
+    };
+    if (!input.active || !m_cameraValid[world]) {
+      if (m_stereo.valid) {
+        // The host's own cameras again (a free camera rebuilds its own).
+        m_stereo = {};
+        for (uint32_t type : {world, sky}) {
+          m_projections[type] = m_authoredProjections[type];
+          if (!m_freeCamActive) {
+            m_cameras[type] = m_authoredCameras[type];
+            m_views[type] = m_authoredViews[type];
+            m_reverseDepth[type] = m_authoredReverseDepth[type];
+          }
+        }
+      }
+      return;
+    }
+    // The free camera's view where it is active (rebuilt from the authored
+    // one every frame), else the host's. The projection's x and y rows are
+    // replaced and its depth rows kept, so applying it again is the same.
+    const Matrix &baseView = m_freeCamActive ? m_views[world] : m_authoredViews[world];
+    const Matrix hostProjection = stereoFlipY(m_projections[world]);
+    try {
+      const auto composed = stereoCompose(input, baseView, hostProjection);
+      const Matrix projection = stereoFlipY(composed.centerProjection);
+      m_projections[world] = projection;
+      m_views[world] = composed.centerView;
+      m_cameras[world] = stereoFlipY(multiply(composed.centerProjection, composed.centerView));
+      m_reverseDepth[world] = reverseDepthOf(composed.centerProjection, composed.centerView);
+      if (m_cameraValid[sky]) {
+        // The 3D sky turns with the head; its scaled-down world does not move with it.
+        Matrix rotation = composed.headDelta;
+        rotation[12] = rotation[13] = rotation[14] = 0;
+        const Matrix &skyBase = m_freeCamActive ? m_views[sky] : m_authoredViews[sky];
+        const Matrix skyView = inverse(multiply(inverse(skyBase), rotation));
+        const Matrix skyProjection =
+            stereoProjection(composed.cameras.center, stereoFlipY(m_authoredProjections[sky]));
+        m_projections[sky] = stereoFlipY(skyProjection);
+        m_views[sky] = skyView;
+        m_cameras[sky] = stereoFlipY(multiply(skyProjection, skyView));
+        m_reverseDepth[sky] = reverseDepthOf(skyProjection, skyView);
+      }
+      m_stereo = composed.cameras;
+    } catch (...) {
+      m_stereo = {};
+    }
+  }
+
   void NativeResources::drawInstance(const remixapi_InstanceInfo &info, remixapi_MaterialHandle materialOverride) {
     auto mesh = m_meshes.find(key(info.mesh));
     if (mesh == m_meshes.end()) {
@@ -323,6 +382,70 @@ namespace remix {
       return {};
     const auto it = m_materials.find(description.materialOverride);
     return it == m_materials.end() ? nullptr : it->second;
+  }
+
+  void NativeResources::drawVolumeShafts(const remixapi_VolumeShaftEXT *shafts, uint32_t count) {
+    constexpr uint32_t maxShafts = 4096;
+    if (count && !shafts)
+      throw invalid;
+    std::vector<VolumeShaft> accepted;
+    accepted.reserve(std::min(count, maxShafts));
+    auto dot = [](const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    for (uint32_t i = 0; i < count && accepted.size() < maxShafts; ++i) {
+      const auto &in = shafts[i];
+      if (in.sType != REMIXAPI_STRUCT_TYPE_VOLUME_SHAFT_EXT || in.shape > REMIXAPI_VOLUME_SHAFT_ELLIPSE_EXT ||
+          (in.flags & ~REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT))
+        throw invalid;
+      const float values[] = {in.origin.x,   in.origin.y,   in.origin.z,  in.axis.x,    in.axis.y,
+                              in.axis.z,     in.halfU.x,    in.halfU.y,   in.halfU.z,   in.halfV.x,
+                              in.halfV.y,    in.halfV.z,    in.farScaleU, in.farScaleV, in.radiance.x,
+                              in.radiance.y, in.radiance.z, in.farFade,   in.softness};
+      finite(values, std::size(values));
+      if (in.farScaleU < 0 || in.farScaleV < 0 || in.radiance.x < 0 || in.radiance.y < 0 || in.radiance.z < 0 ||
+          in.farFade < 0)
+        throw invalid;
+      // An orthonormal frame from what was given: the sides made perpendicular
+      // to the axis and to each other. A degenerate shaft (no length, no width,
+      // no glow) is left out, not refused: a host's fitted mesh may collapse.
+      VolumeShaft s;
+      float axis[3] = {in.axis.x, in.axis.y, in.axis.z};
+      s.length = std::sqrt(dot(axis, axis));
+      if (!(s.length > 1e-6f))
+        continue;
+      for (int c = 0; c < 3; ++c)
+        s.axis[c] = axis[c] / s.length;
+      float u[3] = {in.halfU.x, in.halfU.y, in.halfU.z}, v[3] = {in.halfV.x, in.halfV.y, in.halfV.z};
+      const float ua = dot(u, s.axis.data());
+      for (int c = 0; c < 3; ++c)
+        u[c] -= ua * s.axis[c];
+      s.nearHalf[0] = std::sqrt(dot(u, u));
+      if (!(s.nearHalf[0] > 1e-6f))
+        continue;
+      for (int c = 0; c < 3; ++c)
+        s.u[c] = u[c] / s.nearHalf[0];
+      const float va = dot(v, s.axis.data()), vu = dot(v, s.u.data());
+      for (int c = 0; c < 3; ++c)
+        v[c] -= va * s.axis[c] + vu * s.u[c];
+      s.nearHalf[1] = std::sqrt(dot(v, v));
+      if (!(s.nearHalf[1] > 1e-6f))
+        continue;
+      for (int c = 0; c < 3; ++c)
+        s.v[c] = v[c] / s.nearHalf[1];
+      s.shape = in.shape;
+      s.flags = in.flags;
+      float scaleU = in.farScaleU, scaleV = in.farScaleV;
+      if (s.shape == REMIXAPI_VOLUME_SHAFT_ELLIPSE_EXT)
+        scaleU = scaleV = (scaleU + scaleV) * .5f;
+      s.farHalf = {s.nearHalf[0] * scaleU, s.nearHalf[1] * scaleV};
+      s.origin = {in.origin.x, in.origin.y, in.origin.z};
+      s.radiance = {in.radiance.x, in.radiance.y, in.radiance.z};
+      s.farFade = in.farFade;
+      s.softness = std::clamp(in.softness, 0.f, 1.f);
+      if (std::max({s.radiance[0], s.radiance[1], s.radiance[2]}) * std::max(1.f, s.farFade) <= 0)
+        continue;
+      accepted.push_back(s);
+    }
+    m_volumeShafts = std::move(accepted);
   }
 
   void NativeResources::appendHalo(const Halo &halo, std::vector<Draw> &&draws, const float *origin) {
@@ -463,6 +586,9 @@ namespace remix {
                 merged->compare = mod->compare;
                 merged->reference = mod->reference;
                 merged->drawAlpha = mod->drawAlpha;
+                merged->blendOverride = mod->blendOverride;
+                merged->blendSrc = mod->blendSrc;
+                merged->blendDst = mod->blendDst;
               }
               if (p & ModParts::sampling) {
                 merged->filter = mod->filter;
@@ -509,6 +635,9 @@ namespace remix {
               merged->compare = original->compare;
               merged->reference = original->reference;
               merged->drawAlpha = original->drawAlpha;
+              merged->blendOverride = original->blendOverride;
+              merged->blendSrc = original->blendSrc;
+              merged->blendDst = original->blendDst;
               merged->filter = original->filter;
               merged->wrapU = original->wrapU;
               merged->wrapV = original->wrapV;
@@ -565,8 +694,8 @@ namespace remix {
         std::copy_n(d.spriteSoft, 3, draw.spriteSoft);
         // Frames and sequences come from the mesh's sprite vertices.
         if (surface->sprite.empty())
-          draw.spriteFlags &=
-              REMIXAPI_SPRITE_SOFT_DEPTH_EXT | REMIXAPI_SPRITE_MODULATE_EXT | REMIXAPI_SPRITE_MODULATE_FADE_EXT;
+          draw.spriteFlags &= REMIXAPI_SPRITE_SOFT_DEPTH_EXT | REMIXAPI_SPRITE_MODULATE_EXT |
+                              REMIXAPI_SPRITE_MODULATE_FADE_EXT | REMIXAPI_SPRITE_LIT_EXT;
         draw.model = models[i];
         draw.bones = d.bones;
         if (d.hasRasterState) {
@@ -620,6 +749,14 @@ namespace remix {
           }
         }
         draw.blend = d.blend;
+        // A material's own blend type replaces the draw call's colour blend
+        // (Material::blendOverride); alpha keeps the draw's factors.
+        if (draw.material->blendOverride) {
+          draw.blend.enabled = true;
+          draw.blend.src = draw.material->blendSrc;
+          draw.blend.dst = draw.material->blendDst;
+          draw.blend.op = 0;
+        }
         if (d.hasRasterState && d.disableColorWrites)
           draw.blend.mask = 0;
         draw.blend.enabled |= draw.material->translucent;
@@ -827,14 +964,14 @@ namespace remix::scene {
     }
     if (const auto *order = static_cast<const remixapi_InstanceInfoRasterOrderEXT *>(
             extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_RASTER_ORDER_EXT))) {
-      // Raster-only overlays that are not masked: a traced instance has no
-      // place in the raster order, a masked one keeps its depth-sorted place.
-      if (d.classification == REMIXAPI_INSTANCE_RASTER_ONLY_EXT && !d.halo && !d.maskSource && !d.maskGroup)
+      // Not masked ones, which keep their depth-sorted place. A traced
+      // instance has its order where it is rasterized (the raster backend).
+      if (!d.halo && !d.maskSource && !d.maskGroup)
         d.rasterOrder = order->order;
     }
     if (const auto *sprite = static_cast<const remixapi_InstanceInfoSpriteEXT *>(
             extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_SPRITE_EXT))) {
-      constexpr uint32_t known = 0x1ff;
+      constexpr uint32_t known = 0x3ff;
       const bool soft = (sprite->flags & REMIXAPI_SPRITE_SOFT_DEPTH_EXT) != 0;
       if ((sprite->flags & ~known) || !std::isfinite(sprite->softDistance) || !std::isfinite(sprite->softFadeStart) ||
           !std::isfinite(sprite->softFadeEnd) || (soft && !(sprite->softDistance > 0)))

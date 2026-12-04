@@ -28,6 +28,9 @@ structures on devices without ray queries (`docs/features/software-ray-query.md`
 XeSS Super Resolution is Windows only, like FSR 4: it loads Intel's signed `libxess.dll` from the
 XeSS SDK 3.0.2 submodule `third_party/xess/xess`, pinned in `third_party/xess/upstream.json` and
 required by Windows builds (`git submodule update --init third_party/xess/xess`; `upscale/xess.h`).
+OpenXR stereo output (`docs/features/openxr.md`) builds against the headers of the OpenXR SDK 1.1.65
+submodule `third_party/openxr/OpenXR-SDK`, pinned in `third_party/openxr/upstream.json` and required by
+Vulkan builds (`git submodule update --init third_party/openxr/OpenXR-SDK`); the loader is loaded at runtime.
 Use two-space indentation and attached braces;
 `.clang-format` covers maintained first-party C/C++ only (`.clang-format-ignore` lists the
 vendored, generated and recorded sources it skips). Format with
@@ -56,6 +59,17 @@ Path-tracing SPIR-V is optimized with `spirv-opt -O` (inlined modules compile ab
 fast on NVIDIA) and stored as XZ streams in `pathtrace/shaders/embedded.bin`; `embedded.h`
 indexes them, `embedded_data.cpp` embeds the blob and `trace::shader()` decompresses a stage on
 first use (vendored XZ Embedded).
+`spirv-opt` is most of the build's time (minutes and several GB for the largest stages), so
+`scripts/shaders/stage_cache.py` keeps each finished stage in `_work/shader-cache`, keyed by its
+unoptimized SPIR-V and the tools: a stage whose SPIR-V did not change is not optimized again
+(`REMIX_SHADER_CACHE=` with no value turns the cache off). Stages run longest first
+(`-Dshader_jobs=` caps them; 0, the default, is one per CPU), their processes as many at once as
+memory holds. With the pinned SPIRV-Tools, the path tracer's `-O` runs as its own pass list in
+segments, one process each (`generate.py` `O_SEGMENTS`): the same output, but a stage holds its
+10 GB peak only for the pass that needs it, so many more stages run at once. The NUMOS sky
+is cached whole by its inputs. For iterating on shaders, `-Dshader_optimize=false` skips
+`spirv-opt` (the path tracer's shaders in seconds instead of about ten minutes; the driver then
+compiles them about twice as slowly): never for a release.
 Standalone driver probes in `tools/vulkan-probes` require `-Dvulkan_probes=true` and shader tools.
 macOS builds the native Metal backend in `src/native/metal` instead of the Vulkan runtime
 (see `docs/features/metal-backend.md`). The build generates its libraries from the

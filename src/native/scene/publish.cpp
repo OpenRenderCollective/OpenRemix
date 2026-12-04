@@ -25,6 +25,7 @@ namespace remix {
     frame.m_uiDraws.swap(m_uiDraws);
     frame.m_halos = std::move(m_halos);
     frame.m_haloDraws = m_haloDraws;
+    frame.m_volumeShafts = m_volumeShafts;
     frame.m_masks = std::move(m_masks);
     frame.m_maskDraws = m_maskDraws;
     frame.m_cutGroups = m_cutGroups;
@@ -35,6 +36,8 @@ namespace remix {
     frame.m_views = m_views;
     frame.m_authoredViews = m_authoredViews; // the host's own (applyViewModel ignores the free camera)
     frame.m_projections = m_projections;
+    frame.m_authoredProjections = m_authoredProjections;
+    frame.m_stereo = m_stereo;
     frame.m_reverseDepth = m_reverseDepth;
     frame.m_cameraValid = m_cameraValid;
     frame.m_temporalEpoch = m_temporalEpoch;

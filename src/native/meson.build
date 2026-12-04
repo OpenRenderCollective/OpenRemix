@@ -13,11 +13,14 @@ shader_tools = custom_target('shader-tools',
   command : [shader_python, shader_scripts / 'toolchain.py', '--output', '@OUTPUT@',
              '--cache', get_option('shader_tools')] + (metal_backend ? ['--metal'] : []) +
              (numos_enabled ? ['--slang'] : []),
-  depend_files : files('../../scripts/shaders/toolchain.py', '../../scripts/shaders/toolchain.lock.json'),
+  depend_files : files('../../scripts/shaders/toolchain.py', '../../scripts/shaders/toolchain.lock.json',
+                       '../../scripts/shaders/allocator/CMakeLists.txt', '../../scripts/shaders/allocator/new_delete.cpp'),
   env : shader_env, console : true)
 shader_generate = [shader_python, shader_scripts / 'generate.py', '--jobs', get_option('shader_jobs').to_string(), '--tools', shader_tools,
+                   ] + (get_option('shader_optimize') ? [] : ['--no-optimize']) + [
                    '--output', meson.current_build_dir(), '--depfile', '@DEPFILE@', '--depfile-target', '@OUTPUT0@']
-shader_generator_files = files('../../scripts/shaders/generate.py', '../../scripts/shaders/metal.py')
+shader_generator_files = files('../../scripts/shaders/generate.py', '../../scripts/shaders/metal.py',
+                               '../../scripts/shaders/stage_cache.py')
 subdir('raster/shaders')
 subdir('denoise/shaders')
 subdir('postfx/shaders')
@@ -64,7 +67,7 @@ if metal_backend
     install : true)
   subdir_done()
 endif
-shell_deps = [sdl3_dep, vulkan_dep, threads_dep, imgui_dep, nrd_dep, fsr_dep, dlss_dep, xess_dep, numos_dep]
+shell_deps = [sdl3_dep, vulkan_dep, threads_dep, imgui_dep, nrd_dep, fsr_dep, dlss_dep, xess_dep, numos_dep, openxr_dep]
 shell_args = ['-DREMIX_LIBRARY_EXPORTS=1', '-DREMIX_HAS_FORWARD=' + (get_option('forward') ? '1' : '0')] + cpp.get_supported_arguments('-Wno-missing-field-initializers', '-Wno-unused-parameter')
 subdir('platform')
 subdir('api')
@@ -123,9 +126,12 @@ elif system == 'linux'
   shell_rpath = '$ORIGIN'
 endif
 remix = shared_library('remix',
-  # runtime/hdr_output.cpp embeds the upscaler's HDR10 present stage.
+  # runtime/hdr_output.cpp embeds the upscaler's HDR10 present stage,
+  # runtime/host_passes.cpp its edge smoothing stages.
   api_sources + runtime_sources + ui_sources + [upscale_shaders],
   name_prefix : system == 'windows' ? '' : 'lib',
+  # No precompiled header: the tests link this target's objects (tests/meson.build), and
+  # meson lists clang-cl's header object among them without a rule that makes it.
   link_with : usd_libraries + sky_libraries + [shell_platform, imgui_vulkan, scene_library, raster_library, forward_library, pathtrace_library, denoise_library, upscale_library, particles_library], dependencies : shell_deps,
   include_directories : [remix_public_include, native_include, image_include], cpp_args : shell_args,
   link_args : shell_link_args, link_depends : 'api/remix.map',

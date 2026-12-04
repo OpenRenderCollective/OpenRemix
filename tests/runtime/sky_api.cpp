@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
   const auto symbol = [&](const char *name) { return dlsym(library, name); };
 #endif
   const auto setTime = reinterpret_cast<PFN_remixapi_SetSkyTimeEXT>(symbol("remixapi_SetSkyTimeEXT"));
+  const auto setLights = reinterpret_cast<PFN_remixapi_SetSkyLightsEXT>(symbol("remixapi_SetSkyLightsEXT"));
   const auto setPreset =
       reinterpret_cast<PFN_remixapi_SetSkyWeatherPresetEXT>(symbol("remixapi_SetSkyWeatherPresetEXT"));
   const auto setField = reinterpret_cast<PFN_remixapi_SetSkyWeatherFieldEXT>(symbol("remixapi_SetSkyWeatherFieldEXT"));
@@ -45,7 +46,8 @@ int main(int argc, char **argv) {
   const auto lightning =
       reinterpret_cast<PFN_remixapi_TriggerSkyLightningEXT>(symbol("remixapi_TriggerSkyLightningEXT"));
   const auto getState = reinterpret_cast<PFN_remixapi_GetSkyStateEXT>(symbol("remixapi_GetSkyStateEXT"));
-  require(setTime && setPreset && setField && clearWeather && lightning && getState, "Sky exports");
+  const auto setLens = reinterpret_cast<PFN_remixapi_SetSkyLensEXT>(symbol("remixapi_SetSkyLensEXT"));
+  require(setTime && setLights && setPreset && setField && clearWeather && lightning && getState && setLens, "Sky exports");
 
   constexpr auto invalid = REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS, early = REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
   remixapi_SkyTimeEXT time{
@@ -60,6 +62,23 @@ int main(int argc, char **argv) {
   time.timeOfDayHours = NAN;
   require(setTime(&time) == invalid, "Time of day finite");
 
+  remixapi_SkyLightsEXT lights{.structSize = sizeof(lights),
+                                .version = 1,
+                                .flags = REMIXAPI_SKY_LIGHTS_SUN_EXT | REMIXAPI_SKY_LIGHTS_MOON_EXT,
+                                .sunDirection = {0, 1, 1},
+                                .moonDirection = {0, -1, 0},
+                                .moonPhase = -1};
+  require(setLights(&lights) == early && setLights(nullptr) == early, "Lights before startup");
+  lights.structSize = 4;
+  require(setLights(&lights) == invalid, "Lights struct size");
+  lights.structSize = sizeof(lights);
+  lights.sunDirection[0] = lights.sunDirection[1] = lights.sunDirection[2] = 0;
+  require(setLights(&lights) == invalid, "Sun direction length");
+  lights.flags = REMIXAPI_SKY_LIGHTS_MOON_EXT;
+  require(setLights(&lights) == early, "Sun direction unset");
+  lights.moonDirection[1] = NAN;
+  require(setLights(&lights) == invalid, "Moon direction finite");
+
   require(setPreset("storm", 5, -1) == early && setPreset(nullptr, 0, 0) == early, "Preset before startup");
   require(setPreset("Storm", INFINITY, 0) == invalid, "Preset transition finite");
   require(setField(nullptr, 1, 0) == invalid && setField("cloudCoverageMean", NAN, 0) == invalid,
@@ -68,6 +87,40 @@ int main(int argc, char **argv) {
   require(clearWeather(1) == early && clearWeather(NAN) == invalid, "Clear weather");
   const float position[3] = {0, 100, 0}, bad[3] = {0, NAN, 0};
   require(lightning(position) == early && lightning(nullptr) == early && lightning(bad) == invalid, "Lightning");
+
+  remixapi_SkyLensEXT lens{};
+  lens.structSize = sizeof(lens);
+  lens.version = 1;
+  lens.magnification = 4;
+  lens.eyepieceCenter[2] = .1f;
+  lens.eyepieceRadius = .02f;
+  lens.objectiveCenter[2] = .4f;
+  lens.axis[2] = 2;
+  require(setLens(0, &lens) == early && setLens(3, nullptr) == early, "Lens before startup");
+  require(setLens(REMIXAPI_SKY_LENS_COUNT_EXT, &lens) == invalid, "Lens slot range");
+  const auto rejected = [&](auto &&change) {
+    auto changed = lens;
+    change(changed);
+    return setLens(0, &changed) == invalid;
+  };
+  require(rejected([](auto &l) { l.structSize = 8; }), "Lens struct size");
+  require(rejected([](auto &l) { l.flags = 2; }), "Lens flags");
+  require(rejected([](auto &l) { l.magnification = 0; }) && rejected([](auto &l) { l.magnification = NAN; }),
+          "Lens magnification");
+  require(rejected([](auto &l) { l.eyepieceRadius = 0; }), "Lens eyepiece radius");
+  require(rejected([](auto &l) { l.axis[2] = 0; }), "Lens axis");
+  require(rejected([](auto &l) { l.objectiveCenter[1] = INFINITY; }), "Lens position finite");
+  // A rectangular eyepiece needs a height direction off the axis.
+  require(rejected([](auto &l) { l.apertureAspect = 1.5f; }), "Rectangular lens without up");
+  require(rejected([](auto &l) {
+            l.apertureAspect = 1.5f;
+            l.up[2] = 1;
+          }),
+          "Rectangular lens with up along the axis");
+  lens.apertureAspect = 1.5f;
+  lens.up[1] = 1;
+  lens.flags = REMIXAPI_SKY_LENS_FLAG_CUT_EXT;
+  require(setLens(1, &lens) == early, "Rectangular lens before startup");
 
   remixapi_SkyStateEXT state{};
   require(getState(nullptr) == invalid, "State output");

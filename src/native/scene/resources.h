@@ -26,6 +26,8 @@
 #include <vector>
 
 #include "scene/free_camera.h"
+#include "scene/stereo.h"
+#include "scene/volume_shaft.h"
 #include "platform/utf8_path.h"
 
 namespace remix {
@@ -170,6 +172,11 @@ namespace remix {
     bool refreshGeometry() const { return m_refreshGeometry; }
     void setupCamera(const remixapi_CameraInfo &info);
     void applyFreeCamera(const scene::FreeCameraState &freeCam);
+    // OpenXR (scene/stereo.h): after applyFreeCamera, the world and sky
+    // cameras become the traced center view covering both eyes, and the eyes'
+    // cameras are kept for their resolve. Inactive input restores the host's.
+    void applyStereoCamera(const scene::StereoInput &input);
+    const scene::StereoCameras &stereoCameras() const { return m_stereo; }
     void drawInstance(const remixapi_InstanceInfo &info, remixapi_MaterialHandle materialOverride = nullptr);
     // Scene instances (remixapi_AddSceneInstancesEXT). Handles are nonzero and never reused.
     uint64_t createRetained(const remixapi_InstanceInfo &info);
@@ -310,6 +317,9 @@ namespace remix {
     bool cameraMediumFog() const { return m_cameraMediumFog; }
     // remixapi_CameraScreensEXT, by slot (scene/instances.cpp).
     const ScreenCameras &screenCameras() const { return m_screenCameras; }
+    // remixapi_DrawVolumeShaftsEXT: this frame's light shafts (scene/instances.cpp).
+    void drawVolumeShafts(const remixapi_VolumeShaftEXT *shafts, uint32_t count);
+    const std::vector<VolumeShaft> &volumeShafts() const { return m_volumeShafts; }
     void createLight(const remixapi_LightInfo &info, remixapi_LightHandle &handle);
     // IES profiles (remixapi_LightInfoIesProfileEXT), scene::kIesBins floats
     // each. Adding one makes a new vector, so a published frame keeps its own.
@@ -439,6 +449,8 @@ namespace remix {
     std::array<scene::Matrix, 3> m_authoredCameras, m_authoredViews;
     std::array<std::array<float, 4>, 3> m_reverseDepth, m_authoredReverseDepth;
     bool m_freeCamActive = false;
+    std::array<scene::Matrix, 3> m_authoredProjections;
+    scene::StereoCameras m_stereo;
     struct LightDefinition {
       uint64_t revision = 0;
       bool dynamic = false;
@@ -489,6 +501,7 @@ namespace remix {
     ScreenCameras m_screenCameras = {};
     std::vector<scene::Draw> m_draws, m_uiDraws, m_overlay;
     std::vector<scene::HaloGroup> m_halos;
+    std::vector<VolumeShaft> m_volumeShafts;
     size_t m_haloDraws = 0;
     // Moves a halo instance's draws into its group (the group with equal
     // parameters, or a new one); origin: a retained replay's scene origin.

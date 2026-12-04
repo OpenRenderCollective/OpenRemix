@@ -23,6 +23,11 @@
 
 #include "numos/host/numos_host.slangh"
 
+// The game's magnifier lenses (remixapi_SetSkyLensEXT): this frame's half of NUMOS's table.
+#include "numos/lib/cloud_lens.h"
+[[vk::binding(28)]] ConstantBuffer<CloudLensArgs> cloudLens;
+#include "numos/lib/cloud_lens.slangh"
+
 [[vk::binding(9)]] ConstantBuffer<AtmosphereArgs> atmosphereArgs;
 [[vk::binding(10)]] ConstantBuffer<Camera> camera;
 [[vk::binding(11)]] Texture2D<float4> cloudRender;
@@ -36,9 +41,21 @@
 [[vk::binding(19)]] SamplerState apSampler;
 [[vk::binding(20)]] Texture2D<float> linearViewZ;
 [[vk::binding(21)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> color;
+// The deepest surface of each haze froxel column, for the near field's depth-aware upsample.
+[[vk::binding(27)]] Texture2D<float> apTileDepth;
+// With flags bit 0: what the frame laid over its sky. sheetTransmittance is
+// the transmittance of everything in front of the background (sheets, fog,
+// a medium around the camera), background the sky the frame composed behind
+// them. Where the camera ray leaves the scene the frame is
+//   input = front + sheetTransmittance * background,
+// and NUMOS takes the background's place behind the sheets, not the sheets'.
+[[vk::binding(29)]] Texture2D<float4> sheetTransmittance;
+[[vk::binding(30)]] Texture2D<float4> background;
+[[vk::binding(31)]] Texture2D<float4> screenPosition;
 
 // gameSky: 0 hidden (NUMOS's sky replaces the miss), 1 under (the game's sky
 // stays behind the clouds and air), 2 over (sky pixels are left alone).
+// flags: bit 0, sheetTransmittance and background are bound.
 struct CompositePush
 {
   uint width;
@@ -48,7 +65,7 @@ struct CompositePush
   float missDepth;
   float scale;
   uint gameSky;
-  uint reserved;
+  uint flags;
 };
 [[vk::push_constant]] ConstantBuffer<CompositePush> push;
 
@@ -63,7 +80,16 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const AtmosphereArgs args = atmosphereArgs;
   const float viewZ = linearViewZ[pixel];
   const bool miss = viewZ >= push.missDepth;
-  if (miss && push.gameSky == 2u)
+  float3 screenRay = float3(0.0f);
+  bool screenMiss = false;
+  if ((push.flags & 2u) != 0u)
+  {
+    const float4 screen = screenPosition[pixel];
+    screenRay = screen.xyz;
+    screenMiss = screen.w < 0.0f && dot(screenRay, screenRay) > 0.5f;
+  }
+  const bool skyPixel = miss || screenMiss;
+  if (skyPixel && push.gameSky == 2u)
   {
     return;
   }
@@ -77,21 +103,63 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float forwardPerDistance = max(abs(cameraScreenUVToDirection(camera, uv, false).viewDirection.z), 1e-6f);
   const float viewDistance = miss ? 0.0f : viewZ / forwardPerDistance;
   vec3 radiance = input.rgb / scale;
-  if (miss && push.gameSky == 0u)
+  // Glass, water, fog or the water around the camera in front of the sky:
+  // NUMOS goes behind them (their transmittance) and their own light stays
+  // in front, instead of the sky replacing the whole pixel.
+  const bool layered = skyPixel && (push.flags & 1u) != 0u;
+  vec3 front = vec3(0.0f), through = vec3(1.0f);
+  if (layered)
   {
+    const vec3 behind = max(background[pixel].rgb, vec3(0.0f));
+    through = clamp(sheetTransmittance[pixel].rgb, vec3(0.0f), vec3(1.0f));
+    front = max(input.rgb - through * behind, vec3(0.0f)) / scale;
+    radiance = behind / scale;
+  }
+  if (skyPixel && push.gameSky == 0u)
+  {
+    // Through a lens the sky is the one its magnified ray sees, as the screen clouds'.
+    vec3 skyDirection = screenMiss ? normalize(screenRay) : ray.worldDirection;
+    uint lens = kCloudLensNone;
+    if (!screenMiss && cloudLens.lensMask != 0u)
+    {
+      lens = cloudLensFind(cloudLens.lensMask, 0u, cameraGetWorldPosition(camera), ray.worldDirection);
+    }
+    if (lens != kCloudLensNone)
+    {
+      skyDirection = cloudLensMagnify(cloudLens.lenses[lens], ray.worldDirection);
+    }
     // The cloud composite below covers the disks.
-    radiance = evalSkyRadiance(ray.worldDirection, args, pixel, push.frameIndex, push.zUp != 0u,
+    radiance = evalSkyRadiance(skyDirection, args, pixel, push.frameIndex, push.zUp != 0u,
                                /*isPrimaryRay=*/true, /*applySkyIndirectRadianceScale=*/false,
                                /*skyDisks=*/NUMOS_SKY_DISKS_ALL);
+    if (screenMiss && args.cloudSecondaryLutEnable != 0u)
+    {
+      const vec3 directionYUp = normalize(worldToAtmosphereYUp(skyDirection, push.zUp != 0u,
+                                                               args.flipUpAxis != 0u));
+      const vec4 cloud = sampleCloudDomeLutSmooth(AtmosphereCloudSecondaryLut, AtmosphereSkyViewSampler,
+                                                  cloudDomeDirToUv(directionYUp), 0.0f);
+      radiance = radiance * cloud.a + cloud.rgb;
+    }
   }
   vec3 alphaBlend = vec3(0.0f), foreground = vec3(0.0f);
   vec4 cloudOverPixel;
-  numosApplyCloudComposite(camera, args, cloudRender, cloudDepth, apFarScatter, apFarTransmittance, apSampler,
-                           pixel, miss, viewDistance, 0.0f, vec3(1.0f), radiance, alphaBlend,
-                           /*alphaBlendSurfaceValid=*/false, 0.0f, foreground, 0.0f, /*performedPSR=*/false,
-                           cloudOverPixel);
-  numosApplyAerialPerspective(camera, args, /*hostSkyOverride=*/false, apNearScatter, apFarScatter,
-                              apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler, pixel, miss,
-                              viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
+  if (screenMiss)
+  {
+    cloudOverPixel = vec4(0.0f);
+  }
+  else
+  {
+    numosApplyCloudComposite(camera, args, cloudRender, cloudDepth, apFarScatter, apFarTransmittance, apSampler,
+                             pixel, miss, viewDistance, 0.0f, vec3(1.0f), radiance, alphaBlend,
+                             /*alphaBlendSurfaceValid=*/false, 0.0f, foreground, 0.0f, /*performedPSR=*/false,
+                             cloudOverPixel);
+    numosApplyAerialPerspective(camera, args, /*hostSkyOverride=*/false, apNearScatter, apTileDepth, apFarScatter,
+                                apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler, pixel, miss,
+                                viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
+  }
+  if (layered)
+  {
+    radiance = front + through * max(radiance, vec3(0.0f));
+  }
   color[pixel] = vec4(max(radiance, vec3(0.0f)) * scale, input.a);
 }

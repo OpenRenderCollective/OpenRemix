@@ -11,6 +11,9 @@ test('Bake scene membership, content identity and snapshot ownership', bake_scen
 publish_test = executable('remix-publish-test', 'publish.cpp',
   include_directories : test_includes, link_with : scene_library, dependencies : threads_dep)
 test('Published frames and resource lifetime', publish_test, timeout : 60)
+volume_shafts_test = executable('remix-volume-shafts-test', 'volume_shafts.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Light shafts drawn, published and chosen', volume_shafts_test)
 refresh_test = executable('remix-mesh-refresh-test', 'refresh.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Mesh refresh lineage, retained replay and correspondence', refresh_test)
@@ -20,6 +23,9 @@ test('Temporal submitted-frame ownership and correspondence', temporal_test)
 light_bvh_test = executable('remix-light-bvh-test', 'light_bvh.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Analytic lights and importance hierarchy', light_bvh_test)
+light_gather_test = executable('remix-light-gather-test', 'light_gather.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Light gather kept from frame to frame', light_gather_test)
 ies_test = executable('remix-ies-test', 'ies.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('IES profiles and light cookies', ies_test)
@@ -59,3 +65,6 @@ test('Surface chart capture, content identity and ownership', bake_charts_test)
 particles_test = executable('remix-particles-test', 'particles.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Particle emitters: validation, presets, slices and spawns', particles_test)
+stereo_test = executable('remix-stereo-test', 'stereo.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Stereo center camera, eyes and head look', stereo_test)

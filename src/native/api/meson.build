@@ -16,4 +16,5 @@ api_sources = files(
   'state.cpp',
   'ui.cpp',
   'usd.cpp',
+  'xr.cpp',
 )

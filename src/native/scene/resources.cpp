@@ -29,6 +29,7 @@ namespace remix {
     m_overlay.clear();
     m_halos.clear();
     m_haloDraws = 0;
+    m_volumeShafts.clear();
     m_masks.clear();
     m_maskDraws = 0;
     m_cutGroups = 0;
@@ -79,6 +80,8 @@ namespace remix {
     for (auto &depth : m_reverseDepth)
       depth = {0, 0, -1, 1};
     m_authoredViews = m_views;
+    m_authoredProjections = m_projections;
+    m_stereo = {};
     m_authoredCameras = m_cameras;
     m_authoredReverseDepth = m_reverseDepth;
     m_freeCamActive = false;
@@ -94,6 +97,7 @@ namespace remix {
     m_uiDraws.clear();
     m_halos.clear();
     m_haloDraws = 0;
+    m_volumeShafts.clear();
     m_masks.clear();
     m_maskDraws = 0;
     m_cutGroups = 0;

@@ -367,11 +367,12 @@ fragment float4 copyFragment(Out in [[stage_in]], texture2d<float> image [[textu
       if (!t.texture)
         continue;
       const size_t offset = m.stage(staging, upload.pixels.data(), upload.pixels.size(), 16);
+      const size_t texel = upload.format == formatRgba16f ? 8 : 4;
       id<MTLBlitCommandEncoder> blit = metal::blitEncoder(command, @"Host target upload");
       [blit copyFromBuffer:staging
                  sourceOffset:offset
-            sourceBytesPerRow:size_t(upload.width) * 4
-          sourceBytesPerImage:size_t(upload.width) * upload.height * 4
+            sourceBytesPerRow:size_t(upload.width) * texel
+          sourceBytesPerImage:size_t(upload.width) * upload.height * texel
                    sourceSize:MTLSizeMake(upload.width, upload.height, upload.depth)
                     toTexture:t.texture
              destinationSlice:0
@@ -502,6 +503,12 @@ fragment float4 copyFragment(Out in [[stage_in]], texture2d<float> image [[textu
       }
       if (!vertex || !fragment || !vertex->vertex || fragment->vertex) {
         skip(m_stats.skippedShaders);
+        continue;
+      }
+      // REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT: no scene depth is handed to
+      // this backend's passes, so there are no terms to give.
+      if (pass.sceneDepthTerms) {
+        skip(m_stats.skippedViewDepth);
         continue;
       }
       const bool depthOnly = i.target == REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT;

@@ -117,12 +117,19 @@ namespace remix {
     // Sort references with keys evaluated once; draws themselves hold shared owners.
     // `order` (remixapi_InstanceInfoRasterOrderEXT): a blended draw the host
     // placed itself, after the layer's depth-sorted ones.
+    // `paint`: a blended decal, which lies on an opaque surface: drawn before
+    // the layer's other blended draws (it is under whatever stands before the
+    // surface), those the host placed first and in its order, then the rest by
+    // depth. By the depth of their centres alone, paint on paint (a
+    // displacement's second texture, an overlay on it) changed places as the
+    // camera turned.
     struct Entry {
       int layer;
       bool blended;
       float distance;
       const Draw *draw;
       uint32_t order = 0;
+      bool paint = false;
     };
     std::vector<Entry> ordered;
     ordered.reserve(m_draws.size() + m_overlay.size() + m_uiDraws.size() + 1);
@@ -144,7 +151,8 @@ namespace remix {
         // is a rasterized CUT instance, drawn outside its group's coverage.
         const bool late = draw.blend.enabled || draw.maskGroup || draw.cutGroup;
         const uint32_t order = draw.blend.enabled && !draw.maskGroup && !draw.cutGroup ? draw.rasterOrder : 0;
-        ordered.push_back({layer(draw), late, late && !order ? distance(draw) : 0.f, source, order});
+        ordered.push_back({layer(draw), late, late && !order ? distance(draw) : 0.f, source, order,
+                           draw.blend.enabled && draw.decal && !draw.maskGroup && !draw.cutGroup});
       }
     }
     std::stable_sort(ordered.begin(), ordered.end(), [](const Entry &a, const Entry &b) {
@@ -153,6 +161,12 @@ namespace remix {
       }
       if (a.blended != b.blended) {
         return !a.blended;
+      }
+      if (a.paint != b.paint) {
+        return a.paint;
+      }
+      if (a.paint && (a.order || b.order)) {
+        return a.order && b.order ? a.order < b.order : a.order != 0;
       }
       if (a.order || b.order) {
         return a.order && b.order ? a.order < b.order : !a.order;
@@ -343,10 +357,13 @@ namespace remix {
       // The captured depth is the world camera's.
       const uint32_t spriteFlags = !sprite
                                        ? 0u
-                                       : draw.spriteFlags & (draw.camera == REMIXAPI_CAMERA_TYPE_WORLD
-                                                                 ? 0x1ffu
-                                                                 : 0x1ffu & ~uint32_t(REMIXAPI_SPRITE_SOFT_DEPTH_EXT));
+                                       : draw.spriteFlags &
+                                             (draw.camera == REMIXAPI_CAMERA_TYPE_WORLD
+                                                  ? 0x3ffu
+                                                  : 0x3ffu & ~uint32_t(REMIXAPI_SPRITE_SOFT_DEPTH_EXT |
+                                                                       REMIXAPI_SPRITE_LIT_EXT));
       g.sprite.soft += (spriteFlags & REMIXAPI_SPRITE_SOFT_DEPTH_EXT) != 0;
+      g.sprite.commands += sprite;
       out.firstIndex = draw.firstIndex;
       out.count = draw.indexCount ? draw.indexCount : uint32_t(draw.surface->indices.size());
       out.baseVertex = draw.vertexOffset;
@@ -399,6 +416,26 @@ namespace remix {
       out.push.factor[1] = linear(float((b.factor >> 8) & 255) / 255);
       out.push.factor[2] = linear(float(b.factor & 255) / 255);
       out.push.factor[3] = float(b.factor >> 24) / 255;
+      if (sprite) {
+        // A sprite overlay's factor push constant holds its parameters
+        // (spriteParameters, at record), so a blend argument that is the
+        // texture factor would read those: the factor goes in the tint
+        // instead, the argument becomes one. Exact for SELECTARG and the
+        // MODULATE operations; ADD and colour operation 7 keep the parameters.
+        auto fold = [&](uint32_t op, uint32_t arg1, uint32_t arg2, uint32_t shift1, uint32_t shift2, int first,
+                        int count) {
+          const bool use1 = op == 1 || (op >= 3 && op <= 5), use2 = op >= 2 && op <= 5;
+          for (int pass = 0; pass < 2; ++pass) {
+            if (!(pass == 0 ? use1 && arg1 == 3 : use2 && arg2 == 3))
+              continue;
+            for (int c = first; c < first + count; ++c)
+              out.push.tint[c] *= out.push.factor[c];
+            out.push.state[0] &= ~(3u << (pass == 0 ? shift1 : shift2));
+          }
+        };
+        fold(b.colorOp, b.color1, b.color2, 2, 4, 0, 3);
+        fold(b.alphaOpTexture, b.alpha1, b.alpha2, 8, 10, 3, 1);
+      }
       if (!silhouette) {
         g.commands.push_back(out);
         return;
@@ -661,6 +698,7 @@ namespace remix {
         }
     }
     g.finishInfected();
+    g.finishSprite();
     m_profile.stagingAllocateMilliseconds = g.stagingAllocateMs;
     m_profile.stagingWriteMilliseconds = g.stagingWriteMs;
     m_profile.stagingBuffers = g.stagingBuffers;
@@ -741,6 +779,10 @@ namespace remix {
       if (layout != bound.layout || setCount != bound.setCount || sets[0] != bound.sets[0] ||
           (setCount == 2 && sets[1] != bound.sets[1])) {
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, setCount, sets, 0, nullptr);
+        // A sprite overlay's lighting (set 2).
+        if (draw.sprite && g.sprite.lightSet)
+          vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &g.sprite.lightSet, 0,
+                                  nullptr);
         bound.layout = layout;
         bound.setCount = setCount;
         bound.sets[0] = sets[0];

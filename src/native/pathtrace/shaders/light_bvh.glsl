@@ -4,6 +4,42 @@ struct LightEmitter { vec4 positionRadius; vec4 radiance; vec4 corners[3]; vec4 
 struct LightNode { vec4 minimumPower; vec4 maximum; uvec4 links; };
 layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer LightEmitters { LightEmitter data[]; };
 layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer LightNodes { LightNode data[]; };
+// A sphere light's shadow clearance (corners[2].z;
+// remixapi_LightInfoShadowClearanceEXT): nothing nearer its centre than that
+// shadows it. The visibility ray from `origin` to `endpoint` (a point of the
+// emitter) ends where it enters that sphere; from within it, at once.
+vec3 clearedEndpoint(LightEmitter light,vec3 origin,vec3 endpoint) {
+  float clearance=light.radiance.w==0?light.corners[2].z:0;
+  if(clearance<=0)return endpoint;
+  vec3 delta=endpoint-origin;float reach=length(delta);
+  if(reach<=1e-6)return endpoint;
+  vec3 direction=delta/reach,from=origin-light.positionRadius.xyz;
+  float along=dot(from,direction),outside=dot(from,from)-clearance*clearance;
+  if(outside<=0)return origin;
+  float discriminant=along*along-outside;
+  if(discriminant<=0)return endpoint;
+  float entry=-along-sqrt(discriminant);
+  return entry>0&&entry<reach?origin+direction*entry:endpoint;
+}
+// Within its clearance a sphere light lights as from the clearance's distance
+// (times distance squared over clearance squared): what holds the glow is in
+// it, not beside a small bright ball whose outline shows on it.
+// The same for the tree's samples, which take a direction: within its
+// clearance (the squared clearance returned; 0 outside it) the light is a
+// point at its centre, of the solid angle it has from the clearance's
+// distance. A sphere sampled there showed its outline on what holds it: all
+// of it lit a surface within the ball, a sliver of it the surface beside.
+// A sphere light's hold distance (corners[2].w;
+// remixapi_LightInfoFalloffEXT) holds its strength the same way, and shadows
+// nothing less.
+float heldDistance2(LightEmitter light,float distance2) {
+  float clearance=max(light.corners[2].z,light.corners[2].w);
+  return clearance>0&&distance2<clearance*clearance?clearance*clearance:0;
+}
+float clearanceFade(LightEmitter light,float distance2) {
+  float clearance=light.radiance.w==0?max(light.corners[2].z,light.corners[2].w):0;
+  return clearance>0?min(1,distance2/(clearance*clearance)):1;
+}
 float lightRandom(inout uint state) {
   state=hash(state+0x9e3779b9u);return float(state>>8)*(1.0/16777216.0);
 }
@@ -166,8 +202,9 @@ struct LightOccluder { float t; vec3 p; vec3 n; vec3 transmission; };
 bool localOccluder(accelerationStructureEXT scene,vec3 origin,vec3 direction,inout LightOccluder hit) {
   rayQueryEXT query;
   profileRay(16);
-  // With no blended geometry, any hardware-opaque hit blocks the segment.
-  // Scenes containing transmitting layers keep ordered closest-hit traversal.
+  // With no blended layer these rays can meet (none, or only wholly blended
+  // instances, which skipBlendedSecondaryRays leaves out), any hit blocks the
+  // segment. Transmitting layers in reach keep ordered closest-hit traversal.
   uint flags=(firstOpaqueHit?gl_RayFlagsTerminateOnFirstHitEXT:gl_RayFlagsNoneEXT)|shadowFlags();
   rayQueryInitializeEXT(query,scene,flags,shadowMask(),origin,contactGap(hit.t),direction,hit.t);
   while(rayQueryProceedEXT(query)) {
@@ -176,6 +213,7 @@ bool localOccluder(accelerationStructureEXT scene,vec3 origin,vec3 direction,ino
     Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+rayQueryGetIntersectionGeometryIndexEXT(query,false)];
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue; // Paint does not cast a separate sheet shadow.
+    if(additiveSurface(s))continue; // Added light casts no shadow.
     if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(20);continue;}
     profileAlpha(s,16);
     if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false))){profileRay(19);continue;}
@@ -332,6 +370,23 @@ LocalCandidate triangleCandidate(LightEmitter light,Hit hit,inout uint state,boo
   result.distance=sqrt(distance2);
   return result;
 }
+// A sphere light's sampled cone (1 - cos of its half angle; the whole
+// sphere from inside it) and the measure its radiance is scaled by (twice
+// that: its solid angle over pi). With soft sphere lights
+// (TraceOptions::softSphereLights) the measure is r^2 / (d^2 + r^2), the
+// solid angle's far-field value, and a point inside the sphere samples the
+// half towards its centre as one on its surface would: the light then falls
+// off smoothly through the sphere's surface. Solid, a surface inside the
+// sphere sees it in every direction above it, so where the sphere sank into a
+// wall the wall showed a flat disc of the brightest light, its edge where the
+// sphere left the wall.
+void sphereLightCone(float distance2,float radius,out float oneMinusCos,out float measure) {
+  bool soft=(frame.localConfig.w&0x20000000u)!=0u;
+  float sinMax2=min(1,radius*radius/max(distance2,1e-20));
+  // Stable for small, distant lights: 1-sqrt(1-x) = x/(1+sqrt(1-x)).
+  oneMinusCos=distance2<=radius*radius?(soft?1:2):sinMax2/(1+sqrt(max(0,1-sinMax2)));
+  measure=soft?radius*radius/(distance2+radius*radius):2*oneMinusCos;
+}
 LocalCandidate localCandidate(LightEmitter light,Hit hit,inout uint state,bool angular,vec2 blue,uint stream) {
   if(light.radiance.w!=0)return triangleCandidate(light,hit,state,angular,blue,stream);
   LocalCandidate result;result.physical=result.specular=vec3(0);result.endpoint=hit.p;result.distance=0;
@@ -339,13 +394,12 @@ LocalCandidate localCandidate(LightEmitter light,Hit hit,inout uint state,bool a
   float distance2=dot(delta,delta),radius=light.positionRadius.w;
   float attenuation=emitterFalloff(light,distance2);
   if(attenuation==0)return result;
-  bool inside=distance2<=radius*radius;
+  float held2=heldDistance2(light,distance2);bool held=held2>0,inside=!held&&distance2<=radius*radius;
   vec3 axis=distance2>1e-20?delta*inversesqrt(distance2):hit.n;
-  float sinMax2=min(1,radius*radius/max(distance2,1e-20));
-  // Stable for small, distant lights: 1-sqrt(1-x) = x/(1+sqrt(1-x)).
-  float oneMinusCos=inside?2:sinMax2/(1+sqrt(max(0,1-sinMax2)));
+  // (Held: as from the hold's distance, and never from within the sphere.)
+  float oneMinusCos,measure;sphereLightCone(held?max(held2,radius*radius*1.0001):distance2,radius,oneMinusCos,measure);
   vec2 sampleU=localEmitterSample(vec2(lightRandom(state),lightRandom(state)),blue,stream);
-  float cosTheta=1-sampleU.x*oneMinusCos;
+  float cosTheta=held?1:1-sampleU.x*oneMinusCos;
   float sinTheta=sqrt(max(0,(1-cosTheta)*(1+cosTheta)));
   float phi=6.28318530718*sampleU.y;
   vec3 tangent=normalize(cross(abs(axis.z)<.999?vec3(0,0,1):vec3(0,1,0),axis));
@@ -356,10 +410,10 @@ LocalCandidate localCandidate(LightEmitter light,Hit hit,inout uint state,bool a
   vec3 perpendicular=delta-direction*projected;
   float root=sqrt(max(0,radius*radius-dot(perpendicular,perpendicular)));
   float distance=max(0,inside?projected+root:projected-root);
-  vec3 scale=emitterRadiance(light,-direction)*(2*oneMinusCos*cosine*attenuation)*frame.localScale.x;
+  vec3 scale=emitterRadiance(light,-direction)*(measure*cosine*attenuation)*frame.localScale.x;
   result.physical=materialResponse(hit,direction,result.specular)*scale;
   result.specular*=scale;
-  result.endpoint=hit.p+direction*distance;result.distance=distance;
+  result.endpoint=clearedEndpoint(light,hit.p,hit.p+direction*distance);result.distance=distance;
   return result;
 }
 float localLuminance(vec3 value) { return dot(value,vec3(.2126,.7152,.0722)); }
@@ -744,13 +798,11 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
       float distance2=dot(delta,delta),radius=light.positionRadius.w;
       float attenuation=emitterFalloff(light,distance2);
       if(attenuation==0)continue;
-      bool inside=distance2<=radius*radius;
+      float held2=heldDistance2(light,distance2);bool held=held2>0,inside=!held&&distance2<=radius*radius;
       vec3 axis=distance2>1e-20?delta*inversesqrt(distance2):hit.n;
-      float sinMax2=min(1,radius*radius/max(distance2,1e-20));
-      // Stable for small, distant lights: 1-sqrt(1-x) = x/(1+sqrt(1-x)).
-      float oneMinusCos=inside?2:sinMax2/(1+sqrt(max(0,1-sinMax2)));
+      float oneMinusCos,measure;sphereLightCone(held?max(held2,radius*radius*1.0001):distance2,radius,oneMinusCos,measure);
       vec2 sampleU=localEmitterSample(vec2(lightRandom(state),lightRandom(state)),blue,sampleIndex*8u);
-      float cosTheta=1-sampleU.x*oneMinusCos;
+      float cosTheta=held?1:1-sampleU.x*oneMinusCos;
       float sinTheta=sqrt(max(0,(1-cosTheta)*(1+cosTheta)));
       float phi=6.28318530718*sampleU.y;
       vec3 tangent=normalize(cross(abs(axis.z)<.999?vec3(0,0,1):vec3(0,1,0),axis));
@@ -761,9 +813,9 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
       vec3 perpendicular=delta-direction*projected;
       float root=sqrt(max(0,radius*radius-dot(perpendicular,perpendicular)));
       distance=max(0,inside?projected+root:projected-root);
-      vec3 scale=emitterRadiance(light,-direction)*(2*oneMinusCos*cosine*attenuation)*frame.localScale.x;
+      vec3 scale=emitterRadiance(light,-direction)*(measure*cosine*attenuation)*frame.localScale.x;
       physical=materialResponse(hit,direction,physicalSpecular)*scale;physicalSpecular*=scale;
-      endpoint=hit.p+direction*distance;
+      endpoint=clearedEndpoint(light,hit.p,hit.p+direction*distance);
     }
     // A spot light facing away or a back-facing response: no visibility ray.
     if(localLuminance(physical)<=0)continue;

@@ -76,7 +76,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 sharcPreviousCamera;
   vec4 sun;
   uint64_t lightNodes, lightEmitters;
-  uvec4 localConfig; // active lights, samples, generation low, generation high + adaptive (bit 31) + guide spheres (bit 30)
+  uvec4 localConfig; // active lights, samples, generation low, generation high + adaptive (bit 31) + guide spheres (bit 30) + soft spheres (bit 29)
   vec4 localScale; // radiance multiplier, reach, guiding requested, inverse reach squared
   uint64_t lightGuideRead, lightGuideWrite;
   uvec4 lightGuideConfig; // capacity, node count, inverse cell size (float bits), leaf remap entries this frame
@@ -108,7 +108,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   uvec4 sparseConfig; // sparse rendering active, threshold levels passed of 256, reserved
   uint64_t volumeGrid; // volumetrics (volume.glsl): the cells of every level
   float animationTime, upAxis; // seconds (wrapped), for scrolling maps; the world's up axis (0 x, 1 y, 2 z)
-  uvec4 volumeConfig; // active, cells per side, levels, update interval (frames)
+  uvec4 volumeConfig; // bit 0 a medium is marched, bit 1 the cells are lit for overlays alone, bit 2 they take reflected light; cells per side, levels, update interval (frames); x 0 y 1: raster fog (volume_policy.h rasterFog)
   uvec4 volumeFrame; // update counter, history samples, march steps, reset
   vec4 volumeParams; // smallest cell (world units), march distance, scattered light scale, base height
   vec4 volumeMedium; // scattering albedo; extinction per world unit
@@ -136,13 +136,17 @@ layout(set=0,binding=3,std140) uniform Frame {
   uvec4 rayPortalConfig; // teleports per camera ray, exit offset (float bits, world units), reserved
   vec4 rayPortalPlanes[2]; // per index: dot(front normal, p) at its opening's plane (local x = 0)
   uint64_t wavefrontPaths; uint wavefrontStride,wavefrontFlags; // wavefront indirect records (pathtrace.comp WavefrontPlanes), plane stride in 16 bytes, bit 0: shadow queue
-  uint64_t primaryLocal; uvec2 primaryLocalPadding; // split primary results (pathtrace.comp PrimaryLocals; 0: one launch)
+  uint64_t primaryLocal; // split primary results (pathtrace.comp PrimaryLocals; 0: one launch)
+  uint64_t sheetTiles; // the sheet passes' tiles (pathtrace.comp SheetTiles; 0: they launch over the screen)
   vec4 previousRayPortals[32]; // rayPortals as the previous traced frame had them (zero: the pair was closed)
+  vec4 volumeShafts[160]; // remixapi_DrawVolumeShaftsEXT, 5 per shaft (volume_policy.h packVolumeShaft)
+  uvec4 volumeShaftConfig; // shafts drawn, reserved
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;
 // Instance mask bit of reflection-only instances (the player's own body):
-// bounce rays see them, camera, shadow and light-visibility rays do not.
+// bounce rays see them, camera rays do not, shadow and light-visibility rays
+// only with rtx.native.pathtrace.playerModelShadows (pathConfig.w bit 16).
 const uint reflectionOnlyInstanceMask=16u;
 // Set when the camera's primary surface is a view model: the rays of its path
 // see view models too (they shadow themselves); every other ray passes them.
@@ -157,7 +161,9 @@ uint bounceMask(){return secondaryMask()|(viewModelPath?0u:reflectionOnlyInstanc
 // surfaces): instances of decals alone are left out of their traversal, so a
 // ray leaving a painted wall does not visit every quad of paint above it.
 const uint decalInstanceMask=32u;
-uint shadowMask(){return secondaryMask()&~decalInstanceMask;}
+// With playerModelShadows the player's own body shadows the scene, not the
+// view model it holds (the hand is inside that body).
+uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath?reflectionOnlyInstanceMask:0u);}
 layout(set=0,binding=6) uniform sampler2D textures[4096];
 // remixapi_InstanceInfoMaskEXT CUT: the camera does not see a surface where
 // its mask group's coverage is set (state.w bits 16-21: the group). Coverage
@@ -598,6 +604,19 @@ float blendModulation(Surface s, vec2 uv, float alpha) {
   float low=clamp(m.y-m.x,0,1),high=clamp(m.y+m.x,0,1);
   return high>low?smoothstep(low,high,alpha):step(low,alpha);
 }
+// remixapi_MaterialColorModulationEXT (material.x bit 16; frame_tables.h
+// colorModulationFields): the colour a second texture multiplies the
+// material's by, at the mesh coordinates through its transform, moved by its
+// scroll (the offset taken modulo 1: the texture repeats).
+vec3 colorModulation(Surface s, vec2 uv) {
+  if((s.material.x&65536u)==0u)return vec3(1);
+  vec2 u=unpackHalf2x16(floatBitsToUint(s.film.y)),o=unpackHalf2x16(floatBitsToUint(s.film.z));
+  vec2 v=unpackHalf2x16(floatBitsToUint(s.film.w));
+  vec2 at=vec2(dot(u,uv),dot(v,uv))+o+fract(unpackHalf2x16(s.filmMaps.y)*frame.animationTime);
+  uint slot=s.filmMaps.x;
+  return slotTexel(slot,textureGrad(textures[nonuniformEXT(slot)],at,vec2(dot(u,uvGradX),dot(v,uvGradX)),
+      vec2(dot(u,uvGradY),dot(v,uvGradY)))).rgb;
+}
 // Which operands the coverage reads: bit 0 the texture (its coordinates),
 // bit 1 the vertex alpha. Blend modulation reads the coordinates as well.
 uint alphaOperands(Surface s) {
@@ -635,6 +654,7 @@ vec4 materialColor(Surface s, vec4 texel, vec4 vertex) {
 vec4 materialColor(Surface s, vec2 uv, vec4 vertex) {
   vec4 color = materialColor(s, albedoTexel(s, uv), vertex);
   color.a = blendModulation(s, uv, color.a);
+  color.rgb *= colorModulation(s, uv);
   return color;
 }
 // The colour a surface reflects, what it emits (when `emissive`) and `self`,
@@ -662,8 +682,10 @@ vec4 materialSurface(Surface s, vec2 uv, vec4 vertex, bool emissive, out vec3 em
   vec4 texel = albedoTexel(s, uv);
   vec4 color = materialColor(s, texel, vertex);
   color.a = blendModulation(s, uv, color.a);
+  vec3 second = colorModulation(s, uv);
+  color.rgb *= second;
   self = vec3(0);
-  if ((s.material.x&32u)==0) { emission = emissive ? materialEmission(s, uv) : vec3(0); return color; }
+  if ((s.material.x&32u)==0) { emission = emissive ? materialEmission(s, uv) * second : vec3(0); return color; }
   uint mask = (s.material.x>>6)&3u;
   vec4 map = s.textureState.z==0 ? vec4(1) : materialTexel(s, s.textureState.z-1, uv);
   vec3 m = (mask==2u ? vec3(map.a) : map.rgb) * (mask==1u ? texel.a : 1.) * s.emission.w;
@@ -680,7 +702,25 @@ float selfShare(vec3 reflecting, vec3 self) {
 }
 bool decalSurface(Surface s) { return (s.state.w&64u)!=0; }
 bool coverageBlended(Surface s) { return (s.state.w&34u)==2u; }
-bool blendedAtAlpha(Surface s,float a) { return (s.state.w&2u)!=0&&a<1; }
+// A blended draw is a layer only where it lets something through. Coverage
+// within half an 8-bit step of one covers fully: vertex alpha interpolated
+// from three 255s sums its barycentrics to just under one, which made every
+// pixel of a sprite drawn at full alpha (ULTRAKILL's blood drops) a sheet.
+bool blendedAtAlpha(Surface s,float a) { return (s.state.w&2u)!=0&&a<1-.5/255; }
+// Additive blending (frame_tables.h state.x bit 14: destination factor ONE,
+// source ONE or, bit 15, SRC_ALPHA; a host's glows, sparks and boost trails):
+// the surface is light added over what is behind it, not matter. Wherever it
+// is drawn (with SRC_ALPHA: where its coverage shows it, as any blended layer;
+// visibleAlpha) it transmits everything and emits its colour, times its
+// coverage with SRC_ALPHA: a
+// blended hit of zero coverage, which no coverage layer is, and which the
+// composition adds whole (pathtrace.comp additiveLayer). Shadow rays pass it.
+bool additiveSurface(Surface s) { return (s.state.x&16384u)!=0u; }
+void additiveHit(Surface s,inout vec4 color,inout vec3 emission,inout vec3 self) {
+  if(!additiveSurface(s))return;
+  emission+=(color.rgb+self)*((s.state.x&32768u)!=0u?color.a:1.);
+  color=vec4(0);self=vec3(0);
+}
 bool alphaPass(Surface s, float a) {
   float ref=uintBitsToFloat(s.state.z); uint op=s.state.y;
   return op==7 || (op==1&&a<ref) || (op==2&&a==ref) || (op==3&&a<=ref) ||
@@ -690,7 +730,9 @@ bool alphaPass(Surface s, float a) {
 // Zero-coverage texels do not represent an interaction. A tinted sheet still
 // transmits its color at zero opacity and must remain in the layer traversal.
 bool visibleAlpha(Surface s,float a) {
-  return alphaPass(s,a)&&(!coverageBlended(s)||a>0);
+  // An additive layer with source factor ONE shows at any coverage: alpha
+  // takes no part in its blend (additiveSurface, state.x bit 15 clear).
+  return alphaPass(s,a)&&(!coverageBlended(s)||a>0||(s.state.x&49152u)==16384u);
 }
 // Whether a surface shows its thin film: it has one, and films are on
 // (frame.pathConfig.w bit 9 clear; iridescence.glsl).

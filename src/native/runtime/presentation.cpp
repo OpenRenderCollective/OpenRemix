@@ -438,7 +438,9 @@ namespace remix {
     }
     // "rtx.native.asyncPresent". The headless editor acknowledges each frame
     // only once it is complete, so it always presents synchronously.
-    const bool async = m_profiles.current().asyncPresent && !m_headless;
+    // OpenXR pairs each frame's xrBeginFrame with its xrEndFrame on this
+    // thread: synchronous too.
+    const bool async = m_profiles.current().asyncPresent && !m_headless && !xrActive();
     if (!async && !m_asyncActive) {
       if (latencyWanted() != latencyActive())
         applyLatencyMode();
@@ -577,7 +579,8 @@ namespace remix {
       std::unique_lock queueLock(m_queueMutex, std::defer_lock);
       if (m_recreateSurface || m_rebuild || !m_swapchain || m_vsync != m_presenterVsync ||
           m_frameGenerationRequested != m_presenterFrameGeneration || wantsHdr10() != m_hdr10Requested ||
-          state.drawableWidth != m_swapchainExtent.width || state.drawableHeight != m_swapchainExtent.height) {
+          state.drawableWidth != windowExtent().width ||
+           state.drawableHeight != windowExtent().height || xrTargetStale()) {
         status = recreateSwapchain();
         if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
           return fail();
@@ -862,6 +865,12 @@ namespace remix {
         measured(release, [&] { raster.finishFrame(); });
       }
     } endFrame{m_raster, m_frameBreakdown.presentReleaseMilliseconds};
+    // OpenXR: the frame begun for this Present ends on every way out, after
+    // its commands were submitted (shown) or without them (not shown).
+    struct XrEnd {
+      RemixNativeRuntime &runtime;
+      ~XrEnd() { runtime.xrEndFrame(); }
+    } xrEnd{*this};
     Stopwatch setupTime{m_frameBreakdown.presentSetupMilliseconds};
     if (!m_headless && !m_window.isVulkanSurfaceCurrent()) {
       m_recreateSurface = true;
@@ -877,7 +886,8 @@ namespace remix {
       if (!m_headless &&
           (m_recreateSurface || m_rebuild || !m_swapchain || m_vsync != m_presenterVsync ||
            m_frameGenerationRequested != m_presenterFrameGeneration || wantsHdr10() != m_hdr10Requested ||
-           state.drawableWidth != m_swapchainExtent.width || state.drawableHeight != m_swapchainExtent.height)) {
+           state.drawableWidth != windowExtent().width ||
+           state.drawableHeight != windowExtent().height || xrTargetStale())) {
         status = recreateSwapchain();
         if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
           return fail();
@@ -886,9 +896,12 @@ namespace remix {
       if (!m_swapchain && !m_sharedImage) {
         return REMIXAPI_ERROR_CODE_SUCCESS;
       }
+      // OpenXR: xrWaitFrame paces this frame to the headset, outside the lock.
+      xrWaitFrame();
       queueLock.lock();
       updateFreeCamera();
       m_raster.applyFreeCamera(m_freeCamera);
+      xrPrepareFrame();
       publishParticles();
       prepareSettings();
       {
@@ -1626,9 +1639,11 @@ namespace remix {
       const bool masks = !m_loading && raster.maskRuns() != 0;
       // Frame generation takes the frame as it is before the UI layer.
       const bool hudless = generated.count && m_frameGeneration && !m_loading;
+      // OpenXR: the eyes are resolved from the frame without its HUD.
+      const bool xrResolve = xrResolving();
       // Particles draw between the world and the view model (with frame
       // generation, after the frame it takes, as the UI).
-      const bool split = halos || masks || hudless || particles || rasterSky;
+      const bool split = halos || masks || hudless || particles || rasterSky || xrResolve;
       // The host's screen-space passes (remixapi_HostPassEXT) take the frame,
       // view model included, between render passes before its UI layer.
       const bool hostPasses = !m_loading && m_snapshotSupported && m_hostPasses.pending();
@@ -1640,8 +1655,36 @@ namespace remix {
         gpu::GpuScope hostTime(buffer, "Host passes", m_swapchainExtent);
         // The scene's depth stays in the target's depth attachment.
         vkCmdEndRenderPass(buffer);
-        m_hostPasses.record(buffer, m_frameIndex, target, targetFormat, m_swapchainExtent, layout,
-                            m_pathTracer ? m_pathTracer->viewDepth() : VK_NULL_HANDLE);
+        HostPasses::ViewImages view;
+        if (m_pathTracer)
+          view = {m_pathTracer->viewDepth(), m_pathTracer->viewOpaqueDepth(), m_pathTracer->viewTransmittance()};
+        VkDescriptorImageInfo sceneDepth = {};
+        if (m_hostPasses.wantsSceneDepth()) {
+          // REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT: the copy soft overlays sample.
+          raster.requestSceneDepth();
+          if (!raster.sceneDepth().imageView)
+            raster.captureSceneDepth(buffer);
+          sceneDepth = raster.sceneDepth();
+        }
+        // The terms of that depth (REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT):
+        // the frame's world camera, as the soft overlays take them (a
+        // perspective projection's clip z is affine in clip w, z = a w + b:
+        // the depth buffer holds a + b / w). Not the host's own projection
+        // while a view model is traced (NativeResources::applyViewModel).
+        float depthTerms[2] = {};
+        bool haveDepthTerms = false;
+        {
+          const auto &p = raster.camera(REMIXAPI_CAMERA_TYPE_WORLD);
+          const float zRow[3] = {p[2], p[6], p[10]}, wRow[3] = {p[3], p[7], p[11]};
+          const float ww = wRow[0] * wRow[0] + wRow[1] * wRow[1] + wRow[2] * wRow[2];
+          if (ww > 1e-20f) {
+            depthTerms[0] = (zRow[0] * wRow[0] + zRow[1] * wRow[1] + zRow[2] * wRow[2]) / ww;
+            depthTerms[1] = p[14] - depthTerms[0] * p[15];
+            haveDepthTerms = std::isfinite(depthTerms[0]) && std::isfinite(depthTerms[1]) && depthTerms[1] != 0;
+          }
+        }
+        m_hostPasses.record(buffer, m_frameIndex, target, targetFormat, m_swapchainExtent, layout, view, sceneDepth,
+                            haveDepthTerms ? depthTerms : nullptr);
         pass.renderPass = m_resumePass;
         vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
       };
@@ -1663,6 +1706,25 @@ namespace remix {
           raster.captureSceneDepth(buffer);
           pass.renderPass = m_resumePass;
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+        }
+        // LIT sprite overlays take their light from the path tracer's cells,
+        // shown as the composite shows the scene (as simulateParticles').
+        if (m_pathTracer && raster.cameraValid()) {
+          const auto lighting = m_pathTracer->overlayLighting();
+          SpriteLighting sprites;
+          sprites.worldFromClip = scene::inverse(raster.camera(REMIXAPI_CAMERA_TYPE_WORLD));
+          sprites.cells = lighting.volumeCells;
+          std::copy_n(lighting.volumeEye, 3, sprites.eye);
+          sprites.cellUnits = lighting.volumeCellUnits;
+          sprites.cellsPerSide = lighting.volumeCellsPerSide;
+          sprites.levels = lighting.volumeLevels;
+          const auto display = displayOutput();
+          sprites.hdr10 = (display.hdr10 ? 1u : 0u) | (display.prismBt709 ? 8u : 0u);
+          sprites.peakNits = display.peakNits;
+          sprites.paperWhiteNits = display.paperWhiteNits;
+          sprites.exposure =
+              m_traceOptions.exposure * (m_traceOptions.autoExposure ? postProcessingStatistics().exposure : 1.f);
+          raster.setSpriteLighting(sprites);
         }
         gpu::GpuScope overlay(buffer, "Raster overlay (HUD, effects)", m_swapchainExtent);
         raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
@@ -1712,13 +1774,20 @@ namespace remix {
       }
       if (particles && !hudless)
         drawParticles(buffer, pass);
-      if (split && !hudless && !hudApart) {
+      if (split && !hudless && !hudApart && !xrResolve) {
         gpu::GpuScope overlay(buffer, "Raster overlay (view model, HUD)", m_swapchainExtent);
         raster.record(buffer, false, true, nullptr, {}, 2, 3);
       } else if (split) {
         {
           gpu::GpuScope overlay(buffer, "Raster overlay (view model)", m_swapchainExtent);
           raster.record(buffer, false, true, nullptr, {}, 2, 2);
+        }
+        if (xrResolve) {
+          // The scene's depth stays in the target's depth attachment.
+          vkCmdEndRenderPass(buffer);
+          xrRecord(buffer, target, layout);
+          pass.renderPass = m_resumePass;
+          vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
         if (hostPasses)
           recordHostPasses();
@@ -1737,6 +1806,12 @@ namespace remix {
             drawParticles(buffer, pass);
         }
         recordHud();
+        if (xrResolve && xrUiWanted()) {
+          vkCmdEndRenderPass(buffer);
+          xrRecordUi(buffer);
+          pass.renderPass = m_resumePass;
+          vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+        }
       } else if (hudApart) {
         if (hostPasses)
           recordHostPasses();
@@ -1744,6 +1819,14 @@ namespace remix {
       }
     }
     lap(breakdown.compositeMilliseconds);
+    if (!xrResolving() && xrUiWanted()) {
+      // OpenXR without the eyes this frame (a host's menu before its world): the
+      // UI layer alone, as a quad.
+      vkCmdEndRenderPass(buffer);
+      xrRecordUi(buffer);
+      pass.renderPass = m_resumePass;
+      vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+    }
     if (m_sharedDepthImage && !m_loading) {
       // The scene's depth for the consumer, before a later pass clears it.
       gpu::GpuScope scope(buffer, "Shared frame depth", m_swapchainExtent);
@@ -1806,11 +1889,12 @@ namespace remix {
       // and SDR tone mapped from it).
       if (hdr)
         m_screenshot.record(m_physicalDevice, m_device, buffer, target, m_swapchainExtent, targetFormat,
-                            VK_IMAGE_LAYOUT_GENERAL, nits);
+                            VK_IMAGE_LAYOUT_GENERAL, nits, displayOutput().prismBt709);
       else
         m_screenshot.record(m_physicalDevice, m_device, buffer, m_swapchainImages[shown], m_swapchainExtent,
                             m_swapchainFormat, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
+    xrBlitToWindow(buffer, imageIndex); // XR's target, as the desktop mirror
     if (m_headless)
       sharedBarrier(buffer, false);
     m_gpuTimers.endFrame(buffer);
@@ -1858,7 +1942,7 @@ namespace remix {
       std::vector<uint16_t> halves(pixels * 4);
       std::memcpy(halves.data(), texels.data(), halves.size() * sizeof(uint16_t));
       sdrFromHdr10(halves.data(), pixels, {settings.hdrPeakNits, settings.hdrPaperWhiteNits, settings.hdrUiNits},
-                   rgba.data());
+                   displayOutput().prismBt709, rgba.data());
     } else {
       rgba = std::move(texels);
       bgra = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;

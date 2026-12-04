@@ -91,6 +91,9 @@ namespace remix::forward {
     if (gi)
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout, 2, 1, &frame.rayInputs.diffuse, 0,
                               nullptr);
+    if (gi && frame.rayInputs.shadows)
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout, 3, 1, &frame.rayInputs.shadows, 0,
+                              nullptr);
     // State persists between consecutive draws. Keep this cache local to the
     // pass so other cameras/passes cannot leave stale bindings behind.
     VkPipeline boundPipeline = VK_NULL_HANDLE;
@@ -437,7 +440,8 @@ namespace remix::forward {
       uint32_t prism, encode, samples, reflections, background, gamma22, hardwareSrgb, viewModel;
       uint32_t hdr10;
       float peakNits, paperWhiteNits;
-    } push{uint32_t(g.options.prism), uint32_t(g.encodeOutput), uint32_t(g.samples),
+    } push{g.options.prism ? (g.displayOutput.prismBt709 ? 2u : 1u) : 0u, uint32_t(g.encodeOutput),
+           uint32_t(g.samples),
            uint32_t(bool(g.reflections) && !frame.waterComposed && g.options.debugView == 0),
            uint32_t(background), uint32_t(g.options.gamma22), uint32_t(g.hardwareSrgb),
            uint32_t(!frame.viewModelCommands.empty()), uint32_t(g.displayOutput.hdr10),

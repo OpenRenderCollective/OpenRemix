@@ -1,3 +1,4 @@
+#include "api/imgui_compat.h"
 #if !defined(REMIX_METAL)
 #include "forward/lightmap/denoise.h"
 #endif
@@ -50,9 +51,41 @@ namespace remix {
     case ui::Tab::Capture:
       drawCaptureTab(settings);
       break;
+    case ui::Tab::Plugin:
+      // A section of the plugin's tab, as the plugin's own are (remixapi_imgui_BeginPanel).
+      if (m_hostPasses.asked())
+        if (ui::Panel panel{"Shaders", ImGuiTreeNodeFlags_DefaultOpen})
+          drawHostPassesOption(settings);
+      break;
     default:
       break;
     }
+  }
+
+  // The host's shader passes on or off: shown to a host that uses them
+  // (remixapi_GetHostPassesEnabledEXT), at the head of the plugin's tab, or under
+  // Lighting > Game where the plugin has none.
+  void RemixNativeRuntime::drawHostPassesOption(config::Settings &settings) {
+    if (!m_hostPasses.asked())
+      return;
+    const bool replayed = hostPassesSupported();
+    ImGui::BeginDisabled(!replayed);
+    ui::Checkbox("Pass-through game shaders (experimental)", &settings.hostPasses);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Replays the game's screen-space passes (post-processing effects, addon shaders)\n"
+                        "on the path-traced frame with the game's own shaders, before the HUD. Off: the\n"
+                        "game's shader passes are not replayed and the frame is composed without them.\n"
+                        "Applies from the next frame.");
+#if !defined(REMIX_METAL)
+    ui::Checkbox("Smooth game shader edges", &settings.hostPassEdges);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Anti-aliases the outline of what the game's depth-tested shader passes drew\n"
+                        "(an addon's water or distortion where it meets the scene). They are tested\n"
+                        "against one depth sample per pixel, so the outline is otherwise a staircase.");
+#endif
+    if (!replayed)
+      ImGui::TextWrapped("Not available with this backend yet: the game's shader passes are not replayed.");
   }
 
   // How the frame reaches the screen: the renderer, upscaling, frame generation, HDR10.
@@ -373,21 +406,30 @@ namespace remix {
       auto &forward = settings.forward;
       const bool source2Preset = remix::forward::presets::isSource2(forward);
       const char *source2Name = remix::forward::presets::source2Name.data();
+      const bool dynamicPreset = remix::forward::presets::isDynamic(forward);
+      const char *dynamicName = remix::forward::presets::dynamicName.data();
       ui::field("Lighting preset", [&](const char *label) {
-        if (!ImGui::BeginCombo(label, source2Preset ? source2Name : "Custom")) return false;
+        if (!ImGui::BeginCombo(label, source2Preset ? source2Name : dynamicPreset ? dynamicName : "Custom"))
+          return false;
         bool changed = false;
         if (ImGui::Selectable(source2Name, source2Preset)) {
           remix::forward::presets::applySource2(forward);
           changed = true;
         }
+        if (ImGui::Selectable(dynamicName, dynamicPreset)) {
+          remix::forward::presets::applyDynamic(forward);
+          changed = true;
+        }
         ImGui::BeginDisabled();
-        ImGui::Selectable("Custom (individual techniques)", !source2Preset);
+        ImGui::Selectable("Custom (individual techniques)", !source2Preset && !dynamicPreset);
         ImGui::EndDisabled();
         ImGui::EndCombo();
         return changed;
       });
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Source 2 selects baked surface/probe lighting, mixed shadows and cubemap + SSR reflections.\n"
+                          "Dynamic bakes nothing: analytic lights with ray-traced sun and local shadows, split radiance cascades and\n"
+                          "ray reflections over screen traces. It needs ray queries for its diffuse and reflections.\n"
                           "Quality settings stay unchanged. Individual technique changes display Custom.\n"
                           "If cubemaps were disabled with a zero probe budget, the default budget is restored.");
       int lightingView = int(forward.debugView);
@@ -417,10 +459,31 @@ namespace remix {
                           "Costs additional lighting samples; does not rebake or remove capture noise.");
       if (ui::Combo("MSAA", &samples, "Off\0 2x\0 4x\0")) forward.samples = 1u << samples;
       ui::Checkbox("Sun shadows", &forward.shadows);
+      ui::Checkbox("Ray-traced sun shadows", &forward.rtSunShadows);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Traces one ray toward the sun per shaded pixel instead of sampling the shadow cascades,\n"
+                          "which leak at thin walls. Casters within the shadow distance count. Hard-edged.\n"
+                          "Needs split radiance cascades and hardware ray queries.");
       ui::Checkbox("Local light shadows", &forward.localShadows);
       int shadowLights = int(forward.localShadowLights);
-      if (ui::SliderInt("Shadowed local lights", &shadowLights, 0, 8))
+      if (ui::SliderInt("Shadowed local lights", &shadowLights, 0, 24))
         forward.localShadowLights = uint32_t(shadowLights);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Lights beyond this budget still light the scene, without shadows: they shine through walls.\n"
+                          "Baked lighting hides that; with live lighting (the Dynamic preset) raise the budget until\n"
+                          "the unshadowed fallback count below is zero. Each light keeps twelve depth faces of the\n"
+                          "local shadow face size: about 13 MiB at 512, 3 MiB at 256.");
+      ui::Checkbox("Ray-traced shadows for unmapped lights", &forward.rtLocalShadows);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Lights beyond the shadow-map budget trace one shadow ray per shaded pixel instead of\n"
+                          "shining through walls. Needs split radiance cascades and hardware ray queries.\n"
+                          "Shadow maps still give the nearest lights their filtered shadows.");
+      if (forward.rtLocalShadows) {
+        int rays = int(forward.rtShadowLights);
+        if (ui::SliderInt("Shadow rays per pixel", &rays, 1, 64)) forward.rtShadowLights = uint32_t(rays);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Unmapped lights traced at each pixel; any beyond this stay unshadowed.");
+      }
       int shadowResolution = 0;
       while ((64u << shadowResolution) < forward.localShadowResolution) ++shadowResolution;
       if (ui::Combo("Local shadow face size", &shadowResolution, "64\0 128\0 256\0 512\0 1024\0"))
@@ -455,14 +518,40 @@ namespace remix {
       auto selectedTechniques = remix::forward::techniques::requested(forward);
       int diffuseTechnique = int(selectedTechniques.diffuse);
       if (ui::Combo("Diffuse lighting", &diffuseTechnique,
-                    "Surface lightmaps + volume probes\0Live ray-query GI\0Disabled\0Live incoming + baked direct\0"))
+                    "Surface lightmaps + volume probes\0Live ray-query GI\0Disabled\0Live incoming + baked direct\0"
+                    "Split radiance cascades\0"))
         remix::forward::techniques::selectDiffuse(forward,
             remix::forward::techniques::Diffuse(diffuseTechnique));
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Selects diffuse transport independently of material shading.\n"
                           "Live incoming retains the selected baked direct technique; full live GI replaces the baked field.\n"
-                          "Cubemap captures use an independent owner when live incoming is active.");
-      if (forward.rtGI) {
+                          "Cubemap captures use an independent owner when live incoming is active.\n"
+                          "Split radiance cascades light the scene from sparse world-space probes, traced in compute:\n"
+                          "one ray per sampled pixel, read by the next frame, with no baked field.");
+      if (forward.splitCascades) {
+        if (!statistics.rayGI.available)
+          ImGui::TextWrapped("Hardware ray queries unavailable; using baked indirect lighting.");
+        else if (statistics.rayGI.status[0]) ImGui::TextWrapped("%s", statistics.rayGI.status);
+        int stride = int(forward.cascadeRayStride);
+        if (ui::SliderInt("Cascade ray stride (pixels)", &stride, 1, 8)) forward.cascadeRayStride = uint32_t(stride);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("One ray per stride x stride pixels. 1 traces a ray for every pixel.");
+        ui::DragFloat("Cascade probe spacing (m)", &forward.cascadeSpacing, .005f, .005f, 1);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Spacing of the finest probes, nearest the camera. It doubles with each\n"
+                            "doubling of distance so probes keep their size on screen.");
+        int density = int(forward.cascadeLodCells);
+        if (ui::SliderInt("Cascade probe density", &density, 12, 96)) forward.cascadeLodCells = uint32_t(density);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Probes across half the view at any distance: higher is finer and needs more probes.\n"
+                            "The status line shows each cascade's probes against its pool; the build lowers the\n"
+                            "density by itself while a pool overflows.");
+        ui::Checkbox("Cascade temporal accumulation", &forward.cascadeAccumulation);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Blends each probe with its previous builds and varies the rays every frame.\n"
+                            "Lighting changes take about a quarter of a second to settle.");
+        ImGui::TextDisabled("Cascade rays are not range limited; with hardware reflections they use its bounce count.");
+      } else if (forward.rtGI) {
         if (!statistics.rayGI.available)
           ImGui::TextWrapped("Fragment ray queries unavailable; using baked indirect lighting.");
         else ImGui::TextWrapped("%s", statistics.rayGI.status);
@@ -771,6 +860,11 @@ namespace remix {
         options.localSamples = uint32_t(samples);
       ui::SliderFloat("Local light strength", &options.localIntensity, 0.f, 4.f);
       ui::SliderFloat("Light reach (0 = unlimited)", &options.localRange, 0.f, 64.f, "%.1f");
+      ui::Checkbox("Soft sphere lights", &options.softSphereLights);
+      ui::Checkbox("Player model shadows", &options.playerModelShadows);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Sphere lights fall off as a game's point lights do, 1 / (d^2 + r^2): the same far\n"
+                          "away, but no flat, hard-edged disc where a light's sphere sinks into a wall.");
       if (options.localRange > 0 && options.localRange < .01f)
         options.localRange = .01f;
       ImGui::BeginDisabled(rrActive);
@@ -992,6 +1086,21 @@ namespace remix {
         ImGui::SetTooltip("Fog and haze lit by the sun, the sky and every local light. Uses the game's fog\n"
                           "unless the override below is on.");
       if (options.volumetrics) {
+        ui::Checkbox("Half-resolution scattering", &options.volumetricHalfResolution);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The light the fog scatters (the glow, light shafts, the traced medium) at a quarter\n"
+                            "of the pixels, a different one of each 2x2 block every frame, filled in by depth.\n"
+                            "Raster fog's own colour stays exact per pixel.");
+        ui::Checkbox("Raster fog", &options.volumetricRaster);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The fog as the game draws it: each pixel blended towards the fog colour by its depth.\n"
+                            "Unlit and nearly free; the sky stays clear.");
+        if (options.volumetricRaster) {
+          ui::SliderFloat("Fog brightness", &options.volumetricRasterBrightness, 0.f, 16.f, "%.2f",
+                          ImGuiSliderFlags_Logarithmic);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The fog colour's radiance: the game's colour is meant for the screen.");
+        }
         ui::Checkbox("Override the game's fog", &options.volumetricOverride);
         if (options.volumetricOverride) {
           ui::SliderFloat("Sight distance (m)", &options.volumetricDistance, 1.f, 2000.f, "%.0f",
@@ -999,6 +1108,114 @@ namespace remix {
           if (ImGui::IsItemHovered())
             ImGui::SetTooltip("How far one sees through the medium: 5%% of the light is left at this distance.");
           ui::ColorEdit3("Scattering color", options.volumetricColor);
+        }
+      }
+      if (options.volumetrics && options.volumetricRaster) {
+        ui::SliderFloat("Light glow", &options.volumetricScattering, 0.f, 8.f, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The glow of local lights in the fog, shadowed; 1 is as bright as the traced\n"
+                            "medium's. Each light's own volumetric radiance scale applies as well.");
+        if (!options.volumetricOverride) {
+          ui::SliderFloat("Game fog density (glow)", &options.volumetricFogDensityScale, .001f, 4.f, "%.3f",
+                          ImGuiSliderFlags_Logarithmic);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Scales the game's fog density for the glow, as for the traced medium.");
+        }
+        // Each source: a toggle, and its strength while on.
+        auto source = [](const char *label, const char *slider, bool &on, float &scale, const char *tooltip) {
+          ui::Checkbox(label, &on);
+          if (tooltip && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tooltip);
+          if (on) {
+            ImGui::Indent();
+            ui::SliderFloat(slider, &scale, 0.f, 4.f, "%.2f");
+            ImGui::Unindent();
+          }
+        };
+        source("Game lights glow", "Game lights strength", options.volumetricRasterGlowLights,
+               options.volumetricLightScale, nullptr);
+        source("Emissive surfaces glow", "Emissive strength", options.volumetricRasterGlowEmissive,
+               options.volumetricEmissiveScale,
+               "Emissive surfaces glow as clusters of a 2 m grid, competing with the game's lights for\n"
+               "the shadow cubes.");
+        source("Sun glows", "Sun strength", options.volumetricRasterGlowSun, options.volumetricSunScale, nullptr);
+        source("Sky glows", "Sky strength", options.volumetricRasterGlowSky, options.volumetricSkyScale,
+               "The sky's light in the fog, shadowed: five maps, one for each fifth of the sky,\n"
+               "as far across as the sun's.");
+        ui::Checkbox("Keep the sky clear", &options.volumetricRasterClearSky);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("No sun or sky glow over the sky, as the game's fog leaves it clear; the lights'\n"
+                            "halos still show against it.");
+        ui::Checkbox("Samples move every frame", &options.volumetricRasterTemporal);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The glow's samples shift along each camera ray every frame, so the upscaler's\n"
+                            "history averages them: a few samples look like many. Off: a fixed fine pattern\n"
+                            "that never trails.");
+        int glowBudget = int(options.volumetricRasterBudget);
+        if (ui::SliderInt("Sample budget (0 = all)", &glowBudget, 0, 256))
+          options.volumetricRasterBudget = uint32_t(glowBudget);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The lights' samples each pixel takes in all, shared out by how much light each\n"
+                            "sends along it; the samples below are then each light's most. Dim lights take\n"
+                            "one sample now and then, weighted to match. 0: every light takes all of its own.");
+        int glowLights = int(options.volumetricRasterLights), glowSize = int(options.volumetricRasterShadowSize),
+            glowSteps = int(options.volumetricRasterSteps);
+        if (ui::SliderInt("Primary lights", &glowLights, 0, 64))
+          options.volumetricRasterLights = uint32_t(glowLights);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Lights with a detailed shadow cube: those that send the most into view.\n"
+                            "Each traces one every frame.");
+        if (ui::SliderInt("Primary shadow detail", &glowSize, 16, 256))
+          options.volumetricRasterShadowSize = uint32_t(glowSize);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Texels a side of each light's shadow cube face: sharper shafts, more rays\n"
+                            "(6 x this^2 a light, every frame).");
+        if (ui::SliderInt("Primary samples", &glowSteps, 1, 64))
+          options.volumetricRasterSteps = uint32_t(glowSteps);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Shadow samples per pixel along each light's reach.");
+        int softLights = int(options.volumetricRasterSoftLights), softSize = int(options.volumetricRasterSoftSize),
+            softSteps = int(options.volumetricRasterSoftSteps);
+        if (ui::SliderInt("Secondary lights", &softLights, 0, 128))
+          options.volumetricRasterSoftLights = uint32_t(softLights);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The lights after the primary ones, with a cheaper, coarse shadow cube (128 in all at most); lights past\n"
+                            "them do not glow.");
+        if (ui::SliderInt("Secondary shadow detail", &softSize, 4, 256))
+          options.volumetricRasterSoftSize = uint32_t(softSize);
+        if (ui::SliderInt("Secondary samples", &softSteps, 1, 64))
+          options.volumetricRasterSoftSteps = uint32_t(softSteps);
+        int sunSize = int(options.volumetricRasterSunSize), sunSteps = int(options.volumetricRasterSunSteps);
+        if (ui::SliderInt("Sun shadow detail", &sunSize, 64, 2048))
+          options.volumetricRasterSunSize = uint32_t(sunSize);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Texels a side of the sun's shadow map around the camera (this^2 rays every frame).");
+        ui::SliderFloat("Sun and sky shadow reach (m)", &options.volumetricRasterSunExtent, 8.f, 1000.f, "%.0f",
+                        ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("How far to each side of the camera the sun's and sky's maps reach; past them the fog\n"
+                            "keeps the last shadow a camera ray saw.");
+        if (ui::SliderInt("Sun and sky samples", &sunSteps, 1, 64))
+          options.volumetricRasterSunSteps = uint32_t(sunSteps);
+        int skySize = int(options.volumetricRasterSkySize);
+        if (ui::SliderInt("Sky shadow detail", &skySize, 16, 1024))
+          options.volumetricRasterSkySize = uint32_t(skySize);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Texels a side of each of the sky's five shadow maps (5 x this^2 rays every frame).");
+        const auto volume = trace::g_volumeState;
+        if (volume.active)
+          ImGui::TextWrapped("Raster fog: on (%s), full at %.1f m; %u lights glow%s%s", volume.source,
+                             volume.visibilityMeters, volume.glowLights, volume.glowSun ? ", the sun" : "",
+                             volume.glowSky ? ", the sky" : "");
+        else
+          ImGui::TextWrapped("Raster fog: off (%s)", volume.reason);
+      } else if (options.volumetrics) {
+        if (!options.volumetricOverride) {
+          ui::SliderFloat("Game fog density", &options.volumetricFogDensityScale, .001f, 4.f, "%.3f",
+                          ImGuiSliderFlags_Logarithmic);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Scales the game's exponential fog density: one tuned for raster fog reads far\n"
+                              "thicker as a lit medium.");
         }
         ui::SliderFloat("Scattered light", &options.volumetricScattering, 0.f, 8.f, "%.2f");
         ui::SliderFloat("Height falloff (m)", &options.volumetricHeightFalloff, 0.f, 500.f, "%.1f");
@@ -1065,6 +1282,11 @@ namespace remix {
                               "Each light's own volumetric radiance scale applies as well.");
           ui::SliderFloat("Emissive surfaces", &options.volumetricEmissiveScale, 0.f, 4.f, "%.2f");
           ui::SliderFloat("Sky", &options.volumetricSkyScale, 0.f, 4.f, "%.2f");
+          ui::Checkbox("Reflected light", &options.volumetricIndirect);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The medium and lit particles also take the light the surfaces around them\n"
+                              "reflect (one more ray per cell sample).\n"
+                              "rtx.native.pathtrace.volumetricIndirect");
         }
         if (ui::Panel detail{"Detail"}) {
           ui::SliderFloat("Cell size (m)", &options.volumetricCellSize, .05f, 2.f, "%.2f");
@@ -1100,20 +1322,9 @@ namespace remix {
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Meters per world unit (1 for meter-scale hosts, 0.0254 for Source inches).\n"
                           "Converts the denoiser's hit distances and the visibility-guide cell size.");
-      // Shown to a host that uses host passes (remixapi_GetHostPassesEnabledEXT).
-      if (m_hostPasses.asked()) {
-        const bool replayed = hostPassesSupported();
-        ImGui::BeginDisabled(!replayed);
-        ui::Checkbox("Pass-through game shaders (experimental)", &settings.hostPasses);
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("Replays the game's screen-space passes (post-processing effects, addon shaders)\n"
-                            "on the path-traced frame with the game's own shaders, before the HUD. Off: the\n"
-                            "game's shader passes are not replayed and the frame is composed without them.\n"
-                            "Applies from the next frame.");
-        if (!replayed)
-          ImGui::TextWrapped("Not available with this backend yet: the game's shader passes are not replayed.");
-      }
+      // (With the plugin's own options where it has a tab: drawHostPassesOption.)
+      if (!remixapi_imgui_HasDrawCallback())
+        drawHostPassesOption(settings);
       ui::Checkbox("Path-trace view models", &options.viewModel);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("First-person view models (VIEW_MODEL camera instances) are path-traced in the\n"
@@ -1273,6 +1484,11 @@ namespace remix {
       ImGui::TextUnformatted("Forward+ brightness");
       auto &options = settings.forward;
       ui::Checkbox("Prism tone mapping", &options.prism);
+      if (options.prism) {
+        int primaries = int(settings.trace.prismPrimaries);
+        if (ui::Combo("Prism primaries", &primaries, "OpenRemix\0BT.709\0"))
+          settings.trace.prismPrimaries = uint32_t(primaries);
+      }
       ui::Checkbox("Gamma 2.2 output", &options.gamma22);
       ui::Checkbox("Automatic exposure", &options.autoExposure);
       ui::DragFloat("Exposure multiplier", &options.exposure, .01f, .0001f, 10000.f);
@@ -1291,7 +1507,13 @@ namespace remix {
     auto &options = settings.trace;
     if (ui::Panel panel{"Exposure", ImGuiTreeNodeFlags_DefaultOpen}) {
       ui::Checkbox("Prism tonemapping", &options.prism);
-      if (!options.prism) {
+      if (options.prism) {
+        int primaries = int(options.prismPrimaries);
+        if (ui::Combo("Prism primaries", &primaries, "OpenRemix\0BT.709\0"))
+          options.prismPrimaries = uint32_t(primaries);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The primaries the tone curve runs in, per channel: OpenRemix's own, or BT.709.");
+      } else {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .65f, .45f, 1));
         ImGui::TextWrapped("%s", "Warning: without Prism the output is clipped at the display's peak; highlights "
                                  "lose detail and bright colours shift in hue.");
@@ -1331,6 +1553,15 @@ namespace remix {
                           "colour = (colour / 0.18)^contrast * 0.18. Counters a flat, grey look.");
       if (options.contrast)
         ui::SliderFloat("Contrast", &options.contrastAmount, .5f, 2.f, "%.2f");
+    }
+    if (ui::Panel panel{"Backdrop"}) {
+      ui::Checkbox("Backdrop colour", &options.backdrop);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Where camera rays find nothing and no sky or dome is drawn: this colour as it shows\n"
+                          "on screen, at any exposure, and left out of the exposure meter (a menu's flat\n"
+                          "background). Off: the dark clear colour, exposed like the scene.");
+      if (options.backdrop)
+        ui::ColorEdit3("Colour", options.backdropColor);
     }
     if (ui::Panel panel{"Chromatic aberration"}) {
       ui::Checkbox("Lens chromatic aberration", &options.chromaticAberration);

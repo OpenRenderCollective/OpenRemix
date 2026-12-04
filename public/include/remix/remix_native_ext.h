@@ -28,6 +28,31 @@ typedef struct remixapi_LightInfoForwardCutoffEXT {
   float distance;
 } remixapi_LightInfoForwardCutoffEXT;
 
+// Optional sphere light shadow clearance in scene units, measured from the
+// emitter centre: nothing nearer the centre than this shadows the light (a
+// glow drawn over the object that holds it: a fire in a barrel), and within
+// it the light is no stronger than at that distance. Zero: none.
+// Path traced lighting only.
+#define REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SHADOW_CLEARANCE_EXT ((remixapi_StructType)0x7fff1079)
+typedef struct remixapi_LightInfoShadowClearanceEXT {
+  remixapi_StructType sType;
+  const void* pNext;
+  float distance;
+} remixapi_LightInfoShadowClearanceEXT;
+
+// Optional pNext on a sphere LightInfo: a game light's falloff near it, where
+// the game does not light by the inverse square alone. Within `holdDistance`
+// of its centre the light is no stronger than at that distance (shadows are
+// as without it): Source's dynamic lights light the world no more than twice
+// their colour. Zero: none. Where it ends is remixapi_LightInfoRangeEXT's.
+// Path traced lighting only.
+#define REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT ((remixapi_StructType)0x7fff107a)
+typedef struct remixapi_LightInfoFalloffEXT {
+  remixapi_StructType sType;
+  const void* pNext;
+  float holdDistance;
+} remixapi_LightInfoFalloffEXT;
+
 // Optional sphere light pNext: the distance from its centre beyond which it
 // lights nothing in the path tracer, in scene units (a game light's range, as
 // rasterizers give their lights). Its light fades out smoothly towards it, by
@@ -68,7 +93,12 @@ typedef struct remixapi_MaterialDirectSpecularEXT {
 // the receiver takes the paint's roughness and metalness (its constants and
 // maps) in place of its own, as under a wet film (blood, oil); the paint still
 // only tints its colour, and its normal is kept. Of stacked paint, the nearest
-// with a finish gives it. Without effect on other materials.
+// with a finish gives it. Where triangles of one such instance overlap, they
+// tint once, by the darkest of them per channel (one film, not stacked coats:
+// stains batched into one mesh). With remixapi_MaterialIridescenceEXT, the
+// paint's film (its strength, index and thickness, flow included) coats the
+// receiver's reflection too, as oil on a floor; structural applies to the
+// paint's own colour only. Without effect on other materials.
 #define REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PAINT_FINISH_EXT ((remixapi_StructType)0x7fff1079)
 typedef struct remixapi_MaterialInfoPaintFinishEXT {
   remixapi_StructType sType;
@@ -403,12 +433,15 @@ typedef struct remixapi_TextureInfoGenerateMipsEXT {
 // of them. What the runtime derives from a texture's contents on the CPU is
 // defined for a dynamic one as follows:
 //   - Emissive light estimates (the triangle lights of emissive and
-//     self-illuminated materials that sample it) follow the pixels at a low
-//     rate: once the pixels changed, a material's estimates are made again
-//     when they are REMIXAPI_DYNAMIC_TEXTURE_EMISSION_SECONDS_EXT old (older
-//     when they are expensive: making them takes under 1% of the time between
-//     two). Until then the lights keep the previous image's power, also on
-//     meshes the host creates anew every frame. What the camera and rays see
+//     self-illuminated materials that sample it) follow the pixels at a
+//     bounded rate: once the pixels changed, a material's estimates are made
+//     again when they are REMIXAPI_DYNAMIC_TEXTURE_EMISSION_SECONDS_EXT old
+//     (a video's frame; older when they are expensive: making them takes
+//     under 2% of the time between two), each from a quarter of the samples
+//     a static texture's estimate takes. Until then the lights keep the
+//     previous image's power, also on meshes the host creates anew every
+//     frame. (At a quarter of a second, the first value, the light a screen
+//     threw followed its picture in steps four times a second.) What the camera and rays see
 //     of the surface itself is the current image, every frame. An instance
 //     of the persistent static set (retained instances) keeps the estimate
 //     made when it joined the set.
@@ -426,7 +459,7 @@ typedef struct remixapi_TextureInfoGenerateMipsEXT {
 // one level. CreateTexture under the hash of an existing texture makes a new
 // texture, as it always does: materials created before keep the old one.
 #define REMIXAPI_STRUCT_TYPE_TEXTURE_DYNAMIC_EXT ((remixapi_StructType)0x7fff1016)
-#define REMIXAPI_DYNAMIC_TEXTURE_EMISSION_SECONDS_EXT 0.25
+#define REMIXAPI_DYNAMIC_TEXTURE_EMISSION_SECONDS_EXT (1.0 / 30)
 typedef struct remixapi_TextureInfoDynamicEXT {
   remixapi_StructType sType;
   const void *pNext;
@@ -564,16 +597,19 @@ typedef struct remixapi_InstanceIdentityEXT {
   remixapi_Bool rasterVisible;
 } remixapi_InstanceIdentityEXT;
 
-// Optional InstanceInfo pNext on a blended raster-only instance
-// (classification REMIXAPI_INSTANCE_RASTER_ONLY_EXT): its place among the
-// blended raster-only draws of its layer is the host's, not its depth. A
+// Optional InstanceInfo pNext on a blended instance: where it is rasterized
+// (a raster-only instance always; any instance in the raster backend), its
+// place among the blended draws of its layer is the host's, not its depth. A
 // rasterizing host already drew its translucent effects in the order that
 // composes them (particles: back to front per system, a system's smoke before
 // the fire inside it): the centres of their per-frame meshes say little, and
 // sorting by them swaps layers as the camera moves. Instances with a nonzero
 // `order` are drawn after their layer's depth-sorted blended draws, in
-// ascending order (equal values: in submission order). Zero, an opaque or a
-// traced instance: ignored. Masked overlays (remixapi_InstanceInfoMaskEXT) keep
+// ascending order (equal values: in submission order). Blended decals
+// (paint on an opaque surface) are drawn before the layer's other blended
+// draws instead: those with an `order` first, in ascending order, then the
+// rest by depth. Zero or an opaque instance: ignored; so is the order of an
+// instance a frame traces. Masked overlays (remixapi_InstanceInfoMaskEXT) keep
 // their depth-sorted place.
 #define REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_RASTER_ORDER_EXT ((remixapi_StructType)0x7fff1013)
 typedef struct remixapi_InstanceInfoRasterOrderEXT {
@@ -644,6 +680,19 @@ typedef struct remixapi_MeshInfoSpriteVerticesEXT {
 //                        brighten by more than k.
 //   MODULATE_FADE        with MODULATE: src = mix(1 / k, src, alpha), the
 //                        sprite fading to no effect with its alpha.
+//   LIT                  the colour (after everything above but MODULATE,
+//                        which it does not apply to) is taken for what the
+//                        sprite scatters of the light where it is: times the
+//                        mean radiance incident there from every direction
+//                        (the sun, the sky and the local lights, each
+//                        shadowed; the path tracer's volumetric cells, kept
+//                        for the sprites while no medium uses them), exposed
+//                        and tone mapped as the traced frame is. A sprite
+//                        that is a puff of smoke or dust is then as dark or
+//                        bright as the scene around it. Per vertex. Without
+//                        effect (the colour as given) while the scene is not
+//                        path traced or the cells are not ready, and on SKY
+//                        and VIEW_MODEL instances.
 // softDistance must be positive with SOFT_DEPTH. The frame and sequence flags
 // need a mesh with sprite vertices and are ignored without.
 #define REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_SPRITE_EXT ((remixapi_StructType)0x7fff1015)
@@ -657,6 +706,7 @@ typedef struct remixapi_MeshInfoSpriteVerticesEXT {
 #define REMIXAPI_SPRITE_SOFT_DEPTH_EXT 0x40u
 #define REMIXAPI_SPRITE_MODULATE_EXT 0x80u
 #define REMIXAPI_SPRITE_MODULATE_FADE_EXT 0x100u
+#define REMIXAPI_SPRITE_LIT_EXT 0x200u
 typedef struct remixapi_InstanceInfoSpriteEXT {
   remixapi_StructType sType;
   const void *pNext;
@@ -1007,6 +1057,25 @@ typedef uint64_t remixapi_HostTargetHandleEXT;
 // fill: a draw targeting it writes depth only (gl_FragDepth), a clear sets it
 // to clearColor[0]. Draws on the frame test and write it as their `depth` says.
 #define REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT ((remixapi_HostTargetHandleEXT)0xffffffff00000002ull)
+// What the frame's sheets (glass, water, blended surfaces) let through, for a
+// pass that changes what lies behind them: RGBA16 float at the tracer's render
+// resolution, rgb the transmittance of the sheets in front of each pixel's
+// first surface that is not a sheet (the frame there is the sheets' own light
+// plus rgb times what is behind them, before fog and a camera's medium; 1
+// where there are none). With REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT, a
+// host that draws over a surface behind glass replaces what the glass shows of
+// it: frame + rgb x (new - old). Skipped as VIEW_DEPTH is.
+#define REMIXAPI_HOST_TARGET_VIEW_TRANSMITTANCE_EXT ((remixapi_HostTargetHandleEXT)0xffffffff00000003ull)
+// VIEW_DEPTH's, of each pixel's first surface that is not a sheet (the
+// farther of that surface and what it shows through a ray portal or mirror).
+// VIEW_DEPTH is the front sheet's where one covers the pixel by half or more.
+#define REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT ((remixapi_HostTargetHandleEXT)0xffffffff00000004ull)
+// The scene's depth as the frame's renderer left it, whichever backend drew
+// the frame: a copy of the frame's own depth buffer (the frame's size), red
+// the depth-buffer value of the camera's projection (0 near, 1 far, as the
+// host's own draws with that projection would write it). A pass sampling it
+// is skipped on a frame that has none.
+#define REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT ((remixapi_HostTargetHandleEXT)0xffffffff00000005ull)
 #define REMIXAPI_HOST_DEPTH_WRITE_EXT 0x100u
 
 #define REMIXAPI_HOST_SHADER_VERTEX_EXT 1u
@@ -1054,7 +1123,7 @@ typedef struct remixapi_HostPassBufferEXT { // a uniform buffer binding's conten
 typedef struct remixapi_HostPassSamplerEXT { // a combined image sampler binding
   uint32_t binding;
   remixapi_HostTargetHandleEXT target; // the host target sampled, 0 the frame
-  uint32_t linear;                     // filter: 1 linear, 0 nearest
+  uint32_t linear;                     // filter: 1 linear, 0 nearest; | REMIXAPI_HOST_SAMPLER_SRGB_EXT
   uint32_t addressU, addressV;         // 0 repeat, 1 clamp to edge, 2 mirror
 } remixapi_HostPassSamplerEXT;
 typedef struct remixapi_HostPassVertexBindingEXT {
@@ -1132,6 +1201,43 @@ typedef struct remixapi_HostPassListEXT {
 // a submission keeps only these passes (the rest are dropped, as without the
 // flag) and target updates are kept for them.
 #define REMIXAPI_HOST_PASS_ALWAYS_EXT 1u
+// REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT (a draw pass with at least 8 bytes
+// of push constants): the runtime writes over the last 8 bytes of the pass's
+// push constants the two floats (a, b) that take a value d of
+// REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT to the view depth, b / (d - a) (scene
+// units along the camera's axis), for the frame the pass is replayed on. That
+// depth buffer is in the projection the frame was drawn with, which is not
+// always the one the host set up: while a view model is path-traced the world
+// camera's near plane moves in to the view model's, so a host converting with
+// its own projection has the scene several times farther than it is. A pass
+// with the flag is skipped (as one sampling the target) on a frame without
+// scene depth. A runtime older than the flag leaves the bytes as submitted: a
+// host that submits zeros there can tell.
+#define REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT 2u
+// D3D9's sRGB states. REMIXAPI_HOST_PASS_SRGB_WRITE_EXT (a draw pass,
+// D3DRS_SRGBWRITEENABLE): the colour the pass writes is linear and stored
+// sRGB-encoded, and what it blends with is decoded first.
+// REMIXAPI_HOST_SAMPLER_SRGB_EXT (a bit of a sampler's `linear`,
+// D3DSAMP_SRGBTEXTURE): the image is decoded from sRGB where the pass samples
+// it. Both apply to 8-bit targets (R8G8B8A8, B8G8R8A8: the frame when it is
+// one, host targets, uploads) and are ignored on others, as D3D9 ignores them
+// on float formats. Without them a pass reads and writes the bytes as they
+// are: right only where a shader decodes what it reads and encodes what it
+// writes, and nothing is blended. A runtime older than these takes the
+// sampler's bit for linear filtering: a host sets them only where the
+// statistics' passFlags name REMIXAPI_HOST_PASS_SRGB_WRITE_EXT.
+#define REMIXAPI_HOST_PASS_SRGB_WRITE_EXT 4u
+#define REMIXAPI_HOST_SAMPLER_SRGB_EXT 2u
+// In the statistics' passFlags only (no pass takes it): a list the runtime
+// never replayed before the host's next one arrived (presentation runs at its
+// own pace; a frame that skips the passes, as while loading) is not lost
+// where it wrote host targets. Its passes into host targets run before the
+// next list's, in order, so what a host draws into a target once (a mask
+// baked at startup) or advances a step at a time (a simulation) is as the
+// host left it. Its passes on the frame and the frame's depth are dropped:
+// the next list has its own. A runtime without it replays the latest list
+// alone, and a host cannot tell an unreplayed list from one not replayed yet.
+#define REMIXAPI_HOST_PASS_KEPT_EXT 8u
 #define REMIXAPI_STRUCT_TYPE_HOST_PASS_LIST_FLAGS_EXT ((remixapi_StructType)0x7fff1032)
 typedef struct remixapi_HostPassListFlagsEXT {
   remixapi_StructType sType;
@@ -1146,7 +1252,8 @@ typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SubmitHostPassesEXT)(const
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SubmitHostPassesEXT(const remixapi_HostPassListEXT *list);
 
 // A host target's contents from the host's memory: a texture an effect
-// samples (RGBA or BGRA, 8 bits a channel, tightly packed), uploaded before
+// samples (RGBA or BGRA, 8 bits a channel, or RGBA half floats,
+// VK_FORMAT_R16G16B16A16_SFLOAT; tightly packed), uploaded before
 // the next frame's passes. The target takes the size and format given.
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_UpdateHostTargetEXT)(remixapi_HostTargetHandleEXT target,
                                                                            uint32_t width, uint32_t height,
@@ -1194,6 +1301,10 @@ typedef struct remixapi_HostPassStatisticsEXT {
   // REMIXAPI_HOST_PASS_ALWAYS_EXT (counted in `passes` too when replayed),
   // and passes dropped because the setting is off.
   uint32_t always, dropped;
+  // The REMIXAPI_HOST_PASS_* flags this runtime's backend acts on (a host
+  // checks it, and that structSize came back covering it, before relying on
+  // REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT).
+  uint32_t passFlags;
 } remixapi_HostPassStatisticsEXT;
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetHostPassStatisticsEXT)(remixapi_HostPassStatisticsEXT *out);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetHostPassStatisticsEXT(remixapi_HostPassStatisticsEXT *out);
@@ -1205,6 +1316,52 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetHostPassStatisticsEXT(remi
 // host wants regardless go through SetConfigVariable.
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SetConfigDefaultEXT)(const char *key, const char *value);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetConfigDefaultEXT(const char *key, const char *value);
+
+// A light shaft drawn as a volume of glowing air (the meshes games fake god
+// rays with: an additive cone or box over a window or under a lamp). Its shape
+// is a tapered box or cone from a near cap to a far one along `axis`: the
+// near cap is centred on `origin`, spanning +-`halfU` and +-`halfV` (half
+// extents perpendicular to the axis and to each other); the far cap, at
+// origin + axis, is the near one scaled by farScale (u, v). An elliptical
+// shaft (REMIXAPI_VOLUME_SHAFT_ELLIPSE_EXT) is the cone inscribed in that box
+// and tapers uniformly: its far scale is the mean of the two.
+// The air glows `radiance` per world unit seen through it at the near cap,
+// fading linearly to farFade times that at the far one, and thinning as the
+// shaft widens (by its near half extents' sum over their sum there), so a
+// path across it glows alike all along it, as a game's sheet does; `softness` (0 to 1)
+// is the part of its half width over which it fades to nothing at the sides.
+// It is seen in front of the first surface along each camera ray (a wall cuts
+// it softly, by the shorter path through it) and lights nothing. Shadowed
+// (REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT), what stands in it casts a shadow down
+// its length: the glow at a point shows only where nothing opaque lies within
+// the 65% of the way toward the near cap nearest the point, along the shaft's
+// own lines (from the point to the place on the near cap at the same part of
+// its width; for a tapered shaft, toward the point its sides meet). The rest,
+// by the cap, is the window, lamp or roof the shaft comes in through.
+#define REMIXAPI_STRUCT_TYPE_VOLUME_SHAFT_EXT ((remixapi_StructType)0x7fff107C)
+#define REMIXAPI_VOLUME_SHAFT_BOX_EXT 0u
+#define REMIXAPI_VOLUME_SHAFT_ELLIPSE_EXT 1u
+#define REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT 1u
+typedef struct remixapi_VolumeShaftEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Float3D origin;
+  remixapi_Float3D axis;
+  remixapi_Float3D halfU, halfV;
+  float farScaleU, farScaleV;
+  remixapi_Float3D radiance;
+  float farFade;
+  float softness;
+  uint32_t shape;
+  uint32_t flags; // REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT
+} remixapi_VolumeShaftEXT;
+// The frame's light shafts, replacing any set earlier this frame (count 0: none);
+// they last until the next Present. The traced view draws up to 32, the
+// nearest of those in view.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_DrawVolumeShaftsEXT)(const remixapi_VolumeShaftEXT *shafts,
+                                                                           uint32_t count);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawVolumeShaftsEXT(const remixapi_VolumeShaftEXT *shafts,
+                                                                       uint32_t count);
 
 typedef enum remixapi_InputEventType {
   REMIXAPI_INPUT_RESET = 1, // Release all held input (focus/capture change or queue overflow).
@@ -1396,6 +1553,15 @@ typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetTracingStatisticsEXT)(
     remixapi_TracingStatisticsEXT *statistics);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL
 remixapi_GetBackendCapabilitiesEXT(remixapi_BackendCapabilitiesEXT *capabilities);
+// REMIXAPI_SPRITE_LIT_EXT is implemented (a runtime without it refuses the
+// flag as an invalid argument): returns SUCCESS.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SpriteLitSupportedEXT)(void);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SpriteLitSupportedEXT(void);
+// remixapi_MaterialColorModulationEXT is implemented (a runtime without it
+// ignores the structure: the material shows its first texture alone):
+// returns SUCCESS.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_MaterialColorModulationSupportedEXT)(void);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_MaterialColorModulationSupportedEXT(void);
 // remixapi_InstanceInfoBackdropEXT is implemented: returns SUCCESS.
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_InstanceBackdropSupportedEXT)(void);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_InstanceBackdropSupportedEXT(void);
@@ -1842,6 +2008,31 @@ typedef struct remixapi_MaterialBlendModulationEXT {
   remixapi_Path maskTexture;
   float transform[2][3];
 } remixapi_MaterialBlendModulationEXT;
+
+// Optional pNext on an opaque MaterialInfo: the material's colour (what it
+// reflects and what it emits) is multiplied by a second texture's, read at
+// coordinates of its own that move at a constant rate, as Source's
+// UnlitTwoTexture multiplies $basetexture by $texture2 through
+// $texture2transform (a monitor's picture under scan lines that run down it).
+// The coordinates are the mesh's texture coordinates (before
+// remixapi_InstanceInfoTexcoordTransformEXT, which moves the first texture
+// alone) through `transform` (rows u and v of (u, v, 1)) plus scroll x t, t
+// the runtime's clock in seconds; the texture repeats. Both textures are
+// sampled as material textures are, with their mips, so nothing is made per
+// frame for either to move. Its alpha is not used. The light a material casts
+// is estimated without it (as if white).
+// Not with a gradient map, a portal rim, SolidEnergy, blend modulation, a
+// thin film or a portal; the texture is named as material textures are and
+// required; every value finite and at most 65504 in magnitude (kept as half
+// floats). Path tracing backend.
+#define REMIXAPI_STRUCT_TYPE_MATERIAL_COLOR_MODULATION_EXT ((remixapi_StructType)0x7fff107b)
+typedef struct remixapi_MaterialColorModulationEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Path texture;
+  float transform[2][3];
+  float scroll[2];
+} remixapi_MaterialColorModulationEXT;
 
 // Optional pNext on a translucent MaterialInfo that makes a body (a
 // measurement distance above zero, no thin wall: water): what lies behind its

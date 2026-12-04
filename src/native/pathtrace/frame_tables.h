@@ -207,6 +207,21 @@ namespace remix::trace::detail {
     std::memcpy(maps + 1, b.transform[1], 3 * sizeof(float));
     maps[0] = mask;
   }
+  // remixapi_MaterialColorModulationEXT (MaterialDecode::colorModulation) in
+  // the film's fields, which such a material lacks (film[0] stays 0), as half
+  // floats: film[1] the u row's coefficients, film[2] the two offsets,
+  // film[3] the v row's coefficients; maps[0] the texture's slot, maps[1] the
+  // scroll (scene.glsl colorModulation).
+  inline void colorModulationFields(const scene::ColorModulation &c, uint32_t slot, float film[4], uint32_t maps[4]) {
+    auto pair = [](float a, float b) { return halfBits(a) | halfBits(b) << 16; };
+    const uint32_t words[3] = {pair(c.transform[0][0], c.transform[0][1]), pair(c.transform[0][2], c.transform[1][2]),
+                               pair(c.transform[1][0], c.transform[1][1])};
+    film[0] = 0;
+    std::memcpy(&film[1], words, sizeof(words));
+    maps[0] = slot;
+    maps[1] = pair(c.scroll[0], c.scroll[1]);
+    maps[2] = maps[3] = 0;
+  }
   // remixapi_MaterialSolidEnergyEXT (MaterialDecode::solidEnergy) in the
   // film's fields, which such a material lacks (film[0] stays 0), as half
   // floats: film[1] the intensity and the sway's period, film[2] the base's
@@ -332,6 +347,15 @@ namespace remix::trace::detail {
     if ((b.src == dstColor && b.dst == zero) || (b.src == zero && b.dst == srcColor))
       return 1;
     return 0;
+  }
+  // Additive blending (TraceSurface state.x bits 14-15; scene.glsl
+  // additiveSurface; Draw::additive): a blended layer added over what is
+  // behind it, the destination factor ONE and the source ONE or (bit 15)
+  // SRC_ALPHA. It is traced as light, not matter: it passes every ray and
+  // emits its colour.
+  inline uint32_t additiveBits(const scene::Draw &draw) {
+    const uint32_t additive = draw.additive();
+    return additive ? 1u << 14 | uint32_t(additive == 2) << 15 : 0u;
   }
 } // namespace remix::trace::detail
 
@@ -472,8 +496,12 @@ namespace remix::trace {
       // (moving; sharp ones need both).
       bool sharpReceivers = false, dynamicReceivers = false, dynamicSharpReceivers = false;
       bool subsurface = false; // a material scatters below its surface (scene::Material::subsurface)
+      // A blended layer shadow rays meet even with skipBlendedSecondaryRays
+      // (blendedShadows): its instance is not wholly blended.
+      bool shadowBlended = false;
       Flags &operator|=(const Flags &o) {
         blended |= o.blended;
+        shadowBlended |= o.shadowBlended;
         decal |= o.decal;
         subsurface |= o.subsurface;
         receivers |= o.receivers;
@@ -616,6 +644,7 @@ namespace remix::trace {
             entry->second = assign(surface.draw.material, requests, materialBytes, maps, 0, in.textureLimit, env);
           slots.push_back(&entry->second);
         }
+        flags.shadowBlended |= blendedShadows(spans[i]);
         if (in.digest)
           digest = scene::hashBytes(&views[i]->contentDigest, sizeof(views[i]->contentDigest), digest);
       }
@@ -808,6 +837,16 @@ namespace remix::trace {
       size_t surface = 0, primary = 0, bytes = 0, materials = 0; // materials: first entry in m_placementSlots
     };
 
+    // Whether shadow rays left without wholly blended instances
+    // (skipBlendedSecondaryRays, InstanceInput::blended) still meet a blended
+    // layer of this instance: one beside an opaque surface or drawing caustics.
+    template <class Instance> static bool blendedShadows(const Instance &instance) {
+      auto layer = [](const auto &surface) { return surface.draw.blend.enabled && !surface.draw.decal; };
+      return std::any_of(instance.begin(), instance.end(), layer) &&
+             !std::all_of(instance.begin(), instance.end(), [&](const auto &surface) {
+               return layer(surface) && !surface.draw.material->caustics;
+             });
+    }
     static Flags surfaceFlags(const scene::Draw &surface) {
       const auto &material = *surface.material;
       Flags f;
@@ -816,7 +855,9 @@ namespace remix::trace {
       // Unused textures/layers do not advance the procedural material clock.
       f.usesAnimationTime = detail::hasScrollingNormals(material) || detail::hasScrollingTint(material) ||
                             material.portalRim || (material.iridescence.strength > 0 &&
-                            material.iridescence.flowAmplitude != 0 && material.iridescence.flowSpeed != 0);
+                            material.iridescence.flowAmplitude != 0 && material.iridescence.flowSpeed != 0) ||
+                            (material.colorModulation &&
+                             (material.colorModulation->scroll[0] != 0 || material.colorModulation->scroll[1] != 0));
       f.subsurface = material.subsurface.weight > 0;
       const bool rough =
           !material.pbr || material.roughnessTexture || material.roughness >= REMIX_SHARC_PBR_MIN_ROUGHNESS;
@@ -936,6 +977,9 @@ namespace remix::trace {
       if (material.blendModulation)
         detail::blendModulationFields(*material.blendModulation, sampled(material.blendModulation->sampler),
                                       value.film, value.filmMaps);
+      if (material.colorModulation)
+        detail::colorModulationFields(*material.colorModulation, sampled(material.colorModulation->sampler),
+                                      value.film, value.filmMaps);
       if (material.gradient) {
         const auto &g = *material.gradient;
         const uint32_t gradient = sampled(g.gradientSampler);
@@ -946,7 +990,8 @@ namespace remix::trace {
       std::copy_n(material.emission, 3, value.emission);
       value.emission[3] = decode.selfIlluminationScale;
       if (material.emissionTexture &&
-          (material.emission[0] > 0 || material.emission[1] > 0 || material.emission[2] > 0)) {
+          (material.selfIllumination || material.emission[0] > 0 || material.emission[1] > 0 ||
+           material.emission[2] > 0)) {
         if (count() >= limit)
           env.tooManyObjects();
         value.textureState[2] = uint32_t(count()) + 1;
@@ -1070,7 +1115,11 @@ namespace remix::trace {
           std::all_of(instance.begin(), instance.end(), [](const auto &surface) { return surface.draw.decal; });
       // A wound cut is tested at every candidate: never opaque in traversal.
       const bool wounded = recordOut && draw.wound;
-      input.noOpaque = wounded || backdropTested;
+      // A blended layer's micromap (scene/opacity.cpp) settles only where it
+      // never shows; every other candidate is its layer test, never opaque.
+      const bool layered = std::any_of(instance.begin(), instance.end(),
+                                       [](const auto &surface) { return surface.draw.blendedCoverage(); });
+      input.noOpaque = wounded || backdropTested || layered;
       write(sceneCursor, model.data(), sizeof(model));
       write(sceneCursor, &view.fingerprint, sizeof(view.fingerprint));
       write(sceneCursor, &draw.instanceId, sizeof(draw.instanceId));
@@ -1132,7 +1181,7 @@ namespace remix::trace {
         const auto alphaArg = [&](uint32_t arg) { return material.gradient && arg == 1 ? 0u : arg; };
         value.state[0] = (b.colorOp & 3u) | (b.colorOp & 4u) << 10 | (b.alphaOpTexture & 4u) << 11 | b.color1 << 2 |
                          b.color2 << 4 | (b.alphaOpTexture & 3u) << 6 | alphaArg(b.alpha1) << 8 |
-                         alphaArg(b.alpha2) << 10;
+                         alphaArg(b.alpha2) << 10 | detail::additiveBits(surface);
         value.state[1] = surface.ignoreAlpha ? 7 : surface.alphaOverride ? surface.compare : material.compare;
         const float reference = surface.alphaOverride ? surface.reference : material.reference;
         std::memcpy(&value.state[2], &reference, 4);
@@ -1271,6 +1320,7 @@ namespace remix::trace {
         surfaceMaterial.push_back(uint16_t(index));
         unit.flags |= surfaceFlags(surface.draw);
       }
+      unit.flags.shadowBlended |= blendedShadows(instance);
       // Slot fields without descriptor numbers (layout() adds those): the
       // SHARC bytes take the material's decode fields.
       std::vector<MaterialSlots> local;
@@ -1545,6 +1595,7 @@ namespace remix::trace {
         const auto instance = prepared.instances[index];
         if (p && instance[0].draw.classification == 0)
           throw std::logic_error("A static instance outside the static set follows its prefix");
+        m_flags.shadowBlended |= blendedShadows(instance);
         for (const auto &preparedSurface : instance) {
           const auto &surface = preparedSurface.draw;
           m_flags |= surfaceFlags(surface);
@@ -1669,8 +1720,14 @@ namespace remix::trace {
           in.pendingVertices.emplace(
               {temporalId, preparedSurface.draw.instanceIndex, preparedSurface.draw.surfaceIndex},
               view.vertices.at(preparedSurface.draw.surfaceIndex));
+        // (With the UV transform it was traced with: textureMotion takes the
+        // next frame's against it. Left out, every history had the resting
+        // transform, and a surface with a texture offset moved by all of its
+        // offset each frame: motion vectors that pointed its history
+        // somewhere else on the texture.)
         for (auto &preparedSurface : instance)
-          in.history.stage(std::move(preparedSurface.draw), temporalId, preparedSurface.animationFrame);
+          in.history.stage(std::move(preparedSurface.draw), temporalId, preparedSurface.animationFrame,
+                           preparedSurface.uv);
       }
       if (in.temporalTicks)
         *in.temporalTicks += ticks() - stageStart;

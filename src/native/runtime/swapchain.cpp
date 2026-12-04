@@ -127,6 +127,14 @@ namespace remix {
       }
     }
 
+    // XR: the frame draws into offscreen images of the headset's size
+    // (xr_target.cpp), blitted into the window's.
+    const VkExtent2D xrTarget = hdr10 || m_frameGenerationRequested ? VkExtent2D{} : xrTargetExtent();
+    const bool offscreen = xrTarget.width && m_screenshotSupported &&
+                           (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+                           (formatProperties.optimalTilingFeatures & blit) == blit;
+    m_xrTargetWanted = xrTarget;
+
     // NVIDIA Reflex: the swapchain is created for it; the mode itself is
     // switched by applyLatencyMode.
     const VkSwapchainLatencyCreateInfoNV latency = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
@@ -142,7 +150,7 @@ namespace remix {
         .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
             (m_screenshotSupported ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u) |
-            (m_snapshotSupported ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0u),
+            (m_snapshotSupported || offscreen ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0u),
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = capabilities.currentTransform,
         .compositeAlpha = compositeAlpha,
@@ -181,6 +189,8 @@ namespace remix {
       return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     }
     m_swapchainImages.resize(imageCount);
+    if (offscreen && createXrTarget(xrTarget))
+      m_snapshotSupported = true; // its images take transfers and blits
     if (m_frameGenerationRequested || m_frameGenerationLog)
       logFrameGeneration("swapchain: %u images created", imageCount);
     return REMIXAPI_ERROR_CODE_SUCCESS;
@@ -437,18 +447,20 @@ namespace remix {
       vkDestroySwapchainKHR(m_device, m_swapchain, nullptr);
     }
     m_swapchain = VK_NULL_HANDLE;
+    destroyXrTarget();
     m_swapchainImages.clear();
     m_swapchainExtent = {};
   }
 
   bool RemixNativeRuntime::wantsHdr10() const {
-    return !m_headless && m_swapchainColorSpace && m_profiles.current().hdr && m_window.hdrEnabled();
+    return !m_headless && !xrActive() && m_swapchainColorSpace && m_profiles.current().hdr && m_window.hdrEnabled();
   }
 
   PathTracer::DisplayOutput RemixNativeRuntime::displayOutput() const {
     const auto &settings = m_profiles.current();
     PathTracer::DisplayOutput display;
     display.prism = settings.trace.prism;
+    display.prismBt709 = settings.trace.prismPrimaries == 1;
     if (!m_hdrOutput.active())
       return display;
     const auto nits = HdrNits{settings.hdrPeakNits, settings.hdrPaperWhiteNits, settings.hdrUiNits}.clamped();

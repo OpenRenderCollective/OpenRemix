@@ -172,7 +172,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.forward.opaqueOcclusionCulling", FIELD(forward.opaqueOcclusionCulling), 0, 1));
         result.push_back(scalar("rtx.native.forward.staticDepthBatch", FIELD(forward.staticDepthBatch), 0, 1));
         result.push_back(scalar("rtx.native.forward.bicubicLightmaps", FIELD(forward.bicubicLightmaps), 0, 1));
-        result.push_back(scalar("rtx.native.forward.localShadowLights", FIELD(forward.localShadowLights), 0, 8));
+        result.push_back(scalar("rtx.native.forward.localShadowLights", FIELD(forward.localShadowLights), 0, 24));
         result.push_back(scalar("rtx.native.forward.localShadowDistance", FIELD(forward.localShadowDistance), .1, 10000));
         result.push_back(scalar("rtx.native.forward.localShadowBias", FIELD(forward.localShadowBias), 0, .1));
           result.push_back(scalar("rtx.native.forward.localShadowFade", FIELD(forward.localShadowFade), 0, 10));
@@ -191,6 +191,14 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.forward.rtReflections", FIELD(forward.rtReflections), 0, 1));
         result.push_back(scalar("rtx.native.forward.rtGI", FIELD(forward.rtGI), 0, 1));
         result.push_back(scalar("rtx.native.forward.bakedDirectWithLiveGI", FIELD(forward.bakedDirectWithLiveGI), 0, 1));
+        result.push_back(scalar("rtx.native.forward.splitCascades", FIELD(forward.splitCascades), 0, 1));
+        result.push_back(scalar("rtx.native.forward.cascadeSpacing", FIELD(forward.cascadeSpacing), .005, 1));
+        result.push_back(scalar("rtx.native.forward.cascadeRayStride", FIELD(forward.cascadeRayStride), 1, 8));
+        result.push_back(scalar("rtx.native.forward.cascadeLodCells", FIELD(forward.cascadeLodCells), 12, 96));
+        result.push_back(scalar("rtx.native.forward.cascadeAccumulation", FIELD(forward.cascadeAccumulation), 0, 1));
+        result.push_back(scalar("rtx.native.forward.rtLocalShadows", FIELD(forward.rtLocalShadows), 0, 1));
+        result.push_back(scalar("rtx.native.forward.rtShadowLights", FIELD(forward.rtShadowLights), 1, 64));
+        result.push_back(scalar("rtx.native.forward.rtSunShadows", FIELD(forward.rtSunShadows), 0, 1));
         result.push_back(scalar("rtx.native.forward.rtGISamples", FIELD(forward.rtGISamples), 1, 64));
         result.push_back(scalar("rtx.native.forward.rtGIBounces", FIELD(forward.rtGIBounces), 1, 8));
         result.push_back(scalar("rtx.native.forward.rtGIDistance", FIELD(forward.rtGIDistance), .1, 10000));
@@ -317,6 +325,8 @@ namespace remix::config {
         TRACE(blueNoiseLocalLights, 0, 1);
         TRACE(blueNoiseSky, 0, 1);
         TRACE(prism, 0, 1);
+        result.push_back(
+            choices("rtx.native.pathtrace.prismPrimaries", FIELD(trace.prismPrimaries), {"openremix", "bt709"}));
         TRACE(autoExposure, 0, 1);
         TRACE(exposure, .05, 8);
         TRACE(autoExposureTarget, .02, .6);
@@ -329,6 +339,7 @@ namespace remix::config {
         TRACE(bloomRadius, 0, 1);
         TRACE(contrast, 0, 1);
         TRACE(contrastAmount, .5, 2);
+        TRACE(backdrop, 0, 1);
         TRACE(chromaticAberration, 0, 1);
         TRACE(chromaticAberrationAmount, 0, .02);
         TRACE(localLights, 0, 1);
@@ -377,6 +388,7 @@ namespace remix::config {
         TRACE(regir, 0, 1);
         TRACE(regirCellSize, .125f, 16);
         TRACE(sparseRendering, 0, 1);
+        TRACE(sheetTiles, 0, 1);
         TRACE(sparseAdaptiveRate, 0, 1);
         TRACE(sparseSamplingRate, .0625f, 1);
         TRACE(sparseResolutionExponent, 0, 1);
@@ -384,6 +396,27 @@ namespace remix::config {
         TRACE(sparseMaxRate, .0625f, 1);
         TRACE(volumetrics, 0, 1);
         TRACE(volumetricOverride, 0, 1);
+        TRACE(volumetricHalfResolution, 0, 1);
+        TRACE(volumetricRaster, 0, 1);
+        TRACE(volumetricRasterBrightness, 0, 1000);
+        TRACE(volumetricFogDensityScale, 0, 100);
+        TRACE(volumetricRasterLights, 0, 64);
+        TRACE(volumetricRasterShadowSize, 16, 256);
+        TRACE(volumetricRasterSteps, 1, 64);
+        TRACE(volumetricRasterSoftLights, 0, 128);
+        TRACE(volumetricRasterSoftSize, 4, 256);
+        TRACE(volumetricRasterSoftSteps, 1, 64);
+        TRACE(volumetricRasterSkySize, 16, 1024);
+        TRACE(volumetricRasterGlowLights, 0, 1);
+        TRACE(volumetricRasterGlowEmissive, 0, 1);
+        TRACE(volumetricRasterGlowSun, 0, 1);
+        TRACE(volumetricRasterGlowSky, 0, 1);
+        TRACE(volumetricRasterClearSky, 0, 1);
+        TRACE(volumetricRasterTemporal, 0, 1);
+        TRACE(volumetricRasterBudget, 0, 1024);
+        TRACE(volumetricRasterSunSize, 64, 2048);
+        TRACE(volumetricRasterSunSteps, 1, 64);
+        TRACE(volumetricRasterSunExtent, 1, 10000);
         TRACE(volumetricDistance, .01f, 100000);
         TRACE(volumetricHeightFalloff, 0, 100000);
         TRACE(volumetricBaseHeight, -100000, 100000);
@@ -393,6 +426,7 @@ namespace remix::config {
         TRACE(volumetricLightScale, 0, 16);
         TRACE(volumetricEmissiveScale, 0, 16);
         TRACE(volumetricSkyScale, 0, 16);
+        TRACE(volumetricIndirect, 0, 1);
         TRACE(volumetricMaxDistance, 1, 100000);
         TRACE(volumetricCellSize, .02f, 16);
         TRACE(volumetricCells, 16, 96);
@@ -477,6 +511,8 @@ namespace remix::config {
         TRACE(indirectClamp, 0, 1000000);
         TRACE(relativeClamps, 0, 1);
         TRACE(localIntensity, 0, 100);
+        TRACE(softSphereLights, 0, 1);
+        TRACE(playerModelShadows, 0, 1);
         result.push_back(scalar("rtx.native.pathtrace.localRange", FIELD(trace.localRange), 0, 1024, .01));
         result.push_back(
             scalar("rtx.native.pathtrace.sunAngularDiameter", FIELD(trace.sunAngularDiameter), 0, 10, 0, true));
@@ -537,6 +573,9 @@ namespace remix::config {
           result.push_back(scalar(
               "rtx.native.pathtrace.volumetricColor." + std::string(1, "rgb"[i]),
               [i](auto &s) -> auto & { return s.trace.volumetricColor[i]; }, 0, 1));
+          result.push_back(scalar(
+              "rtx.native.pathtrace.backdropColor." + std::string(1, "rgb"[i]),
+              [i](auto &s) -> auto & { return s.trace.backdropColor[i]; }, 0, 1));
         }
         for (size_t i = 0; i < 4; ++i)
           result.push_back(scalar(
@@ -548,6 +587,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.vramStatistics", FIELD(vramStatistics), 0, 1));
         result.push_back(scalar("rtx.native.meshes.refreshInPlace", FIELD(refreshGeometry), 0, 1));
         result.push_back(scalar("rtx.native.hostPasses", FIELD(hostPasses), 0, 1));
+        result.push_back(scalar("rtx.native.hostPassEdges", FIELD(hostPassEdges), 0, 1));
         result.push_back(scalar("rtx.native.scene.persistentStatic", FIELD(persistentStatic), 0, 1));
         result.push_back(
             scalar("rtx.native.scene.persistentStaticValidation", FIELD(persistentStaticValidation), 0, 1));
@@ -570,6 +610,15 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.sky.radianceScale", FIELD(sky.radianceScale), 1e-6, 1e6));
         result.push_back(scalar("rtx.native.sky.rasterExposure", FIELD(sky.rasterExposure), .01, 100));
         result.push_back(scalar("rtx.native.sky.ignoreGameControl", FIELD(sky.ignoreGameControl), 0, 1));
+        result.push_back(scalar("rtx.native.xr.enable", FIELD(xr.enable), 0, 1));
+        result.push_back(scalar("rtx.native.xr.headLook", FIELD(xr.headLook), 0, 1));
+        result.push_back(scalar("rtx.native.xr.unitsPerMeter", FIELD(xr.unitsPerMeter), .001, 100000));
+        result.push_back(scalar("rtx.native.xr.parallaxMargin", FIELD(xr.parallaxMargin), 0, 1));
+        result.push_back(scalar("rtx.native.xr.renderScale", FIELD(xr.renderScale), .25, 2));
+        result.push_back(scalar("rtx.native.xr.resolution", FIELD(xr.resolution), 0, 4));
+        result.push_back(scalar("rtx.native.xr.depthTolerance", FIELD(xr.depthTolerance), .001, .5));
+        result.push_back(scalar("rtx.native.xr.mirror", FIELD(xr.mirror), 0, 2));
+        result.push_back(scalar("rtx.native.xr.eyeTrace", FIELD(xr.eyeTrace), 0, 1));
         result.push_back(scalar("rtx.native.particles.enabled", FIELD(particles.enabled), 0, 1));
         result.push_back(scalar("rtx.native.particles.budget", FIELD(particles.budget), 1024, 262144));
         result.push_back(scalar("rtx.native.particles.spawnBudget", FIELD(particles.spawnBudget), 64, 65536));

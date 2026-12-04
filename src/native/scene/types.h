@@ -201,6 +201,19 @@ namespace remix {
         return mask == o.mask && std::equal(&transform[0][0], &transform[0][0] + 6, &o.transform[0][0]);
       }
     };
+    // remixapi_MaterialColorModulationEXT: the second texture (a colour
+    // texture) and its sampler material, the mesh UV -> its UV rows and its
+    // scroll in UV a second.
+    struct ColorModulation {
+      std::shared_ptr<Texture> texture;
+      std::shared_ptr<Material> sampler;
+      float transform[2][3] = {{1, 0, 0}, {0, 1, 0}};
+      float scroll[2] = {};
+      bool operator==(const ColorModulation &o) const {
+        return texture == o.texture && std::equal(&transform[0][0], &transform[0][0] + 6, &o.transform[0][0]) &&
+               scroll[0] == o.scroll[0] && scroll[1] == o.scroll[1];
+      }
+    };
     // remixapi_InstanceInfoWoundCutEXT, validated. A description keeps the
     // texture's name (path); the draws built from it hold the texture and
     // its sampler material (bilinear, clipped: black outside 0..1).
@@ -252,6 +265,8 @@ namespace remix {
       std::shared_ptr<const SolidEnergy> solidEnergy;
       // remixapi_MaterialBlendModulationEXT (null: none).
       std::shared_ptr<const BlendModulation> blendModulation;
+      // remixapi_MaterialColorModulationEXT (null: none).
+      std::shared_ptr<const ColorModulation> colorModulation;
       // remixapi_MaterialNormalScrollEXT (normal encoding 5): layers, then the
       // base, layer 1 and layer 2 rates.
       uint32_t scrollLayers = 1;
@@ -308,6 +323,12 @@ namespace remix {
       uint32_t compare = 7;
       float reference = 0;
       bool drawAlpha = false, translucent = false, transmission = false;
+      // remixapi_MaterialInfoOpaqueEXT's blend type (RTX Remix's BlendType) on a
+      // material with its own alpha state (useDrawCallAlphaState off): the
+      // colour blend factors it stands for (scene/blend_type.h)
+      // replace the draw call's, and the draw blends (instances.cpp).
+      bool blendOverride = false;
+      uint32_t blendSrc = 6, blendDst = 7;
       // Light through it draws caustics: translucent, with a normal map.
       bool caustics = false;
       // remixapi_MaterialInfoPaintFinishEXT: as multiplicative paint, its
@@ -363,6 +384,11 @@ namespace remix {
       // (remixapi_MaterialTranslucentFogEXT) in the film's fields, which such
       // a material lacks (frame_tables.h).
       static constexpr uint32_t refractTint = 16384;
+      // remixapi_MaterialColorModulationEXT (frame_tables.h
+      // colorModulationFields: the texture, its transform and scroll in the
+      // film's fields, which such a material lacks). (32768 is the path
+      // tracer's own: material_optics.h.)
+      static constexpr uint32_t colorModulation = 65536;
       uint32_t flags = 0, pbrWord = 0;
       float selfIlluminationScale = 0;
     };
@@ -435,6 +461,12 @@ namespace remix {
       uint64_t group = 0;
       uint32_t rank = 0;
       float forwardCutoff = 0; // explicit Forward+ cutoff, in scene units
+      // Spheres: nothing nearer the centre than this shadows the light
+      // (remixapi_LightInfoShadowClearanceEXT), in scene units.
+      float shadowClearance = 0;
+      // Spheres: no stronger within holdDistance than at it
+      // (remixapi_LightInfoFalloffEXT), in scene units. Zero: none.
+      float holdDistance = 0;
       float range = 0;         // remixapi_LightInfoRangeEXT: path-traced reach, in scene units (0: unbounded)
       bool operator==(const SphereLight &) const = default;
     };
@@ -528,6 +560,28 @@ namespace remix {
       // from frame to frame (a host may give a new offset each frame), so
       // per-offset caches (opacity, emitters) take the draw as at rest.
       bool texcoordMoves() const { return scrolling() || texcoord[2] != 0 || texcoord[3] != 0; }
+      // A blended layer (a sprite, a particle, paint) that rays meet exactly
+      // where its candidate test passes: alpha above zero and passing its
+      // alpha test (pathtrace.comp visibleAlpha). No tint, wound, alpha
+      // override or alpha reshaping (blend modulation, gradient map, portal
+      // rim) changes that. Where its coverage is proved never to pass, an
+      // opacity micromap leaves it out of traversal (OpacityCache); its
+      // instance is forced non-opaque, so every other candidate still
+      // reaches the test as a blended layer.
+      bool blendedCoverage() const {
+        return blend.enabled && !wound && !ignoreAlpha && material && !material->translucent &&
+               !material->transmission && !material->blendModulation && !material->gradient && !material->portalRim;
+      }
+      // Additive blending (pathtrace/frame_tables.h additiveBits): a blended
+      // layer whose destination factor is ONE, added over what is behind it.
+      // 1: source ONE (alpha takes no part in the blend: the whole surface
+      // adds its colour), 2: SRC_ALPHA (its colour by its coverage); 0: none.
+      uint32_t additive() const {
+        constexpr uint32_t one = 1, srcAlpha = 6;
+        if (!blendedCoverage() || decal || blend.op != 0 || blend.dst != one)
+          return 0;
+        return blend.src == one ? 1 : blend.src == srcAlpha ? 2 : 0;
+      }
     };
     // The UV transform (scale, offset) a draw's maps are read through at
     // `seconds`: the instance's texcoord transform, scrolled, and then the

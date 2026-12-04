@@ -8,12 +8,14 @@
 #include "pathtrace/software_bvh.h"
 #include <unordered_map>
 #include "pathtrace/tlas_policy.h"
+#include "pathtrace/volume_policy.h"
 #include "scene/portals.h"
 #include "platform/gpu_timers.h"
 #include "platform/timing.h"
 #include "platform/workers.h"
 #include "scene/emission.h"
 #include "scene/light_bvh.h"
+#include "scene/light_gather.h"
 #include "scene/opacity.h"
 #include "scene/static_scene.h"
 #include "scene/up_axis.h"
@@ -41,6 +43,15 @@ namespace remix::trace::detail {
     featureLocalGuiding = 128,
     featureSmallSet = 256,
     featureResampling = 512,
+    // The opaque pipeline over the split primary producer's list (pathtrace.comp primaryListLaunch).
+    featurePrimaryList = 1024,
+    // The composition stages take the media from the camera fog pass (pathtrace.comp cameraFogPass).
+    featureCameraFogPass = 2048,
+    // Its scattered light at half resolution (TraceOptions::volumetricHalfResolution, pathtrace.comp cameraFogHalf).
+    featureCameraFogHalf = 4096,
+    // The single-sheet composition over the layered tiles, their layered pixels alone (pathtrace.comp
+    // layeredComposition).
+    featureLayeredComposition = 8192,
   };
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.
@@ -205,6 +216,8 @@ namespace remix::trace::detail {
     // march distance, scattered light scale, base height. volumeMedium:
     // scattering albedo, extinction per world unit. volumeHeight: up axis,
     // density falloff per world unit. volumeEye/Previous: the windows' centre.
+    // Raster fog (x 0, y 1) has its own in volumeMedium and volumeParams
+    // (volume_policy.h rasterFog).
     uint64_t volumeGrid = 0;
     // Seconds of the runtime's clock (wrapped), zero without scrolling maps or
     // during progressive reference accumulation; the world's
@@ -286,13 +299,20 @@ namespace remix::trace::detail {
     // rtx.native.pathtrace.splitPrimary: the split primary's per-pixel
     // results (pathtrace.comp PrimaryLocals; 0: the opaque pass in one launch).
     uint64_t primaryLocal = 0;
-    uint32_t primaryLocalPadding[2] = {};
+    // The sheet passes' tiles (sheet_tiles.cpp, pathtrace.comp SheetTiles; 0:
+    // they launch over the screen).
+    uint64_t sheetTiles = 0;
     // rayPortals as the previous traced frame had them (zero for a pair that
     // was closed then; this frame's after a history reset): what is seen
     // through a pair that moved is reprojected through its previous map.
     alignas(16) float previousRayPortals[scene::rayPortalSlots][4][4] = {};
+    // remixapi_DrawVolumeShaftsEXT: the shafts drawn (volumeShaftConfig[0]),
+    // 5 vec4 each (volume_policy.h packVolumeShaft).
+    alignas(16) float volumeShafts[volumeShaftSlots][5][4] = {};
+    uint32_t volumeShaftConfig[4] = {};
   };
-  static_assert(offsetof(Frame, previousRayPortals) == 2944 && sizeof(Frame) == 3456);
+  static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 16);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -414,12 +434,15 @@ namespace remix {
     VkPipeline transparencyCompute{}, temporalTransparencyCompute{};
     VkPipeline singleTransparencyCompute{}, singleTemporalTransparencyCompute{}, frontGuidesCompute{}, psrCompute{};
     // The front sheet's lighting (SHEET_LIGHTING_PASS) for the single-sheet
-    // composition pass, and its transport (16 bytes a pixel).
-    VkPipeline sheetCompute{}, sheetTemporalCompute{};
+    // composition pass, and its transport (16 bytes a pixel), then the camera
+    // fog pass's (CAMERA_FOG_PASS: the media and depth for every composition
+    // stage, 16 bytes a pixel).
+    VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{};
     bool multiSheetFailed = false; // the multi-sheet pass's compile failed: the composition pass composes layers
     std::unique_ptr<Buffer> sheetResults;
     // rtx.native.pathtrace.splitPrimary: the producer's results for the
-    // consumer, 48 bytes a pixel (pathtrace.comp PrimaryLocals).
+    // consumer, 48 bytes a pixel, then the listed launch's arguments and
+    // pixels (pathtrace.comp PrimaryLocals).
     std::unique_ptr<Buffer> primaryLocal;
     VkPipeline compute = VK_NULL_HANDLE, composite[2] = {};
     VkPipeline splitDirectCompute = VK_NULL_HANDLE;
@@ -776,7 +799,11 @@ namespace remix {
     std::vector<std::shared_ptr<Arena>> arenas;
     std::unique_ptr<Buffer> scratch, table, uniform, sheetMaterials;
     scene::LightBvh lightBvh;
-    std::vector<scene::SphereLight> lightInput; // prepareScene's gathered lights (storage kept)
+    // prepareScene's light input, gathered as it changes, and its scratch: the
+    // sphere lights and what changed in it.
+    scene::LightGather lightGather;
+    std::vector<scene::SphereLight> sphereInput;
+    scene::LightBvh::InputChanges lightChanges, familyChanges;
     scene::LightVisibility lightVisibility;
     std::unique_ptr<Buffer> visibilityNodes, visibilityLeaves, visibilityTable;
     uint64_t visibilityPartitionVersion = 0, visibilityTableVersion = 0;
@@ -878,6 +905,18 @@ namespace remix {
       bool valid = false, active = false, pipelineFailed = false;
     } regir;
     void configureRegir(Frame &frame, const TraceOptions &options);
+    // OpenXR eye visibility (xr_eyes.cpp): a camera ray per eye pixel after
+    // the cache's update, for the eye resolve's disocclusions.
+    struct XrEyePass {
+      VkPipeline pipeline = VK_NULL_HANDLE;
+      VkPipelineLayout layout = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> texels;
+      PathTracer::XrEyes request;
+      PathTracer::XrEyeTrace traced;
+      uint32_t slot = 0;
+      bool pipelineFailed = false;
+    } xrEyes;
+    void recordXrEyes(VkCommandBuffer command);
     // Sparse rendering (sparse.cpp): this frame's selected pixels, listed by
     // a compaction pass for the indirect launch of the opaque lighting pass.
     struct Sparse {
@@ -891,6 +930,25 @@ namespace remix {
       const char *inactiveReason = "not requested";
     } sparse;
     void configureSparse(VkCommandBuffer command, Frame &frame, const TraceOptions &options, VkExtent2D extent);
+    // Sheet tiles (sheet_tiles.cpp, TraceOptions::sheetTiles): the screen's
+    // 8x8 tiles sorted by whether they have a sheet, as indirect dispatches
+    // of the sheet passes and of the plain composition (the composition
+    // stage without the sheets' code), for its layout without and with the
+    // denoiser.
+    struct SheetTilesState {
+      VkPipeline classify = VK_NULL_HANDLE, plain = VK_NULL_HANDLE, plainTemporal = VK_NULL_HANDLE;
+      // The front composition (SINGLE_FRONT_PASS): the sheet tiles' pixels with one sheet.
+      VkPipeline front = VK_NULL_HANDLE, frontTemporal = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> buffer; // SheetTiles: the three dispatches, then the tiles and the layered tiles
+      bool active = false, pipelineFailed = false;
+      int error = 0; // what the pipelines failed with
+      const char *inactiveReason = "not requested";
+    } sheetTiles;
+    void configureSheetTiles(Frame &frame, const TraceOptions &options, VkExtent2D extent, bool temporal);
+    void recordSheetTiles(VkCommandBuffer command, VkExtent2D extent);
+    // The plain composition's pipeline for the composition's layout.
+    VkPipeline plainComposition(bool temporal) const { return temporal ? sheetTiles.plainTemporal : sheetTiles.plain; }
+    VkPipeline frontComposition(bool temporal) const { return temporal ? sheetTiles.frontTemporal : sheetTiles.front; }
     // Volumetrics (volume.cpp): the medium's scattered light in nested
     // world-space grids, one buffer for every level's cells.
     struct Volume {
@@ -902,8 +960,29 @@ namespace remix {
       float cellUnits = 0, eye[3] = {};
       VkDeviceSize bytes = 0; // requested size of `cells`
       const char *inactiveReason = "not requested";
+      // Raster fog's glow (volume_policy.h rasterGlowFrame): the update
+      // pass's threads (0: the traced medium's) and the header uploaded;
+      // `cells` holds the maps. The emissive clusters are those of the light
+      // tree at glowClustersInstance / Generation.
+      uint32_t glowThreads = 0;
+      // LIT sprite overlays under raster fog: their cells, lit by the same
+      // pass in a second dispatch (spriteThreads, 0: none) that sees the
+      // frame's volume fields as `spriteFields` (raster fog's own, `fogFields`,
+      // put back after it). recordVolume swaps them in the frame's buffer.
+      std::unique_ptr<Buffer> spriteCells;
+      VkDeviceSize spriteBytes = 0;
+      bool spriteValid = false;
+      uint32_t spriteThreads = 0;
+      uint8_t spriteFields[128] = {}, fogFields[128] = {};
+      float spriteScales[4] = {}, fogScales[4] = {};
+      trace::RasterGlowHeader glowHeader;
+      std::vector<std::pair<float, uint32_t>> glowScratch;
+      std::vector<trace::RasterGlowCluster> glowClusters;
+      uint64_t glowClustersInstance = 0, glowClustersGeneration = ~0ull;
     } volume;
-    void configureVolume(VkCommandBuffer command, Frame &frame, const TraceOptions &options);
+    // litOverlays: the frame draws LIT sprite overlays, which the cells light
+    // whether or not a medium is marched.
+    void configureVolume(VkCommandBuffer command, Frame &frame, const TraceOptions &options, bool litOverlays);
     void recordVolume(VkCommandBuffer command);
     void recordSparse(VkCommandBuffer command, VkExtent2D extent);
     // Per-frame radiance cache from sparse paths (orca.cpp, orca.glsl).

@@ -1,8 +1,10 @@
 #include "runtime/host_passes.h"
 #if !defined(REMIX_METAL)
 #include "runtime/pipelines.h"
+#include "upscale/shaders/embedded.h"
 #endif
 #include <algorithm>
+#include <iterator>
 #include <cstring>
 #include <stdexcept>
 
@@ -28,6 +30,18 @@ namespace remix {
         throw result;
     }
     constexpr VkDeviceSize kSlotMinimum = 256 * 1024;
+    // The module's own targets, past the handles the API reserves: the copy a
+    // pass samples the frame through while drawing it, and edge smoothing's
+    // (the frame before a run of draws, the mask of what the run changed, the
+    // smoothed frame).
+    constexpr remixapi_HostTargetHandleEXT kScratch = ~0ull, kEdgeBefore = ~1ull, kEdgeMask = ~2ull,
+                                           kEdgeSmoothed = ~3ull, kOwnTargets = ~15ull;
+    // Pass::edge: edge smoothing's passes, in the order they run. Each needs
+    // the one before it to have run (a pipeline still compiling skips its
+    // pass: the frame is then left as the host's draws made it).
+    enum : uint8_t { kEdgeCopy = 1, kEdgeMaskDraw, kEdgeResolve, kEdgeCopyBack };
+    // Runs smoothed in a frame: each costs two copies and two fullscreen passes.
+    constexpr uint32_t kMaxEdgeRuns = 4;
     // The frame's copy keeps the swapchain's channel order, raw (UNORM): the
     // host's shaders read and write its bytes as D3D9 does without sRGB states.
     VkFormat unorm(VkFormat format) {
@@ -38,6 +52,17 @@ namespace remix {
         return VK_FORMAT_R8G8B8A8_UNORM;
       default:
         return format;
+      }
+    }
+    // An 8-bit format's sRGB sibling (UNDEFINED: none).
+    VkFormat srgbSibling(VkFormat format) {
+      switch (format) {
+      case VK_FORMAT_B8G8R8A8_UNORM:
+        return VK_FORMAT_B8G8R8A8_SRGB;
+      case VK_FORMAT_R8G8B8A8_UNORM:
+        return VK_FORMAT_R8G8B8A8_SRGB;
+      default:
+        return VK_FORMAT_UNDEFINED;
       }
     }
     bool fits(const int32_t rect[4], VkExtent2D extent) {
@@ -77,6 +102,10 @@ namespace remix {
     // Pipelines, layouts, samplers and modules belong to the pipeline service.
     m_pipelines.clear();
     m_layouts.clear();
+    m_edgeVertex.reset();
+    m_edgeMask.reset();
+    m_edgeResolve.reset();
+    m_edgeFailed = false;
     std::lock_guard lock(m_mutex);
     m_shaders.clear();
     m_pending.clear();
@@ -184,6 +213,11 @@ namespace remix {
       Pass pass;
       pass.info = info;
       pass.always = i < flagCount && (flags[i] & REMIXAPI_HOST_PASS_ALWAYS_EXT);
+      pass.sceneDepthTerms = i < flagCount && (flags[i] & REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT);
+      pass.srgbWrite = i < flagCount && (flags[i] & REMIXAPI_HOST_PASS_SRGB_WRITE_EXT);
+      // The terms take the place of the last two floats the host pushes.
+      if (pass.sceneDepthTerms && (info.kind != REMIXAPI_HOST_PASS_DRAW_EXT || info.pushConstantBytes < 8))
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
       if (!enabled && !pass.always) {
         ++dropped;
         continue;
@@ -230,7 +264,10 @@ namespace remix {
             return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
         for (const auto &s : pass.samplers)
           if (s.addressU > 2 || s.addressV > 2 ||
-              (s.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && s.target != REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT))
+              (s.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && s.target != REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT &&
+               s.target != REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT &&
+               s.target != REMIXAPI_HOST_TARGET_VIEW_TRANSMITTANCE_EXT &&
+               s.target != REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT))
             return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
         // One copy of every byte, in a known order (see record).
         pass.data.reserve(bytes);
@@ -248,7 +285,23 @@ namespace remix {
       }
       passes.push_back(std::move(pass));
     }
+    // REMIXAPI_HOST_PASS_KEPT_EXT: what the list before this one wrote into
+    // host targets, had no frame replayed it (it holds what the one before it
+    // kept in turn). Up to a count: a host that submits for long without a
+    // frame (loading) keeps its earliest passes, a target's first contents.
+    if (!m_pendingRecorded) {
+      constexpr size_t kKept = 4096;
+      std::vector<Pass> kept;
+      for (auto &old : m_pending)
+        if (old.info.target && old.info.target != REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT && kept.size() < kKept)
+          kept.push_back(std::move(old));
+      if (!kept.empty()) {
+        kept.insert(kept.end(), std::make_move_iterator(passes.begin()), std::make_move_iterator(passes.end()));
+        passes = std::move(kept);
+      }
+    }
     m_pending = std::move(passes);
+    m_pendingRecorded = false;
     // The frame's counts: what record() runs of this submission (nothing, when
     // it is empty or the frame skips the passes).
     m_stats.passes = m_stats.draws = m_stats.copies = m_stats.clears = m_stats.skipped = 0;
@@ -261,9 +314,11 @@ namespace remix {
 
   remixapi_ErrorCode HostPasses::updateTarget(remixapi_HostTargetHandleEXT target, uint32_t width, uint32_t height,
                                               uint32_t format, const void *pixels, uint64_t bytes, uint32_t depth) {
+    // Half floats: a host's signed or HDR lookup (film grain's noise, a colour LUT).
+    const uint64_t texel = format == formatRgba16f ? 8 : 4;
     if (!target || target >= REMIXAPI_HOST_TARGET_RESERVED_EXT || !width || !height || !depth || width > 16384 ||
-        height > 16384 || depth > 2048 || bytes != uint64_t(width) * height * depth * 4 ||
-        (format != formatRgba8 && format != formatBgra8))
+        height > 16384 || depth > 2048 || bytes != uint64_t(width) * height * depth * texel ||
+        (format != formatRgba8 && format != formatBgra8 && format != formatRgba16f))
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     // Kept while the setting is off too: passes flagged
     // REMIXAPI_HOST_PASS_ALWAYS_EXT sample them (a host keeps its other work
@@ -287,7 +342,15 @@ namespace remix {
 
   remixapi_HostPassStatisticsEXT HostPasses::statistics() const {
     std::lock_guard lock(m_mutex);
-    return m_stats;
+    auto statistics = m_stats;
+    // The scene depth and its terms are handed to the Vulkan passes only.
+#if defined(REMIX_METAL)
+    statistics.passFlags = REMIXAPI_HOST_PASS_ALWAYS_EXT;
+#else
+    statistics.passFlags = REMIXAPI_HOST_PASS_ALWAYS_EXT | REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT |
+                           REMIXAPI_HOST_PASS_SRGB_WRITE_EXT | REMIXAPI_HOST_PASS_KEPT_EXT;
+#endif
+    return statistics;
   }
 
 #if !defined(REMIX_METAL)
@@ -306,7 +369,9 @@ namespace remix {
       t.depth = depth;
       const bool volume = depth > 1;
       t.initialized = false;
+      t.srgbFormat = volume ? VK_FORMAT_UNDEFINED : srgbSibling(format);
       const VkImageCreateInfo image{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                                    .flags = t.srgbFormat ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : VkImageCreateFlags(0),
                                     .imageType = volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
                                     .format = format,
                                     .extent = {extent.width, extent.height, depth},
@@ -343,6 +408,13 @@ namespace remix {
       else if (channels == REMIXAPI_HOST_CHANNELS_NO_ALPHA_EXT)
         sampledView.components = {same, same, same, one};
       check(vkCreateImageView(m_device, &sampledView, nullptr, &t.sampled));
+      if (t.srgbFormat) {
+        VkImageViewCreateInfo srgbView = view;
+        srgbView.format = t.srgbFormat;
+        check(vkCreateImageView(m_device, &srgbView, nullptr, &t.srgbView));
+        sampledView.format = t.srgbFormat;
+        check(vkCreateImageView(m_device, &sampledView, nullptr, &t.srgbSampled));
+      }
       if (volume) {
         // Sampled only: no render pass or framebuffer. Its use counts from now,
         // or the end of this frame's record would take it as stale and destroy
@@ -385,6 +457,18 @@ namespace remix {
                                                 .height = extent.height,
                                                 .layers = 1};
       check(vkCreateFramebuffer(m_device, &framebuffer, nullptr, &t.framebuffer));
+      if (t.srgbFormat) {
+        // The same pass and framebuffer over the image's sRGB view.
+        VkAttachmentDescription srgbAttachment = attachment;
+        srgbAttachment.format = t.srgbFormat;
+        VkRenderPassCreateInfo srgbPass = pass;
+        srgbPass.pAttachments = &srgbAttachment;
+        check(pipeline::createRenderPass(m_device, &srgbPass, nullptr, &t.srgbPass));
+        VkFramebufferCreateInfo srgbFramebuffer = framebuffer;
+        srgbFramebuffer.renderPass = t.srgbPass;
+        srgbFramebuffer.pAttachments = &t.srgbView;
+        check(vkCreateFramebuffer(m_device, &srgbFramebuffer, nullptr, &t.srgbFramebuffer));
+      }
     }
     t.lastFrame = m_frame;
     return t;
@@ -401,6 +485,10 @@ namespace remix {
           vkDestroyFramebuffer(m_device, frame->second.depthFramebuffer, nullptr);
         frame->second.depthFramebuffer = VK_NULL_HANDLE;
         frame->second.depthPass = VK_NULL_HANDLE;
+        if (frame->second.srgbDepthFramebuffer)
+          vkDestroyFramebuffer(m_device, frame->second.srgbDepthFramebuffer, nullptr);
+        frame->second.srgbDepthFramebuffer = VK_NULL_HANDLE;
+        frame->second.srgbDepthPass = VK_NULL_HANDLE;
       }
     }
     if (!t.image) {
@@ -534,6 +622,18 @@ namespace remix {
                                               .height = frame.extent.height,
                                               .layers = 1};
     check(vkCreateFramebuffer(m_device, &framebuffer, nullptr, &frame.depthFramebuffer));
+    if (frame.srgbFormat) {
+      VkAttachmentDescription srgbAttachments[] = {attachments[0], attachments[1]};
+      srgbAttachments[0].format = frame.srgbFormat;
+      VkRenderPassCreateInfo srgbPass = pass;
+      srgbPass.pAttachments = srgbAttachments;
+      check(pipeline::createRenderPass(m_device, &srgbPass, nullptr, &frame.srgbDepthPass));
+      const VkImageView srgbViews[] = {frame.srgbView, depth.view};
+      VkFramebufferCreateInfo srgbFramebuffer = framebuffer;
+      srgbFramebuffer.renderPass = frame.srgbDepthPass;
+      srgbFramebuffer.pAttachments = srgbViews;
+      check(vkCreateFramebuffer(m_device, &srgbFramebuffer, nullptr, &frame.srgbDepthFramebuffer));
+    }
   }
 
   void HostPasses::retireTarget(Target &t) {
@@ -546,6 +646,14 @@ namespace remix {
       vkDestroyFramebuffer(m_device, t.framebuffer, nullptr);
     if (t.depthFramebuffer)
       vkDestroyFramebuffer(m_device, t.depthFramebuffer, nullptr);
+    if (t.srgbFramebuffer)
+      vkDestroyFramebuffer(m_device, t.srgbFramebuffer, nullptr);
+    if (t.srgbDepthFramebuffer)
+      vkDestroyFramebuffer(m_device, t.srgbDepthFramebuffer, nullptr);
+    if (t.srgbView)
+      vkDestroyImageView(m_device, t.srgbView, nullptr);
+    if (t.srgbSampled)
+      vkDestroyImageView(m_device, t.srgbSampled, nullptr);
     if (t.view)
       vkDestroyImageView(m_device, t.view, nullptr);
     if (t.sampled)
@@ -765,8 +873,110 @@ namespace remix {
                    linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
   }
 
+  void HostPasses::addEdgePasses(std::vector<Pass> &passes, VkExtent2D extent) {
+    // The runs: the host's depth-tested draws on the frame, up to a pass that
+    // writes the frame otherwise (a screen-space effect: its changes are not
+    // boundaries to smooth, and every pixel it touched would count as one).
+    // Passes on other targets between them stay in the run.
+    struct Run {
+      size_t first, last;
+    };
+    std::vector<Run> runs;
+    bool open = false;
+    for (size_t p = 0; p < passes.size(); ++p) {
+      const auto &i = passes[p].info;
+      if (i.target)
+        continue;
+      if (i.kind == REMIXAPI_HOST_PASS_DRAW_EXT && i.depth) {
+        if (open)
+          runs.back().last = p;
+        else if (runs.size() < kMaxEdgeRuns) {
+          runs.push_back({p, p});
+          open = true;
+        }
+      } else {
+        open = false;
+      }
+    }
+    if (runs.empty())
+      return;
+    if (!m_edgeVertex && !m_edgeFailed) {
+      auto make = [&](const uint32_t *code, size_t bytes, bool vertex, uint32_t samplers) {
+        auto shader = std::make_shared<Shader>();
+        shader->vertex = vertex;
+        shader->code.assign(code, code + bytes / 4);
+        for (uint32_t b = 0; b < samplers; ++b)
+          shader->bindings.push_back({b, REMIXAPI_HOST_BINDING_SAMPLER_EXT});
+        if (!createModule(*shader))
+          m_edgeFailed = true;
+        return shader;
+      };
+      auto vertex = make(upscale::vertShader, sizeof(upscale::vertShader), true, 0);
+      auto mask = make(upscale::hostEdgeMaskShader, sizeof(upscale::hostEdgeMaskShader), false, 2);
+      auto resolve = make(upscale::hostEdgeShader, sizeof(upscale::hostEdgeShader), false, 3);
+      if (!m_edgeFailed) {
+        m_edgeVertex = std::move(vertex);
+        m_edgeMask = std::move(mask);
+        m_edgeResolve = std::move(resolve);
+      }
+    }
+    if (!m_edgeVertex)
+      return;
+    auto copy = [&](uint8_t edge, remixapi_HostTargetHandleEXT source, remixapi_HostTargetHandleEXT target) {
+      Pass pass;
+      pass.edge = edge;
+      pass.info.kind = REMIXAPI_HOST_PASS_COPY_EXT;
+      pass.info.source = source;
+      pass.info.target = target;
+      pass.info.targetWidth = extent.width; // the frame's size and (targetFormat 0) format
+      pass.info.targetHeight = extent.height;
+      return pass;
+    };
+    auto draw = [&](uint8_t edge, remixapi_HostTargetHandleEXT target, VkFormat format,
+                    std::initializer_list<remixapi_HostPassSamplerEXT> samplers) {
+      Pass pass;
+      pass.edge = edge;
+      pass.info.kind = REMIXAPI_HOST_PASS_DRAW_EXT;
+      pass.info.target = target;
+      pass.info.targetWidth = extent.width;
+      pass.info.targetHeight = extent.height;
+      pass.info.targetFormat = uint32_t(format);
+      pass.info.colorWriteMask = 0xf;
+      pass.samplers = samplers;
+      pass.indices = {0, 1, 2}; // the fullscreen triangle, from the vertex index
+      return pass;
+    };
+    std::vector<Pass> result;
+    result.reserve(passes.size() + runs.size() * 4);
+    size_t run = 0;
+    for (size_t p = 0; p < passes.size(); ++p) {
+      if (run < runs.size() && p == runs[run].first)
+        result.push_back(copy(kEdgeCopy, 0, kEdgeBefore));
+      result.push_back(std::move(passes[p]));
+      if (run < runs.size() && p == runs[run].last) {
+        result.push_back(
+            draw(kEdgeMaskDraw, kEdgeMask, VK_FORMAT_R8_UNORM, {{0, kEdgeBefore, 0, 1, 1}, {1, 0, 0, 1, 1}}));
+        result.push_back(draw(kEdgeResolve, kEdgeSmoothed, VK_FORMAT_UNDEFINED,
+                              {{0, kEdgeMask, 1, 1, 1}, {1, kEdgeBefore, 0, 1, 1}, {2, 0, 0, 1, 1}}));
+        result.push_back(copy(kEdgeCopyBack, kEdgeSmoothed, 0));
+        ++run;
+      }
+    }
+    passes = std::move(result);
+  }
+
+  bool HostPasses::wantsSceneDepth() {
+    std::lock_guard lock(m_mutex);
+    for (const auto &pass : m_pending)
+      for (const auto &s : pass.samplers)
+        if (s.target == REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT)
+          return true;
+    return false;
+  }
+
   void HostPasses::record(VkCommandBuffer command, uint32_t slotIndex, VkImage image, VkFormat format,
-                          VkExtent2D extent, VkImageLayout imageLayout, VkImageView viewDepth) {
+                          VkExtent2D extent, VkImageLayout imageLayout, const ViewImages &view,
+                          VkDescriptorImageInfo sceneDepth, const float *sceneDepthTerms) {
     std::vector<Pass> passes;
     std::vector<Upload> uploads;
     {
@@ -776,12 +986,15 @@ namespace remix {
       // submissions drew none of the passes, and the effect flickered). The
       // host submits every frame, an empty list when it has no passes.
       passes = m_pending;
+      m_pendingRecorded = true;
       uploads = std::move(m_uploads);
       m_uploads.clear();
       m_stats.passes = uint32_t(passes.size());
     }
     if (passes.empty() && uploads.empty())
       return;
+    if (m_edgeSmoothing)
+      addEdgePasses(passes, extent);
     ++m_frame;
     constexpr VkAccessFlags all = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     constexpr VkPipelineStageFlags everything = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -837,10 +1050,19 @@ namespace remix {
           .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = all, .dstAccessMask = all};
       vkCmdPipelineBarrier(command, everything, everything, 0, 1, &memory, 0, nullptr, 0, nullptr);
     };
+    // The runtime's own passes (edge smoothing) stay out of the host's counts.
+    const Pass *current = nullptr;
     auto skip = [&](uint32_t &reason) {
+      if (current->edge)
+        return;
       ++m_stats.skipped;
       ++reason;
     };
+    auto count = [&](uint32_t &kind) {
+      if (!current->edge)
+        ++kind;
+    };
+    uint8_t edgeStage = 0; // the last of a run's edge passes that ran
     auto ensure = [&](remixapi_HostTargetHandleEXT handle, const remixapi_HostPassEXT &info) -> Target & {
       if (!handle)
         return frame;
@@ -854,6 +1076,13 @@ namespace remix {
     };
     for (const auto &pass : passes) {
       const auto &i = pass.info;
+      current = &pass;
+      if (pass.edge) {
+        if (pass.edge == kEdgeCopy)
+          edgeStage = 0;
+        if (pass.edge != edgeStage + 1)
+          continue;
+      }
       between();
       if (i.kind == REMIXAPI_HOST_PASS_CLEAR_EXT && i.target == REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT) {
         auto &t = frameDepth(command, extent);
@@ -884,12 +1113,17 @@ namespace remix {
         blit(command, source->second.image, source->second.extent, i.sourceRect, t.image, t.extent, i.targetRect,
              i.linear != 0);
         frameWritten |= !i.target;
-        ++m_stats.copies;
+        count(m_stats.copies);
+        if (pass.edge)
+          edgeStage = pass.edge;
         continue;
       }
       // A draw.
       std::shared_ptr<Shader> vertex, fragment;
-      {
+      if (pass.edge) {
+        vertex = m_edgeVertex;
+        fragment = pass.edge == kEdgeMaskDraw ? m_edgeMask : m_edgeResolve;
+      } else {
         std::lock_guard lock(m_mutex);
         auto v = m_shaders.find(i.vertexShader), f = m_shaders.find(i.fragmentShader);
         if (v != m_shaders.end() && f != m_shaders.end()) {
@@ -902,14 +1136,21 @@ namespace remix {
         skip(m_stats.skippedShaders);
         continue;
       }
+      // A pass that converts the scene's depth, on a frame without its terms.
+      if (pass.sceneDepthTerms && !sceneDepthTerms) {
+        skip(m_stats.skippedViewDepth);
+        continue;
+      }
       const bool depthOnly = i.target == REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT;
       auto &t = depthOnly ? frameDepth(command, extent) : ensure(i.target, i);
       if (!t.pass) {
         skip(m_stats.skippedTarget); // a volume: sampled only
         continue;
       }
-      VkRenderPass renderPass = t.pass;
-      VkFramebuffer framebuffer = t.framebuffer;
+      // REMIXAPI_HOST_PASS_SRGB_WRITE_EXT, where the target has an sRGB sibling.
+      const bool srgbWrite = pass.srgbWrite && !depthOnly && t.srgbPass;
+      VkRenderPass renderPass = srgbWrite ? t.srgbPass : t.pass;
+      VkFramebuffer framebuffer = srgbWrite ? t.srgbFramebuffer : t.framebuffer;
       if (!i.target && i.depth) {
         // A depth-tested draw on the frame: against the host's frame depth.
         auto depth = m_targets.find(REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT);
@@ -919,8 +1160,8 @@ namespace remix {
         }
         depth->second.lastFrame = m_frame;
         attachDepth(t, depth->second);
-        renderPass = t.depthPass;
-        framebuffer = t.depthFramebuffer;
+        renderPass = srgbWrite ? t.srgbDepthPass : t.depthPass;
+        framebuffer = srgbWrite ? t.srgbDepthFramebuffer : t.depthFramebuffer;
       }
       const auto &l = layout(*vertex, *fragment);
       const VkPipeline p = pipeline(pass, *vertex, *fragment, l, renderPass, depthOnly);
@@ -992,17 +1233,45 @@ namespace remix {
           // texture (SAMPLED_IMAGE) no filtering; a D3D9 sampler (SAMPLER) both.
           const bool image = binding.type != REMIXAPI_HOST_BINDING_SAMPLER_STATE_EXT;
           const bool filtering = binding.type != REMIXAPI_HOST_BINDING_SAMPLED_IMAGE_EXT;
+          // REMIXAPI_HOST_SAMPLER_SRGB_EXT: the image's sRGB view, where it has one.
+          const bool decode = (found->linear & REMIXAPI_HOST_SAMPLER_SRGB_EXT) != 0;
+          auto viewOf = [&](const Target &image) {
+            return decode && image.srgbSampled ? image.srgbSampled : image.sampled;
+          };
           VkImageView sampled = VK_NULL_HANDLE;
+          VkImageLayout sampledLayout = VK_IMAGE_LAYOUT_GENERAL;
           if (image) {
-            sampled = frame.sampled;
-            if (found->target == REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT) {
-              // The runtime's own image, when the frame has it.
-              if (!viewDepth) {
+            sampled = viewOf(frame);
+            if (found->target == REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT) {
+              // The renderer's copy of the frame's depth, in its own layout.
+              if (!sceneDepth.imageView) {
                 complete = false;
                 incomplete = &m_stats.skippedViewDepth;
                 break;
               }
-              sampled = viewDepth;
+              sampled = sceneDepth.imageView;
+              sampledLayout = sceneDepth.imageLayout;
+            } else if (found->target >= kOwnTargets) {
+              // Edge smoothing's: this module's, as the host's below.
+              auto it = m_targets.find(found->target);
+              if (it == m_targets.end() || !it->second.initialized) {
+                complete = false;
+                incomplete = &m_stats.skippedTarget;
+                break;
+              }
+              sampled = viewOf(it->second);
+            } else if (found->target >= REMIXAPI_HOST_TARGET_RESERVED_EXT) {
+              // The runtime's own images, when the frame has them.
+              const VkImageView own = found->target == REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT ? view.depth
+                                      : found->target == REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT
+                                          ? view.opaqueDepth
+                                          : view.transmittance;
+              if (!own) {
+                complete = false;
+                incomplete = &m_stats.skippedViewDepth;
+                break;
+              }
+              sampled = own;
             } else if (found->target) {
               auto it = m_targets.find(found->target);
               if (it == m_targets.end() || !it->second.initialized) {
@@ -1010,11 +1279,11 @@ namespace remix {
                 incomplete = &m_stats.skippedTarget;
                 break;
               }
-              sampled = it->second.sampled;
+              sampled = viewOf(it->second);
               it->second.lastFrame = m_frame;
             } else if (!i.target) {
               // Sampling the frame while drawing it: through a copy of it.
-              auto &scratch = target(~0ull, frameFormat, extent, 0);
+              auto &scratch = target(kScratch, frameFormat, extent, 0);
               if (!scratch.initialized) {
                 barrier(command, scratch.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, all, everything,
                         everything);
@@ -1023,14 +1292,14 @@ namespace remix {
               const int32_t whole[4] = {};
               blit(command, frame.image, extent, whole, scratch.image, extent, whole, false);
               between();
-              sampled = scratch.sampled;
+              sampled = viewOf(scratch);
             }
           }
           const VkSamplerAddressMode modes[] = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                                 VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
           const VkSamplerCreateInfo samplerInfo{.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-                                                .magFilter = found->linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
-                                                .minFilter = found->linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+                                                .magFilter = (found->linear & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+                                                .minFilter = (found->linear & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
                                                 .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
                                                 .addressModeU = modes[found->addressU],
                                                 .addressModeV = modes[found->addressV],
@@ -1040,7 +1309,7 @@ namespace remix {
           VkSampler sampler = VK_NULL_HANDLE;
           if (filtering)
             check(pipeline::createSampler(m_device, &samplerInfo, nullptr, &sampler));
-          imageInfos.push_back({sampler, sampled, image ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED});
+          imageInfos.push_back({sampler, sampled, image ? sampledLayout : VK_IMAGE_LAYOUT_UNDEFINED});
           write.descriptorType = descriptorType(binding.type);
           write.pImageInfo = &imageInfos.back();
         }
@@ -1074,6 +1343,10 @@ namespace remix {
       if (l.pushBytes) {
         uint8_t block[128] = {};
         std::memcpy(block, push, std::min<uint32_t>(i.pushConstantBytes, l.pushBytes));
+        // REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT: this frame's, over the
+        // pass's last two floats.
+        if (pass.sceneDepthTerms && i.pushConstantBytes >= 8 && i.pushConstantBytes <= l.pushBytes)
+          std::memcpy(block + i.pushConstantBytes - 8, sceneDepthTerms, 8);
         vkCmdPushConstants(command, l.pipeline, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            l.pushBytes, block);
       }
@@ -1083,7 +1356,9 @@ namespace remix {
       vkCmdDrawIndexed(command, uint32_t(pass.indices.size()), 1, 0, 0, 0);
       vkCmdEndRenderPass(command);
       frameWritten |= !i.target;
-      ++m_stats.draws;
+      count(m_stats.draws);
+      if (pass.edge)
+        edgeStage = pass.edge;
     }
     between();
     // The frame back, if a pass wrote it; the swapchain image to its layout.

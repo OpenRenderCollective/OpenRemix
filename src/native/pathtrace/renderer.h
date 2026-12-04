@@ -110,6 +110,11 @@ namespace remix {
     // float, GENERAL layout, render resolution): what host passes sample as
     // REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT. None without a denoiser.
     VkImageView viewDepth() const;
+    // The same of the frame's first surfaces that are not sheets, and the
+    // transmittance of the sheets in front of them before fog (RGBA16 float):
+    // REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT and _VIEW_TRANSMITTANCE_EXT.
+    VkImageView viewOpaqueDepth() const;
+    VkImageView viewTransmittance() const;
     // What lit the frame last prepared, for effects drawn over it (particles):
     // the sun (propagation direction, radiance), the sky (radiance; w above
     // zero with an environment, which `environment` samples through
@@ -128,6 +133,13 @@ namespace remix {
       uint32_t cloudShadowSlices = 0;
       uint32_t upAxis = 2;
       VkAccelerationStructureKHR scene = VK_NULL_HANDLE;
+      // The volumetric cells (volume.glsl), for LIT sprite overlays: the
+      // buffer (null: none this frame), the grids' eye, a first-level cell
+      // in world units, cells a side and levels.
+      VkBuffer volumeCells = VK_NULL_HANDLE;
+      float volumeEye[3] = {};
+      float volumeCellUnits = 0;
+      uint32_t volumeCellsPerSide = 0, volumeLevels = 0;
     };
     OverlayLighting overlayLighting() const;
     upscale::Statistics upscalingStatistics() const;
@@ -172,6 +184,22 @@ namespace remix {
     void prepare(VkCommandBuffer command, RasterRenderer &resources, const TraceOptions &options,
                  scene::TraceFrame &scene);
     void record(VkCommandBuffer command);
+    // OpenXR eye visibility (runtime/xr_resolve.h, pathtrace/xr_eyes.cpp):
+    // before prepare, the eyes' cameras for that frame; after it, where the
+    // eye pass left its pixels (no addresses: it did not run).
+    struct XrEyes {
+      bool active = false;
+      uint32_t width = 0, height = 0; // per eye
+      float worldFromClip[2][16]{};   // inverse eye cameras (Vulkan Y), column-major
+      float position[2][3]{};
+    };
+    struct XrEyeTrace {
+      VkDeviceAddress eyes[2] = {0, 0}; // width * height uvec4 each (pathtrace.comp XR_EYE_PASS)
+      VkDeviceAddress calibration = 0;  // two slots of {int, uint} (xr_eye.frag)
+      uint32_t stride = 0, slot = 0;    // texels per row; the slot cleared for this frame
+    };
+    void setXrEyes(const XrEyes &eyes);
+    XrEyeTrace xrEyeTrace() const;
     remixapi_TracingStatisticsEXT statistics() const;
     bool adaptiveTerminationAvailable() const;
     void resetPerformance();

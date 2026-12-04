@@ -150,6 +150,9 @@ namespace remix::scene {
         copy(result->compare, source->compare);
         copy(result->reference, source->reference);
         copy(result->drawAlpha, source->drawAlpha);
+        copy(result->blendOverride, source->blendOverride);
+        copy(result->blendSrc, source->blendSrc);
+        copy(result->blendDst, source->blendDst);
         copy(result->translucent, source->translucent);
         copy(result->transmission, source->transmission);
         copy(result->filter, source->filter);
@@ -201,6 +204,14 @@ namespace remix::scene {
       if (light.forwardCutoff > 0) {
         hash.add(uint32_t(0x4355544fu));
         hash.add(light.forwardCutoff);
+      }
+      if (light.shadowClearance > 0) {
+        hash.add(uint32_t(0x434c4541u));
+        hash.add(light.shadowClearance);
+      }
+      if (light.holdDistance > 0) {
+        hash.add(uint32_t(0x46414c4cu));
+        hash.add(light.holdDistance);
       }
     }
     uint64_t styledShapeHash(std::span<const SphereLight> lights) {

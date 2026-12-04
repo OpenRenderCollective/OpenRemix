@@ -35,6 +35,21 @@ namespace remix::sky {
     float angularDiameterDegrees = .53f;
   };
 
+  // What the frame laid over its sky (Renderer::recordComposite): the
+  // transmittance of everything in front of the background (RGBA16 float:
+  // sheets, fog, the medium around the camera) and the background it was
+  // composed over where the camera ray left the scene (RGBA16 float, in the
+  // frame's radiance), both GENERAL at render resolution. Null views: the
+  // sky replaces those pixels whole.
+  struct CompositeLayers {
+    Image transmittanceImage{};
+    ImageView transmittanceView{};
+    Image backgroundImage{};
+    ImageView backgroundView{};
+    Image screenPositionImage{};
+    ImageView screenPositionView{};
+  };
+
   // The NUMOS sky in the path tracer: NUMOS's pre-scene work, and the sky for
   // rays that miss the scene baked into an equirectangular environment.
   class Renderer {
@@ -62,8 +77,11 @@ namespace remix::sky {
     // NUMOS over the composed frame before upscaling, in place: `color` is
     // RGBA16 float in GENERAL at render resolution, `depth` the view depth of
     // recordPostDepth. `scale` turns NUMOS radiance into the frame's.
+    // `layers`: what is in front of the sky pixels (CompositeLayers), kept
+    // in front of NUMOS there.
     void recordComposite(CommandBuffer command, Image colorImage, ImageView colorView, Image depthImage,
-                         ImageView depthView, float scale, config::SkySettings::GameSky gameSky);
+                         ImageView depthView, float scale, config::SkySettings::GameSky gameSky,
+                         const CompositeLayers &layers = {});
 
     // The raster renderer's sky, after record() and the world's draws:
     // recordRasterPostDepth takes the target's depth (a depth-aspect view in

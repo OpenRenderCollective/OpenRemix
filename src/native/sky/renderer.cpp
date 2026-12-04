@@ -41,7 +41,7 @@ namespace remix::sky {
     struct CompositePush {
       uint32_t width, height, frameIndex, zUp;
       float missDepth, scale;
-      uint32_t gameSky, reserved;
+      uint32_t gameSky, flags; // flags bit 0: the frame's layers are bound (CompositeLayers)
     };
     // The cloud shadow box around the camera: 4 km across in 8 m texels, and
     // 512 m high in slices 1/3 of that apart (shadows change slowly with
@@ -71,6 +71,33 @@ namespace remix::sky {
     }
 
     numos::Vector3 vector(const float *v) { return {v[0], v[1], v[2]}; }
+    numos::vec3 shaderVector(const numos::Vector3 &v) { return {v.x, v.y, v.z}; }
+
+    static_assert(config::skyLensCount == numos::kMaxLenses);
+
+    numos::LensGeometry lensGeometry(const config::SkyLens &lens) {
+      numos::LensGeometry geometry;
+      geometry.eyepieceCenter = vector(lens.eyepieceCenter);
+      geometry.eyepieceRadius = lens.eyepieceRadius;
+      geometry.apertureAspect = lens.apertureAspect;
+      geometry.axis = vector(lens.axis);
+      geometry.right = vector(lens.right);
+      geometry.up = vector(lens.up);
+      geometry.objectiveCenter = vector(lens.objectiveCenter);
+      geometry.magnification = lens.magnification;
+      return geometry;
+    }
+
+    // A world direction as NUMOS's elevation and azimuth (degrees): its Y-up
+    // frame, as NUMOS turns its own lights back into the world, inverted.
+    void skyAngles(const float *direction, bool zUp, bool flipUp, float &elevation, float &azimuth) {
+      const float x = direction[0], z = zUp ? direction[1] : direction[2];
+      const float y = (zUp ? direction[2] : direction[1]) * (flipUp ? -1.f : 1.f);
+      const float length = std::max(std::sqrt(x * x + y * y + z * z), 1e-12f);
+      constexpr float degrees = 57.29577951f;
+      elevation = std::asin(std::clamp(y / length, -1.f, 1.f)) * degrees;
+      azimuth = std::atan2(x, z) * degrees;
+    }
   } // namespace
 
   struct Renderer::State {
@@ -81,6 +108,29 @@ namespace remix::sky {
     // The game's control (remix_sky_ext.h) and what of it is applied.
     config::SkyControl control;
     bool game = true, timeOverride = false;
+    // The profile's settings with the game's time; the game's sun and moon go
+    // over them for the world's up axis (lightsZUp).
+    numos::Settings values;
+    bool lightsOverride = false, lightsZUp = true;
+    uint64_t lightsGeneration = 0;
+
+    void applySettings() {
+      auto applied = values;
+      if (lightsOverride && control.sun) {
+        // The game places the sun; the clock still turns the stars.
+        applied.timeCycleEnable = false;
+        skyAngles(control.sunDirection, zUp, applied.flipUpAxis, applied.sunElevation, applied.sunRotation);
+      }
+      if (lightsOverride && control.moon) {
+        applied.realMoonEnabled = false;
+        auto &moon = applied.moons[0];
+        moon.enabled = true;
+        moon.phase = control.moonPhase;
+        skyAngles(control.moonDirection, zUp, applied.flipUpAxis, moon.elevation, moon.rotation);
+      }
+      numos.setSettings(applied);
+      lightsZUp = zUp;
+    }
     uint64_t timeGeneration = 0, weatherGeneration = 0, lightningGeneration = 0;
     numos::WeatherBlender weather;
     bool weatherActive = false, weatherWanted = false;
@@ -98,6 +148,14 @@ namespace remix::sky {
     bool zUp = true, clouds = false, rayQuery = true;
     std::chrono::steady_clock::time_point last{};
     bool begun = false;
+    // The magnifier lenses of the last recorded frame, by slot, and this
+    // frame's as the composites read them (NUMOS's own table, its current half).
+    struct Lens {
+      bool active = false;
+      uint64_t cutGeneration = 0;
+      numos::LensGeometry geometry;
+    } lenses[numos::kMaxLenses];
+    numos::CloudLensArgs lensArgs{};
     State(PhysicalDevice physical, Device device) : bridge(physical, device, hostPasses()) {}
 
     // Dispatches an adapter, binding NUMOS outputs and the host's resources by
@@ -140,6 +198,12 @@ namespace remix::sky {
               {"NightSkyMoon", texture(out.nightSkyMoon)},
               {"atmosphereArgs", {.resource = args.buffer, .offset = args.offset, .size = args.size}}};
     }
+
+    // The composites' lens table.
+    numos::Binding lensBinding() {
+      const auto region = bridge.uploadConstants(&lensArgs, sizeof(lensArgs));
+      return {.resource = region.buffer, .offset = region.offset, .size = region.size};
+    }
   };
 
   Renderer::Renderer(PhysicalDevice physical, Device device, bool rayQuery)
@@ -173,8 +237,10 @@ namespace remix::sky {
     // The game's time of day replaces the profile's; a new one moves the
     // running clock (timeCycleEnable) to it.
     const bool time = m->game && control.time;
+    const bool lights = m->game && (control.sun || control.moon);
     if (m->configured && settings.atmosphere == m->atmosphere && time == m->timeOverride &&
-        (!time || control.timeGeneration == m->timeGeneration))
+        (!time || control.timeGeneration == m->timeGeneration) && lights == m->lightsOverride &&
+        (!lights || control.lightsGeneration == m->lightsGeneration))
       return;
     numos::Settings values;
     for (const auto &[key, value] : settings.atmosphere)
@@ -187,7 +253,10 @@ namespace remix::sky {
       if (values.timeCycleEnable)
         values.dayLengthMinutes = std::max(control.dayLengthMinutes, .01f);
     }
-    m->numos.setSettings(values);
+    m->values = values;
+    m->lightsOverride = lights;
+    m->lightsGeneration = control.lightsGeneration;
+    m->applySettings();
     m->atmosphere = settings.atmosphere;
     m->timeOverride = time;
     m->timeGeneration = control.timeGeneration;
@@ -201,11 +270,39 @@ namespace remix::sky {
       return false;
     }
     uint32_t ready = 0, total = 0;
-    // Of the screen cloud pass's variants, only the one the settings select.
+    // Of the screen cloud pass's variants, only those the settings select:
+    // the reference tracer alone, or the march with the sun shadows of the
+    // performance preset, which NUMOS's low quality level (2) also turns on.
+    // The march rate picks among the rest per frame.
     const auto &settings = m->numos.settings();
-    const auto cloud = settings.cloudProfilingMode == 9       ? numos::PassId::cloud_render_reference
-                       : settings.cloudPerformancePreset == 1 ? numos::PassId::cloud_render_fast
-                                                              : numos::PassId::cloud_render;
+    const bool reference = settings.cloudProfilingMode == 9;
+    const bool fast = settings.cloudPerformancePreset == 1 || settings.qualityLevel >= 2;
+    const auto cloudNeeded = [&](numos::PassId id) {
+      using enum numos::PassId;
+      switch (id) {
+      case cloud_render_reference:
+        return reference;
+      case cloud_render:
+      case cloud_render_march:
+      case cloud_render_fallback:
+        return !reference && !fast;
+      case cloud_render_fast:
+      case cloud_render_march_fast:
+      case cloud_render_fallback_fast:
+        return !reference && fast;
+      // Full-precision samples: the split quarter march's schedules 2 and 3.
+      case cloud_render_march_full:
+        return !reference && !fast && settings.cloudQuarterMarchSchedule >= 2;
+      case cloud_render_march_full_fast:
+        return !reference && fast && settings.cloudQuarterMarchSchedule >= 2;
+      case cloud_render_rebuild_full:
+        return !reference && settings.cloudQuarterMarchSchedule >= 2;
+      case cloud_render_rebuild:
+        return !reference;
+      default:
+        return true;
+      }
+    };
     const auto needed = [&](uint32_t pass) {
       const auto id = numos::PassId(pass);
       if (pass < numos::passCount() && !m->rayQuery) {
@@ -215,10 +312,7 @@ namespace remix::sky {
           if (info.bindings[i].kind == numos::BindingKind::AccelerationStructure)
             return false;
       }
-      return pass >= numos::passCount() ||
-             (id != numos::PassId::cloud_render && id != numos::PassId::cloud_render_fast &&
-              id != numos::PassId::cloud_render_reference) ||
-             id == cloud;
+      return pass >= numos::passCount() || cloudNeeded(id);
     };
     if (!m->bridge.preparePipelines(needed, ready, total)) {
       m_status = "Compiling sky shaders (" + std::to_string(ready) + " of " + std::to_string(total) + ")";
@@ -226,6 +320,10 @@ namespace remix::sky {
     }
     m_status.clear();
     const bool zUp = frame.upAxis == 2;
+    if (m->lightsOverride && zUp != m->lightsZUp) {
+      m->zUp = zUp;
+      m->applySettings();
+    }
     const auto now = std::chrono::steady_clock::now();
     const float delta = m->frameIndex ? std::chrono::duration<float>(now - m->last).count() : 0.f;
     m->last = now;
@@ -315,6 +413,33 @@ namespace remix::sky {
       inputs.lightningStrikeAtPosition = control.lightningAtPosition;
       inputs.lightningStrikePosition = {control.lightningPosition[0], control.lightningPosition[1],
                                         control.lightningPosition[2]};
+    }
+
+    // The game's lenses. A slot keeps its history while the same lens stays
+    // in it; a lens that left is still the previous frame's for this one.
+    m->lensArgs = {};
+    for (uint32_t slot = 0; slot < numos::kMaxLenses; ++slot) {
+      const auto &set = control.lenses[slot];
+      auto &lens = inputs.lenses[slot];
+      auto &previous = m->lenses[slot];
+      lens.active = set.active;
+      lens.previousActive = previous.active;
+      lens.previous = previous.geometry;
+      if (set.active) {
+        lens.current = lensGeometry(set);
+        lens.historyValid = previous.active && previous.cutGeneration == set.cutGeneration;
+        m->lensArgs.lensMask |= 1u << slot;
+        auto &shader = m->lensArgs.lenses[slot];
+        shader.eyepieceCenter = shaderVector(lens.current.eyepieceCenter);
+        shader.eyepieceRadius = lens.current.eyepieceRadius;
+        shader.axis = shaderVector(lens.current.axis);
+        shader.magnification = lens.current.magnification;
+        shader.right = shaderVector(lens.current.right);
+        shader.apertureAspect = lens.current.apertureAspect;
+        shader.up = shaderVector(lens.current.up);
+        shader.objectiveCenter = shaderVector(lens.current.objectiveCenter);
+      }
+      previous = {set.active, set.cutGeneration, lens.current};
     }
 
     m->bridge.begin(command);
@@ -489,7 +614,8 @@ namespace remix::sky {
   }
 
   void Renderer::recordComposite(CommandBuffer command, Image colorImage, ImageView colorView, Image depthImage,
-                                 ImageView depthView, float scale, config::SkySettings::GameSky gameSky) {
+                                 ImageView depthView, float scale, config::SkySettings::GameSky gameSky,
+                                 const CompositeLayers &layers) {
     if (!m->clouds || !colorView || !depthView)
       return;
     m->clouds = false;
@@ -497,6 +623,19 @@ namespace remix::sky {
     const numos::TextureDesc colorDesc{
         .format = numos::Format::RGBA16Float, .width = m->renderWidth, .height = m->renderHeight};
     const auto color = m->bridge.importTexture(colorImage, colorView, colorDesc);
+    // The sheets' transmittance and the sky they were composed over (both
+    // the colour's format and size), or neither.
+    const bool layered = layers.transmittanceView && layers.backgroundView;
+    const auto transmittance =
+        layered ? m->bridge.importTexture(layers.transmittanceImage, layers.transmittanceView, colorDesc) : 0;
+    const auto background =
+        layered ? m->bridge.importTexture(layers.backgroundImage, layers.backgroundView, colorDesc) : 0;
+    const bool screenSky = layers.screenPositionView;
+    const auto screenPosition =
+      screenSky ? m->bridge.importTexture(
+              layers.screenPositionImage, layers.screenPositionView,
+              {.format = numos::Format::RGBA32Float, .width = m->renderWidth, .height = m->renderHeight})
+            : 0;
     const auto depth =
         m->depthView == depthView
             ? m->depthImport
@@ -508,9 +647,11 @@ namespace remix::sky {
     const auto camera = m->bridge.uploadConstants(&m->camera, sizeof(m->camera));
     const auto texture = [](numos::GpuHandle handle) { return numos::Binding{.resource = handle}; };
     named["camera"] = {.resource = camera.buffer, .offset = camera.offset, .size = camera.size};
+    named["cloudLens"] = m->lensBinding();
     named["cloudRender"] = texture(out.cloudRender);
     named["cloudDepth"] = texture(out.cloudDepth);
     named["apNearScatter"] = texture(out.apNearScatter);
+    named["apTileDepth"] = texture(out.apTileDepth);
     named["apFarScatter"] = texture(out.apFarScatter);
     named["apFarTransmittance"] = texture(out.apFarTransmittance);
     named["apFroxelAux"] = texture(out.apFroxelAux);
@@ -519,16 +660,28 @@ namespace remix::sky {
     named["apSampler"] = texture(out.linearClampSampler);
     named["linearViewZ"] = texture(depth);
     named["color"] = texture(color);
+    named["screenPosition"] = texture(screenSky ? screenPosition : out.skyViewLut);
+    if (layered) {
+      named["sheetTransmittance"] = texture(transmittance);
+      named["background"] = texture(background);
+    }
     const CompositePush push{.width = m->renderWidth,
                              .height = m->renderHeight,
                              .frameIndex = m->frameIndex,
                              .zUp = m->zUp,
                              .missDepth = missDepth,
                              .scale = scale,
-                             .gameSky = uint32_t(gameSky)};
+                             .gameSky = uint32_t(gameSky),
+                             .flags = (layered ? 1u : 0u) | (screenSky ? 2u : 0u)};
     m->dispatch(Stage::composite, named, &push, sizeof(push), (m->renderWidth + 7) / 8, (m->renderHeight + 7) / 8);
     m->bridge.end();
     m->bridge.forget(color);
+    if (layered) {
+      m->bridge.forget(transmittance);
+      m->bridge.forget(background);
+    }
+    if (screenSky)
+      m->bridge.forget(screenPosition);
     if (depth != m->depthImport)
       m->bridge.forget(depth);
   }
@@ -586,9 +739,11 @@ namespace remix::sky {
     const auto camera = m->bridge.uploadConstants(&m->camera, sizeof(m->camera));
     const auto texture = [](numos::GpuHandle handle) { return numos::Binding{.resource = handle}; };
     named["camera"] = {.resource = camera.buffer, .offset = camera.offset, .size = camera.size};
+    named["cloudLens"] = m->lensBinding();
     named["cloudRender"] = texture(out.cloudRender);
     named["cloudDepth"] = texture(out.cloudDepth);
     named["apNearScatter"] = texture(out.apNearScatter);
+    named["apTileDepth"] = texture(out.apTileDepth);
     named["apFarScatter"] = texture(out.apFarScatter);
     named["apFarTransmittance"] = texture(out.apFarTransmittance);
     named["apFroxelAux"] = texture(out.apFroxelAux);
