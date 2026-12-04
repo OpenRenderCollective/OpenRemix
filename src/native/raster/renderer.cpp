@@ -1,11 +1,17 @@
 #include "raster/gpu.h"
 #include "raster/shaders/embedded.h"
 #include "runtime/pipelines.h"
+#include <atomic>
 
 namespace remix {
   using namespace scene;
   using namespace raster::detail;
   using namespace raster;
+
+  void RasterRenderer::Gpu::invalidateSampledResources() {
+    static std::atomic<uint64_t> generation = 0;
+    sampledResourceGeneration = generation.fetch_add(1, std::memory_order_relaxed) + 1;
+  }
 
   RasterRenderer::Gpu::~Gpu() {
     destroyTarget();
@@ -107,6 +113,7 @@ namespace remix {
   void RasterRenderer::initializeGpu(VkPhysicalDevice physical, VkDevice device, bool textureCompression,
                                      bool memoryBudget) {
     m_gpu = std::make_unique<Gpu>();
+    m_gpu->invalidateSampledResources();
     auto &g = *m_gpu;
     g.device = device;
     g.physical = physical;

@@ -31,6 +31,9 @@ namespace remix::forward {
       double bake = 0, liveScene = 0, frame = 0, world = 0;
       double reflections = 0, waterExposure = 0, publication = 0;
     } cpuRecording;
+    struct MaterialBindings {
+      uint32_t unique = 0, allocations = 0, writes = 0, reused = 0;
+    } materialBindings;
     uint32_t samples = 1, lights = 0, draws = 0, clusters = 0;
     uint32_t debugView = 0; // Active submitted renderer, not a pending settings request.
     bool bicubicLightmaps = false;

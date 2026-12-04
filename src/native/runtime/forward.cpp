@@ -67,6 +67,11 @@ namespace remix {
         << ", \"bakeBytes\": " << state.baking.memoryBytes << '}'
         << ",\n  \"geometryUploads\": {\"posed\": " << state.posedUploads
         << ", \"unchangedPoses\": " << state.posedUploadReuses << '}'
+        << ",\n  \"materialBindings\": {\"unique\": " << state.materialBindings.unique
+        << ", \"allocations\": " << state.materialBindings.allocations
+        << ", \"writes\": " << state.materialBindings.writes
+        << ", \"reused\": " << state.materialBindings.reused
+        << ", \"milliseconds\": " << state.cpuRecording.preparation.materials << '}'
         << ",\n  \"geometryDrawCalls\": {\"worldDepth\": " << state.drawCalls.worldDepth
         << ", \"worldColor\": " << state.drawCalls.worldColor
         << ", \"terrain\": " << state.drawCalls.terrain << ", \"water\": " << state.drawCalls.water

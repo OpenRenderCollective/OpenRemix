@@ -199,9 +199,18 @@ namespace remix::forward {
       VkDescriptorSet m_material = VK_NULL_HANDLE;
       VkBuffer m_vertices = VK_NULL_HANDLE, m_indices = VK_NULL_HANDLE;
     };
+    using MaterialImages = std::array<VkDescriptorImageInfo, materialTextureCount>;
+    struct ResidentMaterialSet {
+      VkDescriptorSet set = VK_NULL_HANDLE;
+      MaterialImages images{};
+      uint64_t sampledGeneration = 0;
+    };
     struct Frame {
       VkDescriptorPool pool = VK_NULL_HANDLE;
       uint32_t poolCapacity = 0;
+      // Only this frame slot updates its sets, after its submission has retired.
+      VkDescriptorPool residentMaterialPool = VK_NULL_HANDLE;
+      std::vector<ResidentMaterialSet> residentMaterials;
       VkDescriptorSet scene = VK_NULL_HANDLE, composite = VK_NULL_HANDLE;
       VkDescriptorSet viewModelScene = VK_NULL_HANDLE;
       ray::Provider::FrameInputs rayInputs;

@@ -76,17 +76,43 @@ namespace remix::forward {
     }
   }
   void Renderer::Gpu::prepareMaterialDescriptors(VkCommandBuffer command, RasterRenderer &resources, Frame &frame) {
+    static const bool reuse = std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_MATERIALS") != nullptr;
+    constexpr uint32_t maxResidentSets = 4096;
+    const uint32_t capacity = reuse ? std::min(frame.poolCapacity, maxResidentSets) : 0;
+    if (capacity > frame.residentMaterials.size()) {
+      const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity * materialTextureCount};
+      const VkDescriptorPoolCreateInfo info{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+          .maxSets = capacity, .poolSizeCount = 1, .pPoolSizes = &size};
+      std::vector<ResidentMaterialSet> sets(capacity);
+      VkDescriptorPool pool = VK_NULL_HANDLE;
+      if (vkCreateDescriptorPool(device, &info, nullptr, &pool) == VK_SUCCESS) {
+        if (frame.residentMaterialPool) vkDestroyDescriptorPool(device, frame.residentMaterialPool, nullptr);
+        frame.residentMaterialPool = pool;
+        frame.residentMaterials = std::move(sets);
+      }
+    }
+    auto &counts = statistics.materialBindings;
+    counts = {};
+    const auto sampledGeneration = resources.sampledResourceGeneration();
     struct MaterialBinding {
       VkDescriptorSet set;
       uint64_t alphaSampler;
     };
     std::unordered_map<const scene::Material *, MaterialBinding> materials;
     constexpr uint32_t batchSize = 32;
-    std::array<std::array<VkDescriptorImageInfo, materialTextureCount>, batchSize> textures;
+    std::array<MaterialImages, batchSize> textures;
     std::array<VkWriteDescriptorSet, batchSize> writes;
+    std::array<ResidentMaterialSet *, batchSize> updated;
     uint32_t pending = 0;
     auto flush = [&] {
-      if (pending) vkUpdateDescriptorSets(device, pending, writes.data(), 0, nullptr);
+      if (!pending) return;
+      vkUpdateDescriptorSets(device, pending, writes.data(), 0, nullptr);
+      counts.writes += pending;
+      for (uint32_t i = 0; i < pending; ++i)
+        if (auto *set = updated[i]) {
+          set->images = textures[i];
+          set->sampledGeneration = sampledGeneration;
+        }
       pending = 0;
     };
     for (auto *commands : {&frame.commands, &frame.staticCommands, &frame.terrainCommands,
@@ -96,7 +122,25 @@ namespace remix::forward {
         const auto &material = draw.source.material;
         const auto [entry, inserted] = materials.try_emplace(material.get());
         if (inserted) {
-          const auto set = allocate(frame, materialLayout);
+          const uint32_t index = counts.unique++;
+          auto *resident = index < frame.residentMaterials.size() ? &frame.residentMaterials[index] : nullptr;
+          if (resident && !resident->set) {
+            const VkDescriptorSetAllocateInfo info{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                .descriptorPool = frame.residentMaterialPool, .descriptorSetCount = 1, .pSetLayouts = &materialLayout};
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            if (vkAllocateDescriptorSets(device, &info, &set) == VK_SUCCESS) {
+              resident->set = set;
+              ++counts.allocations;
+            } else {
+              resident = nullptr;
+            }
+          }
+          VkDescriptorSet set;
+          if (resident) set = resident->set;
+          else {
+            set = allocate(frame, materialLayout);
+            ++counts.allocations;
+          }
           const auto fallback = resources.sampledMaterial(material, command);
           entry->second = {set, std::bit_cast<uint64_t>(fallback.sampler)};
           auto sample = [&](const std::shared_ptr<scene::Texture> &texture) {
@@ -104,13 +148,22 @@ namespace remix::forward {
           };
           textures[pending] = {fallback, sample(material->normalTexture), sample(material->roughnessTexture),
                                sample(material->metallicTexture), sample(material->emissionTexture)};
-          // The material layout uses consecutive, identical sampler bindings.
-          writes[pending] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                             .dstSet = set,
-                             .descriptorCount = materialTextureCount,
-                             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                             .pImageInfo = textures[pending].data()};
-          if (++pending == batchSize) flush();
+          const auto sameImage = [](const VkDescriptorImageInfo &a, const VkDescriptorImageInfo &b) {
+            return a.sampler == b.sampler && a.imageView == b.imageView && a.imageLayout == b.imageLayout;
+          };
+          if (resident && resident->sampledGeneration == sampledGeneration &&
+              std::equal(textures[pending].begin(), textures[pending].end(), resident->images.begin(), sameImage)) {
+            ++counts.reused;
+          } else {
+            // The material layout uses consecutive, identical sampler bindings.
+            writes[pending] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                               .dstSet = set,
+                               .descriptorCount = materialTextureCount,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                               .pImageInfo = textures[pending].data()};
+            updated[pending] = resident;
+            if (++pending == batchSize) flush();
+          }
         }
         draw.material = entry->second.set;
         draw.alphaSampler = entry->second.alphaSampler;

@@ -58,8 +58,10 @@ namespace remix {
     m_profile.pathCount = m_paths.size();
     auto &retired = g.frames[g.frameIndex];
     g.launchSpareImageBlock();
+    bool invalidatedSampledResources = false;
     for (auto it = g.materials.begin(); it != g.materials.end();) {
       if (it->second->owner.expired()) {
+        invalidatedSampledResources = true;
         retired.retiredMaterials.push_back(std::move(it->second));
         it = g.materials.erase(it);
       } else
@@ -69,6 +71,7 @@ namespace remix {
     part = Clock::now();
     for (auto it = g.textures.begin(); it != g.textures.end();) {
       if (it->second.owner.expired()) {
+        invalidatedSampledResources = true;
         retired.retiredImages.push_back(std::move(it->second.data));
         it = g.textures.erase(it);
       } else {
@@ -85,6 +88,7 @@ namespace remix {
         ++it;
       }
     }
+    if (invalidatedSampledResources) g.invalidateSampledResources();
     m_profile.retireTexturesMilliseconds = since(part);
     part = Clock::now();
     for (auto it = g.meshes.begin(); it != g.meshes.end();) {

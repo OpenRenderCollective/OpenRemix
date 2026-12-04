@@ -541,6 +541,8 @@ namespace remix {
 
   uint64_t RasterRenderer::dynamicTextureGeneration() const { return m_gpu ? m_gpu->dynamicTextureUploads : 0; }
 
+  uint64_t RasterRenderer::sampledResourceGeneration() const { return m_gpu ? m_gpu->sampledResourceGeneration : 0; }
+
   VkDescriptorImageInfo RasterRenderer::sampledMaterial(const std::shared_ptr<Material> &source,
                                                         VkCommandBuffer command) {
     m_gpu->material(source, command);
