@@ -3356,6 +3356,15 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
   traceMask=cameraMask;
   const bool sheet=hit.t<1e30&&hit.blended&&slot==0xffu;
   if(!sheet)hit.color.a=1;
+  // On a miss, keep the screen/portal camera's ray direction in primaryPosition
+  // so the lighting pass can sample the environment (NUMOS sky) along it.
+  if(hit.t==1e30) {
+    hit.p=seen;
+    storePrimary(pixel,hit,0);
+    imageStore(primaryPosition,pixel,vec4(seen,-1));
+    imageStore(viewEffects,pixel,effects);
+    return packScreen(slot,x.t,portals,chain,tint);
+  }
   storePrimary(pixel,hit,hit.t==1e30?0:sheet&&hit.tinted?3:hit.blended?2:1);
   imageStore(viewEffects,pixel,effects);
   return packScreen(slot,x.t,portals,chain,tint);
@@ -4481,8 +4490,15 @@ void main() {
   // scales it: raster/pipelines.cpp), and its colour was laid over the
   // clear's, which the dome takes the place of.
   if(!opaque&&frame.skyRadiance.w!=0) {
-    float left=-imageLoad(rawSky,pixel).a;
-    if(left>0)color+=(environmentRadiance(direction)-vec3(.025,.035,.055))*min(left,1.);
+#ifdef TEMPORAL
+    Screen screen=loadScreen(pixel);
+    if(screen.shown)color=environmentRadiance(primary.p);
+    else
+#endif
+    {
+      float left=-imageLoad(rawSky,pixel).a;
+      if(left>0)color+=(environmentRadiance(direction)-vec3(.025,.035,.055))*min(left,1.);
+    }
   }
   if(primary.blended)color=vec3(0);
 #ifndef TEMPORAL

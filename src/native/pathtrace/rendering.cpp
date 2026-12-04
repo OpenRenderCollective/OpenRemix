@@ -2059,7 +2059,7 @@ namespace remix {
     if (skyActive)
       guardSky([&] {
         gpu::GpuScope scope(command, "NUMOS screen clouds");
-        const auto depth = denoiser ? denoiser->image(denoise::Depth) : upscale::Input{};
+        const auto depth = denoiser ? denoiser->image(denoise::OpaqueDepth) : upscale::Input{};
         numosSky->recordPostDepth(command, depth.image, depth.view);
       });
 #endif
@@ -2069,9 +2069,12 @@ namespace remix {
     if (skyActive && denoiser)
       guardSky([&] {
         gpu::GpuScope scope(command, "NUMOS composite", extent);
-        const auto color = denoiser->image(denoise::Composed), depth = denoiser->image(denoise::Depth);
+        const auto color = denoiser->image(denoise::Composed), depth = denoiser->image(denoise::OpaqueDepth);
+        const auto transmittance = denoiser->image(denoise::Transmission), background = denoiser->image(denoise::Direct);
         numosSky->recordComposite(command, color.image, color.view, depth.image, depth.view,
-                                  numosSky->environmentScale() * skySettings.radianceScale, skySettings.gameSky);
+                                  numosSky->environmentScale() * skySettings.radianceScale, skySettings.gameSky,
+                {transmittance.image, transmittance.view, background.image, background.view,
+                                   primary[0]->handle, primary[0]->view});
       });
 #endif
     stageTime(9);
