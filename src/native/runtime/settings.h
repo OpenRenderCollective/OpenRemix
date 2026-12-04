@@ -59,6 +59,10 @@ namespace remix::config {
     float parallaxMargin = .08f;
     // The eyes' images, as a fraction of the runtime's recommended size.
     float renderScale = 1;
+    // The traced center view's size, as a fraction of the eyes' pixel density
+    // over the union of their fields of view (runtime/xr_target.cpp); the
+    // desktop window shows it fitted. 0: the window's own size.
+    float resolution = 1;
     // Depth-test tolerance of the reprojection, relative to the distance.
     float depthTolerance = .03f;
     // Trace each eye's own camera rays (path tracing with the radiance

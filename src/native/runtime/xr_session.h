@@ -103,6 +103,12 @@ namespace remix::xr {
       float width = 1;
     };
     void setUiLayer(const UiLayer &layer) { m_ui = layer; }
+    // The UI image's height / width as shown (the host's canvas), when the
+    // image is the frame's own size (0: the image's).
+    void setUiAspect(float aspect) { m_uiAspect = aspect; }
+    // The eyes' pixels per unit of view tangent (the denser axis and eye),
+    // from the located views; 0 before the first.
+    float pixelsPerTangent() const;
     const UiLayer &uiLayer() const { return m_ui; }
     bool uiTarget(VkFormat format, VkExtent2D extent, EyeTarget &target);
     // This frame's UI image (after acquire()); released with the eyes'.
@@ -146,6 +152,8 @@ namespace remix::xr {
     std::array<scene::StereoFov, 2> m_fov;
     std::array<EyeTarget, 2> m_targets;
     UiLayer m_ui;
+    float m_uiAspect = 0;
+    bool m_located = false;
     EyeTarget m_uiTarget;
     VkFormat m_uiSource = VK_FORMAT_UNDEFINED;
     bool m_uiAcquired = false;

@@ -498,6 +498,7 @@ namespace remix::xr {
       const auto &f = xr.located[eye].fov;
       m_fov[eye] = {f.angleLeft, f.angleRight, f.angleUp, f.angleDown};
     }
+    m_located = true;
     if (m_recenter) {
       m_reference = m_head;
       m_recenter = false;
@@ -587,7 +588,9 @@ namespace remix::xr {
                                    {int32_t(m_uiTarget.extent.width), int32_t(m_uiTarget.extent.height)}};
         const auto &p = m_ui.pose;
         quad.pose = {{p[3], p[4], p[5], p[6]}, {p[0], p[1], p[2]}};
-        quad.size = {m_ui.width, m_ui.width * float(m_uiTarget.extent.height) / float(m_uiTarget.extent.width)};
+        const float aspect =
+            m_uiAspect > 0 ? m_uiAspect : float(m_uiTarget.extent.height) / float(m_uiTarget.extent.width);
+        quad.size = {m_ui.width, m_ui.width * aspect};
       }
     }
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
@@ -598,6 +601,20 @@ namespace remix::xr {
     xr.xrEndFrame(xr.session, &end);
     ++(show ? m_status.frames : m_status.skipped);
     m_frameBegun = m_frameDriven = m_imagesAcquired = false;
+  }
+
+  float Session::pixelsPerTangent() const {
+    if (!m_located)
+      return 0;
+    float density = 0;
+    for (int eye = 0; eye < 2; ++eye) {
+      const auto &f = m_fov[eye];
+      const float wide = std::tan(f.right) - std::tan(f.left), tall = std::tan(f.up) - std::tan(f.down);
+      if (wide > 0 && tall > 0)
+        density = std::max({density, float(m_targets[eye].extent.width) / wide,
+                            float(m_targets[eye].extent.height) / tall});
+    }
+    return density;
   }
 
   bool Session::uiTarget(VkFormat format, VkExtent2D extent, EyeTarget &target) {

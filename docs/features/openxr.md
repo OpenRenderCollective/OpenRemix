@@ -65,6 +65,7 @@ OpenRemix can render to an OpenXR headset. It doesn't path-trace two views. It p
 | `rtx.native.xr.unitsPerMeter` | 39.37 | Game units per tracked meter (Source: inches) |
 | `rtx.native.xr.parallaxMargin` | 0.08 | Extra horizontal tangent on each side of the center view |
 | `rtx.native.xr.renderScale` | 1 | Eye image size, as a fraction of the runtime's recommendation |
+| `rtx.native.xr.resolution` | 1 | Center view size, as a fraction of the eyes' pixel density over the union field of view; 0: the desktop window's size |
 | `rtx.native.xr.depthTolerance` | 0.03 | Relative depth match of the reprojection |
 | `rtx.native.xr.mirror` | 0 | 1: the desktop shows both eyes side by side; 2: also tints filled pixels (magenta: from neighbours or the cache, cyan: march) |
 | `rtx.native.xr.eyeTrace` | 1 | Trace each eye's camera rays for its disocclusions (path tracing with SHaRC); 0 marches the center's depth instead |
@@ -74,9 +75,13 @@ OpenRemix can render to an OpenXR headset. It doesn't path-trace two views. It p
 - frame generation;
 - HDR10 output.
 
-**Center-view resolution:** the center view renders at the desktop window's size (its
-aspect is stretched to the union field of view). A taller window gives the eyes more pixels
-per degree.
+**Center-view resolution:** the center view renders offscreen at the eyes' pixel density
+over the union field of view, times `rtx.native.xr.resolution` (square pixels, independent of
+the window). The desktop window shows it fitted, letterboxed. The upscaler's preset still sets
+the traced resolution within it. With `resolution` 0, or where the window's swapchain cannot
+take blits, the center view renders at the window's size instead (stretched to the union).
+The developer UI is drawn into the center view at window scale, so in XR it appears smaller in
+the mirror.
 
 ## Host modules (`remix_xr_ext.h`)
 

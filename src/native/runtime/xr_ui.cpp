@@ -164,6 +164,9 @@ namespace remix {
     if (!m_xr->uiTarget(format, extent, quad) || !m_xr->acquireUi(index) || index >= quad.images.size())
       return;
 
+    // The host's canvas is the window's shape, stretched over the image.
+    const VkExtent2D window = windowExtent();
+    m_xr->setUiAspect(window.width ? float(window.height) / float(window.width) : 0.f);
     gpu::GpuScope scope(buffer, "OpenXR UI layer", extent);
     const VkClearValue clear[2] = {};
     const VkRenderPassBeginInfo begin{.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,

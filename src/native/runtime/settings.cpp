@@ -615,6 +615,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.xr.unitsPerMeter", FIELD(xr.unitsPerMeter), .001, 100000));
         result.push_back(scalar("rtx.native.xr.parallaxMargin", FIELD(xr.parallaxMargin), 0, 1));
         result.push_back(scalar("rtx.native.xr.renderScale", FIELD(xr.renderScale), .25, 2));
+        result.push_back(scalar("rtx.native.xr.resolution", FIELD(xr.resolution), 0, 4));
         result.push_back(scalar("rtx.native.xr.depthTolerance", FIELD(xr.depthTolerance), .001, .5));
         result.push_back(scalar("rtx.native.xr.mirror", FIELD(xr.mirror), 0, 2));
         result.push_back(scalar("rtx.native.xr.eyeTrace", FIELD(xr.eyeTrace), 0, 1));

@@ -83,6 +83,10 @@ namespace remix {
     const auto &settings = m_profiles.current().xr;
     const float units = m_xrUnitsPerMeter > 0 ? m_xrUnitsPerMeter : settings.unitsPerMeter;
     m_raster.applyStereoCamera(m_xr->stereo(settings.headLook && !m_xrDriverSeen, units, settings.parallaxMargin));
+    if (m_raster.stereoCameras().valid) {
+      m_xrUnion = m_raster.stereoCameras().center;
+      m_xrUnionKnown = true;
+    }
     // The eyes' own camera rays, traced with this frame (pathtrace/xr_eyes.cpp).
     if (m_pathTracer && settings.eyeTrace && xrResolving()) {
       PathTracer::XrEyes eyes;

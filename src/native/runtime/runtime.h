@@ -466,6 +466,16 @@ namespace remix {
     void xrRecordUi(VkCommandBuffer buffer);
     void xrDestroyUi();
     bool xrResolving() const;
+    // XR's frame target (runtime/xr_target.cpp): offscreen images at the
+    // headset's pixel density (rtx.native.xr.resolution) in place of the
+    // window's, blitted into the window's image before Present.
+    VkExtent2D xrTargetExtent() const;
+    bool xrTargetStale() const;
+    bool createXrTarget(VkExtent2D extent);
+    void destroyXrTarget();
+    void xrBlitToWindow(VkCommandBuffer buffer, uint32_t imageIndex);
+    // The window's swapchain size (the frame's target's size without XR's).
+    VkExtent2D windowExtent() const { return m_windowImages.empty() ? m_swapchainExtent : m_windowExtent; }
     // Particle emitters (runtime/particles.cpp). publishParticles: Present
     // setup (render thread idle): the registry's frame for the render thread
     // and the last completed frame's statistics for the registry.
@@ -826,6 +836,13 @@ namespace remix {
     std::string m_hdrStatus;
     VkExtent2D m_swapchainExtent = {};
     std::vector<VkImage> m_swapchainImages;
+    // XR's offscreen target (xr_target.cpp): with it, m_swapchainImages and
+    // m_swapchainExtent are its images; the window's are kept here.
+    std::vector<VkImage> m_xrTargetImages, m_windowImages;
+    std::vector<VkDeviceMemory> m_xrTargetMemory;
+    VkExtent2D m_windowExtent = {}, m_xrTargetWanted = {};
+    scene::StereoTangents m_xrUnion; // the latest valid center view's (xrPrepareFrame)
+    bool m_xrUnionKnown = false;
     std::vector<VkImageView> m_imageViews;
     std::vector<VkFramebuffer> m_framebuffers;
     VkRenderPass m_renderPass = VK_NULL_HANDLE;

@@ -579,7 +579,8 @@ namespace remix {
       std::unique_lock queueLock(m_queueMutex, std::defer_lock);
       if (m_recreateSurface || m_rebuild || !m_swapchain || m_vsync != m_presenterVsync ||
           m_frameGenerationRequested != m_presenterFrameGeneration || wantsHdr10() != m_hdr10Requested ||
-          state.drawableWidth != m_swapchainExtent.width || state.drawableHeight != m_swapchainExtent.height) {
+          state.drawableWidth != windowExtent().width ||
+           state.drawableHeight != windowExtent().height || xrTargetStale()) {
         status = recreateSwapchain();
         if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
           return fail();
@@ -885,7 +886,8 @@ namespace remix {
       if (!m_headless &&
           (m_recreateSurface || m_rebuild || !m_swapchain || m_vsync != m_presenterVsync ||
            m_frameGenerationRequested != m_presenterFrameGeneration || wantsHdr10() != m_hdr10Requested ||
-           state.drawableWidth != m_swapchainExtent.width || state.drawableHeight != m_swapchainExtent.height)) {
+           state.drawableWidth != windowExtent().width ||
+           state.drawableHeight != windowExtent().height || xrTargetStale())) {
         status = recreateSwapchain();
         if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
           return fail();
@@ -1884,6 +1886,7 @@ namespace remix {
         m_screenshot.record(m_physicalDevice, m_device, buffer, m_swapchainImages[shown], m_swapchainExtent,
                             m_swapchainFormat, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
+    xrBlitToWindow(buffer, imageIndex); // XR's target, as the desktop mirror
     if (m_headless)
       sharedBarrier(buffer, false);
     m_gpuTimers.endFrame(buffer);
