@@ -31,7 +31,7 @@ namespace remix::forward {
                    std::static_pointer_cast<const void>(draw.geometry)});
       draws.push_back(&draw);
     }
-    if (frame.depthBatch->prepare(sources))
+    if (frame.depthBatch->prepare(sources, depthGeometryCache))
       for (auto *draw : draws) draw->depthBatched = true;
     sources.clear();
     draws.clear();

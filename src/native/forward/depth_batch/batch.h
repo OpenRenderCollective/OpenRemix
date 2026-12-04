@@ -22,14 +22,18 @@ namespace remix::forward::depth_batch {
     // Keeps immutable source buffers alive, including derived lightmap meshes.
     std::shared_ptr<const void> owner;
   };
-  // One instance per fenced frame slot. prepare() may rewrite its buffers only
-  // after that slot has completed. No source transform is baked into positions.
+  // Each fenced slot owns its camera-dependent indices and transform tags.
+  // Slots can share an immutable packed geometry generation.
   class Batch {
+    struct Geometry;
+
   public:
+    using GeometryCache = std::weak_ptr<const Geometry>;
     static constexpr uint64_t maximumBytes = 32ull << 20;
     Batch(VkPhysicalDevice physical, VkDevice device, uint64_t budget = maximumBytes);
-    bool prepare(std::span<const Source> sources);
-    const Buffer &positions() const { return *m_positions; }
+    bool prepare(std::span<const Source> sources, GeometryCache &cache);
+    const Buffer &positions() const { return *residentPositions(); }
+    const Buffer *residentPositions() const;
     const Buffer &tags() const { return *m_tags; }
     const Buffer &indices() const { return *m_indices; }
     uint32_t indexCount() const { return m_indexCount; }
@@ -37,18 +41,15 @@ namespace remix::forward::depth_batch {
     uint64_t bytes() const;
 
   private:
-    struct Range {
-      uint32_t vertex, vertices, index, indices;
-      std::optional<uint32_t> uploadedTag;
-    };
-    bool rebuild(std::span<const Source> sources);
+    std::shared_ptr<const Geometry> pack(std::span<const Source> sources) const;
     VkPhysicalDevice m_physical;
     VkDevice m_device;
     uint64_t m_budget;
-    std::unique_ptr<Buffer> m_positions, m_tags, m_indices;
-    std::vector<Source> m_sources, m_rejected;
-    std::vector<Range> m_ranges;
-    std::vector<uint32_t> m_allIndices;
+    std::shared_ptr<const Geometry> m_geometry;
+    std::unique_ptr<Buffer> m_tags, m_indices;
+    std::vector<Source> m_rejected;
+    std::vector<std::optional<uint32_t>> m_uploadedTags;
+    std::vector<uint8_t> m_lastVisibility;
     std::chrono::steady_clock::time_point m_retryAt{};
     uint32_t m_indexCount = 0, m_visibleSources = 0;
     bool m_indicesCurrent = false;
