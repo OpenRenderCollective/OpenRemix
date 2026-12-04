@@ -46,16 +46,41 @@ namespace remix {
       return {};
     // The union of the eyes' fields of view (the latest composed: frames
     // without a world camera keep the size) at the eyes' pixels per tangent.
-    const float density = m_xr->pixelsPerTangent() * scale;
+    float density = m_xr->pixelsPerTangent() * scale;
     if (!m_xrUnionKnown || !(density > 0))
       return {};
+    // The frame's resources grow by about 1.3 KB per target pixel (path
+    // tracing with ray reconstruction, the sky, volumetrics: 12 GB RTX 5070,
+    // 2.2 MP 5.3 GB, 5 MP 8.9 GB); out of memory mid-frame, the device is lost.
+    // Kept within the GPU's memory less a reserve (the scene, the XR runtime's
+    // compositor, other applications).
+    const auto &c = m_xrUnion;
+    {
+      VkPhysicalDeviceMemoryProperties memory;
+      vkGetPhysicalDeviceMemoryProperties(m_physicalDevice, &memory);
+      VkDeviceSize heap = 0;
+      for (uint32_t i = 0; i < memory.memoryHeapCount; ++i)
+        if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+          heap = std::max(heap, memory.memoryHeaps[i].size);
+      constexpr double reserve = 6.5 * 1024 * 1024 * 1024, bytesPerPixel = 1300;
+      const double budget = std::max(1.5e6, (double(heap) - reserve) / bytesPerPixel);
+      const double pixels = double(density) * density * std::abs(c.right - c.left) * std::abs(c.up - c.down);
+      if (heap && pixels > budget) {
+        density *= float(std::sqrt(budget / pixels));
+        static float logged = 0;
+        if (std::abs(logged - scale) > 1e-3f) {
+          logged = scale;
+          SDL_Log("OpenRemix XR: center view capped to %.1f MP by GPU memory (%.1f GB)", budget / 1e6,
+                  double(heap) / (1024.0 * 1024 * 1024));
+        }
+      }
+    }
     const auto size = [&](float tangents) {
       const float pixels = density * std::abs(tangents);
       if (!std::isfinite(pixels))
         return 0u;
       return std::clamp(uint32_t(std::lround(pixels / 16)) * 16u, 64u, 8192u);
     };
-    const auto &c = m_xrUnion;
     return {size(c.right - c.left), size(c.up - c.down)};
   }
 

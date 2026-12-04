@@ -77,7 +77,9 @@ OpenRemix can render to an OpenXR headset. It doesn't path-trace two views. It p
 
 **Center-view resolution:** the center view renders offscreen at the eyes' pixel density
 over the union field of view, times `rtx.native.xr.resolution` (square pixels, independent of
-the window). The desktop window shows it fitted, letterboxed. The upscaler's preset still sets
+the window), capped by the GPU's memory (about 1.3 KB per pixel with path tracing,
+ray reconstruction, the sky and volumetrics; past it the device is lost). The desktop window
+shows it fitted, letterboxed. The upscaler's preset still sets
 the traced resolution within it. With `resolution` 0, or where the window's swapchain cannot
 take blits, the center view renders at the window's size instead (stretched to the union).
 The developer UI is drawn into the center view at window scale, so in XR it appears smaller in
