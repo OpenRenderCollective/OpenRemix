@@ -42,6 +42,108 @@ namespace {
             "Growth after a shorter frame refreshes the newly addressable rows");
   }
 
+  // Both command generators have three storage descriptors and a small
+  // push block. Read the output only after dispatch and queue retirement.
+  struct IndirectCompute {
+    Fixture &fixture;
+    VkDescriptorSetLayout setLayout;
+    VkDescriptorPool pool;
+    VkDescriptorSet set;
+    VkPipelineLayout layout;
+    VkPipeline pipeline;
+
+    IndirectCompute(Fixture &f, uint32_t firstBinding, std::span<const VkDescriptorBufferInfo, 3> buffers,
+                    std::span<const uint32_t> code, uint32_t pushSize) : fixture(f) {
+      std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
+      for (uint32_t i = 0; i < bindings.size(); ++i)
+        bindings[i] = {firstBinding + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+      const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+          .bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()};
+      check(vkCreateDescriptorSetLayout(f.device, &setInfo, nullptr, &setLayout));
+      const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
+      const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+          .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &poolSize};
+      check(vkCreateDescriptorPool(f.device, &poolInfo, nullptr, &pool));
+      const VkDescriptorSetAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+          .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &setLayout};
+      check(vkAllocateDescriptorSets(f.device, &allocation, &set));
+      std::array<VkWriteDescriptorSet, 3> writes{};
+      for (uint32_t i = 0; i < writes.size(); ++i)
+        writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = firstBinding + i,
+                     .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers[i]};
+      vkUpdateDescriptorSets(f.device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+      const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, pushSize};
+      const VkPipelineLayoutCreateInfo layoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+          .setLayoutCount = 1, .pSetLayouts = &setLayout, .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
+      check(vkCreatePipelineLayout(f.device, &layoutInfo, nullptr, &layout));
+      const VkShaderModuleCreateInfo shaderInfo{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+          .codeSize = code.size_bytes(), .pCode = code.data()};
+      VkShaderModule shader;
+      check(vkCreateShaderModule(f.device, &shaderInfo, nullptr, &shader));
+      const VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+          .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main"}, .layout = layout};
+      const auto status = vkCreateComputePipelines(f.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+      vkDestroyShaderModule(f.device, shader, nullptr);
+      check(status);
+    }
+
+    ~IndirectCompute() {
+      vkDestroyPipeline(fixture.device, pipeline, nullptr);
+      vkDestroyPipelineLayout(fixture.device, layout, nullptr);
+      vkDestroyDescriptorPool(fixture.device, pool, nullptr);
+      vkDestroyDescriptorSetLayout(fixture.device, setLayout, nullptr);
+    }
+
+    template <typename Settings> void dispatch(const Settings &settings, uint32_t groups) {
+      fixture.begin();
+      vkCmdBindPipeline(fixture.command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+      vkCmdBindDescriptorSets(fixture.command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+      vkCmdPushConstants(fixture.command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(settings), &settings);
+      vkCmdDispatch(fixture.command, groups, 1, 1);
+      const VkMemoryBarrier barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+          .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+      vkCmdPipelineBarrier(fixture.command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                           0, 1, &barrier, 0, nullptr, 0, nullptr);
+      fixture.finish();
+    }
+  };
+
+  void verifyOpaqueEmission(Fixture &fixture) {
+    struct BoundsRow { Vec3 minimum; uint32_t first; Vec3 maximum; uint32_t count; };
+    struct Settings { Matrix camera; VkExtent2D extent; uint32_t bounds, firstTemplate; };
+    const BoundsRow boxes[] = {
+        {{-.1f, -.1f, .1f}, 0, {.1f, .1f, .2f}, 1},
+        {{-.1f, -.1f, .7f}, 1, {.1f, .1f, .8f}, 2},
+        {{1, 1, 1}, 3, {-1, -1, -1}, 1}};
+    const VkDrawIndexedIndirectCommand templates[] = {
+        {3, 1, 0, 4, 1}, {6, 1, 3, -2, 2}, {9, 1, 9, 9, 0}, {3, 1, 18, 5, 3}};
+    VkDrawIndexedIndirectCommand actual[8]{};
+    constexpr uint32_t storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    Buffer tile, bounds, commands;
+    tile.create(fixture.physical, fixture.device, sizeof(Vec4), storage);
+    bounds.create(fixture.physical, fixture.device, sizeof(boxes), storage);
+    commands.create(fixture.physical, fixture.device, sizeof(actual), storage, Buffer::Memory::Readback);
+    bounds.write(boxes, sizeof(boxes));
+    commands.write(templates, sizeof(templates), sizeof(templates));
+    const VkDescriptorBufferInfo buffers[] = {tile.descriptor(), bounds.descriptor(), commands.descriptor()};
+    IndirectCompute emit(fixture, 1, buffers, opaqueEmitShader, sizeof(Settings));
+    const Settings settings{remix::scene::identity(), {32, 32}, 3, 4};
+    for (const float depth : {.4f, 1.f}) {
+      const Vec4 reduced{depth, 0, 0, 0};
+      tile.write(&reduced, sizeof(reduced));
+      emit.dispatch(settings, 1);
+      commands.read(actual, sizeof(actual));
+      require(std::memcmp(actual + 4, templates, sizeof(templates)) == 0, "GPU emission preserves the templates");
+      for (size_t i = 0; i < std::size(templates); ++i) {
+        auto expected = templates[i];
+        if (depth == .4f && (i == 1 || i == 2)) expected.indexCount = 0;
+        require(std::memcmp(&actual[i], &expected, sizeof(expected)) == 0,
+                "GPU emission recreates ordered commands and preserves unbounded draws");
+      }
+    }
+  }
+
   void verifyFrustumCommands(Fixture &fixture) {
     struct Range {
       Vec3 minimum;
@@ -65,61 +167,16 @@ namespace {
                   Buffer::Memory::Readback);
     input.write(ranges.data(), sizeof(ranges));
     eligibility.write(masks.data(), sizeof(masks));
-    std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
-    for (uint32_t i = 0; i < bindings.size(); ++i)
-      bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()};
-    VkDescriptorSetLayout setLayout;
-    check(vkCreateDescriptorSetLayout(fixture.device, &setInfo, nullptr, &setLayout));
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
-    const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &poolSize};
-    VkDescriptorPool pool;
-    check(vkCreateDescriptorPool(fixture.device, &poolInfo, nullptr, &pool));
-    const VkDescriptorSetAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &setLayout};
-    VkDescriptorSet set;
-    check(vkAllocateDescriptorSets(fixture.device, &allocation, &set));
-    const VkDescriptorBufferInfo buffers[] = {input.descriptor(), eligibility.descriptor(), output.descriptor()};
-    std::array<VkWriteDescriptorSet, 3> writes{};
-    for (uint32_t i = 0; i < writes.size(); ++i)
-      writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
-                   .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers[i]};
-    vkUpdateDescriptorSets(fixture.device, uint32_t(writes.size()), writes.data(), 0, nullptr);
-
     struct Settings { std::array<Vec4, 6> planes; uint32_t count; };
-    const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Settings)};
-    const VkPipelineLayoutCreateInfo layoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 1, .pSetLayouts = &setLayout, .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
-    VkPipelineLayout layout;
-    check(vkCreatePipelineLayout(fixture.device, &layoutInfo, nullptr, &layout));
-    const VkShaderModuleCreateInfo shaderInfo{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = sizeof(depthBatchIndirectShader), .pCode = depthBatchIndirectShader};
-    VkShaderModule shader;
-    check(vkCreateShaderModule(fixture.device, &shaderInfo, nullptr, &shader));
-    const VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main"}, .layout = layout};
-    VkPipeline pipeline;
-    check(vkCreateComputePipelines(fixture.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline));
-    vkDestroyShaderModule(fixture.device, shader, nullptr);
+    const VkDescriptorBufferInfo buffers[] = {input.descriptor(), eligibility.descriptor(), output.descriptor()};
+    IndirectCompute compute(fixture, 0, buffers, depthBatchIndirectShader, sizeof(Settings));
 
     for (const float offset : {0.f, -.5f}) {
       auto camera = remix::scene::identity();
       camera[12] = offset;
       const ClipFrustum frustum(camera);
       const Settings settings{frustum.coefficients(), count};
-      fixture.begin();
-      vkCmdBindPipeline(fixture.command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-      vkCmdBindDescriptorSets(fixture.command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-      vkCmdPushConstants(fixture.command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(settings), &settings);
-      vkCmdDispatch(fixture.command, (count + lanes - 1) / lanes, 1, 1);
-      const VkMemoryBarrier barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-          .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
-      vkCmdPipelineBarrier(fixture.command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                           0, 1, &barrier, 0, nullptr, 0, nullptr);
-      fixture.finish();
+      compute.dispatch(settings, (count + lanes - 1) / lanes);
       output.read(actual.data(), sizeof(actual));
       std::array<bool, count> visible{};
       for (uint32_t i = 0; i < count; ++i)
@@ -136,10 +193,6 @@ namespace {
                 "GPU frustum and ordered runs match the CPU reference");
       }
     }
-    vkDestroyPipeline(fixture.device, pipeline, nullptr);
-    vkDestroyPipelineLayout(fixture.device, layout, nullptr);
-    vkDestroyDescriptorPool(fixture.device, pool, nullptr);
-    vkDestroyDescriptorSetLayout(fixture.device, setLayout, nullptr);
   }
 
   struct Mesh {
@@ -170,6 +223,7 @@ int main() try {
           "Changing opaque culling recreates the depth-prepass targets");
   Fixture fixture(false, true);
   verifyFrustumCommands(fixture);
+  verifyOpaqueEmission(fixture);
   const uint32_t aIndices[]{99, 0, 2, 1, 2, 3, 1, 99}, bIndices[]{2, 1, 0};
   auto a = std::make_shared<Mesh>(fixture, 48, aIndices);
   auto b = std::make_shared<Mesh>(fixture, 112, bIndices);

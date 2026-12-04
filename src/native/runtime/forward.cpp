@@ -78,6 +78,9 @@ namespace remix {
         << ",\n  \"drawTableUpload\": {\"bytes\": " << state.cpuRecording.preparation.drawUploadBytes
         << ", \"ranges\": " << state.cpuRecording.preparation.drawUploadRanges
         << ", \"milliseconds\": " << state.cpuRecording.preparation.drawUploadMilliseconds << '}'
+        << ",\n  \"opaqueCommandUpload\": {\"gpuCommands\": " << state.cpuRecording.opaqueVisibility.gpuCommands
+        << ", \"boundsBytes\": " << state.cpuRecording.opaqueVisibility.boundsBytes
+        << ", \"indirectBytes\": " << state.cpuRecording.opaqueVisibility.indirectBytes << '}'
         << ",\n  \"geometryDrawCalls\": {\"worldDepth\": " << state.drawCalls.worldDepth
         << ", \"worldColor\": " << state.drawCalls.worldColor
         << ", \"terrain\": " << state.drawCalls.terrain << ", \"water\": " << state.drawCalls.water
