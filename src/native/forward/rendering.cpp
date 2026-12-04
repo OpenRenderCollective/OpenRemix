@@ -50,7 +50,11 @@ namespace remix::forward {
       vkCmdBindVertexBuffers(command, 0, 2, buffers, offsets);
       vkCmdBindIndexBuffer(command, frame.depthBatch->indices().handle, 0, VK_INDEX_TYPE_UINT32);
       fragmentStatistics->begin(command, 3);
-      vkCmdDrawIndexed(command, frame.depthBatch->indexCount(), 1, 0, 0, 0);
+      if (const auto count = frame.depthBatch->indirectCount())
+        vkCmdDrawIndexedIndirect(command, frame.depthBatch->indirect().handle, 0, count,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+      else
+        vkCmdDrawIndexed(command, frame.depthBatch->indexCount(), 1, 0, 0, 0);
       fragmentStatistics->end(command);
       ++statistics.drawCalls.worldDepth;
       ++statistics.drawCalls.capturedDepth;
@@ -255,6 +259,7 @@ namespace remix::forward {
       statistics.localShadowDraws[i].lightId = shadowSelection.views[i].id;
     }
     const uint32_t visibilityBoundCount = prepareOpaqueVisibility(visibility);
+    recordDepthBatchIndirect(command);
     const bool useVisibility = visibilityBoundCount != 0;
     static const char *clusterAfterDepth = std::getenv("REMIX_DEBUG_CLUSTER_AFTER_DEPTH");
     static const bool forceCoveredClusters = clusterAfterDepth && std::string_view(clusterAfterDepth) == "force";

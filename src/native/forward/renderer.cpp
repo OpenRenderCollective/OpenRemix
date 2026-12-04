@@ -116,7 +116,7 @@ namespace remix::forward {
     geometries.clear();
     spareGeometry.clear();
     for (auto handle : {opaquePipeline, lightmapPipeline, indexedLightmapPipeline, indexedRoughDielectricPipeline, partialLightmapPipeline, unmappedLightmapPipeline,
-                        depthPipeline, depthLightmapPipeline, depthBatchPipeline,
+                        depthPipeline, depthLightmapPipeline, depthBatchPipeline, depthBatchIndirectPipeline,
                         shadowPipeline, localShadowPipeline,
                         clusterPipeline, coveredClusterPipeline, compositePipeline, viewModelPipeline, viewModelEarlyPipeline,
                         giViewModelPipeline, giViewModelEarlyPipeline, giOpaquePipeline, giLightmapPipeline,
@@ -134,6 +134,9 @@ namespace remix::forward {
       vkDestroyFramebuffer(device, worldFramebuffer, nullptr);
     sunMaps.reset();
     if (visibilityPool) vkDestroyDescriptorPool(device, visibilityPool, nullptr);
+    if (depthBatchIndirectPool) vkDestroyDescriptorPool(device, depthBatchIndirectPool, nullptr);
+    if (depthBatchIndirectLayout) pipeline::destroyPipelineLayout(device, depthBatchIndirectLayout, nullptr);
+    if (depthBatchIndirectSetLayout) pipeline::destroyDescriptorSetLayout(device, depthBatchIndirectSetLayout, nullptr);
     for (auto handle : {tileDepthPipeline, visibilityPipeline})
       if (handle) pipeline::destroyPipeline(device, handle, nullptr);
     if (visibilityLayout) pipeline::destroyPipelineLayout(device, visibilityLayout, nullptr);
@@ -151,7 +154,8 @@ namespace remix::forward {
                             std::shared_ptr<bake::Controller> baking, uint32_t queueFamily,
                             std::shared_ptr<postfx::State> exposure, bool hardwareSrgb,
                             std::shared_ptr<probes::Authoring> authoredReflections,
-                            std::shared_ptr<probes::StandaloneCapture> standaloneReflections) {
+                            std::shared_ptr<probes::StandaloneCapture> standaloneReflections,
+                            bool multiDrawIndirect) {
     if (baking && !baking->compatible(physical, device, pipelines, hardwareRay, queueFamily))
       throw std::invalid_argument("Shared map bake belongs to another device or pipeline service");
     if (authoredReflections && !authoredReflections->compatible(physical, device, pipelines, hardwareRay, queueFamily))
@@ -206,6 +210,14 @@ namespace remix::forward {
       next->probeVisibility->prepare();
     }
     next->createPipelines(output);
+    if (options.depthPrepass && next->depthBatchPipeline && multiDrawIndirect &&
+        std::getenv("REMIX_DEBUG_FORWARD_DEPTH_BATCH_INDIRECT")) {
+      next->depthBatchIndirectLimit = uint32_t(std::min({
+          uint64_t(properties.limits.maxDrawIndirectCount),
+          uint64_t(next->maxComputeGroupsX) * 64,
+          uint64_t(next->maxStorageBufferRange / sizeof(VkDrawIndexedIndirectCommand))}));
+      if (next->depthBatchIndirectLimit) next->createDepthBatchIndirect();
+    }
     if (next->opaqueResumePass) next->createOpaqueVisibility();
     // Completed derived data reuses the ordinary lighting bindings. Changing
     // styles retain their original reconstruction until a matching output is ready.

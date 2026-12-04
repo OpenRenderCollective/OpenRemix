@@ -30,12 +30,18 @@ namespace remix::forward::depth_batch {
   public:
     using GeometryCache = std::weak_ptr<const Geometry>;
     static constexpr uint64_t maximumBytes = 32ull << 20;
-    Batch(VkPhysicalDevice physical, VkDevice device, uint64_t budget = maximumBytes);
+    Batch(VkPhysicalDevice physical, VkDevice device, uint64_t budget = maximumBytes,
+          uint32_t indirectLimit = 0);
     bool prepare(std::span<const Source> sources, GeometryCache &cache);
     const Buffer &positions() const { return *residentPositions(); }
     const Buffer *residentPositions() const;
+    uint64_t residentBytes() const;
     const Buffer &tags() const { return *m_tags; }
-    const Buffer &indices() const { return *m_indices; }
+    const Buffer &indices() const;
+    const Buffer &indirectRanges() const;
+    const Buffer &visibility() const { return *m_visibility; }
+    const Buffer &indirect() const { return *m_indirect; }
+    uint32_t indirectCount() const;
     uint32_t indexCount() const { return m_indexCount; }
     uint32_t visibleSources() const { return m_visibleSources; }
     uint64_t bytes() const;
@@ -45,8 +51,9 @@ namespace remix::forward::depth_batch {
     VkPhysicalDevice m_physical;
     VkDevice m_device;
     uint64_t m_budget;
+    uint32_t m_indirectLimit;
     std::shared_ptr<const Geometry> m_geometry;
-    std::unique_ptr<Buffer> m_tags, m_indices;
+    std::unique_ptr<Buffer> m_tags, m_indices, m_visibility, m_indirect;
     std::vector<Source> m_rejected;
     std::vector<std::optional<uint32_t>> m_uploadedTags;
     std::vector<uint8_t> m_lastVisibility;

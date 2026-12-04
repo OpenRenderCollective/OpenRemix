@@ -339,6 +339,8 @@ namespace remix {
       // allocate query pools only when explicitly requested.
       features.features.pipelineStatisticsQuery = available.pipelineStatisticsQuery;
       features.features.occlusionQueryPrecise = available.occlusionQueryPrecise;
+      features.features.multiDrawIndirect = available.multiDrawIndirect;
+      m_multiDrawIndirect = available.multiDrawIndirect == VK_TRUE;
     }
     // Physical-device queries need only support, not device enablement.
     m_memoryBudget = m_instanceApiVersion >= VK_API_VERSION_1_1 &&

@@ -62,6 +62,11 @@ namespace remix::forward {
       return uint64_t(extent.width) * extent.height >= 3840ull * 2160;
     }
     VkPipeline depthBatchPipeline = VK_NULL_HANDLE;
+    VkPipeline depthBatchIndirectPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout depthBatchIndirectSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout depthBatchIndirectLayout = VK_NULL_HANDLE;
+    VkDescriptorPool depthBatchIndirectPool = VK_NULL_HANDLE;
+    uint32_t depthBatchIndirectLimit = 0;
     VkSampler sampler = VK_NULL_HANDLE, surfaceSampler = VK_NULL_HANDLE,
               skySampler = VK_NULL_HANDLE;
     std::weak_ptr<scene::Texture> classifiedSkyTexture;
@@ -208,6 +213,7 @@ namespace remix::forward {
       std::shared_ptr<const probe_batch::Field> probeVisibility;
       std::shared_ptr<const styled_lighting::Publication> styledLighting;
       std::unique_ptr<depth_batch::Batch> depthBatch;
+      VkDescriptorSet depthBatchIndirectSet = VK_NULL_HANDLE;
       std::unique_ptr<Buffer> viewModelConstants, viewModelReflectionConstants;
       Matrix viewModelProjection = scene::identity();
       bool viewModelStaticSunDirty = true;
@@ -277,6 +283,8 @@ namespace remix::forward {
     void recordViewModels(VkCommandBuffer command);
     void prepareViewModelDescriptors();
     void prepareDepthBatch(std::shared_ptr<const bake::Volume> source, std::span<const DrawData> materials);
+    void createDepthBatchIndirect();
+    void recordDepthBatchIndirect(VkCommandBuffer command);
     void recordExposure(VkCommandBuffer command, RasterRenderer &resources, float seconds);
     void drawLocalCasters(VkCommandBuffer command, uint32_t slot, uint32_t face, bool staticCasters);
     void drawGeometry(VkCommandBuffer command, bool terrain = false, bool depthOnly = false, bool indirect = false);

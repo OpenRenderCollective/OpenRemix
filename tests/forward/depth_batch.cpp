@@ -86,6 +86,27 @@ int main() try {
               std::memcmp(batch.indices().mapped, expectedBoth, sizeof(expectedBoth)) == 0,
           "Adjacent visible ranges preserve source order and winding");
   {
+    depth_batch::Batch::GeometryCache indirectCache;
+    depth_batch::Batch indirect(fixture.physical, fixture.device, depth_batch::Batch::maximumBytes, 2);
+    auto masked = sources;
+    masked[0].visible = false;
+    require(indirect.prepare(masked, indirectCache) && indirect.indirectCount() == 2 && indirect.indexCount() == 3 &&
+                std::memcmp(indirect.indices().mapped, expectedBoth, sizeof(expectedBoth)) == 0,
+            "Indirect batches retain the full ordered index stream");
+    const auto *flags = static_cast<const uint32_t *>(indirect.visibility().mapped);
+    require(flags[0] == 0 && flags[1] == 1, "The GPU receives current visibility for every resident source");
+    masked[0].visible = true;
+    masked[1].visible = false;
+    const auto resident = indirect.indices().handle;
+    require(indirect.prepare(masked, indirectCache) && indirect.indices().handle == resident &&
+                flags[0] == 1 && flags[1] == 0 && indirect.indexCount() == 6,
+            "Visibility updates do not rewrite or replace the resident index stream");
+    depth_batch::Batch limitedIndirect(fixture.physical, fixture.device, depth_batch::Batch::maximumBytes, 1);
+    require(limitedIndirect.prepare(masked, indirectCache) && limitedIndirect.indirectCount() == 0 &&
+                std::memcmp(limitedIndirect.indices().mapped, expectedA, sizeof(expectedA)) == 0,
+            "A device draw-count limit retains the direct batch path");
+  }
+  {
     depth_batch::Batch sibling(fixture.physical, fixture.device);
     auto next = sources;
     next[0].visible = false;

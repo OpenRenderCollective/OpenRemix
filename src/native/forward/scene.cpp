@@ -873,7 +873,7 @@ namespace remix::forward {
           if (std::find(depthPositions.begin(), end, positions) == end)
             depthPositions[depthPositionCount++] = positions;
           else
-            statistics.bufferBytes -= positions->allocationBytes;
+            statistics.bufferBytes -= submitted.depthBatch->residentBytes();
         }
       }
       for (const auto *buffer : {submitted.constants.get(), submitted.lights.get(), submitted.draws.get(),

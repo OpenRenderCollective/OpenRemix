@@ -11,21 +11,23 @@ namespace remix::forward::depth_batch {
           a.vertexOffset == b.vertexOffset && a.owner == b.owner;
     }
     void ensure(std::unique_ptr<Buffer> &buffer, VkPhysicalDevice physical, VkDevice device, size_t bytes,
-                VkBufferUsageFlags usage) {
+                VkBufferUsageFlags usage, Buffer::Memory memory = Buffer::Memory::Host) {
       if (!buffer || buffer->capacity != bytes) {
         auto next = std::make_unique<Buffer>();
-        next->create(physical, device, bytes, usage);
+        next->create(physical, device, bytes, usage, memory);
         buffer = std::move(next);
       }
     }
   }
-  Batch::Batch(VkPhysicalDevice physical, VkDevice device, uint64_t budget)
-      : m_physical(physical), m_device(device), m_budget(std::min(budget, maximumBytes)) {}
+  Batch::Batch(VkPhysicalDevice physical, VkDevice device, uint64_t budget, uint32_t indirectLimit)
+      : m_physical(physical), m_device(device), m_budget(std::min(budget, maximumBytes)),
+        m_indirectLimit(indirectLimit) {}
   struct Batch::Geometry {
     struct Range {
       uint32_t vertex, vertices, index, indices;
     };
     Buffer positions;
+    Buffer residentIndices, indirectRanges;
     std::vector<Source> sources;
     std::vector<Range> ranges;
     std::vector<uint32_t> allIndices;
@@ -72,6 +74,21 @@ namespace remix::forward::depth_batch {
     geometry->positions.create(m_physical, m_device, positions.size() * sizeof(Position),
                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     geometry->positions.write(positions.data(), positions.size() * sizeof(Position));
+    const uint64_t indirectBytes = sources.size() * (sizeof(std::array<uint32_t, 2>) +
+        sizeof(uint32_t) + sizeof(VkDrawIndexedIndirectCommand));
+    if (sources.size() <= m_indirectLimit && geometry->requiredBytes + indirectBytes <= m_budget) {
+      std::vector<std::array<uint32_t, 2>> ranges;
+      ranges.reserve(sources.size());
+      for (const auto &range : geometry->ranges)
+        ranges.push_back({range.index, range.indices});
+      geometry->indirectRanges.create(m_physical, m_device, ranges.size() * sizeof(ranges.front()),
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+      geometry->indirectRanges.write(ranges.data(), ranges.size() * sizeof(ranges.front()));
+      geometry->residentIndices.create(m_physical, m_device, indices.size() * sizeof(uint32_t),
+                                       VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+      geometry->residentIndices.write(indices.data(), indices.size() * sizeof(uint32_t));
+      geometry->requiredBytes += indirectBytes;
+    }
     geometry->sources.assign(sources.begin(), sources.end());
     return geometry;
   }
@@ -84,6 +101,8 @@ namespace remix::forward::depth_batch {
       m_lastVisibility.clear();
       m_tags.reset();
       m_indices.reset();
+      m_visibility.reset();
+      m_indirect.reset();
     };
     if (sources.empty()) {
       clear();
@@ -105,6 +124,7 @@ namespace remix::forward::depth_batch {
       try {
         auto geometry = cache.lock();
         if (!geometry || geometry->positions.device != m_device || geometry->requiredBytes > m_budget ||
+            (geometry->residentIndices.handle && sources.size() > m_indirectLimit) ||
             !geometry->matches(sources))
           geometry = pack(sources);
         if (!geometry) {
@@ -114,8 +134,18 @@ namespace remix::forward::depth_batch {
         }
         const auto vertices = geometry->positions.capacity / sizeof(Position);
         ensure(m_tags, m_physical, m_device, vertices * sizeof(uint32_t), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-        ensure(m_indices, m_physical, m_device, geometry->allIndices.size() * sizeof(uint32_t),
-               VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        if (geometry->residentIndices.handle) {
+          ensure(m_visibility, m_physical, m_device, sources.size() * sizeof(uint32_t),
+                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+          ensure(m_indirect, m_physical, m_device, sources.size() * sizeof(VkDrawIndexedIndirectCommand),
+                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, Buffer::Memory::Device);
+          m_indices.reset();
+        } else {
+          ensure(m_indices, m_physical, m_device, geometry->allIndices.size() * sizeof(uint32_t),
+                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+          m_visibility.reset();
+          m_indirect.reset();
+        }
         m_uploadedTags.assign(sources.size(), {});
         m_lastVisibility.assign(sources.size(), 0);
         m_indicesCurrent = false;
@@ -159,26 +189,37 @@ namespace remix::forward::depth_batch {
     if (visibilityChanged) {
       m_indicesCurrent = false;
       uint32_t visibleIndices = 0, visibleSources = 0;
-      auto *destination = static_cast<uint32_t *>(m_indices->mapped);
-      // Adjacent sources occupy consecutive index ranges in the full batch.
-      // Copy each visible run directly into the fenced mapping in draw order.
-      for (size_t first = 0; first < sources.size();) {
-        if (!sources[first].visible) {
-          ++first;
-          continue;
+      if (m_visibility) {
+        auto *mask = static_cast<uint32_t *>(m_visibility->mapped);
+        for (size_t i = 0; i < sources.size(); ++i) {
+          mask[i] = sources[i].visible;
+          if (sources[i].visible) {
+            visibleIndices += m_geometry->ranges[i].indices;
+            ++visibleSources;
+          }
         }
-        size_t end = first + 1;
-        while (end < sources.size() && sources[end].visible) ++end;
-        const uint32_t beginIndex = m_geometry->ranges[first].index;
-        const auto &last = m_geometry->ranges[end - 1];
-        const uint32_t count = last.index + last.indices - beginIndex;
-        std::memcpy(destination + visibleIndices, m_geometry->allIndices.data() + beginIndex,
-                    size_t(count) * sizeof(uint32_t));
-        visibleIndices += count;
-        visibleSources += uint32_t(end - first);
-        first = end;
+        m_visibility->flush();
+      } else {
+        auto *destination = static_cast<uint32_t *>(m_indices->mapped);
+        // Copy contiguous visible runs without changing primitive order.
+        for (size_t first = 0; first < sources.size();) {
+          if (!sources[first].visible) {
+            ++first;
+            continue;
+          }
+          size_t end = first + 1;
+          while (end < sources.size() && sources[end].visible) ++end;
+          const uint32_t beginIndex = m_geometry->ranges[first].index;
+          const auto &last = m_geometry->ranges[end - 1];
+          const uint32_t count = last.index + last.indices - beginIndex;
+          std::memcpy(destination + visibleIndices, m_geometry->allIndices.data() + beginIndex,
+                      size_t(count) * sizeof(uint32_t));
+          visibleIndices += count;
+          visibleSources += uint32_t(end - first);
+          first = end;
+        }
+        if (visibleIndices) m_indices->flush();
       }
-      if (visibleIndices) m_indices->flush();
       m_indexCount = visibleIndices;
       m_visibleSources = visibleSources;
       for (size_t i = 0; i < sources.size(); ++i) m_lastVisibility[i] = sources[i].visible;
@@ -189,8 +230,19 @@ namespace remix::forward::depth_batch {
   const Buffer *Batch::residentPositions() const {
     return m_geometry ? &m_geometry->positions : nullptr;
   }
+  const Buffer &Batch::indices() const {
+    return m_indirect ? m_geometry->residentIndices : *m_indices;
+  }
+  const Buffer &Batch::indirectRanges() const { return m_geometry->indirectRanges; }
+  uint32_t Batch::indirectCount() const {
+    return m_indirect ? uint32_t(m_geometry->ranges.size()) : 0;
+  }
+  uint64_t Batch::residentBytes() const {
+    return m_geometry ? m_geometry->positions.allocationBytes + m_geometry->residentIndices.allocationBytes +
+        m_geometry->indirectRanges.allocationBytes : 0;
+  }
   uint64_t Batch::bytes() const {
-    return (m_geometry ? m_geometry->positions.allocationBytes : 0) +
-        (m_tags ? m_tags->allocationBytes : 0) + (m_indices ? m_indices->allocationBytes : 0);
+    return residentBytes() + (m_tags ? m_tags->allocationBytes : 0) + (m_indices ? m_indices->allocationBytes : 0) +
+        (m_visibility ? m_visibility->allocationBytes : 0) + (m_indirect ? m_indirect->allocationBytes : 0);
   }
 } // namespace remix::forward::depth_batch
