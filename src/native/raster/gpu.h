@@ -339,6 +339,8 @@ namespace remix {
     // (remixapi_UpdateTextureEXT): what the images show, for the traced
     // scene's signature.
     uint64_t dynamicTextureUploads = 0;
+    uint64_t sampledResourceGeneration = 0;
+    void invalidateSampledResources();
     std::vector<Command> commands;
     // Halo outlines (remixapi_InstanceInfoHaloEXT, raster/halo.cpp). Nothing
     // here exists until a frame submits a halo instance; the objects are

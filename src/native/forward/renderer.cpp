@@ -107,6 +107,8 @@ namespace remix::forward {
       if (frame.chartHighlightCopy) vkDestroyEvent(device, frame.chartHighlightCopy, nullptr);
       if (frame.pool)
         vkDestroyDescriptorPool(device, frame.pool, nullptr);
+      if (frame.residentMaterialPool)
+        vkDestroyDescriptorPool(device, frame.residentMaterialPool, nullptr);
       frame.commands.clear();
       frame.staticCommands.clear();
       frame.terrainCommands.clear();

@@ -182,6 +182,8 @@ namespace remix {
     // Changes whenever prepare() uploaded new pixels of a dynamic texture
     // (remixapi_UpdateTextureEXT): the images are not what the last frame saw.
     uint64_t dynamicTextureGeneration() const;
+    // Changes when sampled handles can become invalid, including device recreation.
+    uint64_t sampledResourceGeneration() const;
 
   private:
     struct Gpu;
