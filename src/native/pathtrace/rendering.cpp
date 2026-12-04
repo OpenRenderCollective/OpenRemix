@@ -1500,6 +1500,7 @@ namespace remix {
     recordRegir(command);
     recordVolume(command);
     recordSharc(command);
+    recordXrEyes(command);
     recordOrca(command, extent);
     recordSparse(command, extent);
     if (denoiser) {

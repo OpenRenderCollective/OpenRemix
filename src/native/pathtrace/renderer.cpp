@@ -218,6 +218,12 @@ namespace remix {
     forgetLightingPipeline(regir.presample);
     if (regir.presample)
       pipeline::destroyPipeline(device, regir.presample, nullptr);
+    forgetLightingPipeline(xrEyes.pipeline);
+    if (xrEyes.pipeline)
+      pipeline::destroyPipeline(device, xrEyes.pipeline, nullptr);
+    if (xrEyes.layout)
+      pipeline::destroyPipelineLayout(device, xrEyes.layout, nullptr);
+    xrEyes.texels.reset();
     for (auto pipeline : {sparse.compact, sparse.arguments, volume.update, sheetTiles.classify, sheetTiles.plain,
                           sheetTiles.plainTemporal, sheetTiles.front, sheetTiles.frontTemporal}) {
       forgetLightingPipeline(pipeline);

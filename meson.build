@@ -84,6 +84,7 @@ if not metal_backend
     xess_dep = declare_dependency(dependencies : xess_sdk_dep, compile_args : '-DREMIX_HAS_XESS=1')
   endif
   subdir('third_party/dlss')
+  subdir('third_party/openxr')
 endif
 subdir('third_party/xz-embedded')
 subdir('third_party/jxrlib')

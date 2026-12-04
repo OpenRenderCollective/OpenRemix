@@ -871,6 +871,18 @@ namespace remix {
       bool valid = false, active = false, pipelineFailed = false;
     } regir;
     void configureRegir(Frame &frame, const TraceOptions &options);
+    // OpenXR eye visibility (xr_eyes.cpp): a camera ray per eye pixel after
+    // the cache's update, for the eye resolve's disocclusions.
+    struct XrEyePass {
+      VkPipeline pipeline = VK_NULL_HANDLE;
+      VkPipelineLayout layout = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> texels;
+      PathTracer::XrEyes request;
+      PathTracer::XrEyeTrace traced;
+      uint32_t slot = 0;
+      bool pipelineFailed = false;
+    } xrEyes;
+    void recordXrEyes(VkCommandBuffer command);
     // Sparse rendering (sparse.cpp): this frame's selected pixels, listed by
     // a compaction pass for the indirect launch of the opaque lighting pass.
     struct Sparse {

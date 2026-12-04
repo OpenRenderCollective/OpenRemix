@@ -173,6 +173,7 @@ namespace remix {
     for (int c = 0; c < 4; ++c)
       projection[c * 4 + 1] = -projection[c * 4 + 1];
     m_projections[info.type] = projection;
+    m_authoredProjections[info.type] = projection;
     m_authoredReverseDepth[info.type] = reverseDepth;
     m_cameraValid[info.type] = true;
 
@@ -262,6 +263,64 @@ namespace remix {
       m_cameras[REMIXAPI_CAMERA_TYPE_WORLD] = m_authoredCameras[REMIXAPI_CAMERA_TYPE_WORLD];
       m_views[REMIXAPI_CAMERA_TYPE_WORLD] = m_authoredViews[REMIXAPI_CAMERA_TYPE_WORLD];
       m_reverseDepth[REMIXAPI_CAMERA_TYPE_WORLD] = m_authoredReverseDepth[REMIXAPI_CAMERA_TYPE_WORLD];
+    }
+  }
+
+  void NativeResources::applyStereoCamera(const scene::StereoInput &input) {
+    constexpr uint32_t world = REMIXAPI_CAMERA_TYPE_WORLD, sky = REMIXAPI_CAMERA_TYPE_SKY;
+    auto reverseDepthOf = [](const Matrix &projection, const Matrix &view) {
+      std::array<float, 4> result{};
+      for (int c = 0; c < 4; ++c) {
+        double value = 0;
+        for (int k = 0; k < 4; ++k)
+          value += (double(projection[k * 4 + 3]) - projection[k * 4 + 2]) * view[c * 4 + k];
+        result[c] = float(value);
+      }
+      return result;
+    };
+    if (!input.active || !m_cameraValid[world]) {
+      if (m_stereo.valid) {
+        // The host's own cameras again (a free camera rebuilds its own).
+        m_stereo = {};
+        for (uint32_t type : {world, sky}) {
+          m_projections[type] = m_authoredProjections[type];
+          if (!m_freeCamActive) {
+            m_cameras[type] = m_authoredCameras[type];
+            m_views[type] = m_authoredViews[type];
+            m_reverseDepth[type] = m_authoredReverseDepth[type];
+          }
+        }
+      }
+      return;
+    }
+    // The free camera's view where it is active (rebuilt from the authored
+    // one every frame), else the host's. The projection's x and y rows are
+    // replaced and its depth rows kept, so applying it again is the same.
+    const Matrix &baseView = m_freeCamActive ? m_views[world] : m_authoredViews[world];
+    const Matrix hostProjection = stereoFlipY(m_projections[world]);
+    try {
+      const auto composed = stereoCompose(input, baseView, hostProjection);
+      const Matrix projection = stereoFlipY(composed.centerProjection);
+      m_projections[world] = projection;
+      m_views[world] = composed.centerView;
+      m_cameras[world] = stereoFlipY(multiply(composed.centerProjection, composed.centerView));
+      m_reverseDepth[world] = reverseDepthOf(composed.centerProjection, composed.centerView);
+      if (m_cameraValid[sky]) {
+        // The 3D sky turns with the head; its scaled-down world does not move with it.
+        Matrix rotation = composed.headDelta;
+        rotation[12] = rotation[13] = rotation[14] = 0;
+        const Matrix &skyBase = m_freeCamActive ? m_views[sky] : m_authoredViews[sky];
+        const Matrix skyView = inverse(multiply(inverse(skyBase), rotation));
+        const Matrix skyProjection =
+            stereoProjection(composed.cameras.center, stereoFlipY(m_authoredProjections[sky]));
+        m_projections[sky] = stereoFlipY(skyProjection);
+        m_views[sky] = skyView;
+        m_cameras[sky] = stereoFlipY(multiply(skyProjection, skyView));
+        m_reverseDepth[sky] = reverseDepthOf(skyProjection, skyView);
+      }
+      m_stereo = composed.cameras;
+    } catch (...) {
+      m_stereo = {};
     }
   }
 
