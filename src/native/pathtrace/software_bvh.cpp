@@ -314,6 +314,12 @@ namespace remix::trace::software {
     return packBottom(s.bvh, s.vertices, s.source);
   }
 
+  // The cost of an instance in a top level's leaf, in traversal steps, for
+  // the builder's surface area heuristic: the shader enters every instance
+  // of a leaf it reaches (its transform, its bottom level's header and root)
+  // without testing the instance's own box, so leaves are split further than
+  // triangles' are.
+  constexpr float topLeafCost = 8;
   Structure buildTop(const Instance *instances, size_t count) {
     std::vector<Kept> kept;
     std::vector<tinybvh::bvhvec4> boxes;
@@ -321,6 +327,7 @@ namespace remix::trace::software {
     if (kept.empty())
       return empty();
     tinybvh::BVH bvh;
+    bvh.c_int = topLeafCost;
     bvh.BuildAABB(boxes.data(), uint32_t(kept.size()));
     return packTop(bvh, kept);
   }
@@ -345,8 +352,10 @@ namespace remix::trace::software {
                  !s.bvh.mayHaveHoles();
     if (m_refitted)
       refitBoxes(s.bvh, s.boxes);
-    else
+    else {
+      s.bvh.c_int = topLeafCost;
       s.bvh.BuildAABB(s.boxes.data(), uint32_t(s.kept.size()));
+    }
     s.count = count;
     s.built = s.kept.size();
     return packTop(s.bvh, s.kept);

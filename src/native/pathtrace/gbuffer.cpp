@@ -268,6 +268,41 @@ namespace remix {
       bool backdrops = false;
       for (size_t i = 0, all = primaryCount(); i < all && !backdrops; ++i)
         backdrops = primaryDraw(i).backdrop != 0;
+      // Frustum culling (REMIX_PRIMARY_FRUSTUM_CULL=0 turns it off), as the
+      // raster backend's: a draw whose instance lies outside the view is not
+      // recorded. Conservative: the geometry's object-space box against the
+      // four side planes, with a margin for the jitter, and the eye plane.
+      // Not for view models and backdrops (drawn with their own projection or
+      // depth range) nor geometry that deforms (its box is the last build's).
+      static const bool cullEnabled = [] {
+        const char *value = std::getenv("REMIX_PRIMARY_FRUSTUM_CULL");
+        return !value || value[0] != '0';
+      }();
+      const auto &view = pendingCamera;
+      const auto outsideView = [&](const PrimaryDraw &draw) {
+        if (!cullEnabled || !draw.bounded || draw.viewModel || draw.backdrop)
+          return false;
+        const auto &model = draw.model;
+        float m[16];
+        for (int column = 0; column < 4; ++column)
+          for (int row = 0; row < 4; ++row)
+            m[column * 4 + row] = view[row] * model[column * 4] + view[4 + row] * model[column * 4 + 1] +
+                                  view[8 + row] * model[column * 4 + 2] + view[12 + row] * model[column * 4 + 3];
+        uint32_t outside = 31;
+        for (int corner = 0; corner < 8 && outside; ++corner) {
+          const float p[3] = {corner & 1 ? draw.high[0] : draw.low[0], corner & 2 ? draw.high[1] : draw.low[1],
+                              corner & 4 ? draw.high[2] : draw.low[2]};
+          const float x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+          const float y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+          const float w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+          if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w))
+            return false;
+          const float edge = w + .02f * std::abs(w);
+          outside &= uint32_t(x < -edge) | uint32_t(x > edge) << 1 | uint32_t(y < -edge) << 2 | uint32_t(y > edge) << 3 |
+                     uint32_t(w <= 0) << 4;
+        }
+        return outside != 0;
+      };
       auto record = [&](VkCommandBuffer target, size_t first, size_t last, bool viewModels = false, unsigned phase = 0) {
         VkViewport ranged = viewport;
         if (backdrops && !pass && !viewModels) {

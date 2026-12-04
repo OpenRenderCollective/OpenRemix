@@ -116,6 +116,31 @@ takes 9.5; spatial splits (`BuildHQ`) traced no faster for two to three
 times the build. Rays that stop at their first hit already run a fifth
 faster than nearest-hit rays; a separate loop for them was not written.
 
+In a game (BetaRT, Minecraft Beta 1.7.3: about 1,100 terrain section
+instances; a fixed view at noon, 854x480 output, FSR 3.1), GPU pass timers,
+medians of 30 frames; runs of the same build differ by up to a tenth:
+
+| | ultra performance (284x160) | native (854x480) |
+|---|---|---|
+| before | frame 13.9 ms; G-buffer 2.7, stable depth 1.2 | frame 64.8 ms; wavefront trace 9.3 |
+| frustum culling in the G-buffer passes | frame 11.9 ms; G-buffer 1.5, stable depth 0.7 | G-buffer 4.6 to 3.1, stable depth 1.3 to 0.8 |
+| and top-level leaves split further | frame 11.1 ms | frame 59 to 62 ms; wavefront trace 8.1 to 8.5 |
+
+- The raster G-buffer and stable depth passes drew every instance; they now
+  leave out those outside the view (`REMIX_PRIMARY_FRUSTUM_CULL=0` draws all),
+  on every device.
+- The shader enters each instance of a top-level leaf it reaches without
+  testing the instance's own box, so the builder weighs an instance as eight
+  traversal steps (`topLeafCost`) and leaves hold fewer of them.
+- With every query made to miss at once, the tracing passes of the smaller
+  frame fell from about 6.5 to 3.5 ms: traversal is about half of them, the
+  rest is shading that no traversal change reaches.
+
+Tried there and not kept: the popped node visited in the same loop step, with
+the slab test's origin term kept in the query (no difference beyond the
+noise); bottom levels built with a traversal step at twice a triangle's cost
+(larger leaves; wavefront trace 9.1 ms against 8.1 to 8.5).
+
 `tests/pathtrace/software_bvh.cpp` checks the structures against direct
 intersection of every triangle, with a CPU traversal written as the shader's,
 through builds and refits of both levels.
