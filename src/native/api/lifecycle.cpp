@@ -302,6 +302,12 @@ namespace {
                         preparation.selection, preparation.draws, preparation.lighting, preparation.uploads,
                         preparation.materials, preparation.publication);
           text += line;
+          const auto &visibility = forward.opaqueVisibility;
+          std::snprintf(line, sizeof(line),
+                        "# Forward+ opaque visibility seed: %.3f ms, %llu bounds bytes, %llu indirect bytes\n",
+                        visibility.seedMilliseconds, (unsigned long long)visibility.boundsBytes,
+                        (unsigned long long)visibility.indirectBytes);
+          text += line;
 #endif
           std::snprintf(line, sizeof(line),
                         "# raster draws %llu, outside the view (not drawn) %llu, prepare %.3f ms, record %.3f ms\n",

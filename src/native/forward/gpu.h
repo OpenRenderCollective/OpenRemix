@@ -268,9 +268,9 @@ namespace remix::forward {
     void prepareFrame(VkCommandBuffer command, RasterRenderer &resources, double seconds,
                       const lighting::Plan &lightingPlan);
     void prepareMaterialDescriptors(VkCommandBuffer command, RasterRenderer &resources, Frame &frame);
-    void recordWorld(VkCommandBuffer command);
+    void recordWorld(VkCommandBuffer command, Statistics::CpuRecording::OpaqueVisibility &visibility);
     void createOpaqueVisibility();
-    uint32_t prepareOpaqueVisibility();
+    uint32_t prepareOpaqueVisibility(Statistics::CpuRecording::OpaqueVisibility &visibility);
     void recordOpaqueVisibility(VkCommandBuffer command, uint32_t boundCount);
     void recordWater(VkCommandBuffer command);
     void recordViewModels(VkCommandBuffer command);

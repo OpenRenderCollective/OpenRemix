@@ -3,6 +3,7 @@
 #include "platform/gpu_timers.h"
 #include "runtime/pipelines.h"
 #include <cassert>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
@@ -84,7 +85,7 @@ namespace remix::forward {
       check(vkAllocateDescriptorSets(device, &allocation, &frame.visibilitySet));
   }
 
-  uint32_t Renderer::Gpu::prepareOpaqueVisibility() {
+  uint32_t Renderer::Gpu::prepareOpaqueVisibility(Statistics::CpuRecording::OpaqueVisibility &visibility) {
     auto &frame = frames[slot];
     // Small submissions use direct draws and need no indirect command list.
     constexpr size_t minimumVisibilityDraws = 256;
@@ -123,6 +124,7 @@ namespace remix::forward {
                            Buffer::Memory::Host);
     // The frame slot fence has retired. Seed commands again because the GPU
     // can zero index counts in place, then flush each mapping once.
+    const auto seedStarted = std::chrono::steady_clock::now();
     auto *bounds = static_cast<std::byte *>(frame.visibilityBounds->mapped);
     auto *commands = static_cast<std::byte *>(frame.indirectDraws->mapped);
     uint32_t boundCount = 0, commandCount = 0;
@@ -145,6 +147,10 @@ namespace remix::forward {
     assert(boundCount == frame.visibleOpaqueBounds && commandCount == rangeCount);
     frame.visibilityBounds->flush();
     frame.indirectDraws->flush();
+    visibility.seedMilliseconds = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - seedStarted).count();
+    visibility.boundsBytes = boundsBytes;
+    visibility.indirectBytes = commandsBytes;
     // The depth target and sampler live as long as this renderer. Buffer
     // contents change per frame, but descriptors only change on allocation.
     if (frame.visibilityDescriptorsCurrent) return boundCount;

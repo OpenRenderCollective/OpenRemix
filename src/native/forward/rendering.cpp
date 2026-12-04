@@ -245,7 +245,7 @@ namespace remix::forward {
       ++(staticCasters ? statistics.drawCalls.staticLocalShadow : statistics.drawCalls.movingLocalShadow);
     }
   }
-  void Renderer::Gpu::recordWorld(VkCommandBuffer command) {
+  void Renderer::Gpu::recordWorld(VkCommandBuffer command, Statistics::CpuRecording::OpaqueVisibility &visibility) {
     auto &frame = frames[slot];
     statistics.drawCalls = {};
     statistics.movingSunDraws = {};
@@ -254,7 +254,7 @@ namespace remix::forward {
       statistics.localShadowDraws[i].active = shadowSelection.active[i];
       statistics.localShadowDraws[i].lightId = shadowSelection.views[i].id;
     }
-    const uint32_t visibilityBoundCount = prepareOpaqueVisibility();
+    const uint32_t visibilityBoundCount = prepareOpaqueVisibility(visibility);
     const bool useVisibility = visibilityBoundCount != 0;
     static const char *clusterAfterDepth = std::getenv("REMIX_DEBUG_CLUSTER_AFTER_DEPTH");
     static const bool forceCoveredClusters = clusterAfterDepth && std::string_view(clusterAfterDepth) == "force";

@@ -324,7 +324,7 @@ namespace remix::forward {
     cpu.preparation = m_gpu->statistics.cpuRecording.preparation;
     uploadTime.close();
     step(cpu.frame);
-    m_gpu->recordWorld(command);
+    m_gpu->recordWorld(command, cpu.opaqueVisibility);
     step(cpu.world);
     if (m_gpu->reflections) {
       gpu::GpuScope reflectionTime(command, "Forward+ reflection resolve and composition", m_gpu->extent);
