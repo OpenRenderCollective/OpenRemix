@@ -604,6 +604,19 @@ float blendModulation(Surface s, vec2 uv, float alpha) {
   float low=clamp(m.y-m.x,0,1),high=clamp(m.y+m.x,0,1);
   return high>low?smoothstep(low,high,alpha):step(low,alpha);
 }
+// remixapi_MaterialColorModulationEXT (material.x bit 16; frame_tables.h
+// colorModulationFields): the colour a second texture multiplies the
+// material's by, at the mesh coordinates through its transform, moved by its
+// scroll (the offset taken modulo 1: the texture repeats).
+vec3 colorModulation(Surface s, vec2 uv) {
+  if((s.material.x&65536u)==0u)return vec3(1);
+  vec2 u=unpackHalf2x16(floatBitsToUint(s.film.y)),o=unpackHalf2x16(floatBitsToUint(s.film.z));
+  vec2 v=unpackHalf2x16(floatBitsToUint(s.film.w));
+  vec2 at=vec2(dot(u,uv),dot(v,uv))+o+fract(unpackHalf2x16(s.filmMaps.y)*frame.animationTime);
+  uint slot=s.filmMaps.x;
+  return slotTexel(slot,textureGrad(textures[nonuniformEXT(slot)],at,vec2(dot(u,uvGradX),dot(v,uvGradX)),
+      vec2(dot(u,uvGradY),dot(v,uvGradY)))).rgb;
+}
 // Which operands the coverage reads: bit 0 the texture (its coordinates),
 // bit 1 the vertex alpha. Blend modulation reads the coordinates as well.
 uint alphaOperands(Surface s) {
@@ -641,6 +654,7 @@ vec4 materialColor(Surface s, vec4 texel, vec4 vertex) {
 vec4 materialColor(Surface s, vec2 uv, vec4 vertex) {
   vec4 color = materialColor(s, albedoTexel(s, uv), vertex);
   color.a = blendModulation(s, uv, color.a);
+  color.rgb *= colorModulation(s, uv);
   return color;
 }
 // The colour a surface reflects, what it emits (when `emissive`) and `self`,
@@ -668,8 +682,10 @@ vec4 materialSurface(Surface s, vec2 uv, vec4 vertex, bool emissive, out vec3 em
   vec4 texel = albedoTexel(s, uv);
   vec4 color = materialColor(s, texel, vertex);
   color.a = blendModulation(s, uv, color.a);
+  vec3 second = colorModulation(s, uv);
+  color.rgb *= second;
   self = vec3(0);
-  if ((s.material.x&32u)==0) { emission = emissive ? materialEmission(s, uv) : vec3(0); return color; }
+  if ((s.material.x&32u)==0) { emission = emissive ? materialEmission(s, uv) * second : vec3(0); return color; }
   uint mask = (s.material.x>>6)&3u;
   vec4 map = s.textureState.z==0 ? vec4(1) : materialTexel(s, s.textureState.z-1, uv);
   vec3 m = (mask==2u ? vec3(map.a) : map.rgb) * (mask==1u ? texel.a : 1.) * s.emission.w;

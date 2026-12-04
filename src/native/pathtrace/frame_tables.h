@@ -207,6 +207,21 @@ namespace remix::trace::detail {
     std::memcpy(maps + 1, b.transform[1], 3 * sizeof(float));
     maps[0] = mask;
   }
+  // remixapi_MaterialColorModulationEXT (MaterialDecode::colorModulation) in
+  // the film's fields, which such a material lacks (film[0] stays 0), as half
+  // floats: film[1] the u row's coefficients, film[2] the two offsets,
+  // film[3] the v row's coefficients; maps[0] the texture's slot, maps[1] the
+  // scroll (scene.glsl colorModulation).
+  inline void colorModulationFields(const scene::ColorModulation &c, uint32_t slot, float film[4], uint32_t maps[4]) {
+    auto pair = [](float a, float b) { return halfBits(a) | halfBits(b) << 16; };
+    const uint32_t words[3] = {pair(c.transform[0][0], c.transform[0][1]), pair(c.transform[0][2], c.transform[1][2]),
+                               pair(c.transform[1][0], c.transform[1][1])};
+    film[0] = 0;
+    std::memcpy(&film[1], words, sizeof(words));
+    maps[0] = slot;
+    maps[1] = pair(c.scroll[0], c.scroll[1]);
+    maps[2] = maps[3] = 0;
+  }
   // remixapi_MaterialSolidEnergyEXT (MaterialDecode::solidEnergy) in the
   // film's fields, which such a material lacks (film[0] stays 0), as half
   // floats: film[1] the intensity and the sway's period, film[2] the base's
@@ -840,7 +855,9 @@ namespace remix::trace {
       // Unused textures/layers do not advance the procedural material clock.
       f.usesAnimationTime = detail::hasScrollingNormals(material) || detail::hasScrollingTint(material) ||
                             material.portalRim || (material.iridescence.strength > 0 &&
-                            material.iridescence.flowAmplitude != 0 && material.iridescence.flowSpeed != 0);
+                            material.iridescence.flowAmplitude != 0 && material.iridescence.flowSpeed != 0) ||
+                            (material.colorModulation &&
+                             (material.colorModulation->scroll[0] != 0 || material.colorModulation->scroll[1] != 0));
       f.subsurface = material.subsurface.weight > 0;
       const bool rough =
           !material.pbr || material.roughnessTexture || material.roughness >= REMIX_SHARC_PBR_MIN_ROUGHNESS;
@@ -959,6 +976,9 @@ namespace remix::trace {
       }
       if (material.blendModulation)
         detail::blendModulationFields(*material.blendModulation, sampled(material.blendModulation->sampler),
+                                      value.film, value.filmMaps);
+      if (material.colorModulation)
+        detail::colorModulationFields(*material.colorModulation, sampled(material.colorModulation->sampler),
                                       value.film, value.filmMaps);
       if (material.gradient) {
         const auto &g = *material.gradient;
@@ -1700,8 +1720,14 @@ namespace remix::trace {
           in.pendingVertices.emplace(
               {temporalId, preparedSurface.draw.instanceIndex, preparedSurface.draw.surfaceIndex},
               view.vertices.at(preparedSurface.draw.surfaceIndex));
+        // (With the UV transform it was traced with: textureMotion takes the
+        // next frame's against it. Left out, every history had the resting
+        // transform, and a surface with a texture offset moved by all of its
+        // offset each frame: motion vectors that pointed its history
+        // somewhere else on the texture.)
         for (auto &preparedSurface : instance)
-          in.history.stage(std::move(preparedSurface.draw), temporalId, preparedSurface.animationFrame);
+          in.history.stage(std::move(preparedSurface.draw), temporalId, preparedSurface.animationFrame,
+                           preparedSurface.uv);
       }
       if (in.temporalTicks)
         *in.temporalTicks += ticks() - stageStart;

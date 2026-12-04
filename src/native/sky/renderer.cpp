@@ -41,7 +41,7 @@ namespace remix::sky {
     struct CompositePush {
       uint32_t width, height, frameIndex, zUp;
       float missDepth, scale;
-      uint32_t gameSky, reserved;
+      uint32_t gameSky, flags; // flags bit 0: the frame's layers are bound (CompositeLayers)
     };
     // The cloud shadow box around the camera: 4 km across in 8 m texels, and
     // 512 m high in slices 1/3 of that apart (shadows change slowly with
@@ -614,7 +614,8 @@ namespace remix::sky {
   }
 
   void Renderer::recordComposite(CommandBuffer command, Image colorImage, ImageView colorView, Image depthImage,
-                                 ImageView depthView, float scale, config::SkySettings::GameSky gameSky) {
+                                 ImageView depthView, float scale, config::SkySettings::GameSky gameSky,
+                                 const CompositeLayers &layers) {
     if (!m->clouds || !colorView || !depthView)
       return;
     m->clouds = false;
@@ -622,6 +623,19 @@ namespace remix::sky {
     const numos::TextureDesc colorDesc{
         .format = numos::Format::RGBA16Float, .width = m->renderWidth, .height = m->renderHeight};
     const auto color = m->bridge.importTexture(colorImage, colorView, colorDesc);
+    // The sheets' transmittance and the sky they were composed over (both
+    // the colour's format and size), or neither.
+    const bool layered = layers.transmittanceView && layers.backgroundView;
+    const auto transmittance =
+        layered ? m->bridge.importTexture(layers.transmittanceImage, layers.transmittanceView, colorDesc) : 0;
+    const auto background =
+        layered ? m->bridge.importTexture(layers.backgroundImage, layers.backgroundView, colorDesc) : 0;
+    const bool screenSky = layers.screenPositionView;
+    const auto screenPosition =
+      screenSky ? m->bridge.importTexture(
+              layers.screenPositionImage, layers.screenPositionView,
+              {.format = numos::Format::RGBA32Float, .width = m->renderWidth, .height = m->renderHeight})
+            : 0;
     const auto depth =
         m->depthView == depthView
             ? m->depthImport
@@ -646,16 +660,28 @@ namespace remix::sky {
     named["apSampler"] = texture(out.linearClampSampler);
     named["linearViewZ"] = texture(depth);
     named["color"] = texture(color);
+    named["screenPosition"] = texture(screenSky ? screenPosition : out.skyViewLut);
+    if (layered) {
+      named["sheetTransmittance"] = texture(transmittance);
+      named["background"] = texture(background);
+    }
     const CompositePush push{.width = m->renderWidth,
                              .height = m->renderHeight,
                              .frameIndex = m->frameIndex,
                              .zUp = m->zUp,
                              .missDepth = missDepth,
                              .scale = scale,
-                             .gameSky = uint32_t(gameSky)};
+                             .gameSky = uint32_t(gameSky),
+                             .flags = (layered ? 1u : 0u) | (screenSky ? 2u : 0u)};
     m->dispatch(Stage::composite, named, &push, sizeof(push), (m->renderWidth + 7) / 8, (m->renderHeight + 7) / 8);
     m->bridge.end();
     m->bridge.forget(color);
+    if (layered) {
+      m->bridge.forget(transmittance);
+      m->bridge.forget(background);
+    }
+    if (screenSky)
+      m->bridge.forget(screenPosition);
     if (depth != m->depthImport)
       m->bridge.forget(depth);
   }
