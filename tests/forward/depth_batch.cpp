@@ -1,4 +1,5 @@
 #include "forward/depth_batch/batch.h"
+#include "forward/draw_uploads.h"
 #include "forward/lighting.h"
 #include "forward/options.h"
 #include "forward/opaque_batch/arena.h"
@@ -8,11 +9,39 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 using namespace remix::forward;
 using namespace remix::forward::test;
 namespace {
+  void verifyDrawUploadRanges() {
+    using Range = std::pair<size_t, size_t>;
+    const std::array<DrawUploadStamp, 5> initial{
+        DrawUploadStamp{.version = 3}, DrawUploadStamp{.version = 3, .surface = 1},
+        DrawUploadStamp{.empty = true}, DrawUploadStamp{}, DrawUploadStamp{.version = 4}};
+    auto ranges = [](size_t count, std::span<const DrawUploadStamp> current,
+                     std::span<const DrawUploadStamp> previous) {
+      std::vector<Range> result;
+      forEachDrawUpload(count, current, previous, [&](size_t first, size_t length) {
+        result.emplace_back(first, length);
+      });
+      return result;
+    };
+    require(ranges(6, initial, {}) == std::vector<Range>{{0, 6}}, "A fresh buffer uploads every row");
+    require(ranges(6, initial, initial) == std::vector<Range>{{3, 1}, {5, 1}},
+            "Only dynamic and untracked rows upload for a settled frame");
+    auto changed = initial;
+    changed[1].materialFlags = 16;
+    changed[2] = {.version = 9};
+    require(ranges(6, changed, initial) == std::vector<Range>{{1, 3}, {5, 1}},
+            "Changed lighting, newly visible and dynamic rows share a copy");
+    std::swap(changed[0], changed[4]);
+    require(ranges(5, changed, initial) == std::vector<Range>{{0, 5}}, "Reordered rows cannot reuse old offsets");
+    require(ranges(5, initial, std::span(initial).first(2)) == std::vector<Range>{{2, 3}},
+            "Growth after a shorter frame refreshes the newly addressable rows");
+  }
+
   void verifyFrustumCommands(Fixture &fixture) {
     struct Range {
       Vec3 minimum;
@@ -130,6 +159,7 @@ namespace {
   };
 }
 int main() try {
+  verifyDrawUploadRanges();
   Options defaults, ordinary;
   ordinary.staticDepthBatch = false;
   require(defaults.staticDepthBatch && !defaults.sameTargets(ordinary),

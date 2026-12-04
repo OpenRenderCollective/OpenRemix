@@ -281,10 +281,15 @@ namespace remix::forward {
     auto &draws = drawScratch;
     draws.clear();
     draws.reserve(sceneDraws.size());
-    static const bool reuseRetained = std::getenv("REMIX_DEBUG_FORWARD_PREPARED_RETAINED_DRAWS") != nullptr;
+    static const bool retainDrawUploads = std::getenv("REMIX_DEBUG_FORWARD_RETAIN_DRAW_UPLOADS") != nullptr;
+    static const bool reuseRetained = retainDrawUploads ||
+        std::getenv("REMIX_DEBUG_FORWARD_PREPARED_RETAINED_DRAWS") != nullptr;
     constexpr size_t maxPreparedDraws = 8192;
     if (reuseRetained)
       preparedRetainedDraws.resize(std::min(sceneDraws.size(), maxPreparedDraws));
+    auto &uploadStamps = drawUploadScratch;
+    uploadStamps.clear();
+    if (retainDrawUploads) uploadStamps.reserve(preparedRetainedDraws.size());
     std::vector<water::MaterialData> waterMaterials;
     Bounds casters;
     const auto *surfaces = publishedBake ? publishedBake->surfaces.get() : nullptr;
@@ -349,6 +354,16 @@ namespace remix::forward {
         draws.push_back(*prepared->material);
       } else {
         draws.push_back(materialData(draw, seconds));
+      }
+      if (retainDrawUploads && uploadStamps.size() < maxPreparedDraws) {
+        DrawUploadStamp stamp;
+        stamp.empty = !out.needsMaterial;
+        if (prepared && out.needsMaterial) {
+          stamp.version = draw.retainedDrawVersion;
+          stamp.instance = draw.instanceIndex;
+          stamp.surface = draw.surfaceIndex;
+        }
+        uploadStamps.push_back(stamp);
       }
       if (!liquid && !staticOnly) {
         const auto binding = resources.materialReflection(draw.reflectionMaterial);
@@ -699,7 +714,9 @@ namespace remix::forward {
         throw VK_ERROR_TOO_MANY_OBJECTS;
     ensure(frame.constants, sizeof(data), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     ensure(frame.lights, lights.size() * sizeof(LightData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    ensure(frame.draws, draws.size() * sizeof(DrawData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const auto drawBytes = draws.size() * sizeof(DrawData);
+    if (!frame.draws || frame.draws->capacity < drawBytes) frame.uploadedDraws.clear();
+    ensure(frame.draws, drawBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     // Only compute writes and fragment shading reads this list. Keeping it
     // GPU-local avoids scattered writes into host-visible memory on discrete GPUs.
     const VkBufferUsageFlags clusterUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -748,7 +765,34 @@ namespace remix::forward {
         std::fprintf(stderr, "Forward chart highlights: using full light lists\n");
     }
     frame.lights->write(lights.data(), lights.size() * sizeof(LightData));
-    frame.draws->write(draws.data(), draws.size() * sizeof(DrawData));
+    const auto uploadStarted = std::chrono::steady_clock::now();
+    if (uploadStamps.empty()) {
+      frame.uploadedDraws.clear();
+      frame.draws->write(draws.data(), drawBytes);
+      cpu.drawUploadBytes = drawBytes;
+      cpu.drawUploadRanges = drawBytes != 0;
+    } else {
+      // This is the only word patched after the reusable base record is
+      // prepared: receiver direct-light selection and the reflection layer.
+      for (size_t i = 0; i < uploadStamps.size(); ++i)
+        uploadStamps[i].materialFlags = draws[i].maps[0];
+      try {
+        forEachDrawUpload(draws.size(), uploadStamps, frame.uploadedDraws, [&](size_t first, size_t count) {
+          const size_t bytes = count * sizeof(DrawData);
+          frame.draws->copyToMapped(draws.data() + first, bytes, first * sizeof(DrawData));
+          cpu.drawUploadBytes += bytes;
+          ++cpu.drawUploadRanges;
+        });
+        if (cpu.drawUploadBytes) frame.draws->flush();
+        frame.uploadedDraws.assign(uploadStamps.begin(), uploadStamps.end());
+      } catch (...) {
+        // A partial copy must not be reused after an aborted upload.
+        frame.uploadedDraws.clear();
+        throw;
+      }
+    }
+    cpu.drawUploadMilliseconds =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - uploadStarted).count();
     probes::dumpFrameData(".draws.bin", draws.data(), draws.size() * sizeof(DrawData));
     probes::dumpFrameData(".lights.bin", lights.data(), lights.size() * sizeof(LightData));
     const uint32_t capacity = uint32_t(frame.commands.size() + frame.staticCommands.size() +

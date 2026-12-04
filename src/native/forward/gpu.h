@@ -13,6 +13,7 @@
 #include "forward/probes/local_selection_preparation.h"
 #include "forward/probe_batch/batch.h"
 #include "forward/depth_batch/batch.h"
+#include "forward/draw_uploads.h"
 #include "forward/opaque_batch/arena.h"
 #include "forward/renderer.h"
 #include "forward/resources.h"
@@ -223,6 +224,7 @@ namespace remix::forward {
       size_t visibleOpaqueRanges = 0, visibleOpaqueBounds = 0;
       std::unique_ptr<Buffer> visibilityTiles, visibilityBounds, indirectDraws;
       std::unique_ptr<Buffer> constants, lights, draws, clusters, skyConstants;
+      std::vector<DrawUploadStamp> uploadedDraws;
       std::unique_ptr<Buffer> chartHighlightUpload;
       std::shared_ptr<const std::vector<uint32_t>> chartHighlightPayload;
       VkEvent chartHighlightCopy = VK_NULL_HANDLE;
@@ -259,6 +261,7 @@ namespace remix::forward {
     // copies these records before returning; no submitted frame retains them.
     // Reuse capacity rather than reallocating/copying the draw table every frame.
     std::vector<DrawData> drawScratch;
+    std::vector<DrawUploadStamp> drawUploadScratch;
     struct PreparedRetainedDraw {
       uint64_t version = 0;
       uint32_t instance = 0, surface = 0;
