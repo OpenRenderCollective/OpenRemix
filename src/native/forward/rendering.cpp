@@ -125,9 +125,10 @@ namespace remix::forward {
     struct ResidentGroup {
       VkPipeline pipeline = VK_NULL_HANDLE, receiver = VK_NULL_HANDLE;
       VkDescriptorSet material = VK_NULL_HANDLE;
-      const opaque_batch::Arena *arena = nullptr;
+      VkBuffer vertices = VK_NULL_HANDLE, indices = VK_NULL_HANDLE;
       VkDeviceSize offset = 0;
       uint32_t count = 0;
+      uint32_t drawIndex = 0;
     } resident;
     auto bindPipeline = [&](VkPipeline pipeline, VkPipeline receiver) {
       if (receiver == indexedRoughDielectricPipeline && debugDraws) {
@@ -146,8 +147,12 @@ namespace remix::forward {
     const auto flushResident = [&] {
       if (!resident.count) return;
       bindPipeline(resident.pipeline, resident.receiver);
-      bindings.bind(command, drawLayout, resident.material,
-                    resident.arena->vertices().handle, resident.arena->indices().handle);
+      if (residentColorPushIndex) {
+        const uint32_t push[] = {resident.drawIndex, 0};
+        vkCmdPushConstants(command, drawLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(push), push);
+      }
+      bindings.bind(command, drawLayout, resident.material, resident.vertices, resident.indices);
       vkCmdDrawIndexedIndirect(command, frame.indirectDraws->handle, resident.offset, resident.count,
                                sizeof(VkDrawIndexedIndirectCommand));
       ++statistics.drawCalls.worldColor;
@@ -181,14 +186,20 @@ namespace remix::forward {
       const VkPipeline drawMapped = roughDielectric ? indexedRoughDielectricPipeline : mappedPipeline;
       if (selected == mappedPipeline) selected = drawMapped;
       if (indirect && draw.residentRange) {
-        const auto *arena = frame.residentOpaque[mapped != nullptr].get();
-        const auto pipeline = !mapped ? residentOpaquePipeline : roughDielectric ? residentRoughPipeline
-                                      : indexed ? residentIndexedPipeline : residentLightmapPipeline;
+        const auto *arena = residentColorUseArena ? frame.residentOpaque[mapped != nullptr].get() : nullptr;
+        const auto vertices = arena ? arena->vertices().handle :
+                              mapped ? mapped->vertices->handle : draw.geometry->vertices->handle;
+        const auto indices = arena ? arena->indices().handle :
+                             mapped ? mapped->indices->handle : draw.geometry->indices->handle;
+        const auto pipeline = residentColorPushIndex ? selected
+            : !mapped ? residentOpaquePipeline : roughDielectric ? residentRoughPipeline
+                      : indexed ? residentIndexedPipeline : residentLightmapPipeline;
         if (resident.count && (resident.pipeline != pipeline || resident.material != draw.material ||
-                               resident.arena != arena || resident.count == residentColorLimit))
+                               resident.vertices != vertices || resident.indices != indices ||
+                               resident.count == residentColorLimit))
           flushResident();
         if (!resident.count)
-          resident = {pipeline, selected, draw.material, arena, indirectOffset, 0};
+          resident = {pipeline, selected, draw.material, vertices, indices, indirectOffset, 0, draw.index};
         ++resident.count;
         ++statistics.drawCalls.residentColorRanges;
         statistics.drawCalls.residentMappedRanges += mapped != nullptr;

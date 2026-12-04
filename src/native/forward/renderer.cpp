@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 namespace remix::forward {
@@ -212,8 +213,15 @@ namespace remix::forward {
     }
     if (next->opaqueResumePass && multiDrawIndirect && indirectFirstInstance &&
         !next->techniquePlan.inlineReflections && !next->techniquePlan.liveDiffuse() &&
-        std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR"))
+        std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR")) {
       next->residentColorLimit = properties.limits.maxDrawIndirectCount;
+      if (const char *mode = std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR_MODE")) {
+        next->residentColorPushIndex = std::strcmp(mode, "packed") == 0;
+        next->residentColorUseArena = std::strcmp(mode, "shader") != 0;
+        if (next->residentColorPushIndex || !next->residentColorUseArena || std::strcmp(mode, "single") == 0)
+          next->residentColorLimit = 1;
+      }
+    }
     next->createPipelines(output);
     if (options.depthPrepass && next->depthBatchPipeline && multiDrawIndirect &&
         std::getenv("REMIX_DEBUG_FORWARD_DEPTH_BATCH_INDIRECT")) {

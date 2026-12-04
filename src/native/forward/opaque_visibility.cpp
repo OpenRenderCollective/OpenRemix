@@ -33,6 +33,11 @@ namespace remix::forward {
       const size_t family = mapped != nullptr;
       if (mapped && (!bake || !mapped->fullyMapped || draw.receiverRuns().size() > 1))
         continue;
+      if (!residentColorUseArena) {
+        draw.residentRange = opaque_batch::Arena::Range{
+            mapped ? 0 : draw.source.firstIndex, mapped ? 0 : draw.source.vertexOffset};
+        continue;
+      }
       const auto owner = mapped ? std::static_pointer_cast<const void>(bake) :
                                   std::static_pointer_cast<const void>(draw.geometry);
       residentOpaqueScratch[family].push_back({
@@ -194,7 +199,7 @@ namespace remix::forward {
           const auto originalFirst = draw.lightmap ? 0 : draw.source.firstIndex;
           range.firstIndex = draw.residentRange->firstIndex + (range.firstIndex - originalFirst);
           range.vertexOffset = draw.residentRange->vertexOffset;
-          range.firstInstance = draw.index;
+          range.firstInstance = residentColorPushIndex ? 0 : draw.index;
         }
         std::memcpy(commands + size_t(commandCount++) * sizeof(range), &range, sizeof(range));
       });
