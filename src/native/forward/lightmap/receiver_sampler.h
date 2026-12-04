@@ -6,6 +6,9 @@ namespace remix::forward::lightmap {
   // Test the same biased origin used by static lighting transport.
   bool buriedReceiverSample(const scene::BakeScene &source, const bake::Point &point,
                             float receiverBias);
+  // Keep jittered origins on the centre's side of thin solids in a closed partition.
+  void constrainReceiverSites(const scene::BakeScene &source, const bake::Point &centre,
+                              std::span<bake::Point> sites, float receiverBias);
 
   // Borrowed immutable geometry/layout must outlive this sampler. One caller
   // owns its reusable scratch: no full-map array of four expanded origins.
