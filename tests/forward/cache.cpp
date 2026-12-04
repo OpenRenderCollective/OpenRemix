@@ -98,6 +98,25 @@ int main(int argc, char **argv) {
   qualityKey([](auto &c) { c.fullyBakedLights = !c.fullyBakedLights; });
   qualityKey([](auto &c) { c.bakedGeometryLights = !c.bakedGeometryLights; });
   qualityKey([](auto &c) { c.antialiasSun = !c.antialiasSun; });
+  {
+    auto charted = *source;
+    auto partition = std::make_shared<scene::VisibilityPartition>();
+    partition->closed = true;
+    charted.partition = partition;
+    charted.sun.isDistant = false;
+    auto sunAA = config;
+    sunAA.antialiasSun = true;
+    sunAA.samples = 16;
+    const auto withoutSun = bc::diffuseKey(source->contentHash, sunAA, .001f, device, {}, &charted);
+    charted.sun.isDistant = true;
+    require(bc::diffuseKey(source->contentHash, sunAA, .001f, device, {}, &charted) != withoutSun,
+            "Closed sunlit chart bakes reject pre-connectivity diffuse cache entries");
+    sunAA.antialiasSun = false;
+    const auto disabled = bc::diffuseKey(source->contentHash, sunAA, .001f, device, {}, &charted);
+    charted.sun.isDistant = false;
+    require(bc::diffuseKey(source->contentHash, sunAA, .001f, device, {}, &charted) == disabled,
+            "Sunlight connectivity leaves non-refined cache identity alone");
+  }
   qualityKey([](auto &c) { c.denoiseLightmaps = !c.denoiseLightmaps; });
   qualityKey([](auto &c) { c.modelLightmaps = !c.modelLightmaps; });
   qualityKey([](auto &c) { c.relocateProbes = !c.relocateProbes; });

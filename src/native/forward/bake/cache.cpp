@@ -251,6 +251,10 @@ namespace remix::forward::bake::cache {
     if (source && source->partition && source->partition->closed && !source->charts.empty()) {
       const uint32_t partitionDonors[] = {0x50444f4eu, 1};
       raw = scene::fastHash(partitionDonors, sizeof(partitionDonors), raw);
+      if (source->sun.isDistant && c.antialiasSun && c.samples >= 4) {
+        const uint32_t connectedSunSites[] = {0x53554e53u, 1};
+        raw = scene::fastHash(connectedSunSites, sizeof(connectedSunSites), raw);
+      }
     }
     if (c.directDiffuse) {
       // Previously declined complete fields must be retried with the adaptive
