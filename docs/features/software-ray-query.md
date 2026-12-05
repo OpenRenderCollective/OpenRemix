@@ -151,3 +151,29 @@ through builds and refits of both levels.
 (each costs `spirv-opt` minutes and about 6 GB); such a build cannot trace on
 a device with ray queries unless `REMIX_SOFTWARE_RAY_QUERY=1`. `-Dforward=false`
 leaves the Forward+ backend out (it reports itself unsupported).
+
+## The raster G-buffer's depth test
+
+`gbuffer.frag` discards (alpha tests, back faces, CUT groups), so the driver
+tested depth after shading and every rasterized fragment was shaded: in a
+forest (BetaRT, 363 000 vertices in view, leaves over leaves) the G-buffer at
+854x480 took 4.4 ms. `recordPrimary` now draws it with depth tested first
+(`REMIX_PRIMARY_EARLY_DEPTH=0`: as before):
+
+- A draw whose surface discards nowhere (`PrimaryDraw::solid`: no alpha test,
+  blending, CUT group, wound, camera culling or backdrop role) uses the `SOLID`
+  fragment variant, with `early_fragment_tests`. Back faces of single-sided
+  surfaces are no longer its discard: `gbuffer.vert` collapses a triangle seen
+  from behind (the same test, at a corner in front of the camera).
+- The others first leave their depth (`PREPASS`: the same shader up to its
+  last discard, no colour), then are shaded where that depth is theirs
+  (`TESTED`: depth equal, not written, tested first).
+- Draws keep their order in the shading stage, so the last of coplanar draws
+  still shows.
+
+The same view: 2.9 ms at 854x480 (from 4.4), 1.7 ms at 284x160 (from 2.2).
+
+In that view at 285x160 the tracing passes are 4.7 ms of a 13.3 ms frame.
+SHARC is 1.1 ms of them (0.7 ms update, 0.4 ms resolve) whatever the
+resolution: the resolve walks the whole table, 0.39 ms at the default
+`sharcCapacityLog2 = 22` and 0.06 ms at 18, with 21 000 entries in use.

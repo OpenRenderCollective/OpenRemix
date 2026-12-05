@@ -746,7 +746,10 @@ namespace remix {
     uint32_t lightingScaleRequested = 1;
     // 0, 1: the G-buffer's and the stable depth's; 2: the G-buffer's for
     // backdrop portals (remixapi_InstanceInfoBackdropEXT).
-    VkPipeline primaryPipeline[3] = {};
+    // 0: the G-buffer, 1: the stable depth, 2: backdrop portals' depth; the
+    // G-buffer with depth tested before shading: 3: surfaces that discard
+    // nowhere, 4: the depth of those that may, 5: their shading at that depth.
+    VkPipeline primaryPipeline[6] = {};
     VkPipelineLayout primaryLayout{};
     bool primaryInitialized = false;
     void createPrimary(VkFormat depthFormat, VkImageView depthView);

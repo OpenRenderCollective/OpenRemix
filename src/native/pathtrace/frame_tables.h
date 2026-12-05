@@ -372,6 +372,10 @@ namespace remix::trace {
     // frustum culling; `bounded` is false for geometry that deforms.
     bool bounded = false;
     float low[3] = {}, high[3] = {};
+    // gbuffer.frag discards none of its fragments (no alpha test or blending,
+    // CUT group, wound, camera culling or backdrop role; back faces are
+    // gbuffer.vert's): the G-buffer tests their depth before shading them.
+    bool solid = false;
   };
   // Per-material surface fields; the texture slots are frame indices.
   struct MaterialSlots {
@@ -1239,6 +1243,8 @@ namespace remix::trace {
         }
         *primaryOut = {model,     uint32_t(next), uint32_t(surface.surface->indices.size()),
                        b.enabled, draw.viewModel, draw.reflectionOnly, draw.backdrop};
+        primaryOut->solid = value.state[1] == 7 && !b.enabled && !surface.cutGroup && !value.textureState[1] &&
+                            !(surface.cameraCull & 3u) && !(draw.backdrop & 3u);
         if (!geometry.deform) {
           primaryOut->bounded = true;
           std::copy_n(geometry.buildLow.begin(), 3, primaryOut->low);

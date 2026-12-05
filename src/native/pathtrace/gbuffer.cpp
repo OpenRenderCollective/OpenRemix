@@ -17,10 +17,11 @@ namespace remix {
       primaryFramebuffer[i] = VK_NULL_HANDLE;
       primaryPass[i] = VK_NULL_HANDLE;
     }
-    if (primaryPipeline[2]) {
-      pipeline::destroyPipeline(device, primaryPipeline[2], nullptr);
-      primaryPipeline[2] = VK_NULL_HANDLE;
-    }
+    for (unsigned i = 2; i < 6; ++i)
+      if (primaryPipeline[i]) {
+        pipeline::destroyPipeline(device, primaryPipeline[i], nullptr);
+        primaryPipeline[i] = VK_NULL_HANDLE;
+      }
     if (primaryLayout)
       pipeline::destroyPipelineLayout(device, primaryLayout, nullptr);
     primaryLayout = VK_NULL_HANDLE;
@@ -200,10 +201,34 @@ namespace remix {
                                               .renderPass = primaryPass[pass]};
         check(pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &primaryPipeline[pass]));
         if (!pass) {
-          // Backdrop portals: the same pipeline with their fragment shader,
-          // writing depth only.
+          // The G-buffer with depth tested before shading (recordPrimary):
+          // surfaces that discard nowhere; then, for those that may, their
+          // depth alone and their shading where that depth is theirs.
+          auto variant = [&](trace::Stage stage, unsigned index) {
+            const trace::ShaderCode fragment = trace::shader(stage);
+            VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                          .codeSize = fragment.bytes,
+                                          .pCode = fragment.code};
+            VkShaderModule module = VK_NULL_HANDLE;
+            check(pipeline::createShaderModule(device, &info, nullptr, &module));
+            stages[1].module = module;
+            const auto result = pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr,
+                                                                  &primaryPipeline[index]);
+            pipeline::destroyShaderModule(device, module, nullptr);
+            stages[1].module = modules[1];
+            check(result);
+          };
+          variant(trace::Stage::solidFrag, 3);
+          depthState.depthWriteEnable = VK_FALSE;
+          depthState.depthCompareOp = VK_COMPARE_OP_EQUAL;
+          variant(trace::Stage::testedFrag, 5);
+          depthState.depthWriteEnable = VK_TRUE;
+          depthState.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
           for (auto &attachment : blend)
             attachment.colorWriteMask = 0;
+          variant(trace::Stage::prepassFrag, 4);
+          // Backdrop portals: the same pipeline with their fragment shader,
+          // writing depth only.
           const trace::ShaderCode portal = trace::shader(trace::Stage::portalFrag);
           VkShaderModuleCreateInfo info{
               .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = portal.bytes, .pCode = portal.code};
@@ -344,6 +369,10 @@ namespace remix {
         }
         return outside != 0;
       };
+      static const bool earlyDepth = [] {
+        const char *value = std::getenv("REMIX_PRIMARY_EARLY_DEPTH");
+        return !value || value[0] != '0';
+      }();
       auto record = [&](VkCommandBuffer target, size_t first, size_t last, bool viewModels = false, unsigned phase = 0) {
         VkViewport ranged = viewport;
         if (backdrops && !pass && !viewModels) {
@@ -352,7 +381,12 @@ namespace remix {
         }
         vkCmdSetViewport(target, 0, 1, &ranged);
         vkCmdSetScissor(target, 0, 1, &scissor);
-        vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, primaryPipeline[phase == 1 ? 2 : pass]);
+        // The G-buffer tests depth before it shades (REMIX_PRIMARY_EARLY_DEPTH=0:
+        // after, as its one pipeline does, which shades every fragment drawn).
+        // Surfaces that may discard first leave their depth (stage 1); then
+        // every draw in its order (stage 2), those at equal depth without
+        // writing it: what is last among coplanar draws stays last.
+        const bool early = earlyDepth && !pass && phase != 1;
         vkCmdBindDescriptorSets(target, VK_PIPELINE_BIND_POINT_GRAPHICS, primaryLayout, 0, 1, &set, 0, nullptr);
         if (viewModels) {
           const VkClearAttachment depth{
@@ -360,10 +394,19 @@ namespace remix {
           const VkClearRect rect{scissor, 0, 1};
           vkCmdClearAttachments(target, 1, &depth, 1, &rect);
         }
+        for (unsigned stage = early ? 1 : 0; stage < (early ? 3u : 1u); ++stage) {
+        VkPipeline bound = VK_NULL_HANDLE;
         for (size_t i = first; i < last; ++i) {
           const auto &draw = primaryDraw(i);
           if ((pass && draw.blended) || draw.viewModel != viewModels || draw.reflectionOnly)
             continue;
+          const bool solid = draw.solid;
+          if (stage == 1 && solid)
+            continue;
+          const VkPipeline wanted =
+              primaryPipeline[stage == 1 ? 4 : stage == 2 ? (solid ? 3 : 5) : phase == 1 ? 2 : pass];
+          if (wanted != bound)
+            vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = wanted);
           if (pass ? draw.backdrop >= 2
                    : backdrops && !viewModels &&
                          (phase == 0 ? draw.backdrop != 0 : phase == 1 ? draw.backdrop != 3 : draw.backdrop != 1 && draw.backdrop != 2))
@@ -385,6 +428,7 @@ namespace remix {
           vkCmdPushConstants(target, primaryLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                              sizeof(push), &push);
           vkCmdDraw(target, draw.count, 1, 0, 0);
+        }
         }
       };
       // The same commands in the same order; thousands of draws are split

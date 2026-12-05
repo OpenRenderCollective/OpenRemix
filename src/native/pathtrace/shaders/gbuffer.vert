@@ -16,6 +16,8 @@ layout(push_constant) uniform Draw {
   // x > 0): its texture footprint's scale and its size, for the frame's.
   vec4 geometry;
 } draw;
+// The depth pre-pass and the pass that shades at equal depth (recordPrimary).
+invariant gl_Position;
 layout(location=0) out vec3 position;
 layout(location=1) flat out vec3 normal;
 layout(location=2) out vec2 uv;
@@ -48,6 +50,28 @@ void main() {
   vec3 c=s.vertices.v[s.indices.i[triangle+2]].position.xyz;
   // Match ray-hit geometric normals, including mirrored and skinned triangles.
   normal=cross(mat3(draw.model)*(b-a),mat3(draw.model)*(c-a));
+  // A single-sided triangle seen from behind is not rasterized: gbuffer.frag's
+  // test at each pixel (the same for all of them: they are on its plane),
+  // made here at its first corner in front of the camera. All three vertices
+  // decide alike, and the triangle lies at one point. (With none in front it
+  // is clipped whole.) The G-buffer's SOLID fragments rely on this alone.
+  if((s.state.w&4u)==0u) {
+    vec3 corners[3]=vec3[3]((draw.model*vec4(a,1)).xyz,(draw.model*vec4(b,1)).xyz,(draw.model*vec4(c,1)).xyz);
+    for(int k=0;k<3;++k) {
+      vec4 projected=frame.camera*vec4(corners[k],1);
+      if(projected.w<=0)continue;
+      vec4 nearPoint=frame.inverseCamera*vec4(projected.xy/projected.w,0,1);
+      if(dot(normal,corners[k]-nearPoint.xyz/nearPoint.w)<=0) {
+        // (Every output the fragment stage declares, for the compiler.)
+        position=previousPosition=tangent=bitangent=authoredNormal=vec3(0);
+        corner0=corner1=corner2=cornerNormal0=cornerNormal1=cornerNormal2=woundH=vec3(0);
+        uv=vec2(0);color=woundW=vec4(0);triangleIdentity=0;
+        gl_Position=vec4(0,0,-1,1);
+        return;
+      }
+      break;
+    }
+  }
   mat3 normalMatrix=transpose(inverse(mat3(draw.model)));
   authoredNormal=normalMatrix*vertexNormal(v);
   corner0=(draw.model*vec4(a,1)).xyz;corner1=(draw.model*vec4(b,1)).xyz;corner2=(draw.model*vec4(c,1)).xyz;
