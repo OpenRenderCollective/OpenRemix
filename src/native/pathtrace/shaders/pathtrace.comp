@@ -1803,7 +1803,8 @@ PathState pathStart(Hit primary,inout int lobe,inout float probability,bool ligh
   s.atPrimary=lightPrimary;
   // A translucent layer's path (rtx.native.pathtrace.shortSheetPaths) ends
   // at its first hit: the radiance cache's light there however narrow the
-  // path, else the hit's direct light. The layer's own light sampling stays;
+  // path (but for a sharp reflection, which goes one hit further: see the
+  // query), else the hit's direct light. The layer's own light sampling stays;
   // its reflection loses the deeper bounces a miss would have traced (the NRD
   // sample shades the hits seen through glass from its caches alone).
   s.shortPath=primary.blended&&(frame.pathConfig.z&8u)!=0;
@@ -1825,6 +1826,9 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
   for(uint step=0;step<561u&&(s.atPrimary||s.bounce<untilBounce);s.going=true,++step) {
     s.going=false;
     Hit hit=primary;
+    // A short path ends at the hit of this step, unless the layer's
+    // reflection is narrower there than the cache's cell (the cache query).
+    bool shortEnds=s.shortPath;
     if(!s.atPrimary) {
     if(s.layers==0)profilePath(1u+min(s.bounce,3u)); // Four depth counters: the last takes every deeper segment.
     pathEmission=any(greaterThan(s.emissiveWeight,vec3(0)));
@@ -1908,7 +1912,15 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
     // Sparse paths measure the first vertex themselves; only tails use SHARC.
     if(s.bounce>0&&cacheRadiance(hit,length(hit.p-s.previousVertex)*s.footprintScale,false,cached)) {
 #else
-    if(cacheRadiance(hit,length(hit.p-s.previousVertex)*s.footprintScale,s.shortPath,cached)) {
+    // A short path takes the cache however narrow it is, except at the first
+    // hit of a reflection sharper than the cell there: a smooth sheet (glass)
+    // would mirror the cells themselves, squares of light over the reflected
+    // room. That hit is lit directly and the path goes one segment further,
+    // where the cache answers under the hit's own scattering.
+    const float pathFootprint=length(hit.p-s.previousVertex)*s.footprintScale;
+    if(s.shortPath&&s.bounce==0&&((frame.sharcConfig.x&1u)!=0u||frame.sharcConfig.w!=0u)&&
+       (frame.sharcConfig.x&8u)==0u&&cacheSurface(hit)&&!cacheFootprintFits(hit,pathFootprint))shortEnds=false;
+    if(cacheRadiance(hit,pathFootprint,shortEnds,cached)) {
 #endif
       s.result+=s.throughput*cached;profilePath(7u);break; // Cached outgoing radiance already includes this hit's direct light.
     }
@@ -1918,7 +1930,7 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
     // specular emission is left to the path wherever one follows.
     vec3 vertexSpecular;float vertexDistance;
     const bool savedFromPaths=emissiveSpecularFromPaths;
-    emissiveSpecularFromPaths=s.atPrimary?maxBounces>0:s.bounce+1<maxBounces&&!s.shortPath;
+    emissiveSpecularFromPaths=s.atPrimary?maxBounces>0:s.bounce+1<maxBounces&&!shortEnds;
     pathDebugVertex=!s.atPrimary;
     vec3 vertexLight=direct(hit,s.atPrimary,vertexSpecular,vertexDistance);
     pathDebugVertex=false;
@@ -1958,7 +1970,7 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
     // Written before the direction is sampled: nothing of it stays live across the sampling.
     if(wavefrontLocalPending)wavefrontLocalMotion(hit,s.throughput,queuedMotion,lighting,unshadowed,queuedLike);
 #endif
-    if(++s.bounce>=maxBounces||s.shortPath){profilePath(8u);break;}
+    if(++s.bounce>=maxBounces||shortEnds){profilePath(8u);break;}
     vec3 hitSpecular;
     vec3 hitWeight=materialSample(hit,s.direction,hitSpecular);
     coneSpread=min(coneSpread+coneExpansion(samplePdf),2*3.14159265);
