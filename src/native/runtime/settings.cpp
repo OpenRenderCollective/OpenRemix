@@ -508,7 +508,7 @@ namespace remix::config {
         TRACE(forceRebuild, 0, 1);
         TRACE(fsrSharpness, 0, 1);
         TRACE(lightingScale, 1, 4);
-        TRACE(lightingScaleDebug, 0, 4);
+        TRACE(lightingScaleDebug, 0, 5);
         TRACE(lightingScaleFrames, 0, 32);
         TRACE(localDirectClamp, 0, 1000000);
         TRACE(indirectClamp, 0, 1000000);

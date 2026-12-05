@@ -53,7 +53,7 @@ namespace remix {
     // Frames the upsampled light is averaged over at the geometry's resolution
     // (0 or 1: none). Steadies what the few lit pixels flicker by, far away most.
     uint32_t lightingScaleFrames = 8;
-    uint32_t lightingScaleDebug = 0; // 1: pixels without a lit pixel of their surface, 2: no albedo exchange, 3: the lighting jitters on its own, 4: motion against the tracer's
+    uint32_t lightingScaleDebug = 0; // 1: pixels without a lit pixel of their surface, 2: no albedo exchange, 3: the lighting jitters on its own, 4: motion against the tracer's, 5: the lighting's G-buffer rasterized, not taken from the geometry's
     float fsrSharpness = 0.f;
     // XeSS's seven presets (upscale::xessRenderSize); 5: performance.
     uint32_t xessQuality = 5;

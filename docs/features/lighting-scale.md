@@ -14,9 +14,14 @@ Reconstruction; FSR's native AA preset counts (render resolution = output).
   for (`geometryExtent`) and the tracer `extent` = that / scale. Everything the
   tracer does (its own G-buffer, every pass, NRD, the composed frame) is at
   `extent`, unchanged.
-- `recordPrimary` rasterizes the G-buffer a second time at `geometryExtent`
-  ("Geometry G-buffer"), with the upscaler's jitter for that size
-  (`geometryJitter`) and its own texture footprint (`PrimaryPush::geometry`).
+- `recordPrimary` rasterizes the G-buffer at `geometryExtent` ("Geometry
+  G-buffer"), with the upscaler's jitter for that size (`geometryJitter`) and
+  its own texture footprint (`PrimaryPush::geometry`). The tracer's own
+  G-buffer is not rasterized: each of its pixels is the geometry pixel at its
+  centre, taken by nearest blits ("Lighting G-buffer", 0.13 ms; where a format
+  cannot be blitted, and with `lightingScaleDebug = 5`, it is rasterized as
+  before). In a forest (BetaRT, 363 000 vertices in view) that pass was 2.2 ms
+  of a 17.3 ms frame at scale 3, which is now 14.7 ms.
 - `upscale::Renderer::record` first runs `lighting_upsample.comp`
   ("Lighting upsample"): each geometry pixel takes the composed pixels around
   it that are of its surface (same kind, on its plane, facing its way; the four
@@ -88,9 +93,15 @@ varies by 0.02 px either way, and what differs once it is taken out is the same
   lighting is as noisy as at the lighting's resolution, and now sharp.
 - Sheets (water, glass), the sky and emissive or fogged pixels are upsampled
   without separating their light from the surface's albedo.
-- The tracer's own G-buffer is still rasterized (1.5 ms); it could be picked
-  from the geometry's. The stable depth pass (0.7 ms) repeats the geometry
-  pass's depth when the render size is the output's.
+- The stable depth pass (1.1 ms in the forest) repeats the geometry pass's
+  depth, without its jitter, when the render size is the output's. It cannot
+  be taken from that G-buffer while a blended surface is in view: the stable
+  depth leaves those out and the G-buffer holds them in front of what they
+  cover. (Tried as a compute pass under that condition; BetaRT has blended
+  draws in view in every frame, water and clouds, so it never ran.)
+- The G-buffer's vertex shader does per-triangle work (corners, their
+  normals, the tangent basis) at every vertex: about 0.3 ms of the geometry
+  pass in the forest.
 - The geometry pass is recorded on one thread.
 - The Metal backend has its own primary push constants and does not set
   `Draw::geometry`.

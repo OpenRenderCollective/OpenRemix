@@ -1523,6 +1523,7 @@ namespace remix {
         vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, timestamps, query);
     };
     lap(breakdown.passesMilliseconds);
+    pickPrimary = options.lightingScaleDebug != 5;
     recordPrimary(command, options.rasterPrimary);
     lap(breakdown.primaryMilliseconds);
     stageTime(4);

@@ -131,6 +131,13 @@ namespace remix {
         fb.width = geometryExtent.width;
         fb.height = geometryExtent.height;
         check(vkCreateFramebuffer(device, &fb, nullptr, &geometryFramebuffer));
+        geometryPick = true;
+        for (unsigned i = 0; i < 6; ++i) {
+          VkFormatProperties properties{};
+          vkGetPhysicalDeviceFormatProperties(physical, formats[i >= 4 ? i + 1 : i], &properties);
+          constexpr VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+          geometryPick &= (properties.optimalTilingFeatures & blit) == blit;
+        }
       }
 
       VkShaderModule modules[2] = {};
@@ -255,6 +262,12 @@ namespace remix {
       if (!rasterPrimary && !pass)
         continue;
       if (geometryPass && !geometryFramebuffer)
+        continue;
+      // Lit below the geometry's resolution: the lighting's G-buffer is taken
+      // from the geometry's below instead of rasterized (lightingScaleDebug 5
+      // rasterizes it).
+      const bool picked = geometryFramebuffer && geometryPick && pickPrimary;
+      if (step == 0 && picked)
         continue;
       const VkExtent2D size = pass ? displayExtent : geometryPass ? geometryExtent : extent;
       const unsigned colors = pass ? 1 : 6;
@@ -481,6 +494,50 @@ namespace remix {
           record(command, 0, count, true);
       }
       vkCmdEndRenderPass(command);
+      if (geometryPass && picked) {
+        // Each of the lighting's pixels is the geometry pixel at its centre:
+        // with the lighting's jitter the geometry's (rendering.cpp), the point
+        // it samples to within half a geometry pixel.
+        gpu::GpuScope pickScope(command, "Lighting G-buffer (from the geometry's)", extent);
+        VkImageMemoryBarrier barriers[12] = {};
+        for (unsigned i = 0; i < 6; ++i) {
+          barriers[i] = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                         .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                         .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                         .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+                         .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                         .image = geometry[i]->handle,
+                         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+          barriers[6 + i] = barriers[i];
+          barriers[6 + i].srcAccessMask = 0;
+          barriers[6 + i].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          barriers[6 + i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+          barriers[6 + i].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          barriers[6 + i].image = primary[i >= 4 ? i + 1 : i]->handle;
+        }
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                             0, nullptr, 12, barriers);
+        for (unsigned i = 0; i < 6; ++i) {
+          const VkImageBlit region{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                   .srcOffsets = {{0, 0, 0},
+                                                  {int32_t(geometryExtent.width), int32_t(geometryExtent.height), 1}},
+                                   .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                   .dstOffsets = {{0, 0, 0}, {int32_t(extent.width), int32_t(extent.height), 1}}};
+          vkCmdBlitImage(command, geometry[i]->handle, VK_IMAGE_LAYOUT_GENERAL, primary[i >= 4 ? i + 1 : i]->handle,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+        }
+        for (unsigned i = 0; i < 6; ++i) {
+          barriers[i] = barriers[6 + i];
+          barriers[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          barriers[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+          barriers[i].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr,
+                             0, nullptr, 6, barriers);
+      }
     }
     primaryInitialized = true;
   }

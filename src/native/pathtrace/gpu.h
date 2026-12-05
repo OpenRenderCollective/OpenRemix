@@ -736,6 +736,11 @@ namespace remix {
     // 1/scale of it. Null and zero without.
     std::unique_ptr<Image> geometry[6];
     VkFramebuffer geometryFramebuffer = {};
+    // The lighting's G-buffer is then the geometry's, one pixel of every
+    // scale x scale taken (a nearest blit), where the formats can be blitted;
+    // otherwise it is rasterized as well.
+    bool geometryPick = false;
+    bool pickPrimary = true; // not with lightingScaleDebug 5
     VkExtent2D geometryExtent = {};
     float geometryJitter[2] = {};
     uint32_t lightingScaleRequested = 1;
