@@ -15,7 +15,7 @@ namespace remix {
                                         VkExtent2D extent) {
     auto &s = sparse;
     frame.sparseList = frame.sparseCount = 0;
-    std::fill_n(frame.sparseConfig, 4, 0u);
+    std::fill_n(frame.sparseConfig, 2, 0u); // ([2]: the sheet resolve's, rendering.cpp)
     s.active = s.launched = false;
     s.rate = 1;
     const float rate = trace::sparseSamplingRate(options, uint64_t(extent.width) * extent.height);

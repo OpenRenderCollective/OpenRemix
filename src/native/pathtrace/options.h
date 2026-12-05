@@ -230,6 +230,17 @@ namespace remix {
     // and the composition of the other tiles is a stage without the sheets'
     // code. The same image; off, every pass launches over the screen.
     bool sheetTiles = true;
+    // Sheet resolve: with the translucency denoiser and raster primary
+    // visibility, the front guides pass walks each pixel's sheets once and
+    // leaves the surface behind them (80 bytes a lighting pixel), so the
+    // split primary's and the wavefront start's lean launches light it. Off:
+    // those pixels are the traced launches', as before.
+    bool sheetResolve = true;
+    // Sheet path queue: with the wavefront indirect pass, a front sheet's
+    // path (a PBR sheet's reflection: water) runs through its kernels, in a
+    // turn of their own before the sheet lighting pass, which then samples
+    // only the sheet's own light. Off: that pass traces the path itself.
+    bool sheetPathQueue = true;
     // Volumetrics (volume.cpp, volume.glsl): a participating medium lit by
     // every light. Its density is the game's fog (remixapi_SetFogState), or
     // with volumetricOverride the one given here: volumetricDistance is how

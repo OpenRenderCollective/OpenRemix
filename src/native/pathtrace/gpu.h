@@ -49,6 +49,8 @@ namespace remix::trace::detail {
     featureCameraFogPass = 2048,
     // Its scattered light at half resolution (TraceOptions::volumetricHalfResolution, pathtrace.comp cameraFogHalf).
     featureCameraFogHalf = 4096,
+    // The wavefront kernels' turn for the front sheets' paths, and the sheet lighting pass after it (pathtrace.comp sheetRound).
+    featureSheetRound = 16384,
     // The single-sheet composition over the layered tiles, their layered pixels alone (pathtrace.comp
     // layeredComposition).
     featureLayeredComposition = 8192,
@@ -207,7 +209,7 @@ namespace remix::trace::detail {
     uint64_t cameraNodes = 0, cameraLeaves = 0;
     uint32_t cameraCull[4] = {};
     // Sparse rendering (sparse.cpp): the selected pixels, their count and
-    // indirect dispatch. sparseConfig: active, threshold levels passed of 256.
+    // indirect dispatch. sparseConfig: active, threshold levels passed of 256, the sheet resolve active.
     uint64_t sparseList = 0, sparseCount = 0;
     uint32_t sparseConfig[4] = {};
     // Volumetrics (volume.cpp, volume.glsl). volumeConfig: active, cells per

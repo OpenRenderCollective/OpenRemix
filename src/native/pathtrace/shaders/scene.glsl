@@ -105,7 +105,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   uint64_t cameraNodes, cameraLeaves; // visibility partition nodes; a bit per leaf, set where the camera sees it
   uvec4 cameraCull; // active camera culling (1 back faces, 2 visibility), probe distance before a surface (float bits)
   uint64_t sparseList, sparseCount; // sparse rendering: selected pixels, their count and dispatch
-  uvec4 sparseConfig; // sparse rendering active, threshold levels passed of 256, reserved
+  uvec4 sparseConfig; // sparse rendering active, threshold levels passed of 256, sheet resolve active (pathtrace.comp SheetBehinds), reserved
   uint64_t volumeGrid; // volumetrics (volume.glsl): the cells of every level
   float animationTime, upAxis; // seconds (wrapped), for scrolling maps; the world's up axis (0 x, 1 y, 2 z)
   uvec4 volumeConfig; // bit 0 a medium is marched, bit 1 the cells are lit for overlays alone, bit 2 they take reflected light; cells per side, levels, update interval (frames); x 0 y 1: raster fog (volume_policy.h rasterFog)

@@ -1331,8 +1331,9 @@ namespace remix::metal {
     }
     configureIndirect(frame, options);
     {
-      // The sheet lighting pass's transport.
-      const size_t bytes = size_t(width) * height * 16;
+      // The sheet lighting pass's transport, and at its third 16 bytes a pixel
+      // the front sheets' records (pathtrace.comp SheetBodies).
+      const size_t bytes = size_t(width) * height * 48;
       if (!sheetResults || sheetResults->size < bytes) {
         if (sheetResults)
           f.retiredBuffers.push_back(std::move(sheetResults));

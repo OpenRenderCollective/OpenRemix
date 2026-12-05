@@ -389,6 +389,8 @@ namespace remix::config {
         TRACE(regirCellSize, .125f, 16);
         TRACE(sparseRendering, 0, 1);
         TRACE(sheetTiles, 0, 1);
+        TRACE(sheetResolve, 0, 1);
+        TRACE(sheetPathQueue, 0, 1);
         TRACE(sparseAdaptiveRate, 0, 1);
         TRACE(sparseSamplingRate, .0625f, 1);
         TRACE(sparseResolutionExponent, 0, 1);

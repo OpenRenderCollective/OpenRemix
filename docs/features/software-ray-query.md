@@ -177,3 +177,92 @@ In that view at 285x160 the tracing passes are 4.7 ms of a 13.3 ms frame.
 SHARC is 1.1 ms of them (0.7 ms update, 0.4 ms resolve) whatever the
 resolution: the resolve walks the whole table, 0.39 ms at the default
 `sharcCapacityLog2 = 22` and 0.06 ms at 18, with 21 000 entries in use.
+
+## Translucent bodies (water) over the screen
+
+Water filling the view (BetaRT, 854x480, lighting at 285x160) took the frame
+from about 13 ms to 27.3 ms. The passes that grew: the sheet lighting pass
+(5.6 ms), the single-sheet composition (4.4), the opaque pass's traced primary
+surfaces (2.3, from 0.5 for the same pixels rasterized), the split local pass
+(1.5 from 0.2), the wavefront start's traced surfaces (1.5) and tail (1.3).
+No setting moved them (sky samples, sheet local lights, traced sheet
+indirect, bounces: sheet lighting 5.35 to 4.30 ms with none).
+
+- The composition traced four camera rays a pixel: the front sheet again for
+  its body (the raster G-buffer holds no material record), the refracted ray
+  behind it for the depth the body absorbs over, and two along the unbent
+  centre ray for the depth of the first surface that is not a sheet. The first
+  pass to walk a pixel's sheets now leaves the body and the distance behind it
+  (`SheetBodies`, after the camera fog results in `frame.sheetResults`), and
+  the opaque depth is the raster depth's (blended draws write none there):
+  4.4 to 0.9 ms. The later walks skip the front sheet's ray with that record
+  as well; that did not show in their passes' time.
+- What those passes cost is not their rays. In the sheet lighting pass, with
+  every shadow ray and the path off, the pass still took 4.6 ms; `direct()`
+  called from `main` costs 0.3 ms, the same call inside `pathSteps`' loop
+  (through `continuation`) 3 ms more, and each further inlined copy of the
+  path functions in the stage, never executed, added 0.3 to 1.6 ms to the
+  pass. The sheet's own light is now sampled in `main` and its paths start
+  past it: 5.7 to 4.8 ms. The opaque pass's and the start kernel's traced
+  variants, and the tail, are stages of that kind; the split kernels beside
+  them do the same work for the same pixels in a fifth of the time.
+
+The same view after both: 23.5 ms.
+
+### Sheet resolve
+
+`rtx.native.pathtrace.sheetResolve` (on; with the translucency denoiser and
+raster primary visibility): the front guides pass finds, for a pixel whose
+raster surface is a translucent body alone in front (water), the surface the
+camera ray meets as the body bends it, and leaves it whole (`SheetBehinds`, 80
+bytes a lighting pixel after `SheetBodies`). The split primary's and the
+wavefront start's lean launches then light the pixel as one the G-buffer
+describes; before, every such pixel was the traced launches'. The body comes
+from a query no longer than the sheet's own offset (the surface's index), the
+surface behind from one `cameraHit`. A surface the record cannot hold (paint,
+a film, a metal colour, subsurface, another sheet, a ray portal's opening, the
+sky) and other sheets (untinted, a view model's, a mirror's or a screen's
+pixel, any debug view) stay the walk's.
+
+The same view, one session: 23.9 ms off, 21.0 ms on. The traced launches go
+(2.2 and 2.0 ms to 0.1 each), the lean opaque launch takes their pixels (0.07
+to 0.57 ms) and the front guides pass the two queries (0.08 to 1.2 ms). The
+same resolve through `primarySurface`'s own walk in that pass took 5.9 ms.
+A view without water is as before (front guides 0.07 ms).
+
+`primarySurface` takes the record wherever it walks the sheets, so the split
+local pass, which walked them for every pixel, goes from 1.15 to 0.26 ms.
+
+### The wavefront tail under water
+
+A blended layer a path passes is a turn of the wavefront kernels and no
+bounce. The split turns were at most `bounces`: with `bounces = 1` (this
+profile) every path that met the water's surface was still going after the one
+turn and went to the tail, the whole steps' loop in one kernel, 1.4 ms. With
+blended geometry in the scene the split may now be one turn more
+(`wavefrontBounces` still bounds it): the tail is empty there, and the frame
+17.8 ms (from 20.8). The pass table lists a kernel once however many turns it
+ran: compare the frame's time.
+
+### Sheet path queue
+
+`rtx.native.pathtrace.sheetPathQueue` (on; with the wavefront indirect pass,
+a denoiser and raster primary visibility): a front sheet's path runs through
+the wavefront kernels, in a turn of their own after the opaque pass (which has
+read the frame's own turn by then) and before the sheet lighting pass. The
+start kernel starts it where the pixel has one sheet, as the G-buffer holds
+it, PBR (water's reflection), with one sample a pixel; the finish kernel
+leaves its radiance in the sheet's result (`packSheetPath`), and the sheet
+lighting pass, pushed the same bit (`featureSheetRound`), adds the sheet's own
+light to it and traces nothing. Start and finish launch over the sheet tiles.
+Other sheets (layered, painted, filmed, measured, additive in front, on a
+screen, non-PBR) are the sheet lighting pass's own as before. A path's hit
+does not take the opaque surfaces' denoised light where it is on screen
+(`translucentRadiance`, the sheet lighting stage's alone).
+
+The same view, one session: 20.2 ms off, 17.5 ms on. The sheet lighting pass
+goes from 3.8 to 0.45 ms, and the turn is 1.6 ms (start 0.15, trace 0.33,
+shade 0.99, shadows 0.07, finish 0.06). Twelve screenshots averaged differ by
+0.0006 on average (0.056 at most), and the deviation over time is the same
+(0.0020). Without a sheet in view the turn's launches are empty (0.002 ms
+each).
