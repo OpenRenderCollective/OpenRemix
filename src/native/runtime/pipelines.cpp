@@ -822,16 +822,10 @@ namespace remix::pipeline {
     for (uint32_t n = 0; n < count; ++n)
       enqueueCompute(g, infos[n], background ? PreparationQueue::Kind::Background : PreparationQueue::Kind::Parallel);
   }
-  VKAPI_ATTR VkResult VKAPI_CALL createGraphicsPipelines(VkDevice d, VkPipelineCache, uint32_t count,
-                                                         const VkGraphicsPipelineCreateInfo *infos,
-                                                         const VkAllocationCallbacks *a, VkPipeline *out) {
-    require(!a);
-    std::fill_n(out, count, VK_NULL_HANDLE);
-    auto &g = service(d);
-    std::vector<std::shared_ptr<Service::Impl::Pipeline>> batch;
-    batch.reserve(count);
-    for (uint32_t n = 0; n < count; ++n) {
-      auto r = std::make_shared<Graphics>(infos[n]);
+  namespace {
+    std::shared_ptr<Service::Impl::Pipeline>
+    enqueueGraphics(Service::Impl &g, const VkGraphicsPipelineCreateInfo &info) {
+      auto r = std::make_shared<Graphics>(info);
       Key k;
       k.add(uint32_t(VK_PIPELINE_BIND_POINT_GRAPHICS));
       k.add(r->info.flags);
@@ -932,14 +926,49 @@ namespace remix::pipeline {
         for (const auto &s : r->stages)
           name += (name.empty() ? "" : "+") + g.stageName(s);
       }
-      batch.push_back(g.enqueue(std::move(k.bytes), std::move(name),
+      return g.enqueue(std::move(k.bytes), std::move(name),
                                 [r, &g](VkPipeline *p, VkPipelineCreationFeedbackCreateInfo *feedback) {
                                   r->bind();
                                   r->info.pNext = feedback;
                                   if (g.statistics)
                                     r->info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
                                   return vkCreateGraphicsPipelines(g.device, g.cache, 1, &r->info, nullptr, p);
-                                }));
+                                });
+    }
+  } // namespace
+
+  struct GraphicsBatch::Impl {
+    explicit Impl(VkDevice device) : owner(service(device)) {}
+    Service::Impl &owner;
+    std::vector<std::pair<std::shared_ptr<Service::Impl::Pipeline>, VkPipeline *>> entries;
+  };
+
+  GraphicsBatch::GraphicsBatch(VkDevice device) : impl(std::make_unique<Impl>(device)) {}
+  GraphicsBatch::~GraphicsBatch() = default;
+
+  void GraphicsBatch::add(const VkGraphicsPipelineCreateInfo &info, VkPipeline &destination) {
+    destination = VK_NULL_HANDLE;
+    impl->entries.emplace_back(enqueueGraphics(impl->owner, info), &destination);
+  }
+
+  VkResult GraphicsBatch::finish() {
+    VkResult result = VK_SUCCESS;
+    for (const auto &[pipeline, out] : impl->entries)
+      if (const auto status = impl->owner.resolve(pipeline, out); status != VK_SUCCESS)
+        result = status;
+    return result;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL createGraphicsPipelines(VkDevice d, VkPipelineCache, uint32_t count,
+                                                         const VkGraphicsPipelineCreateInfo *infos,
+                                                         const VkAllocationCallbacks *a, VkPipeline *out) {
+    require(!a);
+    std::fill_n(out, count, VK_NULL_HANDLE);
+    auto &g = service(d);
+    std::vector<std::shared_ptr<Service::Impl::Pipeline>> batch;
+    batch.reserve(count);
+    for (uint32_t n = 0; n < count; ++n) {
+      batch.push_back(enqueueGraphics(g, infos[n]));
     }
     return resolveBatch(g, batch, out);
   }

@@ -76,17 +76,43 @@ namespace remix::forward {
     }
   }
   void Renderer::Gpu::prepareMaterialDescriptors(VkCommandBuffer command, RasterRenderer &resources, Frame &frame) {
+    static const bool reuse = std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_MATERIALS") != nullptr;
+    constexpr uint32_t maxResidentSets = 4096;
+    const uint32_t capacity = reuse ? std::min(frame.poolCapacity, maxResidentSets) : 0;
+    if (capacity > frame.residentMaterials.size()) {
+      const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity * materialTextureCount};
+      const VkDescriptorPoolCreateInfo info{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+          .maxSets = capacity, .poolSizeCount = 1, .pPoolSizes = &size};
+      std::vector<ResidentMaterialSet> sets(capacity);
+      VkDescriptorPool pool = VK_NULL_HANDLE;
+      if (vkCreateDescriptorPool(device, &info, nullptr, &pool) == VK_SUCCESS) {
+        if (frame.residentMaterialPool) vkDestroyDescriptorPool(device, frame.residentMaterialPool, nullptr);
+        frame.residentMaterialPool = pool;
+        frame.residentMaterials = std::move(sets);
+      }
+    }
+    auto &counts = statistics.materialBindings;
+    counts = {};
+    const auto sampledGeneration = resources.sampledResourceGeneration();
     struct MaterialBinding {
       VkDescriptorSet set;
       uint64_t alphaSampler;
     };
     std::unordered_map<const scene::Material *, MaterialBinding> materials;
     constexpr uint32_t batchSize = 32;
-    std::array<std::array<VkDescriptorImageInfo, materialTextureCount>, batchSize> textures;
+    std::array<MaterialImages, batchSize> textures;
     std::array<VkWriteDescriptorSet, batchSize> writes;
+    std::array<ResidentMaterialSet *, batchSize> updated;
     uint32_t pending = 0;
     auto flush = [&] {
-      if (pending) vkUpdateDescriptorSets(device, pending, writes.data(), 0, nullptr);
+      if (!pending) return;
+      vkUpdateDescriptorSets(device, pending, writes.data(), 0, nullptr);
+      counts.writes += pending;
+      for (uint32_t i = 0; i < pending; ++i)
+        if (auto *set = updated[i]) {
+          set->images = textures[i];
+          set->sampledGeneration = sampledGeneration;
+        }
       pending = 0;
     };
     for (auto *commands : {&frame.commands, &frame.staticCommands, &frame.terrainCommands,
@@ -96,7 +122,25 @@ namespace remix::forward {
         const auto &material = draw.source.material;
         const auto [entry, inserted] = materials.try_emplace(material.get());
         if (inserted) {
-          const auto set = allocate(frame, materialLayout);
+          const uint32_t index = counts.unique++;
+          auto *resident = index < frame.residentMaterials.size() ? &frame.residentMaterials[index] : nullptr;
+          if (resident && !resident->set) {
+            const VkDescriptorSetAllocateInfo info{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                .descriptorPool = frame.residentMaterialPool, .descriptorSetCount = 1, .pSetLayouts = &materialLayout};
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            if (vkAllocateDescriptorSets(device, &info, &set) == VK_SUCCESS) {
+              resident->set = set;
+              ++counts.allocations;
+            } else {
+              resident = nullptr;
+            }
+          }
+          VkDescriptorSet set;
+          if (resident) set = resident->set;
+          else {
+            set = allocate(frame, materialLayout);
+            ++counts.allocations;
+          }
           const auto fallback = resources.sampledMaterial(material, command);
           entry->second = {set, std::bit_cast<uint64_t>(fallback.sampler)};
           auto sample = [&](const std::shared_ptr<scene::Texture> &texture) {
@@ -104,13 +148,22 @@ namespace remix::forward {
           };
           textures[pending] = {fallback, sample(material->normalTexture), sample(material->roughnessTexture),
                                sample(material->metallicTexture), sample(material->emissionTexture)};
-          // The material layout uses consecutive, identical sampler bindings.
-          writes[pending] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                             .dstSet = set,
-                             .descriptorCount = materialTextureCount,
-                             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                             .pImageInfo = textures[pending].data()};
-          if (++pending == batchSize) flush();
+          const auto sameImage = [](const VkDescriptorImageInfo &a, const VkDescriptorImageInfo &b) {
+            return a.sampler == b.sampler && a.imageView == b.imageView && a.imageLayout == b.imageLayout;
+          };
+          if (resident && resident->sampledGeneration == sampledGeneration &&
+              std::equal(textures[pending].begin(), textures[pending].end(), resident->images.begin(), sameImage)) {
+            ++counts.reused;
+          } else {
+            // The material layout uses consecutive, identical sampler bindings.
+            writes[pending] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                               .dstSet = set,
+                               .descriptorCount = materialTextureCount,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                               .pImageInfo = textures[pending].data()};
+            updated[pending] = resident;
+            if (++pending == batchSize) flush();
+          }
         }
         draw.material = entry->second.set;
         draw.alphaSampler = entry->second.alphaSampler;
@@ -224,15 +277,25 @@ namespace remix::forward {
              options.bakedHighlightLights, seconds, options.bakedHighlightFade))
       highlightWeights[highlight.key] = highlight.value;
     step(cpu.selection);
+    const auto &sceneDraws = resources.draws();
     auto &draws = drawScratch;
     draws.clear();
-    draws.reserve(resources.draws().size());
+    draws.reserve(sceneDraws.size());
+    static const bool retainDrawUploads = std::getenv("REMIX_DEBUG_FORWARD_RETAIN_DRAW_UPLOADS") != nullptr;
+    static const bool reuseRetained = retainDrawUploads ||
+        std::getenv("REMIX_DEBUG_FORWARD_PREPARED_RETAINED_DRAWS") != nullptr;
+    constexpr size_t maxPreparedDraws = 8192;
+    if (reuseRetained)
+      preparedRetainedDraws.resize(std::min(sceneDraws.size(), maxPreparedDraws));
+    auto &uploadStamps = drawUploadScratch;
+    uploadStamps.clear();
+    if (retainDrawUploads) uploadStamps.reserve(preparedRetainedDraws.size());
     std::vector<water::MaterialData> waterMaterials;
     Bounds casters;
     const auto *surfaces = publishedBake ? publishedBake->surfaces.get() : nullptr;
     const bool sharedCasterSource = surfaces && &surfaces->source() == shadowPlanner.source().get();
     auto append = [&](const scene::Draw &draw, std::vector<Command> &commands, bool staticOnly, bool liquid = false,
-                      const ClipFrustum *casterFrustum = nullptr) {
+                      const ClipFrustum *casterFrustum = nullptr, PreparedRetainedDraw *prepared = nullptr) {
       if (!(liquid ? water::accepts(draw) : accepts(draw) ||
             (!staticOnly && (acceptsSurfaceLayer(draw) || acceptsViewModel(draw)))))
         return;
@@ -240,11 +303,26 @@ namespace remix::forward {
       if (!count)
         return;
       Command out;
-      out.geometry = geometry(draw);
       out.source = draw;
       out.index = uint32_t(draws.size());
       out.count = count;
-      out.worldBounds = transformBounds(out.geometry->bounds, draw.model);
+      if (prepared && prepared->version == draw.retainedDrawVersion &&
+          prepared->instance == draw.instanceIndex && prepared->surface == draw.surfaceIndex) {
+        out.geometry = prepared->geometry.lock();
+        if (out.geometry) {
+          out.worldBounds = prepared->worldBounds;
+          ++cpu.retainedDrawsReused;
+        }
+      }
+      if (!out.geometry) {
+        out.geometry = geometry(draw);
+        out.worldBounds = transformBounds(out.geometry->bounds, draw.model);
+        if (prepared) {
+          *prepared = {draw.retainedDrawVersion, draw.instanceIndex, draw.surfaceIndex,
+                       out.geometry, out.worldBounds, std::nullopt};
+          ++cpu.retainedDrawsPrepared;
+        }
+      }
       if (casterFrustum && !casterFrustum->intersects(out.worldBounds)) return;
       out.cameraVisible = !staticOnly && draw.rasterVisible && cameraFrustum.intersects(out.worldBounds);
       const bool surfaceLayer = &commands == &frame.terrainCommands;
@@ -268,8 +346,25 @@ namespace remix::forward {
       }
       // Keep the table indices stable for the depth batch. Invisible sources
       // remain in its immutable geometry, but emit no indices this frame.
-      if (out.needsMaterial) draws.push_back(materialData(draw, seconds));
-      else draws.emplace_back();
+      if (!out.needsMaterial) {
+        draws.emplace_back();
+      } else if (prepared) {
+        if (!prepared->material) prepared->material = materialData(draw, seconds);
+        // Reflection and lightmap flags below are frame-specific.
+        draws.push_back(*prepared->material);
+      } else {
+        draws.push_back(materialData(draw, seconds));
+      }
+      if (retainDrawUploads && uploadStamps.size() < maxPreparedDraws) {
+        DrawUploadStamp stamp;
+        stamp.empty = !out.needsMaterial;
+        if (prepared && out.needsMaterial) {
+          stamp.version = draw.retainedDrawVersion;
+          stamp.instance = draw.instanceIndex;
+          stamp.surface = draw.surfaceIndex;
+        }
+        uploadStamps.push_back(stamp);
+      }
       if (!liquid && !staticOnly) {
         const auto binding = resources.materialReflection(draw.reflectionMaterial);
         if (binding.volumeId) {
@@ -284,11 +379,17 @@ namespace remix::forward {
           (draw.cameraCull & REMIXAPI_INSTANCE_CAMERA_CULL_BACK_FACES_EXT) == 0;
       commands.push_back(std::move(out));
     };
-    for (const auto &draw : resources.draws()) {
+    for (size_t i = 0; i < sceneDraws.size(); ++i) {
+      const auto &draw = sceneDraws[i];
       const bool liquid = waterPass && water::accepts(draw);
-      append(draw, liquid ? frame.waterCommands
-                   : draw.viewModel ? frame.viewModelCommands
-                   : acceptsSurfaceLayer(draw) ? frame.terrainCommands : frame.commands, false, liquid);
+      auto &commands = liquid ? frame.waterCommands : draw.viewModel ? frame.viewModelCommands
+                                : acceptsSurfaceLayer(draw) ? frame.terrainCommands : frame.commands;
+      PreparedRetainedDraw *prepared = nullptr;
+      if (i < preparedRetainedDraws.size() && &commands == &frame.commands &&
+          draw.retainedDrawVersion && draw.classification == REMIXAPI_INSTANCE_STATIC_EXT &&
+          !draw.surface->bonesPerVertex && !draw.mesh->updateStream && !draw.scrolling() && !draw.material->fps)
+        prepared = &preparedRetainedDraws[i];
+      append(draw, commands, false, liquid, nullptr, prepared);
     }
     if (!frame.viewModelCommands.empty()) viewModelTarget->ensure();
     const uint32_t capturedCasters = uint32_t(std::count_if(frame.commands.begin(), frame.commands.end(),
@@ -613,7 +714,9 @@ namespace remix::forward {
         throw VK_ERROR_TOO_MANY_OBJECTS;
     ensure(frame.constants, sizeof(data), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     ensure(frame.lights, lights.size() * sizeof(LightData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    ensure(frame.draws, draws.size() * sizeof(DrawData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const auto drawBytes = draws.size() * sizeof(DrawData);
+    if (!frame.draws || frame.draws->capacity < drawBytes) frame.uploadedDraws.clear();
+    ensure(frame.draws, drawBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     // Only compute writes and fragment shading reads this list. Keeping it
     // GPU-local avoids scattered writes into host-visible memory on discrete GPUs.
     const VkBufferUsageFlags clusterUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -662,7 +765,34 @@ namespace remix::forward {
         std::fprintf(stderr, "Forward chart highlights: using full light lists\n");
     }
     frame.lights->write(lights.data(), lights.size() * sizeof(LightData));
-    frame.draws->write(draws.data(), draws.size() * sizeof(DrawData));
+    const auto uploadStarted = std::chrono::steady_clock::now();
+    if (uploadStamps.empty()) {
+      frame.uploadedDraws.clear();
+      frame.draws->write(draws.data(), drawBytes);
+      cpu.drawUploadBytes = drawBytes;
+      cpu.drawUploadRanges = drawBytes != 0;
+    } else {
+      // This is the only word patched after the reusable base record is
+      // prepared: receiver direct-light selection and the reflection layer.
+      for (size_t i = 0; i < uploadStamps.size(); ++i)
+        uploadStamps[i].materialFlags = draws[i].maps[0];
+      try {
+        forEachDrawUpload(draws.size(), uploadStamps, frame.uploadedDraws, [&](size_t first, size_t count) {
+          const size_t bytes = count * sizeof(DrawData);
+          frame.draws->copyToMapped(draws.data() + first, bytes, first * sizeof(DrawData));
+          cpu.drawUploadBytes += bytes;
+          ++cpu.drawUploadRanges;
+        });
+        if (cpu.drawUploadBytes) frame.draws->flush();
+        frame.uploadedDraws.assign(uploadStamps.begin(), uploadStamps.end());
+      } catch (...) {
+        // A partial copy must not be reused after an aborted upload.
+        frame.uploadedDraws.clear();
+        throw;
+      }
+    }
+    cpu.drawUploadMilliseconds =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - uploadStarted).count();
     probes::dumpFrameData(".draws.bin", draws.data(), draws.size() * sizeof(DrawData));
     probes::dumpFrameData(".lights.bin", lights.data(), lights.size() * sizeof(LightData));
     const uint32_t capacity = uint32_t(frame.commands.size() + frame.staticCommands.size() +
@@ -863,8 +993,28 @@ namespace remix::forward {
     if (waterPass) statistics.bufferBytes += waterPass->bufferBytes();
     if (reflections)
       statistics.bufferBytes += reflections->bufferBytes();
+    std::array<const Buffer *, gpuFrameCount> depthPositions{};
+    size_t depthPositionCount = 0;
+    std::array<const opaque_batch::Arena *, gpuFrameCount * 2> opaqueArenas{};
+    size_t opaqueArenaCount = 0;
     for (const auto &submitted : frames) {
-      if (submitted.depthBatch) statistics.bufferBytes += submitted.depthBatch->bytes();
+      for (const auto &arena : submitted.residentOpaque) {
+        const auto end = opaqueArenas.begin() + opaqueArenaCount;
+        if (arena && std::find(opaqueArenas.begin(), end, arena.get()) == end) {
+          opaqueArenas[opaqueArenaCount++] = arena.get();
+          statistics.bufferBytes += arena->bytes();
+        }
+      }
+      if (submitted.depthBatch) {
+        statistics.bufferBytes += submitted.depthBatch->bytes();
+        if (const auto *positions = submitted.depthBatch->residentPositions()) {
+          const auto end = depthPositions.begin() + depthPositionCount;
+          if (std::find(depthPositions.begin(), end, positions) == end)
+            depthPositions[depthPositionCount++] = positions;
+          else
+            statistics.bufferBytes -= submitted.depthBatch->residentBytes();
+        }
+      }
       for (const auto *buffer : {submitted.constants.get(), submitted.lights.get(), submitted.draws.get(),
                                  submitted.clusters.get(), submitted.skyConstants.get(),
                                  submitted.chartHighlightUpload.get(),

@@ -489,6 +489,9 @@ namespace remix {
       uint64_t reflectionMaterial = 0; // original receiver material key, independent of shading replacements
       std::shared_ptr<Mesh> mesh;
       uint64_t instanceId = 0;
+      // Identifies the resolved retained record together with its instance and
+      // surface indices. Frame-local changes to material inputs clear it.
+      uint64_t retainedDrawVersion = 0;
       uint32_t instanceIndex = 0, surfaceIndex = 0;
       uint32_t classification = 1; // dynamic for callers without the extension
       bool rasterVisible = true;

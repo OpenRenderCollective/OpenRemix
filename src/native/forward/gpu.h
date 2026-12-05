@@ -13,6 +13,8 @@
 #include "forward/probes/local_selection_preparation.h"
 #include "forward/probe_batch/batch.h"
 #include "forward/depth_batch/batch.h"
+#include "forward/draw_uploads.h"
+#include "forward/opaque_batch/arena.h"
 #include "forward/renderer.h"
 #include "forward/resources.h"
 #include "forward/shadows/maps.h"
@@ -62,6 +64,18 @@ namespace remix::forward {
       return uint64_t(extent.width) * extent.height >= 3840ull * 2160;
     }
     VkPipeline depthBatchPipeline = VK_NULL_HANDLE;
+    VkPipeline residentOpaquePipeline = VK_NULL_HANDLE, residentLightmapPipeline = VK_NULL_HANDLE,
+               residentIndexedPipeline = VK_NULL_HANDLE, residentRoughPipeline = VK_NULL_HANDLE;
+    uint32_t residentColorLimit = 0;
+    bool residentColorPushIndex = false;
+    bool residentColorUseArena = true;
+    bool residentColorDrawId = false;
+    VkPipeline depthBatchIndirectPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout depthBatchIndirectSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout depthBatchIndirectLayout = VK_NULL_HANDLE;
+    VkDescriptorPool depthBatchIndirectPool = VK_NULL_HANDLE;
+    uint32_t depthBatchIndirectLimit = 0;
+    bool depthBatchGpuFrustum = false;
     VkSampler sampler = VK_NULL_HANDLE, surfaceSampler = VK_NULL_HANDLE,
               skySampler = VK_NULL_HANDLE;
     std::weak_ptr<scene::Texture> classifiedSkyTexture;
@@ -72,6 +86,7 @@ namespace remix::forward {
     VkPipelineLayout visibilityLayout = VK_NULL_HANDLE, coveredClusterLayout = VK_NULL_HANDLE;
     VkPipeline coveredClusterPipeline = VK_NULL_HANDLE;
     VkPipeline tileDepthPipeline = VK_NULL_HANDLE, visibilityPipeline = VK_NULL_HANDLE;
+    bool gpuOpaqueCommands = false;
     VkDescriptorPool visibilityPool = VK_NULL_HANDLE;
     VkFramebuffer worldFramebuffer = VK_NULL_HANDLE;
     std::unique_ptr<Image> color, depth, resolved;
@@ -154,6 +169,7 @@ namespace remix::forward {
       VkDescriptorSet material = VK_NULL_HANDLE;
       uint64_t alphaSampler = 0;
       uint32_t index = 0, count = 0;
+      std::optional<opaque_batch::Arena::Range> residentRange;
       uint32_t waterIndex = 0;
       std::array<uint32_t, 2> reflectionCandidates{};
 
@@ -186,9 +202,26 @@ namespace remix::forward {
       VkDescriptorSet m_material = VK_NULL_HANDLE;
       VkBuffer m_vertices = VK_NULL_HANDLE, m_indices = VK_NULL_HANDLE;
     };
+    using MaterialImages = std::array<VkDescriptorImageInfo, materialTextureCount>;
+    struct ResidentMaterialSet {
+      VkDescriptorSet set = VK_NULL_HANDLE;
+      MaterialImages images{};
+      uint64_t sampledGeneration = 0;
+    };
+    struct VisibilityBounds {
+      Vec3 minimum;
+      uint32_t firstCommand;
+      Vec3 maximum;
+      uint32_t commandCount;
+    };
+    static_assert(sizeof(VisibilityBounds) == 32 && offsetof(VisibilityBounds, firstCommand) == 12 &&
+                  offsetof(VisibilityBounds, commandCount) == 28);
     struct Frame {
       VkDescriptorPool pool = VK_NULL_HANDLE;
       uint32_t poolCapacity = 0;
+      // Only this frame slot updates its sets, after its submission has retired.
+      VkDescriptorPool residentMaterialPool = VK_NULL_HANDLE;
+      std::vector<ResidentMaterialSet> residentMaterials;
       VkDescriptorSet scene = VK_NULL_HANDLE, composite = VK_NULL_HANDLE;
       VkDescriptorSet viewModelScene = VK_NULL_HANDLE;
       ray::Provider::FrameInputs rayInputs;
@@ -199,7 +232,11 @@ namespace remix::forward {
       bool visibilityDescriptorsCurrent = false;
       size_t visibleOpaqueRanges = 0, visibleOpaqueBounds = 0;
       std::unique_ptr<Buffer> visibilityTiles, visibilityBounds, indirectDraws;
+      std::vector<VisibilityBounds> uploadedVisibilityBounds;
+      std::vector<VkDrawIndexedIndirectCommand> uploadedOpaqueTemplates;
+      uint32_t opaqueTemplateOffset = 0;
       std::unique_ptr<Buffer> constants, lights, draws, clusters, skyConstants;
+      std::vector<DrawUploadStamp> uploadedDraws;
       std::unique_ptr<Buffer> chartHighlightUpload;
       std::shared_ptr<const std::vector<uint32_t>> chartHighlightPayload;
       VkEvent chartHighlightCopy = VK_NULL_HANDLE;
@@ -208,6 +245,8 @@ namespace remix::forward {
       std::shared_ptr<const probe_batch::Field> probeVisibility;
       std::shared_ptr<const styled_lighting::Publication> styledLighting;
       std::unique_ptr<depth_batch::Batch> depthBatch;
+      std::array<std::shared_ptr<const opaque_batch::Arena>, 2> residentOpaque;
+      VkDescriptorSet depthBatchIndirectSet = VK_NULL_HANDLE;
       std::unique_ptr<Buffer> viewModelConstants, viewModelReflectionConstants;
       Matrix viewModelProjection = scene::identity();
       bool viewModelStaticSunDirty = true;
@@ -234,23 +273,31 @@ namespace remix::forward {
     // copies these records before returning; no submitted frame retains them.
     // Reuse capacity rather than reallocating/copying the draw table every frame.
     std::vector<DrawData> drawScratch;
+    std::vector<DrawUploadStamp> drawUploadScratch;
+    struct PreparedRetainedDraw {
+      uint64_t version = 0;
+      uint32_t instance = 0, surface = 0;
+      std::weak_ptr<Geometry> geometry;
+      Bounds worldBounds;
+      std::optional<DrawData> material;
+    };
+    std::vector<PreparedRetainedDraw> preparedRetainedDraws;
     std::vector<LightData> lightScratch, probeLightScratch, bakedLightScratch;
     std::vector<scene::SphereLight> sourceLightScratch;
     std::vector<LightRange> lightRangeScratch;
     std::vector<depth_batch::Source> depthSourceScratch;
+    depth_batch::Batch::GeometryCache depthGeometryCache;
+    std::array<std::weak_ptr<const opaque_batch::Arena>, 2> residentOpaqueCache;
+    std::array<std::vector<opaque_batch::Source>, 2> residentOpaqueRejected;
+    std::array<std::vector<opaque_batch::Source>, 2> residentOpaqueScratch;
+    std::array<std::vector<Command *>, 2> residentOpaqueDrawScratch;
     std::vector<Command *> depthDrawScratch;
     // Mesh surfaces submitted by one instance share an immutable pose vector.
     // The borrowed identity is used only within one frame's preparation.
     const std::vector<Matrix> *normalPoseSource = nullptr;
     std::vector<Matrix> poseNormals;
-    struct VisibilityBounds {
-      Vec3 minimum;
-      uint32_t firstCommand;
-      Vec3 maximum;
-      uint32_t commandCount;
-    };
-    static_assert(sizeof(VisibilityBounds) == 32 && offsetof(VisibilityBounds, firstCommand) == 12 &&
-                  offsetof(VisibilityBounds, commandCount) == 28);
+    std::vector<VisibilityBounds> visibilityBoundsScratch;
+    std::vector<VkDrawIndexedIndirectCommand> opaqueTemplatesScratch;
     std::unordered_map<const scene::Surface *, std::shared_ptr<Geometry>> geometries;
     // Finished immutable uploads can back a later transient mesh. Commands keep
     // their own references until their frame fence has completed.
@@ -268,14 +315,17 @@ namespace remix::forward {
     void prepareFrame(VkCommandBuffer command, RasterRenderer &resources, double seconds,
                       const lighting::Plan &lightingPlan);
     void prepareMaterialDescriptors(VkCommandBuffer command, RasterRenderer &resources, Frame &frame);
-    void recordWorld(VkCommandBuffer command);
+    void recordWorld(VkCommandBuffer command, Statistics::CpuRecording::OpaqueVisibility &visibility);
     void createOpaqueVisibility();
-    uint32_t prepareOpaqueVisibility();
+    uint32_t prepareOpaqueVisibility(Statistics::CpuRecording::OpaqueVisibility &visibility);
+    void prepareResidentOpaque();
     void recordOpaqueVisibility(VkCommandBuffer command, uint32_t boundCount);
     void recordWater(VkCommandBuffer command);
     void recordViewModels(VkCommandBuffer command);
     void prepareViewModelDescriptors();
     void prepareDepthBatch(std::shared_ptr<const bake::Volume> source, std::span<const DrawData> materials);
+    void createDepthBatchIndirect();
+    void recordDepthBatchIndirect(VkCommandBuffer command);
     void recordExposure(VkCommandBuffer command, RasterRenderer &resources, float seconds);
     void drawLocalCasters(VkCommandBuffer command, uint32_t slot, uint32_t face, bool staticCasters);
     void drawGeometry(VkCommandBuffer command, bool terrain = false, bool depthOnly = false, bool indirect = false);

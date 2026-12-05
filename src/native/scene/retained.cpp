@@ -3,6 +3,7 @@
 #include <remix/remix_native_ext.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 // Scene instances (remixapi_AddSceneInstancesEXT), "retained" here: a draw is
@@ -35,6 +36,13 @@ namespace remix {
 
   namespace {
     constexpr uint64_t retainedIdSeed = 0x52657461696e6564ull; // "Retained"
+
+    uint64_t nextRetainedDrawVersion() {
+      // Forward+ can consume either the API table or its render-thread
+      // replica. Handles and per-entry revisions alone can repeat.
+      static std::atomic<uint64_t> sequence = 0;
+      return sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
 
     uint64_t retainedInstanceId(uint64_t handle) {
       const uint64_t id = hashBytes(&handle, sizeof(handle), retainedIdSeed);
@@ -125,6 +133,11 @@ namespace remix {
     records.reserve(size_t(count) * surfaces);
     std::vector<std::shared_ptr<Material>> resolved;
     complete &= buildDraws(d, mesh->second, m_modelScratch.data(), count, override, false, records, &resolved);
+    if (!records.empty()) {
+      const auto version = nextRetainedDrawVersion();
+      for (auto &record : records)
+        record.retainedDrawVersion = version;
+    }
     if (override)
       resolved.push_back(std::move(override));
     std::sort(resolved.begin(), resolved.end());
@@ -163,13 +176,17 @@ namespace remix {
     ++e.revision;
     const uint32_t count = e.instanceCount();
     const bool resolved = e.records.size() == size_t(count) * e.surfaceCount;
+    const auto version = resolved && !e.records.empty() ? nextRetainedDrawVersion() : 0;
     e.placed = true;
     for (uint32_t i = 0; i < count; ++i) {
       const Matrix model = e.description.instanced ? multiply(e.description.model, e.locals[i]) : e.description.model;
       e.placed &= allFinite(model);
       if (resolved)
-        for (uint32_t s = 0; s < e.surfaceCount; ++s)
-          e.records[size_t(i) * e.surfaceCount + s].model = model;
+        for (uint32_t s = 0; s < e.surfaceCount; ++s) {
+          auto &record = e.records[size_t(i) * e.surfaceCount + s];
+          record.model = model;
+          record.retainedDrawVersion = version;
+        }
     }
   }
 
@@ -428,9 +445,11 @@ namespace remix {
         }
       }
       if (rebase)
-        for (size_t i = first; i < m_draws.size(); ++i)
+        for (size_t i = first; i < m_draws.size(); ++i) {
+          m_draws[i].retainedDrawVersion = 0;
           for (int c = 0; c < 3; ++c)
             m_draws[i].model[12 + c] -= origin[c];
+        }
       ++stats.appended;
       stats.draws += e.records.size();
     }

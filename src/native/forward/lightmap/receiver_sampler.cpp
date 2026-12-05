@@ -5,17 +5,36 @@
 #include <stdexcept>
 
 namespace remix::forward::lightmap {
-  bool buriedReceiverSample(const scene::BakeScene &source, const bake::Point &point,
-                            float receiverBias) {
-    if (!source.partition || !source.partition->closed)
-      return false;
-    const Vec3 normal{point.normal[0], point.normal[1], point.normal[2]};
-    const float lengthSquared = dot(normal, normal);
-    if (!(lengthSquared > 1e-10f)) return false;
-    const float scale = receiverBias / std::sqrt(lengthSquared);
-    const Vec3 origin{point.position[0] + normal[0] * scale, point.position[1] + normal[1] * scale,
-                      point.position[2] + normal[2] * scale};
-    return source.partition->cluster(origin.data()) < 0;
+  namespace {
+    std::optional<Vec3> biasedOrigin(const bake::Point &point, float bias) {
+      const Vec3 normal{point.normal[0], point.normal[1], point.normal[2]};
+      const float lengthSquared = dot(normal, normal);
+      if (!(lengthSquared > 1e-10f)) return {};
+      const float scale = bias / std::sqrt(lengthSquared);
+      return Vec3{point.position[0] + normal[0] * scale, point.position[1] + normal[1] * scale,
+                  point.position[2] + normal[2] * scale};
+    }
+  }
+
+  bool buriedReceiverSample(const scene::BakeScene &source, const bake::Point &point, float receiverBias) {
+    if (!source.partition || !source.partition->closed) return false;
+    const auto origin = biasedOrigin(point, receiverBias);
+    return origin && source.partition->cluster(origin->data()) < 0;
+  }
+
+  void constrainReceiverSites(const scene::BakeScene &source, const bake::Point &centre,
+                              std::span<bake::Point> sites, float receiverBias) {
+    const auto &partition = source.partition;
+    if (!partition || !partition->closed) return;
+    const auto start = biasedOrigin(centre, receiverBias);
+    if (!start || partition->cluster(start->data()) < 0) return;
+    for (auto &site : sites) {
+      const auto end = biasedOrigin(site, receiverBias);
+      if (!end || *end == *start) continue;
+      if (partition->cluster(end->data()) < 0 ||
+          partition->firstSolid(start->data(), end->data()).state == scene::VisibilityPartition::SegmentState::Solid)
+        site = centre;
+    }
   }
 
   namespace {

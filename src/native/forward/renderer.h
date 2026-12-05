@@ -23,10 +23,22 @@ namespace remix::forward {
       struct Preparation {
         double selection = 0, draws = 0, lighting = 0;
         double uploads = 0, materials = 0, publication = 0;
+        double drawUploadMilliseconds = 0;
+        uint64_t drawUploadBytes = 0;
+        uint32_t drawUploadRanges = 0;
+        uint32_t retainedDrawsReused = 0, retainedDrawsPrepared = 0;
       } preparation;
+      struct OpaqueVisibility {
+        double seedMilliseconds = 0;
+        uint64_t boundsBytes = 0, indirectBytes = 0;
+        uint32_t gpuCommands = 0;
+      } opaqueVisibility;
       double bake = 0, liveScene = 0, frame = 0, world = 0;
       double reflections = 0, waterExposure = 0, publication = 0;
     } cpuRecording;
+    struct MaterialBindings {
+      uint32_t unique = 0, allocations = 0, writes = 0, reused = 0;
+    } materialBindings;
     uint32_t samples = 1, lights = 0, draws = 0, clusters = 0;
     uint32_t debugView = 0; // Active submitted renderer, not a pending settings request.
     bool bicubicLightmaps = false;
@@ -44,6 +56,7 @@ namespace remix::forward {
       uint32_t viewModelSunShadow = 0, viewModelLocalShadow = 0;
       uint32_t capturedDepth = 0, unconditionalCapturedDepth = 0;
       uint32_t worldDepthLogical = 0, batchedDepthSources = 0;
+      uint32_t residentColorRanges = 0, residentColorCalls = 0, residentMappedRanges = 0;
     } drawCalls;
     uint32_t shadowedLights = 0, shadowOverflow = 0, staticShadowUpdates = 0;
     uint32_t movingLocalUpdates = 0, movingLocalReuses = 0;
@@ -105,7 +118,9 @@ namespace remix::forward {
                     uint32_t queueFamily = VK_QUEUE_FAMILY_IGNORED,
                     std::shared_ptr<postfx::State> exposure = {}, bool hardwareSrgb = false,
                     std::shared_ptr<probes::Authoring> authoredReflections = {},
-                    std::shared_ptr<probes::StandaloneCapture> standaloneReflections = {});
+                    std::shared_ptr<probes::StandaloneCapture> standaloneReflections = {},
+                    bool multiDrawIndirect = false, bool indirectFirstInstance = false,
+                    bool shaderDrawParameters = false);
     // Target replacements may share the map bake. Only the active renderer
     // advances it, on the render thread after the owning frame-slot fence.
     std::shared_ptr<bake::Controller> bakeController() const;

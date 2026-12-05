@@ -76,13 +76,17 @@ namespace {
       require(b.classification == 0 && a.classification == 1, "Retained instance is not static");
     }
     const uint64_t id = r.draws()[0].instanceId;
+    const uint64_t version = r.draws()[0].retainedDrawVersion;
+    require(version != 0 && immediate[0].retainedDrawVersion == 0, "Only registered draws carry a version");
     require(frame(r) == 3 && r.draws()[0].instanceId == id, "Retained identity is not stable");
+    require(r.draws()[0].retainedDrawVersion == version, "An unchanged replay invalidated the prepared draw");
     const float origin[3] = {1, 2, 3};
     frame(r, origin);
     require(r.draws()[2].model[12] == immediate[2].model[12] - 1 &&
                 r.draws()[2].model[13] == immediate[2].model[13] - 2 &&
                 r.draws()[2].model[14] == immediate[2].model[14] - 3,
             "Scene origin was not subtracted");
+    require(r.draws()[2].retainedDrawVersion == 0, "Rebased draws cannot reuse world-space preparation");
     const float bad[3] = {0, std::numeric_limits<float>::infinity(), 0};
     rejected([&] { r.drawRetained(bad); });
   }
@@ -95,6 +99,14 @@ namespace {
     const uint64_t b = r.createRetained(instance(mesh, 1));
     require(a && b && a != b, "Retained handles are not unique");
     require(frame(r) == 2, "Retained instances not drawn");
+    const auto originalVersion = r.draws()[0].retainedDrawVersion;
+    const auto otherVersion = r.draws()[1].retainedDrawVersion;
+    require(originalVersion && otherVersion && originalVersion != otherVersion, "Retained record versions collided");
+    r.setTextureHidden(r.draws()[0].material->texture->getHash(), true);
+    require(frame(r) == 2 && r.draws()[0].retainedDrawVersion == 0, "Debug-hidden draws kept a shading version");
+    r.clearHiddenTextures();
+    require(frame(r) == 2 && r.draws()[0].retainedDrawVersion == originalVersion,
+            "Replaying debug-hidden draws changed the authored records");
 
     // Visibility: hidden entries are skipped; a re-description keeps it.
     auto hide = show(a, false);
@@ -108,6 +120,7 @@ namespace {
     auto unhide = show(a, true);
     r.updateRetained(&unhide, 1);
     require(frame(r) == 2, "Shown retained instance was not drawn");
+    require(r.draws()[0].retainedDrawVersion != originalVersion, "Re-described draw kept its old preparation");
 
     // A transform update is a move: dynamic until the instance settles.
     auto move = moveTo(b, 5);
@@ -118,6 +131,7 @@ namespace {
       if (draw.model[12] == 5)
         moved = &draw;
     require(moved->model[12] == 5 && moved->classification == 1, "Moved instance kept static class or old transform");
+    require(moved->retainedDrawVersion != otherVersion, "Moved draw kept its old preparation");
     require(r.retainedStatistics().moving == 1, "Moving count");
     for (uint64_t i = 0; i < remix::NativeResources::retainedSettleFrames; ++i)
       frame(r);
@@ -160,9 +174,11 @@ namespace {
     red = material(r, 1, 0, 0, 1);
     require(frame(r) == 2 && r.draws()[0].material->tint[2] == 1 && r.draws()[0].material->tint[0] == 0,
             "Recreated material was not picked up");
+    const auto blueVersion = r.draws()[0].retainedDrawVersion;
     material(r, 1, 0, 1, 0); // Same handle, new content.
     require(frame(r) == 2 && r.draws()[0].material->tint[1] == 1 && r.draws()[0].material->tint[2] == 0,
             "Replaced material was not picked up");
+    require(r.draws()[0].retainedDrawVersion != blueVersion, "Replaced material kept its old preparation");
 
     // Destroy: unknown and repeated handles are ignored.
     const uint64_t doomed[] = {a, a, 777};

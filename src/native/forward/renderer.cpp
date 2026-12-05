@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 namespace remix::forward {
@@ -106,6 +107,8 @@ namespace remix::forward {
       if (frame.chartHighlightCopy) vkDestroyEvent(device, frame.chartHighlightCopy, nullptr);
       if (frame.pool)
         vkDestroyDescriptorPool(device, frame.pool, nullptr);
+      if (frame.residentMaterialPool)
+        vkDestroyDescriptorPool(device, frame.residentMaterialPool, nullptr);
       frame.commands.clear();
       frame.staticCommands.clear();
       frame.terrainCommands.clear();
@@ -116,7 +119,8 @@ namespace remix::forward {
     geometries.clear();
     spareGeometry.clear();
     for (auto handle : {opaquePipeline, lightmapPipeline, indexedLightmapPipeline, indexedRoughDielectricPipeline, partialLightmapPipeline, unmappedLightmapPipeline,
-                        depthPipeline, depthLightmapPipeline, depthBatchPipeline,
+                        residentOpaquePipeline, residentLightmapPipeline, residentIndexedPipeline, residentRoughPipeline,
+                        depthPipeline, depthLightmapPipeline, depthBatchPipeline, depthBatchIndirectPipeline,
                         shadowPipeline, localShadowPipeline,
                         clusterPipeline, coveredClusterPipeline, compositePipeline, viewModelPipeline, viewModelEarlyPipeline,
                         giViewModelPipeline, giViewModelEarlyPipeline, giOpaquePipeline, giLightmapPipeline,
@@ -134,6 +138,9 @@ namespace remix::forward {
       vkDestroyFramebuffer(device, worldFramebuffer, nullptr);
     sunMaps.reset();
     if (visibilityPool) vkDestroyDescriptorPool(device, visibilityPool, nullptr);
+    if (depthBatchIndirectPool) vkDestroyDescriptorPool(device, depthBatchIndirectPool, nullptr);
+    if (depthBatchIndirectLayout) pipeline::destroyPipelineLayout(device, depthBatchIndirectLayout, nullptr);
+    if (depthBatchIndirectSetLayout) pipeline::destroyDescriptorSetLayout(device, depthBatchIndirectSetLayout, nullptr);
     for (auto handle : {tileDepthPipeline, visibilityPipeline})
       if (handle) pipeline::destroyPipeline(device, handle, nullptr);
     if (visibilityLayout) pipeline::destroyPipelineLayout(device, visibilityLayout, nullptr);
@@ -151,7 +158,8 @@ namespace remix::forward {
                             std::shared_ptr<bake::Controller> baking, uint32_t queueFamily,
                             std::shared_ptr<postfx::State> exposure, bool hardwareSrgb,
                             std::shared_ptr<probes::Authoring> authoredReflections,
-                            std::shared_ptr<probes::StandaloneCapture> standaloneReflections) {
+                            std::shared_ptr<probes::StandaloneCapture> standaloneReflections,
+                            bool multiDrawIndirect, bool indirectFirstInstance, bool shaderDrawParameters) {
     if (baking && !baking->compatible(physical, device, pipelines, hardwareRay, queueFamily))
       throw std::invalid_argument("Shared map bake belongs to another device or pipeline service");
     if (authoredReflections && !authoredReflections->compatible(physical, device, pipelines, hardwareRay, queueFamily))
@@ -205,7 +213,30 @@ namespace remix::forward {
       next->probeVisibility = std::make_unique<probe_batch::Cache>(physical, device);
       next->probeVisibility->prepare();
     }
+    if (next->opaqueResumePass && multiDrawIndirect &&
+        !next->techniquePlan.inlineReflections && !next->techniquePlan.liveDiffuse() &&
+        std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR")) {
+      const char *mode = std::getenv("REMIX_DEBUG_FORWARD_RESIDENT_COLOR_MODE");
+      const auto is = [mode](const char *name) { return mode && std::strcmp(mode, name) == 0; };
+      next->residentColorPushIndex = is("packed");
+      next->residentColorDrawId = is("draw-id") || is("draw-id-single");
+      next->residentColorUseArena = !is("shader") && !is("draw-id-single");
+      const bool supported = next->residentColorPushIndex ||
+          (next->residentColorDrawId ? shaderDrawParameters : indirectFirstInstance);
+      if (supported)
+        next->residentColorLimit = next->residentColorPushIndex || !next->residentColorUseArena || is("single")
+            ? 1 : properties.limits.maxDrawIndirectCount;
+    }
     next->createPipelines(output);
+    if (options.depthPrepass && next->depthBatchPipeline && multiDrawIndirect &&
+        std::getenv("REMIX_DEBUG_FORWARD_DEPTH_BATCH_INDIRECT")) {
+      next->depthBatchGpuFrustum = std::getenv("REMIX_DEBUG_FORWARD_DEPTH_BATCH_FRUSTUM") != nullptr;
+      next->depthBatchIndirectLimit = uint32_t(std::min({
+          uint64_t(properties.limits.maxDrawIndirectCount),
+          uint64_t(next->maxComputeGroupsX) * 64,
+          uint64_t(next->maxStorageBufferRange / depth_batch::indirectRangeBytes)}));
+      if (next->depthBatchIndirectLimit) next->createDepthBatchIndirect();
+    }
     if (next->opaqueResumePass) next->createOpaqueVisibility();
     // Completed derived data reuses the ordinary lighting bindings. Changing
     // styles retain their original reconstruction until a matching output is ready.
@@ -324,7 +355,7 @@ namespace remix::forward {
     cpu.preparation = m_gpu->statistics.cpuRecording.preparation;
     uploadTime.close();
     step(cpu.frame);
-    m_gpu->recordWorld(command);
+    m_gpu->recordWorld(command, cpu.opaqueVisibility);
     step(cpu.world);
     if (m_gpu->reflections) {
       gpu::GpuScope reflectionTime(command, "Forward+ reflection resolve and composition", m_gpu->extent);
