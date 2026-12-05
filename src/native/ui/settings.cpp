@@ -200,6 +200,33 @@ namespace remix {
             }
           }
         }
+#if !defined(REMIX_METAL)
+        // Lighting below the render resolution (docs/features/lighting-scale.md).
+        {
+          const bool usable = options.rasterPrimary && !options.dlssRayReconstruction;
+          ImGui::BeginDisabled(!usable);
+          int scale = int(std::clamp(options.lightingScale, 1u, 4u)) - 1;
+          if (ui::Combo("Lighting resolution", &scale, "Full\0Half (1/2)\0Third (1/3)\0Quarter (1/4)\0"))
+            options.lightingScale = uint32_t(scale) + 1;
+          ImGui::EndDisabled();
+          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", !options.rasterPrimary
+                                        ? "Needs the rasterized G-buffer as primary visibility."
+                                    : options.dlssRayReconstruction ? "Not with Ray Reconstruction."
+                                        : "Path traces and denoises at this fraction of the render resolution on each\n"
+                                          "axis, while edges, textures, depth and motion stay at the render resolution.\n"
+                                          "Meant for a high quality preset (Native AA): a third there costs about as\n"
+                                          "much as Ultra Performance and keeps the geometry sharp.");
+          if (usable && options.lightingScale > 1) {
+            int frames = int(options.lightingScaleFrames);
+            if (ui::SliderInt("Lighting history (frames)", &frames, 0, 32))
+              options.lightingScaleFrames = uint32_t(std::clamp(frames, 0, 32));
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("Frames the upsampled light is averaged over. More steadies the flicker of the\n"
+                                "few lit pixels, far away most; lighting changes then arrive later. 0: none.");
+          }
+        }
+#endif
       }
       // Reconstruction is temporal: progressive accumulation and the SHARC
       // debug view render without it (pathtrace/temporal.cpp, metal/tracer.mm).
