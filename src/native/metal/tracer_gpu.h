@@ -44,8 +44,11 @@ namespace remix::metal::trace {
     float jitter[2] = {};
     uint32_t surfaceIndex = 0, stableDepth = 0;
     std::array<float, 4> reverseDepth{};
+    // The geometry pass above the lighting's resolution (lightingScale): not
+    // on Metal, so zero (the frame's own size and footprint).
+    std::array<float, 4> geometry{};
   };
-  static_assert(sizeof(PrimaryPush) == 96);
+  static_assert(sizeof(PrimaryPush) == 112);
 
   // A shared buffer and its GPU address (buffer_reference).
   struct Buffer {
