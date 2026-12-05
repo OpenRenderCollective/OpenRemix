@@ -134,6 +134,25 @@ namespace remix {
                                     : "The driver holds the game back so that frames are not queued ahead of\n"
                                       "the GPU: input reaches the screen sooner when the GPU is the limit.");
     }
+#if !defined(REMIX_METAL)
+    // The headset's render size (xr_target.cpp): only while an XR session is active.
+    if (xrActive()) {
+      if (ui::Panel panel{"VR", ImGuiTreeNodeFlags_DefaultOpen}) {
+        float percent = settings.xr.resolution * 100;
+        if (ui::SliderFloat("Resolution", &percent, 0, 200, percent > 0 ? "%.0f%%" : "Window size"))
+          settings.xr.resolution = std::round(percent / 5) * 5 / 100;
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The headset view's pixel density, as a fraction of what the headset's runtime\n"
+                            "recommends (SteamVR's or Meta's resolution setting). 0: the desktop window's size.\n"
+                            "Capped by GPU memory. Lower it with DLSS's quality for frame rate.");
+        if (!m_windowImages.empty())
+          ImGui::TextDisabled("Rendering %ux%u (window %ux%u)", m_swapchainExtent.width, m_swapchainExtent.height,
+                              m_windowExtent.width, m_windowExtent.height);
+        else
+          ImGui::TextDisabled("Rendering at the window's size");
+      }
+    }
+#endif
     // Only while Windows has HDR on for the window's display: SDR has no HDR10 settings.
     if (const auto hdr = uiHdr(); hdr.available) {
       if (ui::Panel panel{"HDR10 output", ImGuiTreeNodeFlags_DefaultOpen}) {

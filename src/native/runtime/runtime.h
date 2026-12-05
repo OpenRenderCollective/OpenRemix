@@ -474,6 +474,9 @@ namespace remix {
     bool createXrTarget(VkExtent2D extent);
     void destroyXrTarget();
     void xrBlitToWindow(VkCommandBuffer buffer, uint32_t imageIndex);
+    // The developer UI over XR's frame target, as the window shows it (ui/debug_ui.cpp).
+    void fitUiToXrTarget();
+    int m_uiEventsAdjusted = 0;
     // The window's swapchain size (the frame's target's size without XR's).
     VkExtent2D windowExtent() const { return m_windowImages.empty() ? m_swapchainExtent : m_windowExtent; }
     // Particle emitters (runtime/particles.cpp). publishParticles: Present
