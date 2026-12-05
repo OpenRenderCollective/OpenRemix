@@ -1086,6 +1086,11 @@ namespace remix {
         ImGui::SetTooltip("Fog and haze lit by the sun, the sky and every local light. Uses the game's fog\n"
                           "unless the override below is on.");
       if (options.volumetrics) {
+        ui::Checkbox("Half-resolution scattering", &options.volumetricHalfResolution);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The light the fog scatters (the glow, light shafts, the traced medium) at a quarter\n"
+                            "of the pixels, a different one of each 2x2 block every frame, filled in by depth.\n"
+                            "Raster fog's own colour stays exact per pixel.");
         ui::Checkbox("Raster fog", &options.volumetricRaster);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("The fog as the game draws it: each pixel blended towards the fog colour by its depth.\n"
@@ -1479,6 +1484,11 @@ namespace remix {
       ImGui::TextUnformatted("Forward+ brightness");
       auto &options = settings.forward;
       ui::Checkbox("Prism tone mapping", &options.prism);
+      if (options.prism) {
+        int primaries = int(settings.trace.prismPrimaries);
+        if (ui::Combo("Prism primaries", &primaries, "OpenRemix\0BT.709\0"))
+          settings.trace.prismPrimaries = uint32_t(primaries);
+      }
       ui::Checkbox("Gamma 2.2 output", &options.gamma22);
       ui::Checkbox("Automatic exposure", &options.autoExposure);
       ui::DragFloat("Exposure multiplier", &options.exposure, .01f, .0001f, 10000.f);
@@ -1497,7 +1507,13 @@ namespace remix {
     auto &options = settings.trace;
     if (ui::Panel panel{"Exposure", ImGuiTreeNodeFlags_DefaultOpen}) {
       ui::Checkbox("Prism tonemapping", &options.prism);
-      if (!options.prism) {
+      if (options.prism) {
+        int primaries = int(options.prismPrimaries);
+        if (ui::Combo("Prism primaries", &primaries, "OpenRemix\0BT.709\0"))
+          options.prismPrimaries = uint32_t(primaries);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The primaries the tone curve runs in, per channel: OpenRemix's own, or BT.709.");
+      } else {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .65f, .45f, 1));
         ImGui::TextWrapped("%s", "Warning: without Prism the output is clipped at the display's peak; highlights "
                                  "lose detail and bright colours shift in hue.");

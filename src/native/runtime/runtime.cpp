@@ -124,6 +124,17 @@ namespace remix {
         }
         return error;
       };
+      // OpenXR (rtx.native.xr.enable, REMIX_XR=1): its instance comes first;
+      // the XR runtime then makes the Vulkan instance and device.
+      {
+        const bool xrWanted = !m_headless && (m_profiles.current().xr.enable || xr::environmentSwitch());
+        m_xr.reset();
+        if (xrWanted) {
+          m_xr = std::make_unique<xr::Session>();
+          if (!m_xr->createInstance("OpenRemix"))
+            m_xr.reset();
+        }
+      }
       status = createInstance();
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
         return finish(status);
@@ -141,6 +152,13 @@ namespace remix {
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
         return finish(status);
       }
+      if (m_xr && !m_xr->createSession(m_instance, m_physicalDevice, m_device, m_queueFamily,
+                                       m_profiles.current().xr.renderScale)) {
+        m_xr->destroy();
+        m_xr.reset();
+      }
+      m_xrDriverSeen = false;
+      m_xrUnitsPerMeter = 0;
       applySettings();
       m_raster.initializeGpu(m_physicalDevice, m_device, m_textureCompression, m_memoryBudget);
       status = createFrameResources();
@@ -242,6 +260,12 @@ namespace remix {
     m_obsoleteFrameGeneration.clear();
     destroySwapchain();
     destroySharedFrame();
+    // The XR session before the device it renders with.
+    m_xrResolve.destroy();
+    xrDestroyUi();
+    if (m_xr)
+      m_xr->destroy();
+    m_xr.reset();
     m_lastFrame.reset();
     m_snapshotSupported = m_snapshotAllocationFailed = false;
     m_screenshot.reset(m_device);

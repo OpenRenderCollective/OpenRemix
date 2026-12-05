@@ -39,6 +39,8 @@
 #include "runtime/pipelines.h"
 #include "runtime/profiles.h"
 #include "runtime/screenshot.h"
+#include "runtime/xr_resolve.h"
+#include "runtime/xr_session.h"
 #include "ui/menu_shortcut.h"
 #include "ui/profiles.h"
 #include "ui/status.h"
@@ -46,6 +48,7 @@
 #include "scene/up_axis.h"
 #include <remix/remix_c.h>
 #include <remix/remix_editor_ext.h>
+#include <remix/remix_xr_ext.h>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -246,6 +249,20 @@ namespace remix {
     scene::FreeCameraState &freeCamera() { return m_freeCamera; }
     const scene::FreeCameraState &freeCamera() const { return m_freeCamera; }
 
+    // OpenXR (runtime/xr_session.h, remix_xr_ext.h).
+    bool xrActive() const { return m_xr && m_xr->status().session; }
+    xr::Status xrStatus() const { return m_xr ? m_xr->status() : xr::Status{}; }
+    remixapi_ErrorCode xrHandles(remixapi_XrHandlesEXT &handles) const;
+    remixapi_ErrorCode xrBeginFrame(remixapi_XrFrameEXT &frame);
+    remixapi_ErrorCode xrClaimSession(bool &renewed);
+    // remixapi_XrSetUiLayerEXT: taken by the next frame (xrWaitFrame).
+    void xrSetUiLayer(const remixapi_XrUiLayerEXT &layer);
+    void xrSetUnitsPerMeter(float unitsPerMeter) { m_xrUnitsPerMeter = unitsPerMeter; }
+    void xrRecenter() {
+      if (m_xr)
+        m_xr->recenter();
+    }
+
   private:
     struct QueueSelection {
       VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
@@ -436,6 +453,29 @@ namespace remix {
     // The UI's input, fed to ImGui where its frame is built (drawUi).
     void applyUiEvents();
     void updateFreeCamera();
+    // OpenXR per frame (runtime/xr_frame.cpp): begin the frame where no host
+    // module did and apply its cameras; the eyes' resolve before the HUD; the
+    // frame's end after it is submitted (or abandoned).
+    void xrWaitFrame();
+    void xrPrepareFrame();
+    void xrRecord(VkCommandBuffer buffer, VkImage target, VkImageLayout layout);
+    void xrEndFrame();
+    // The host's UI as the headset's quad layer (runtime/xr_ui.cpp): whether this
+    // frame draws it, and its recording (outside a render pass, after the HUD).
+    bool xrUiWanted() const;
+    void xrRecordUi(VkCommandBuffer buffer);
+    void xrDestroyUi();
+    bool xrResolving() const;
+    // XR's frame target (runtime/xr_target.cpp): offscreen images at the
+    // headset's pixel density (rtx.native.xr.resolution) in place of the
+    // window's, blitted into the window's image before Present.
+    VkExtent2D xrTargetExtent() const;
+    bool xrTargetStale() const;
+    bool createXrTarget(VkExtent2D extent);
+    void destroyXrTarget();
+    void xrBlitToWindow(VkCommandBuffer buffer, uint32_t imageIndex);
+    // The window's swapchain size (the frame's target's size without XR's).
+    VkExtent2D windowExtent() const { return m_windowImages.empty() ? m_swapchainExtent : m_windowExtent; }
     // Particle emitters (runtime/particles.cpp). publishParticles: Present
     // setup (render thread idle): the registry's frame for the render thread
     // and the last completed frame's statistics for the registry.
@@ -558,6 +598,7 @@ namespace remix {
     bool m_multiDrawIndirect = false;
     bool m_indirectFirstInstance = false;
     bool m_shaderDrawParameters = false;
+    bool m_fragmentAtomics = false;
     bool m_textureCompression = false; // textureCompressionBC enabled on m_device.
     bool m_opacityMicromaps = false;   // VK_EXT_opacity_micromap enabled on m_device.
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.
@@ -776,10 +817,35 @@ namespace remix {
     // ST.2084. m_hdr10Requested: the swapchain was asked for it, which a change
     // of wantsHdr10() recreates; m_hdrStatus: why it is inactive.
     HdrOutput m_hdrOutput;
+    std::unique_ptr<xr::Session> m_xr;
+    xr::Resolve m_xrResolve;
+    // The UI layer's pose (set by the API, taken by the frame), and its image:
+    // the HUD layer drawn again over transparent black, copied to the quad.
+    std::mutex m_xrUiMutex;
+    xr::Session::UiLayer m_xrUiLayer;
+    struct XrUiTarget {
+      VkImage image = VK_NULL_HANDLE;
+      VkDeviceMemory memory = VK_NULL_HANDLE;
+      VkImageView view = VK_NULL_HANDLE;
+      VkRenderPass pass = VK_NULL_HANDLE;
+      VkFramebuffer framebuffer = VK_NULL_HANDLE;
+      VkFormat format = VK_FORMAT_UNDEFINED;
+      VkExtent2D extent{};
+      VkImageView depth = VK_NULL_HANDLE;
+    } m_xrUi;
+    bool m_xrRecorded = false, m_xrDriverSeen = false;
+    float m_xrUnitsPerMeter = 0; // set by a host module; 0: rtx.native.xr.unitsPerMeter
     bool m_swapchainColorSpace = false, m_hdr10Requested = false, m_swapchainHdr10 = false;
     std::string m_hdrStatus;
     VkExtent2D m_swapchainExtent = {};
     std::vector<VkImage> m_swapchainImages;
+    // XR's offscreen target (xr_target.cpp): with it, m_swapchainImages and
+    // m_swapchainExtent are its images; the window's are kept here.
+    std::vector<VkImage> m_xrTargetImages, m_windowImages;
+    std::vector<VkDeviceMemory> m_xrTargetMemory;
+    VkExtent2D m_windowExtent = {}, m_xrTargetWanted = {};
+    scene::StereoTangents m_xrUnion; // the latest valid center view's (xrPrepareFrame)
+    bool m_xrUnionKnown = false;
     std::vector<VkImageView> m_imageViews;
     std::vector<VkFramebuffer> m_framebuffers;
     VkRenderPass m_renderPass = VK_NULL_HANDLE;

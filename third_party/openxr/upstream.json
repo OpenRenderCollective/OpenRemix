@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/KhronosGroup/OpenXR-SDK",
+  "tag": "release-1.1.65",
+  "revision": "24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8",
+  "path": "third_party/openxr/OpenXR-SDK"
+}

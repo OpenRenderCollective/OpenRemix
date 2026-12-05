@@ -20,6 +20,8 @@ namespace remix {
     uint32_t dlssRayReconstructionPreset = 5;
     uint32_t dlssQuality = 3;
     bool prism = true; // prism tonemapping (scene/display.h), else clipped
+    // The primaries prism's curve runs in: 0 OpenRemix's own, 1 BT.709.
+    uint32_t prismPrimaries = 0;
     bool autoExposure = true, bloom = true;
     float exposure = .98f, autoExposureTarget = .2f, autoExposureSpeed = 2;
     float autoExposureCentre = .75f, autoExposureMinEv = -16.3f, autoExposureMaxEv = 3.1f;
@@ -227,6 +229,11 @@ namespace remix {
     // volumetricScattering scales the scattered light; the medium fills at
     // most the first volumetricMaxDistance meters of a camera ray.
     bool volumetrics = false, volumetricOverride = true;
+    // The light the media scatter towards the camera (the traced medium, raster
+    // fog's glow, light shafts) at half resolution, one pixel of each 2x2
+    // block (another each frame), brought up by depth; raster fog's own colour
+    // by depth stays exact per pixel. (Vulkan's camera fog pass.)
+    bool volumetricHalfResolution = true;
     float volumetricDistance = 2000, volumetricColor[3] = {1, 1, 1};
     float volumetricHeightFalloff = 0, volumetricBaseHeight = 0;
     uint32_t volumetricUpAxis = 3;

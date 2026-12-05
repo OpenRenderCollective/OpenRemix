@@ -638,7 +638,8 @@ namespace remix {
       overlay(frameSlot.color, rendered);
     }
     m_screenshot.record((__bridge void *)command, (__bridge void *)(hdr ? g.hdr.backBuffers[g.frameIndex] : rendered),
-                        HdrNits{settings.hdrPeakNits, settings.hdrPaperWhiteNits, settings.hdrUiNits});
+                        HdrNits{settings.hdrPeakNits, settings.hdrPaperWhiteNits, settings.hdrUiNits},
+                        settings.trace.prismPrimaries == 1);
     p.recordMilliseconds = since(recordStart);
     if (drawable)
       [command presentDrawable:drawable];

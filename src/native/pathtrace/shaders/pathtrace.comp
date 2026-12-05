@@ -75,7 +75,18 @@ layout(set=0,binding=16,rgba16f) uniform image2D viewEffects;
 // Per-dispatch switches, pushed with the pipeline (Gpu::bindTrace). They were
 // specialization constants: as variants each cost a 20-45 s compile, while
 // trimming code only, not registers (168 on Turing with all five dynamic).
+#ifdef XR_EYE_PASS
+// The eye's camera (PathTracer::setXrEyes): its inverse (Vulkan Y), position,
+// and the pixels' output (XrEyeTexels).
+layout(push_constant) uniform Features {
+  layout(offset=28) uint bits;
+  layout(offset=32) mat4 worldFromClip;
+  vec4 position;
+  uvec4 target; // width, height, output address low, high
+} features;
+#else
 layout(push_constant) uniform Features { layout(offset=28) uint bits; } features;
+#endif
 // Paint and subsurface scattering are variants too (Gpu::selectLightingPipeline
 // turns them off in scenes without either): compiled in, the decal peel in
 // every closest() and the subsurface copy of a Hit spill on every trace
@@ -1165,6 +1176,12 @@ vec3 bodyDirection(Hit hit,vec3 direction,float ior) {
 // primary ray, the decal re-query, every sheet layer and a raster sheet's
 // translucent body (sheetBody): each site inlines the scene queries.
 // front: the first surface's geometry diagnostic (with `diagnose`).
+// primaryLayerKeys: whether the caller walks past the front layer itself
+// (nextLayer, without `sheets`), so a blended raster layer is traced for its
+// triangle. Callers that take the front layer alone clear it: over glass
+// filling the screen that camera ray, a whole closest() a pixel, was most of
+// the single-sheet composition's and the sheet lighting pass's cost.
+bool primaryLayerKeys=true;
 Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheets,out uint layers,bool diagnose,out vec3 front) {
   front=vec3(0);layers=0;
   bool raster=frame.target.w!=0,bent=false,body=false,trace=!raster,first=true,record=false;
@@ -1177,7 +1194,8 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
     if(hit.decal||hit.film.x<0){trace=true;record=!hit.decal;traceDirection=normalize(hit.p-origin);}
     // A blended raster layer is traced for its triangle: the layers behind it
     // are found in order after it (beginNextLayer), coplanar ones included.
-    else if(hit.blended&&hit.t<1e30){trace=true;record=true;}
+    // (Measured sheets and retraced materials are traced by rasterSurface.)
+    else if(hit.blended&&hit.t<1e30&&(sheets||primaryLayerKeys)){trace=true;record=true;}
 #if defined(TEMPORAL) && !defined(PSR_PASS)
     // A sheet seen through ray portals (replaceScreen keeps the first): the
     // layers behind it lie along the line it is seen on, from the camera
@@ -1322,7 +1340,12 @@ bool sparseSelected(ivec2 pixel) {
 // The sheet lighting and sheet composition passes run over the first; the
 // plain composition pass (PLAIN_TILES_PASS), the composition of pixels
 // without a sheet in a stage without the sheets' code, over the second.
-layout(buffer_reference,std430,buffer_reference_align=4) buffer SheetTiles { uint args[8]; uint tiles[]; };
+// args[8..10]: the tiles with a layered pixel (more than one sheet), listed
+// after the screen's count (tiles[sheetTileCount()+i]): the single-sheet
+// composition composes those pixels over them (layeredComposition), the
+// front composition (SINGLE_FRONT_PASS: without the layers' walk and their
+// lighting, a fraction of its size) the rest of the sheet tiles' pixels.
+layout(buffer_reference,std430,buffer_reference_align=4) buffer SheetTiles { uint args[12]; uint tiles[]; };
 uint sheetTileCount() { return ((frame.target.x+7u)/8u)*((frame.target.y+7u)/8u); }
 // The pixel a tile launch's invocation takes: its listed tile's.
 ivec2 sheetTilePixel(uint listed) {
@@ -1331,6 +1354,13 @@ ivec2 sheetTilePixel(uint listed) {
 }
 #ifdef SHEET_TILES_PASS
 shared uint sheetTileAny;
+#endif
+// The single-sheet composition over the layered tiles, composing their
+// layered pixels alone (the front composition took the rest).
+#if defined(SINGLE_SHEET_PASS) && !defined(SINGLE_FRONT_PASS) && !defined(PLAIN_TILES_PASS)
+#define layeredComposition ((features.bits&8192u)!=0u)
+#else
+#define layeredComposition false
 #endif
 #ifdef SPARSE_COMPACT_PASS
 shared uint sparseMask[8];
@@ -3337,6 +3367,15 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
   traceMask=cameraMask;
   const bool sheet=hit.t<1e30&&hit.blended&&slot==0xffu;
   if(!sheet)hit.color.a=1;
+  // On a miss, keep the screen/portal camera's ray direction in primaryPosition
+  // so the lighting pass can sample the environment (NUMOS sky) along it.
+  if(hit.t==1e30) {
+    hit.p=seen;
+    storePrimary(pixel,hit,0);
+    imageStore(primaryPosition,pixel,vec4(seen,-1));
+    imageStore(viewEffects,pixel,effects);
+    return packScreen(slot,x.t,portals,chain,tint);
+  }
   storePrimary(pixel,hit,hit.t==1e30?0:sheet&&hit.tinted?3:hit.blended?2:1);
   imageStore(viewEffects,pixel,effects);
   return packScreen(slot,x.t,portals,chain,tint);
@@ -3373,7 +3412,7 @@ void replaceMirror(ivec2 pixel) {
 }
 #endif
 #include "volume.glsl"
-#ifdef TRANSPARENCY_PASS
+#if defined(TRANSPARENCY_PASS) || defined(CAMERA_FOG_PASS)
 // The reflectance seen along the view of a translucent sheet with a thin film
 // (remixapi_MaterialIridescenceEXT on glass or water): the film over a
 // dielectric of index ior, blended with the bare surface by its strength.
@@ -3680,6 +3719,169 @@ vec3 cameraMedium(float distance,out vec3 transmittance) {
   vec3 light=environmentRadiance(up)+frame.lightRadiance.rgb*max(dot(up,-frame.lightDirection.xyz),0)/3.14159265;
   return (1-transmittance)*color*light;
 }
+// The composition's depth (0..1): the raster depth, or a stable centre ray's
+// past the blended sheets (they write no depth, matching the raster material
+// contract; the ray adds no illumination). Raster overlays and depth-tested
+// mask sources test it.
+float compositionDepth(ivec2 pixel) {
+  float depth=1;
+  if(frame.target.w!=0) {
+    depth=imageLoad(primaryDepth,ivec2((vec2(pixel)+0.5)*vec2(imageSize(primaryDepth))/vec2(frame.target.xy))).x;
+  } else {
+    vec2 centerNdc=(vec2(pixel)+vec2(0.5))/vec2(frame.target.xy)*2-1;
+    vec4 centerNear=frame.inverseCamera*vec4(centerNdc,0,1);
+    vec4 centerFar=frame.inverseCamera*vec4(centerNdc,0.99999,1);
+    vec3 depthOrigin=centerNear.xyz/centerNear.w;
+    vec3 depthDirection=normalize(centerFar.xyz/centerFar.w-depthOrigin);
+    // The centre sample has its own coverage.
+    uint centerCut=frame.cutConfig.x!=0u?cutCoverage(centerNdc*.5+.5):0u;
+    for (uint layer=0;layer<32;++layer) {
+      cameraCut=centerCut;cameraRay=frame.cameraCull.x!=0u;
+      Hit hit=closestGeometry(depthOrigin,depthDirection,1e30,false);
+      cameraCut=0u;cameraRay=false;
+      if (hit.t==1e30) break;
+      if (!hit.blendedDraw) {
+        vec4 clip=frame.camera*vec4(hit.p,1);
+        depth=clamp(clip.z/clip.w,0,1);break;
+      }
+      depthOrigin=offsetRay(hit.p,-hit.ng);
+    }
+  }
+  return depth;
+}
+// Raster fog (volume_policy.h rasterFog): the frame's fields hold its constants.
+#define rasterFogActive (frame.volumeConfig.x==0u&&frame.volumeConfig.y==1u)
+// Whether the camera's ray crosses a medium of the frame: the traced medium,
+// raster fog, or light shafts (cameraFog). The camera's own medium (a body
+// it is inside) is composed apart, past the sheets.
+#define cameraFogActive ((frame.volumeConfig.x&1u)!=0u||rasterFogActive||frame.volumeShaftConfig.x!=0u)
+// How far the media reach along the camera's ray: to the first surface that
+// is not a blended sheet (depth: compositionDepth). The sky is not at its
+// geometry: the raster depth of a sky box's faces drew the box into the
+// medium, edges, corners and all.
+float mediumFar(ivec2 pixel,vec3 origin,float depth) {
+  float far=1e30;
+  float kind=frame.target.w!=0?imageLoad(primaryNormal,pixel).w:-1;
+  if(kind>=32)kind-=32; // a screen camera's surface
+  if(kind>=16)kind-=16; // a thin film
+  if(kind>=8)kind-=8; // a view model
+  if(kind>0&&kind<2)far=length(imageLoad(primaryPosition,pixel).xyz-origin);
+  else if(kind!=0&&depth<1) {
+    vec4 surface=frame.inverseCamera*vec4((vec2(pixel)+.5)/vec2(frame.target.xy)*2-1,depth,1);
+    far=length(surface.xyz/surface.w-origin);
+  }
+  return far;
+}
+// Volumetrics: the media in front of the first surface that is not a blended
+// sheet (to `far`), laid over everything the composition composes: what they
+// add (light) and let through (transmittance). Two parts:
+// Raster fog's own colour (volume_policy.h rasterFog): as a raster game
+// blends it, by view depth (along the camera's axis, from the eye-relative
+// matrix: the absolute one loses directions to rounding far from the
+// origin), the sky left clear. Closed form, exact per pixel.
+float rasterFogForward(vec3 direction) {
+  vec4 axisNear=frame.inverseCameraRelative*vec4(0,0,0,1),axisFar=frame.inverseCameraRelative*vec4(0,0,.99999,1);
+  return max(dot(direction,normalize(axisFar.xyz/axisFar.w-axisNear.xyz/axisNear.w)),0);
+}
+void rasterFogFlat(vec3 direction,float far,out vec3 light,out float transmittance) {
+  light=vec3(0);transmittance=1;
+  if(!rasterFogActive||far>=1e30)return;
+  float amount=rasterFogAmount(far*rasterFogForward(direction));
+  transmittance=1-amount;light=frame.volumeMedium.rgb*amount;
+}
+// What the media scatter towards the camera: the traced medium (volumeMarch,
+// with its transmittance), or raster fog's glow (rasterFogGlow: the lights',
+// the sun's and the sky's); light shafts' glowing air added over either like
+// its own glow. The costly part: the camera fog pass's, at half resolution
+// (cameraFogHalf) or full. `noise`: the pixel of the grid the samples are
+// taken on (the half resolution one's own: a pattern spreads its offsets
+// evenly only over neighbouring pixels, and read at every other pixel it drew
+// diagonal streaks along the glow's shadow edges).
+// The samples' offset along the ray: blue noise (Owen-scrambled Sobol, its
+// 32-frame sequence), else interleaved gradient noise, whose diagonal
+// structure the few samples printed into the glow as waves. Moving every
+// frame (rasterGlowTemporal) the upscaler's history averages the samples;
+// held, a fixed fine pattern with nothing to trail.
+float cameraFogJitter(ivec2 noise,bool moving) {
+  if(frame.blueNoise!=0)return blueNoiseSample(noise+ivec2(37,113),moving?frame.config.z:0u,16392u,31u).x;
+  // (IGN: the pattern shifted 5.588 pixels a frame over 64 frames, as Jimenez's does.)
+  vec2 noisePixel=vec2(noise);
+  if(moving)noisePixel+=5.588238*float(frame.config.z&63u);
+  return fract(52.9829189*fract(dot(noisePixel,vec2(.06711056,.00583715))));
+}
+void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
+  light=vec3(0);transmittance=1;
+  if((frame.volumeConfig.x&1u)!=0u) {
+    volumeMarch(origin,direction,far,light,transmittance);
+  } else if(rasterFogActive) {
+    float jitter=cameraFogJitter(noise,frame.volumeGrid!=0&&rasterGlowTemporal());
+    light=rasterFogGlow(origin,direction,far,rasterFogForward(direction),jitter);
+  }
+  if(frame.volumeShaftConfig.x!=0u)light+=volumeShaftGlow(origin,direction,far,cameraFogJitter(noise,false));
+}
+// Both parts (the Metal backend's composition, which has no camera fog pass).
+void cameraFog(ivec2 pixel,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
+  vec3 flatLight;float flatTransmittance;
+  rasterFogFlat(direction,far,flatLight,flatTransmittance);
+  cameraFogScatter(pixel,origin,direction,far,light,transmittance);
+  light+=flatLight;transmittance*=flatTransmittance;
+}
+// The camera fog pass (Vulkan): the scattered part for the composition
+// stages, which add raster fog's own colour themselves. Its result, 16 bytes
+// a sample after the sheet lighting pass's in the same buffer
+// (frame.sheetResults): the light and transmittance as halves, and the
+// sampled pixel's medium distance (mediumFar) for the bilateral upsample.
+// Written over the screen when the composition stages take it
+// (featureCameraFogPass); with cameraFogHalf, one sample per 2x2 block, at
+// the block's pixel cameraFogOffset (another of the four each frame, so the
+// upscaler's history gathers them all).
+#define cameraFogPass ((features.bits&2048u)!=0u)
+#define cameraFogHalf ((features.bits&4096u)!=0u)
+struct CameraFogTransport { uint rg,bt; float far; uint pad; };
+layout(buffer_reference, std430, buffer_reference_align=16) buffer CameraFogResults {
+  CameraFogTransport pixels[];
+};
+CameraFogResults cameraFogResults() {
+  return CameraFogResults(frame.sheetResults+uint64_t(frame.target.x)*frame.target.y*16u);
+}
+ivec2 cameraFogSize() { return cameraFogHalf?(ivec2(frame.target.xy)+1)/2:ivec2(frame.target.xy); }
+ivec2 cameraFogOffset() {
+  // A diagonal pair, then the other: (0,0) (1,1) (1,0) (0,1).
+  const uint k=frame.config.z&3u;
+  return ivec2(k==1u||k==2u?1:0,k==1u||k==3u?1:0);
+}
+void unpackCameraFog(CameraFogTransport t,out vec3 light,out float transmittance) {
+  vec2 rg=unpackHalf2x16(t.rg),bt=unpackHalf2x16(t.bt);
+  light=vec3(rg,bt.x);transmittance=bt.y;
+}
+// The scattered part at full resolution pixel `pixel`, whose media reach
+// `far`: its own sample, or with cameraFogHalf the four samples around it,
+// bilinear weights times how alike their medium distances are (a silhouette
+// takes its own side's), else the nearest in distance.
+void cameraFogFetch(ivec2 pixel,float far,out vec3 light,out float transmittance) {
+  CameraFogResults results=cameraFogResults();
+  if(!cameraFogHalf) {
+    unpackCameraFog(results.pixels[uint(pixel.x)+uint(pixel.y)*frame.target.x],light,transmittance);
+    return;
+  }
+  ivec2 size=cameraFogSize();
+  vec2 q=(vec2(pixel-cameraFogOffset()))*.5;
+  ivec2 base=ivec2(floor(q));vec2 f=q-vec2(base);
+  vec3 sum=vec3(0);float sumT=0,total=0,closest=1e38;
+  vec3 nearestLight=vec3(0);float nearestT=1;
+  for(int i=0;i<4;++i) {
+    ivec2 tap=clamp(base+ivec2(i&1,i>>1),ivec2(0),size-1);
+    CameraFogTransport t=results.pixels[uint(tap.x)+uint(tap.y)*uint(size.x)];
+    vec3 l;float tr;unpackCameraFog(t,l,tr);
+    // Sky against sky alike; otherwise by the relative difference.
+    float difference=far>=1e30||t.far>=1e30?(far>=1e30&&t.far>=1e30?0.:1e30):abs(t.far-far)/max(far,1e-3);
+    if(difference<closest){closest=difference;nearestLight=l;nearestT=tr;}
+    float w=(((i&1)!=0?f.x:1-f.x)*((i>>1)!=0?f.y:1-f.y)+.01)*exp(-difference*20.);
+    sum+=w*l;sumT+=w*tr;total+=w;
+  }
+  if(total>1e-4){light=sum/total;transmittance=sumT/total;}
+  else{light=nearestLight;transmittance=nearestT;}
+}
 #endif
 #if !defined(TRANSPARENCY_PASS) && !defined(SPLIT_LIGHTING_PASS) && !defined(INDIRECT_PASS) && WAVEFRONT_PASS==0
 // The opaque pass's local light at its lit point (the subsurface profile's
@@ -3713,6 +3915,9 @@ void opaqueLocal(Hit lit,bool sssMoved,vec3 sssTint,float sssSpecular,out vec3 l
   }
 }
 #endif
+#ifdef XR_EYE_PASS
+layout(buffer_reference,std430,buffer_reference_align=16) buffer XrEyeTexels { uvec4 data[]; };
+#endif
 void main() {
   ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
   shadingPixel=pixel;
@@ -3738,17 +3943,103 @@ void main() {
     SparseList(frame.sparseList).pixels[sparseBase+rank]=uint(pixel.x)|(uint(pixel.y)<<16);
   }
   return;
+#elif defined(XR_EYE_PASS)
+  // OpenXR eye visibility (runtime/xr_resolve.h): the surface this eye pixel
+  // sees, from the eye itself, and its light from the radiance cache. The
+  // resolve takes the traced center view's colour where the center saw that
+  // surface, and this where it did not (a disocclusion).
+  // Per pixel four half pairs: the cache's light per unit of the surface's
+  // material factor (r, g), (b, t), then that factor (r, g), (b, seen: 1 where
+  // the center camera sees the hit); t the hit
+  // distance, negative without a cache entry, 65504 for the sky. The resolve
+  // averages the first over neighbours (the cache's cells are blocks on
+  // screen) and multiplies by the pixel's own factor (its texture).
+  if(any(greaterThanEqual(pixel,ivec2(features.target.xy))))return;
+  rng=hash(uint(pixel.x)*9781u+uint(pixel.y)*6271u+frame.config.z);
+  vec2 eyeNdc=(vec2(pixel)+.5)/vec2(features.target.xy)*2-1;
+  vec4 eyeOnRay=features.worldFromClip*vec4(eyeNdc,.5,1);
+  vec3 eyeOrigin=features.position.xyz;
+  vec3 eyeDirection=normalize(eyeOnRay.xyz/eyeOnRay.w-eyeOrigin);
+  // As cameraHit, without camera culling (it hides what the center does not
+  // see: here, what matters) or the backdrop pass.
+  Hit eyeSurface;eyeSurface.t=1e30;
+  if((frame.pathConfig.w&0x100u)!=0u) {
+    traceMask=viewModelInstanceMask;eyeSurface=closest(eyeOrigin,eyeDirection);
+    viewModelPath=eyeSurface.t<1e30;
+  }
+  if(!(eyeSurface.t<1e30)){traceMask=cameraMask;eyeSurface=closest(eyeOrigin,eyeDirection);}
+  traceMask=cameraMask;
+  vec3 eyeLight=vec3(0),eyeFactor=vec3(0);float eyeT=65504;bool eyeSeen=false;
+  if(eyeSurface.t<1e30) {
+    eyeT=min(eyeSurface.t,60000.);
+    // Looked up a random point of the hit's plane within a cell of it: the
+    // cells' edges become noise the resolve's average removes.
+    SharcParameters eyeCache=cacheParameters();
+    vec3 eyeNormal=cacheNormal(eyeSurface);
+    float eyeCell=HashGridGetVoxelSize(HashGridGetLevel(cachePosition(eyeSurface),eyeCache.hashGridParameters),
+                                       eyeCache.hashGridParameters);
+    vec3 eyeTangent=normalize(cross(eyeNormal,abs(eyeNormal.y)<.9?vec3(0,1,0):vec3(1,0,0)));
+    vec3 eyeBitangent=cross(eyeNormal,eyeTangent);
+    Hit eyeJittered=eyeSurface;
+    // Fixed per pixel: a jitter that changed every frame boiled.
+    uint eyeNoise=hash(uint(pixel.x)*9781u+uint(pixel.y)*6271u+features.target.x*7u);
+    vec2 eyeOffset=vec2(eyeNoise&0xffffu,eyeNoise>>16)/65536.-.5;
+    eyeJittered.p+=(eyeTangent*eyeOffset.x+eyeBitangent*eyeOffset.y)*eyeCell;
+    vec3 cached;
+    // The factor even without an entry: the resolve lights it from neighbours.
+    eyeFactor=cacheHit(eyeSurface).materialDemodulation;
+    if(cacheRadiance(eyeJittered,1.,true,cached))eyeLight=(cached+eyeSurface.emission)/eyeFactor;
+    else eyeT=-eyeT;
+    // Whether the center camera sees this point: a ray from it, short of the
+    // point, meets nothing (view models first, as its camera rays do). The
+    // resolve takes the center's colour there; depth alone can't tell (the
+    // depth copy may not hold the view model).
+    vec3 toEyeHit=eyeSurface.p-frame.eye.xyz;
+    float centerDistance=length(toEyeHit);
+    if(centerDistance>1e-3) {
+      vec3 centerDirection=toEyeHit/centerDistance;
+      float reach=max(centerDistance*.99-.05,0.);
+      bool eyeOnViewModel=viewModelPath;
+      traceMask=viewModelInstanceMask;
+      bool blocked=(frame.pathConfig.w&0x100u)!=0u&&nearest(frame.eye.xyz,centerDirection,reach,0.).surface!=~0u;
+      traceMask=cameraMask;
+      if(!blocked&&!eyeOnViewModel)blocked=nearest(frame.eye.xyz,centerDirection,reach,0.).surface!=~0u;
+      eyeSeen=!blocked;
+    }
+  } else {
+    // The sky: seen by the center in this direction unless something it
+    // sees (a view model, say) is in the way.
+    eyeFactor=vec3(1);
+    traceMask=viewModelInstanceMask;
+    bool blocked=(frame.pathConfig.w&0x100u)!=0u&&nearest(frame.eye.xyz,eyeDirection,1e30,0.).surface!=~0u;
+    traceMask=cameraMask;
+    if(!blocked)blocked=nearest(frame.eye.xyz,eyeDirection,1e30,0.).surface!=~0u;
+    eyeSeen=!blocked;
+  }
+  eyeLight=clamp(eyeLight,vec3(0),vec3(60000));
+  uint64_t eyeAddress=uint64_t(features.target.z)|(uint64_t(features.target.w)<<32);
+  XrEyeTexels(eyeAddress).data[uint(pixel.y)*features.target.x+uint(pixel.x)]=
+      uvec4(packHalf2x16(eyeLight.rg),packHalf2x16(vec2(eyeLight.b,eyeT)),packHalf2x16(eyeFactor.rg),
+            packHalf2x16(vec2(eyeFactor.b,eyeSeen?1.:0.)));
+  return;
 #elif defined(SHEET_TILES_PASS)
   // Whether the tile has a pixel with a sheet in front (the opaque pass's
   // signed sheet count in worldColor.a), and its place in the list.
   if(gl_LocalInvocationIndex==0u)sheetTileAny=0u;
   memoryBarrierShared();barrier();
-  if(all(lessThan(pixel,ivec2(frame.target.xy)))&&imageLoad(worldColor,pixel).a!=0)atomicOr(sheetTileAny,1u);
+  // Bit 1: a pixel with more than one (a layered pixel).
+  if(all(lessThan(pixel,ivec2(frame.target.xy)))) {
+    float count=abs(imageLoad(worldColor,pixel).a);
+    if(count!=0)atomicOr(sheetTileAny,count>1.5?3u:1u);
+  }
   memoryBarrierShared();barrier();
   if(gl_LocalInvocationIndex==0u) {
     bool sheets=sheetTileAny!=0u;
+    const uint tile=gl_WorkGroupID.x|(gl_WorkGroupID.y<<16);
     uint slot=atomicAdd(SheetTiles(frame.sheetTiles).args[sheets?0:4],1u);
-    SheetTiles(frame.sheetTiles).tiles[sheets?slot:sheetTileCount()-1u-slot]=gl_WorkGroupID.x|(gl_WorkGroupID.y<<16);
+    SheetTiles(frame.sheetTiles).tiles[sheets?slot:sheetTileCount()-1u-slot]=tile;
+    if((sheetTileAny&2u)!=0u)
+      SheetTiles(frame.sheetTiles).tiles[sheetTileCount()+atomicAdd(SheetTiles(frame.sheetTiles).args[8],1u)]=tile;
   }
   return;
 #elif defined(SPARSE_ARGS_PASS)
@@ -3792,6 +4083,8 @@ void main() {
   if(any(greaterThanEqual(pixel,ivec2(frame.target.xy))))return;
   vec3 origin,direction;
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
+  // The front layer alone.
+  primaryLayerKeys=false;
   uint passed;Hit primary=primarySurface(pixel,origin,direction,false,passed);
   frontGuides(primary,pixel);
   return;
@@ -3816,6 +4109,8 @@ void main() {
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
   Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;
   uint passed;
+  // The layers past the front one are walked only past additive layers in front.
+  primaryLayerKeys=abs(signedCount)>1;
   if(front)hit=primarySurface(pixel,origin,direction,false,passed);
   // Additive layers in front pass everything behind them: the sheet this pass
   // lights is the first behind them (the composition pass's frontLit layer;
@@ -4112,6 +4407,27 @@ void main() {
   }
   imageStore(movingA,pixel,movingDelta);
   imageStore(gradientA,pixel,vec4(delta,encodeNormal(normal),min(z,65000)));return;
+#elif defined(CAMERA_FOG_PASS)
+  // What the media scatter in front of the first surface that is not a
+  // blended sheet, for the composition stages (cameraFogScatter): a sample a
+  // pixel, or with cameraFogHalf one of each 2x2 block's pixels.
+  ivec2 size=cameraFogSize();
+  if(any(greaterThanEqual(pixel,size)))return;
+  ivec2 at=pixel;
+  if(cameraFogHalf)at=min(pixel*2+cameraFogOffset(),ivec2(frame.target.xy)-1);
+  shadingPixel=at;
+  // The composition's random state (the opaque pass's last): the traced
+  // medium's jitter draws from it as it did there.
+  rng=imageLoad(backgroundTransmission,at).a;
+  vec3 origin,direction;
+  ray((vec2(at)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
+  float far=mediumFar(at,origin,compositionDepth(at));
+  vec3 light;float transmittance;
+  cameraFogScatter(pixel,origin,direction,far,light,transmittance);
+  light=min(light,vec3(65504));
+  cameraFogResults().pixels[uint(pixel.x)+uint(pixel.y)*uint(size.x)]=
+      CameraFogTransport(packHalf2x16(light.rg),packHalf2x16(vec2(light.b,transmittance)),far,0u);
+  return;
 #else
 #ifdef TRANSPARENCY_PASS
   // Over sheet tiles: the sheet passes take the tiles with a sheet, the plain
@@ -4119,7 +4435,7 @@ void main() {
 #ifdef PLAIN_TILES_PASS
   pixel=sheetTilePixel(sheetTileCount()-1u-gl_WorkGroupID.x);shadingPixel=pixel;
 #else
-  if(frame.sheetTiles!=0){pixel=sheetTilePixel(gl_WorkGroupID.x);shadingPixel=pixel;}
+  if(frame.sheetTiles!=0){pixel=sheetTilePixel(gl_WorkGroupID.x+(layeredComposition?sheetTileCount():0u));shadingPixel=pixel;}
 #endif
   // All invocations, including partial edge groups, reach the shared barriers.
   bool inBounds=all(lessThan(pixel,ivec2(frame.target.xy)));
@@ -4267,8 +4583,15 @@ void main() {
   // scales it: raster/pipelines.cpp), and its colour was laid over the
   // clear's, which the dome takes the place of.
   if(!opaque&&frame.skyRadiance.w!=0) {
-    float left=-imageLoad(rawSky,pixel).a;
-    if(left>0)color+=(environmentRadiance(direction)-vec3(.025,.035,.055))*min(left,1.);
+#ifdef TEMPORAL
+    Screen screen=loadScreen(pixel);
+    if(screen.shown)color=environmentRadiance(primary.p);
+    else
+#endif
+    {
+      float left=-imageLoad(rawSky,pixel).a;
+      if(left>0)color+=(environmentRadiance(direction)-vec3(.025,.035,.055))*min(left,1.);
+    }
   }
   if(primary.blended)color=vec3(0);
 #ifndef TEMPORAL
@@ -4460,12 +4783,17 @@ void main() {
 #ifndef SINGLE_SHEET_PASS
   if(sheetCount<=1)return;
 #endif
+#ifdef SINGLE_FRONT_PASS
+  // A layered pixel is the single-sheet composition's (layeredComposition).
+  if(sheetCount>1)return;
+#endif
+  if(layeredComposition&&sheetCount<=1)return; // the front composition's
   Hit primary;primary.p=vec3(0);primary.n=vec3(0);primary.blended=false;primary.pbr=false;primary.thick=vec2(0);primary.sheetIndex=0u;primary.sheetDepth=vec3(0);primary.film=vec4(0);primary.lift=0;primary.horizon=vec3(0);primary.metal=vec4(0);primary.sss=vec4(0);primary.surface=-1;
   if(sheetCount!=0
 #ifdef SINGLE_SHEET_PASS
       &&(sheetCount==1||multiSheetFallback)
 #endif
-     ){uint passed;primary=primarySurface(pixel,origin,direction,false,passed);}
+     ){uint passed;primaryLayerKeys=sheetCount>1;primary=primarySurface(pixel,origin,direction,false,passed);}
   // Layers past a translucent body follow its refracted ray; the first
   // sheet's distance bounds the medium a camera inside a body looks through.
   vec3 layerDirection=direction;
@@ -4498,7 +4826,9 @@ void main() {
     // behind it: nothing to light, no transmittance.
     if(additiveLayer(hit)) {
       transparent+=tint*hit.emission;
+#ifndef SINGLE_FRONT_PASS
       if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
+#endif
       continue;
     }
     const vec3 entering=layerDirection;
@@ -4520,9 +4850,13 @@ void main() {
         if(sheetCount==1)frontRadiance(hit,pixel,max(surfaceLight-hit.emission,vec3(0)),surfaceSpecular,surfaceDistance);
 #endif
       } else {
+#ifndef SINGLE_FRONT_PASS
         // multiSheetFallback: deeper sheets take the front sheet's light.
         surfaceLight=hit.sheetIndex!=0u?measuredSheetLighting(hit):
             (reusedDirect.x>=0?reusedDirect*materialFactor(hit):vec3(0))+hit.emission;
+#else
+        surfaceLight=hit.emission; // (no deeper sheet here)
+#endif
       }
 #else
       // One continuation call site: sample 0 lights the sheet itself, unless
@@ -4586,95 +4920,40 @@ void main() {
       transparent+=tint*(sheetSpecular+hit.color.a*(surfaceLight-sheetSpecular));
       tint*=through;opacityProduct*=hit.sheetIndex!=0u?dot(through,vec3(.2126,.7152,.0722)):1-hit.color.a;
     straight=straight&&layerDirection==entering;
+#ifndef SINGLE_FRONT_PASS
     if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
+#endif
   }
   if(frame.firefly.z!=0) {
     vec4 behind=imageLoad(meterMaterial,pixel);
     imageStore(meterMaterial,pixel,vec4(transparentMaterial+tint*behind.rgb,behind.a));
   }
-  float depth=1;
-  if(frame.target.w!=0) {
-    depth=imageLoad(primaryDepth,ivec2((vec2(pixel)+0.5)*vec2(imageSize(primaryDepth))/vec2(frame.target.xy))).x;
-  } else {
-    // Stable center-ray depth for raster feedback; blended sheets do not write
-    // depth, matching the raster material contract. This ray adds no illumination.
-    vec2 centerNdc=(vec2(pixel)+vec2(0.5))/vec2(frame.target.xy)*2-1;
-    vec4 centerNear=frame.inverseCamera*vec4(centerNdc,0,1);
-    vec4 centerFar=frame.inverseCamera*vec4(centerNdc,0.99999,1);
-    vec3 depthOrigin=centerNear.xyz/centerNear.w;
-    vec3 depthDirection=normalize(centerFar.xyz/centerFar.w-depthOrigin);
-    // The centre sample has its own coverage: this depth is what raster
-    // overlays and depth-tested mask sources test.
-    uint centerCut=frame.cutConfig.x!=0u?cutCoverage(centerNdc*.5+.5):0u;
-    for (uint layer=0;layer<32;++layer) {
-      cameraCut=centerCut;cameraRay=frame.cameraCull.x!=0u;
-      Hit hit=closestGeometry(depthOrigin,depthDirection,1e30,false);
-      cameraCut=0u;cameraRay=false;
-      if (hit.t==1e30) break;
-      if (!hit.blendedDraw) {
-        vec4 clip=frame.camera*vec4(hit.p,1);
-        depth=clamp(clip.z/clip.w,0,1);break;
-      }
-      depthOrigin=offsetRay(hit.p,-hit.ng);
-    }
-  }
-  // Volumetrics: the medium in front of the first surface that is not a
-  // blended sheet (the depth above), over everything composed here. The
-  // material guides stay as they are: the medium has no albedo to demodulate.
+  // Volumetrics (cameraFog): the medium in front of the first surface that is
+  // not a blended sheet, over everything composed here. The material guides
+  // stay as they are: the medium has no albedo to demodulate.
   vec3 guideTint=tint,fogLight=vec3(0);float fogTransmittance=1;
-  // The sky is not at its geometry: the raster depth of a sky box's faces
-  // drew the box into the medium, edges, corners and all.
-  float far=1e30;
-  bool rasterFog=frame.volumeConfig.x==0u&&frame.volumeConfig.y==1u;
-  if((frame.volumeConfig.x&1u)!=0u||rasterFog||frame.cameraMedium.w>0||frame.volumeShaftConfig.x!=0u) {
-    float kind=frame.target.w!=0?imageLoad(primaryNormal,pixel).w:-1;
-    if(kind>=32)kind-=32; // a screen camera's surface
-    if(kind>=16)kind-=16; // a thin film
-    if(kind>=8)kind-=8; // a view model
-    if(kind>0&&kind<2)far=length(imageLoad(primaryPosition,pixel).xyz-origin);
-    else if(kind!=0&&depth<1) {
-      vec4 surface=frame.inverseCamera*vec4((vec2(pixel)+.5)/vec2(frame.target.xy)*2-1,depth,1);
-      far=length(surface.xyz/surface.w-origin);
-    }
+  float depth=compositionDepth(pixel);
+#ifdef CAMERA_FOG_INLINE
+  // (The Metal backend: the media composed here.)
+  if(cameraFogActive)cameraFog(pixel,origin,direction,mediumFar(pixel,origin,depth),fogLight,fogTransmittance);
+#else
+  // The scattered part from the camera fog pass (its own stage: the
+  // composition stages keep none of its code), raster fog's own colour here,
+  // exact per pixel; without the pass, no media.
+  if(cameraFogPass) {
+    float far=mediumFar(pixel,origin,depth);
+    vec3 flatLight;float flatTransmittance;
+    rasterFogFlat(direction,far,flatLight,flatTransmittance);
+    cameraFogFetch(pixel,far,fogLight,fogTransmittance);
+    fogLight+=flatLight;fogTransmittance*=flatTransmittance;
   }
-  if((frame.volumeConfig.x&1u)!=0u) {
-    volumeMarch(origin,direction,far,fogLight,fogTransmittance);
-    transparent=fogLight+fogTransmittance*transparent;tint*=fogTransmittance;
-  } else if(rasterFog) {
-    // Raster fog (volume_policy.h rasterFog): as a raster game blends it, by
-    // view depth (along the camera's axis, from the eye-relative matrix: the
-    // absolute one loses directions to rounding far from the origin), the sky
-    // left clear; and the glow of the local lights in it (rasterFogGlow), the
-    // sky's included. Laid over everything composed here as the march's
-    // result is.
-    vec4 axisNear=frame.inverseCameraRelative*vec4(0,0,0,1),axisFar=frame.inverseCameraRelative*vec4(0,0,.99999,1);
-    float forward=max(dot(direction,normalize(axisFar.xyz/axisFar.w-axisNear.xyz/axisNear.w)),0);
-    if(far<1e30) {
-      float amount=rasterFogAmount(far*forward);
-      fogTransmittance=1-amount;fogLight=frame.volumeMedium.rgb*amount;
-    }
-    // Interleaved gradient noise. Moving every frame (rasterGlowTemporal; the
-    // pattern shifted 5.588 pixels a frame over 64 frames, as Jimenez's IGN
-    // does) the upscaler's history averages the samples; held, a fixed fine
-    // pattern with nothing to trail.
-    vec2 noisePixel=vec2(pixel);
-    if(frame.volumeGrid!=0&&rasterGlowTemporal())noisePixel+=5.588238*float(frame.config.z&63u);
-    float jitter=fract(52.9829189*fract(dot(noisePixel,vec2(.06711056,.00583715))));
-    fogLight+=rasterFogGlow(origin,direction,far,forward,jitter);
-    transparent=fogLight+fogTransmittance*transparent;tint*=fogTransmittance;
-  }
-  // Light shafts (remixapi_DrawVolumeShaftsEXT): glowing air in front of the
-  // first surface, added over the medium like its own glow.
-  if(frame.volumeShaftConfig.x!=0u) {
-    float jitter=fract(52.9829189*fract(dot(vec2(pixel),vec2(.06711056,.00583715))));
-    vec3 shafts=volumeShaftGlow(origin,direction,far,jitter);
-    transparent+=shafts;fogLight+=shafts;
-  }
+#endif
+  transparent=fogLight+fogTransmittance*transparent;tint*=fogTransmittance;
   // A camera inside a translucent body (under water): its medium up to the
   // first surface, sheet or not, nearest of all. Guides stay on the surfaces.
   if(frame.cameraMedium.w>0) {
     vec3 mediumTransmittance;
-    vec3 mediumLight=cameraMedium(firstSheet>=0?firstSheet:far,mediumTransmittance);
+    vec3 mediumLight=cameraMedium(firstSheet>=0?firstSheet:mediumFar(pixel,origin,depth),mediumTransmittance);
     transparent=mediumLight+mediumTransmittance*transparent;tint*=mediumTransmittance;
     fogLight=mediumLight+mediumTransmittance*fogLight;fogTransmittance*=dot(mediumTransmittance,vec3(.2126,.7152,.0722));
   }

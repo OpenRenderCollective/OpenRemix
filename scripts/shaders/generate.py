@@ -86,9 +86,9 @@ BACKENDS = {
     'forward': ('forward', 'vulkan1.1', ('vert', 'lightmapVert', 'frag', 'prepassedFrag', 'inlineFrag', 'inlinePrepassedFrag', 'viewModelFrag', 'viewModelEarlyFrag', 'cluster', 'clusterCovered', 'shadowVert', 'shadowFrag', 'opaqueDepthFrag', 'localShadowVert', 'localShadowFrag', 'depthBatchVert', 'depthBatchFrag', 'depthBatchIndirect', 'residentVert', 'residentLightmapVert', 'residentDrawIdVert', 'residentDrawIdLightmapVert', 'residentFrag', 'residentSsrFrag', 'compositeVert', 'compositeFrag', 'compositeSingle', 'ssrFrag', 'prepassedSsrFrag', 'ssrResolve', 'ssrResolveSingle', 'ssrReduce', 'ssrTrace', 'ssrFilter', 'ssrFilterSingle', 'opaqueCull', 'opaqueEmit', 'opaqueTiles', 'opaqueTilesSingle')),
     # Shared with the raster fallback, which supports Vulkan 1.1 devices.
     'postfx': ('postfx', 'vulkan1.1', ('meter', 'resolve', 'down', 'up')),
-    'upscale': ('upscale', 'vulkan1.2', ('comp', 'vert', 'frag', 'hdr10', 'hdrUi', 'hostEdgeMask', 'hostEdge')),
+    'upscale': ('upscale', 'vulkan1.2', ('comp', 'vert', 'frag', 'hdr10', 'hdrUi', 'hostEdgeMask', 'hostEdge', 'xrEye')),
     'raster': ('raster', 'vulkan1.1', ('vert', 'frag', 'haloMask', 'haloVert', 'haloBlur', 'haloComposite', 'maskWithin', 'maskOverlay', 'spriteVert', 'spriteFrag', 'skyComposite', 'infectedVert', 'infectedFrag')),
-    'pathtrace': ('trace', 'vulkan1.2', ('vert', 'frag', 'comp', 'temporal', 'transparency', 'temporalTransparency', 'frontGuides', 'psr', 'regirPresample', 'volumeUpdate', 'orcaSparse', 'sharcOrcaSparse', 'singleTransparency', 'singleTemporalTransparency', 'sharcSingleTransparency', 'sharcSingleTemporalTransparency', 'confidence', 'gbufferVert', 'gbufferFrag', 'depthFrag', 'portalFrag', 'sharcUpdate', 'sharcResolve', 'sharcQuery', 'sharcTransparency', 'sharcTemporal', 'sharcTemporalTransparency', 'sharcConfidence', 'sigmaTemporal', 'sharcSigmaTemporal', 'localTemporal', 'localSigmaTemporal', 'sharcLocalTemporal', 'sharcLocalSigmaTemporal', 'splitLocalTemporal', 'splitLocalSigmaTemporal', 'sharcSplitLocalTemporal', 'sharcSplitLocalSigmaTemporal', 'splitLocalDirect', 'splitRestirInitial', 'splitRestirSpatial', 'indirectTemporal', 'sharcIndirectTemporal', 'vertexAssemble', 'vertexSkin', 'vertexWound', 'sparseCompact', 'sparseArgs', 'sheetTiles', 'plainComposition', 'plainCompositionTemporal', 'indirect', 'sharcIndirect', 'sheetLighting', 'sheetLightingTemporal', 'sharcSheetLighting', 'sharcSheetLightingTemporal', 'wavefrontStartTemporal', 'wavefrontTraceTemporal', 'wavefrontShadeTemporal', 'wavefrontFinishTemporal', 'sharcWavefrontStartTemporal', 'sharcWavefrontTraceTemporal', 'sharcWavefrontShadeTemporal', 'sharcWavefrontFinishTemporal', 'wavefrontTailTemporal', 'sharcWavefrontTailTemporal', 'wavefrontArgs', 'wavefrontShadowTemporal', 'sharcWavefrontShadowTemporal', 'wavefrontShadeDeferTemporal', 'sharcWavefrontShadeDeferTemporal', 'wavefrontSkyTemporal', 'sharcWavefrontSkyTemporal', 'wavefrontShadePlainTemporal', 'sharcWavefrontShadePlainTemporal', 'wavefrontShadeDeferPlainTemporal', 'sharcWavefrontShadeDeferPlainTemporal', 'wavefrontLightsTemporal', 'wavefrontPeelTemporal')),
+    'pathtrace': ('trace', 'vulkan1.2', ('vert', 'frag', 'comp', 'temporal', 'transparency', 'temporalTransparency', 'frontGuides', 'psr', 'regirPresample', 'volumeUpdate', 'orcaSparse', 'sharcOrcaSparse', 'singleTransparency', 'singleTemporalTransparency', 'sharcSingleTransparency', 'sharcSingleTemporalTransparency', 'confidence', 'gbufferVert', 'gbufferFrag', 'depthFrag', 'portalFrag', 'sharcUpdate', 'sharcResolve', 'sharcQuery', 'sharcTransparency', 'sharcTemporal', 'sharcTemporalTransparency', 'sharcConfidence', 'sigmaTemporal', 'sharcSigmaTemporal', 'localTemporal', 'localSigmaTemporal', 'sharcLocalTemporal', 'sharcLocalSigmaTemporal', 'splitLocalTemporal', 'splitLocalSigmaTemporal', 'sharcSplitLocalTemporal', 'sharcSplitLocalSigmaTemporal', 'splitLocalDirect', 'splitRestirInitial', 'splitRestirSpatial', 'indirectTemporal', 'sharcIndirectTemporal', 'vertexAssemble', 'vertexSkin', 'vertexWound', 'sparseCompact', 'sparseArgs', 'sheetTiles', 'plainComposition', 'plainCompositionTemporal', 'indirect', 'sharcIndirect', 'sheetLighting', 'sheetLightingTemporal', 'sharcSheetLighting', 'sharcSheetLightingTemporal', 'wavefrontStartTemporal', 'wavefrontTraceTemporal', 'wavefrontShadeTemporal', 'wavefrontFinishTemporal', 'sharcWavefrontStartTemporal', 'sharcWavefrontTraceTemporal', 'sharcWavefrontShadeTemporal', 'sharcWavefrontFinishTemporal', 'wavefrontTailTemporal', 'sharcWavefrontTailTemporal', 'wavefrontArgs', 'wavefrontShadowTemporal', 'sharcWavefrontShadowTemporal', 'wavefrontShadeDeferTemporal', 'sharcWavefrontShadeDeferTemporal', 'wavefrontSkyTemporal', 'sharcWavefrontSkyTemporal', 'wavefrontShadePlainTemporal', 'sharcWavefrontShadePlainTemporal', 'wavefrontShadeDeferPlainTemporal', 'sharcWavefrontShadeDeferPlainTemporal', 'wavefrontLightsTemporal', 'wavefrontPeelTemporal', 'cameraFog', 'frontComposition', 'frontCompositionTemporal', 'sharcXrEye')),
     'denoise': ('denoise', 'vulkan1.2', ('comp', 'sigma', 'local', 'localSigma', 'splitLocal', 'splitLocalSigma')),
     'particles': ('particles', 'vulkan1.1', ('simulate', 'spawn', 'args', 'vert', 'frag', 'light', 'spawnTraced')),
 }
@@ -212,14 +212,22 @@ def defines_for(backend, stage, stages):
     if stage == 'frontGuides': defines += ['-DTEMPORAL=1', '-DFRONT_GUIDES_PASS=1']
     if stage == 'psr': defines += ['-DTEMPORAL=1', '-DPSR_PASS=1']
     if stage == 'regirPresample': defines += ['-DREGIR_PRESAMPLE_PASS=1']
+    # OpenXR eye visibility (runtime/xr_resolve.h): a camera ray per eye pixel, lit from the cache.
+    if stage == 'sharcXrEye': defines += ['-DXR_EYE_PASS=1']
     if stage == 'volumeUpdate': defines += ['-DVOLUME_UPDATE_PASS=1']
     if stage == 'sparseCompact': defines += ['-DSPARSE_COMPACT_PASS=1']
     if stage == 'sparseArgs': defines += ['-DSPARSE_ARGS_PASS=1']
     # Sheet tiles: the classification of the screen's tiles, and the composition of those without a sheet.
     if stage == 'sheetTiles': defines += ['-DSHEET_TILES_PASS=1']
+    # The media in front of the first surface, for the composition stages (rendering.cpp, pathtrace.comp cameraFog).
+    if stage == 'cameraFog': defines += ['-DCAMERA_FOG_PASS=1']
     if stage in ('plainComposition', 'plainCompositionTemporal'):
         defines += ['-DTRANSPARENCY_PASS=1', '-DSINGLE_SHEET_PASS=1', '-DPLAIN_TILES_PASS=1']
         if stage == 'plainCompositionTemporal': defines += ['-DTEMPORAL=1']
+    # The sheet tiles' front composition: their pixels with one sheet, without the layers' walk and lighting.
+    if stage in ('frontComposition', 'frontCompositionTemporal'):
+        defines += ['-DTRANSPARENCY_PASS=1', '-DSINGLE_SHEET_PASS=1', '-DSINGLE_FRONT_PASS=1']
+        if stage == 'frontCompositionTemporal': defines += ['-DTEMPORAL=1']
     if stage in ('orcaSparse', 'sharcOrcaSparse'): defines += ['-DORCA_SPARSE_PASS=1']
     if stage == 'splitLocalDirect': defines += ['-DTEMPORAL=1', '-DSPLIT_LIGHTING_PASS=1']
     if stage == 'splitRestirInitial': defines += ['-DTEMPORAL=1', '-DSPLIT_LIGHTING_PASS=1', '-DLOCAL_PASS=1', '-DRESTIR_INITIAL=1']
@@ -369,6 +377,9 @@ def defines_for(backend, stage, stages):
     if backend == 'upscale' and stage in ('hostEdgeMask', 'hostEdge'):
         # Host pass edge smoothing (runtime/host_passes.cpp), with the fullscreen triangle.
         source = directory / {'hostEdgeMask': 'host_edge_mask.frag', 'hostEdge': 'host_edge.frag'}[stage]
+    if backend == 'upscale' and stage == 'xrEye':
+        # OpenXR eye resolve from the traced center view (runtime/xr_resolve.cpp).
+        source = directory / 'xr_eye.frag'
     if backend == 'raster' and stage == 'skyComposite':
         # The NUMOS sky's fullscreen composite (raster/sky.cpp).
         source = directory / 'sky.frag'

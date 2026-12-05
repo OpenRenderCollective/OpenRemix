@@ -98,6 +98,14 @@ namespace remix {
         .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
         .ppEnabledExtensionNames = extensions.data(),
     };
+    // OpenXR: the XR runtime makes the instance, adding what it needs.
+    if (m_xr && m_xr->hasInstance()) {
+      if (m_xr->createVulkanInstance(createInfo, m_instance) == VK_SUCCESS)
+        return REMIXAPI_ERROR_CODE_SUCCESS;
+      SDL_Log("OpenRemix XR: the XR runtime could not create the Vulkan instance; continuing without XR");
+      m_xr.reset();
+      m_instance = VK_NULL_HANDLE;
+    }
     return vkCreateInstance(&createInfo, nullptr, &m_instance) == VK_SUCCESS
                ? REMIXAPI_ERROR_CODE_SUCCESS
                : REMIXAPI_ERROR_CODE_HRESULT_VK_CREATE_INSTANCE_FAIL;
@@ -114,11 +122,15 @@ namespace remix {
       return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     }
 
+    // OpenXR: the headset's GPU only.
+    const VkPhysicalDevice xrDevice = m_xr && m_xr->hasInstance() ? m_xr->physicalDevice(m_instance) : VK_NULL_HANDLE;
     int bestScore = std::numeric_limits<int>::min();
     for (VkPhysicalDevice device : devices) {
       if (!m_headless && !supportsDeviceExtension(device, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
         continue;
       }
+      if (xrDevice && device != xrDevice)
+        continue;
 
       uint32_t familyCount = 0;
       vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
@@ -331,6 +343,9 @@ namespace remix {
       VkPhysicalDeviceFeatures available{};
       vkGetPhysicalDeviceFeatures(selection.physicalDevice, &available);
       m_textureCompression = available.textureCompressionBC == VK_TRUE;
+      // The OpenXR eye resolve's exposure calibration counts from fragments.
+      features.features.fragmentStoresAndAtomics = available.fragmentStoresAndAtomics;
+      m_fragmentAtomics = available.fragmentStoresAndAtomics == VK_TRUE;
       features.features.textureCompressionBC = available.textureCompressionBC;
       // Material samplers filter anisotropically wherever supported (raster
       // and traced surfaces with UV gradients; see RasterRenderer::Gpu).
@@ -519,7 +534,10 @@ namespace remix {
         .enabledExtensionCount = uint32_t(extensions.size()),
         .ppEnabledExtensionNames = extensions.data(),
     };
-    if (!succeeded(vkCreateDevice(selection.physicalDevice, &createInfo, nullptr, &m_device))) {
+    // OpenXR: the XR runtime makes the device, adding what it needs.
+    const bool xrDevice = m_xr && m_xr->hasInstance();
+    if (!succeeded(xrDevice ? m_xr->createVulkanDevice(selection.physicalDevice, createInfo, m_device)
+                            : vkCreateDevice(selection.physicalDevice, &createInfo, nullptr, &m_device))) {
       return REMIXAPI_ERROR_CODE_HRESULT_VK_CREATE_DEVICE_FAIL;
     }
 

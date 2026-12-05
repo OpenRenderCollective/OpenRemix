@@ -80,6 +80,8 @@ namespace remix {
     for (auto &depth : m_reverseDepth)
       depth = {0, 0, -1, 1};
     m_authoredViews = m_views;
+    m_authoredProjections = m_projections;
+    m_stereo = {};
     m_authoredCameras = m_cameras;
     m_authoredReverseDepth = m_reverseDepth;
     m_freeCamActive = false;

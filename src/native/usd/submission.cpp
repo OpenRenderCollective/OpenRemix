@@ -838,6 +838,111 @@ namespace remix::usd {
       subsurface_weight.weight = std::clamp(number("weight", 1), 0.f, 1.f);
       info.pNext = &subsurface_weight;
     }
+    // OpenRemix's material extensions (scene.cpp material_json "extensions"),
+    // values clamped to the ranges the runtime accepts.
+    remixapi_MaterialMetalColorEXT metal_color{};
+    remixapi_MaterialPbrRemapEXT remap{};
+    remixapi_MaterialPbrBlurEXT pbr_blur{};
+    remixapi_MaterialInfoPaintFinishEXT paint_finish{};
+    remixapi_MaterialDirectSpecularEXT direct_specular{};
+    remixapi_MaterialGradientMapEXT gradient{};
+    remixapi_MaterialBlendModulationEXT modulation{};
+    remixapi_MaterialTranslucentFogEXT fog{};
+    remixapi_MaterialTransmittanceScrollEXT tint_scroll{};
+    NativePath gradient_texture, gradient_detail, gradient_burn, modulation_mask;
+    if (const auto found = data.find("extensions"); found != data.end() && found->is_object()) {
+      const auto &x = *found;
+      const auto unit = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 0.f; };
+      const auto half = [](float v) { return std::isfinite(v) ? std::clamp(v, -65504.f, 65504.f) : 0.f; };
+      const auto pair = [&](const Json &v, float a, float b, float out[2]) {
+        out[0] = v.is_array() && v.size() == 2 ? half(v[0].get<float>()) : a;
+        out[1] = v.is_array() && v.size() == 2 ? half(v[1].get<float>()) : b;
+      };
+      const auto chain = [&](auto &ext, remixapi_StructType type) {
+        ext.sType = type;
+        // Extensions declare their pNext const or not: take whichever it is.
+        ext.pNext = (decltype(ext.pNext))(info.pNext);
+        info.pNext = &ext;
+      };
+      const bool is_opaque = data.value("kind", std::string("opaque")) != "translucent";
+      if (is_opaque) {
+        if (const auto c = x.find("metal_color"); c != x.end() && c->size() == 3) {
+          metal_color.color = {unit((*c)[0]), unit((*c)[1]), unit((*c)[2])};
+          chain(metal_color, REMIXAPI_STRUCT_TYPE_MATERIAL_METAL_COLOR_EXT);
+        }
+        if (const auto r = x.find("remap"); r != x.end()) {
+          // Absent: a map as it is (red channel, linear, unscaled).
+          remixapi_MaterialPbrChannelEXT *maps[] = {&remap.roughness, &remap.metallic};
+          const char *names[] = {"roughness", "metallic"};
+          for (unsigned i = 0; i < 2; ++i) {
+            auto &out = *maps[i];
+            const auto in = r->value(names[i], Json::object());
+            out.channel = std::min(in.value("channel", 0u), 3u);
+            out.invert = in.value("invert", false);
+            out.curve = std::min(in.value("curve", 0u), 1u);
+            const float exponent = in.value("exponent", 1.f), bias = in.value("bias", 0.f),
+                        scale = in.value("scale", 1.f);
+            out.exponent = std::isfinite(exponent) ? std::clamp(exponent, 0.f, 15.f) : 1.f;
+            out.bias = std::isfinite(bias) ? bias : 0.f;
+            out.scale = std::isfinite(scale) ? scale : 1.f;
+          }
+          chain(remap, REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_REMAP_EXT);
+        }
+        if (const auto b = x.find("pbr_blur"); b != x.end()) {
+          const float lod = b->get<float>();
+          pbr_blur.roughnessMinimumLod = std::isfinite(lod) ? std::clamp(lod, 0.f, 15.f) : 0.f;
+          chain(pbr_blur, REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_BLUR_EXT);
+        }
+        if (x.value("paint_finish", false)) {
+          paint_finish.enabled = 1;
+          chain(paint_finish, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PAINT_FINISH_EXT);
+        }
+        if (const auto s = x.find("direct_specular"); s != x.end()) {
+          direct_specular.enabled = s->get<bool>() ? 1 : 0;
+          chain(direct_specular, REMIXAPI_STRUCT_TYPE_MATERIAL_DIRECT_SPECULAR_EXT);
+        }
+        if (const auto g = x.find("gradient"); g != x.end()) {
+          gradient_texture = native_path(g->value("texture", std::string()));
+          gradient_detail = native_path(g->value("detail_texture", std::string()));
+          gradient_burn = native_path(g->value("burn_texture", std::string()));
+          gradient.gradientTexture = gradient_texture.c_str();
+          gradient.detailTexture = gradient_detail.c_str();
+          gradient.burnTexture = gradient_burn.c_str();
+          gradient.skinRow = half(g->value("skin_row", .25f));
+          gradient.clothRow = half(g->value("cloth_row", .75f));
+          pair(g->value("sprite_offset", Json()), 0, 0, gradient.spriteOffset);
+          pair(g->value("detail_u", Json()), 1, 0, gradient.detailU);
+          pair(g->value("detail_v", Json()), 0, 1, gradient.detailV);
+          pair(g->value("blood_range", Json()), 0, 1, gradient.bloodRange);
+          const auto blood = g->value("blood_color", Json::array({.5, 0, 0}));
+          gradient.bloodColor = {unit(blood[0]), unit(blood[1]), unit(blood[2])};
+          gradient.burnStrength = unit(g->value("burn_strength", 0.f));
+          chain(gradient, REMIXAPI_STRUCT_TYPE_MATERIAL_GRADIENT_MAP_EXT);
+        }
+        if (const auto m = x.find("blend_modulation"); m != x.end()) {
+          modulation_mask = native_path(m->value("mask", std::string()));
+          modulation.maskTexture = modulation_mask.c_str();
+          const auto u = m->value("u", Json::array({1, 0, 0})), v = m->value("v", Json::array({0, 1, 0}));
+          for (unsigned i = 0; i < 3; ++i) {
+            modulation.transform[0][i] = half(u[i].get<float>());
+            modulation.transform[1][i] = half(v[i].get<float>());
+          }
+          chain(modulation, REMIXAPI_STRUCT_TYPE_MATERIAL_BLEND_MODULATION_EXT);
+        }
+      } else {
+        if (const auto f = x.find("translucent_fog"); f != x.end()) {
+          fog.fogStart = f->value("start", 0.f);
+          fog.fogEnd = f->value("end", 1.f);
+          const auto tint = f->value("refract_tint", Json::array({1, 1, 1}));
+          fog.refractTint = {unit(tint[0]), unit(tint[1]), unit(tint[2])};
+          chain(fog, REMIXAPI_STRUCT_TYPE_MATERIAL_TRANSLUCENT_FOG_EXT);
+        }
+        if (const auto s = x.find("transmittance_scroll"); s != x.end()) {
+          pair(*s, 0, 0, tint_scroll.rate);
+          chain(tint_scroll, REMIXAPI_STRUCT_TYPE_MATERIAL_TRANSMITTANCE_SCROLL_EXT);
+        }
+      }
+    }
     remixapi_MaterialHandle handle{};
     resources_.createMaterial(info, handle);
     if (applyMods_)

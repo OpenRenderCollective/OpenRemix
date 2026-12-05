@@ -24,13 +24,14 @@ namespace remix {
     // contrast, then pathtrace/shaders/display.glsl) shows as `shown`: its
     // gamma, the prism tone map and the contrast undone. The tone map nears
     // 1 only asymptotically, so a channel shows at most .99 (252 of 255).
-    std::array<float, 3> displayedRadiance(const float shown[3], bool prism, float contrast) {
+    std::array<float, 3> displayedRadiance(const float shown[3], bool prism, bool bt709, float contrast) {
       std::array<float, 3> linear;
       for (int k = 0; k < 3; ++k)
         linear[k] = std::pow(std::clamp(shown[k], 0.f, .99f), 2.2f);
       if (prism) {
         // display.glsl: outset * reinhardPiecewiseSmooth(inset * c, 1, .18),
-        // outset being inset's inverse (both column-major there).
+        // outset being inset's inverse (both column-major there); in BT.709,
+        // the curve alone.
         static constexpr float inset[3][3] = {{.72634649f, .16665483f, .10699868f},
                                               {.13423698f, .70013888f, .16562414f},
                                               {.07263955f, .06012051f, .86723994f}};
@@ -44,7 +45,7 @@ namespace remix {
         };
         constexpr float anchor = .18f, range = 1 - anchor;
         auto curve = [&](float t) { return anchor + range * t / (1 + t * std::exp(-.01f / (t * t))); };
-        auto tone = apply(inset, linear);
+        auto tone = bt709 ? linear : apply(inset, linear);
         for (float &y : tone) {
           if (y <= anchor)
             continue;
@@ -55,7 +56,7 @@ namespace remix {
           }
           y = anchor + range * hi;
         }
-        linear = apply(outset, tone);
+        linear = bt709 ? tone : apply(outset, tone);
       }
       for (float &c : linear) {
         c = std::max(c, 0.f);
@@ -1326,8 +1327,8 @@ namespace remix {
       }
     }
     {
-      // The sheet lighting pass's transport.
-      const VkDeviceSize bytes = VkDeviceSize(extent.width) * extent.height * 16;
+      // The sheet lighting pass's transport, then the camera fog pass's.
+      const VkDeviceSize bytes = VkDeviceSize(extent.width) * extent.height * 32;
       if (!sheetResults || sheetResults->size < bytes) {
         auto next = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
         if (sheetResults)
@@ -1359,7 +1360,7 @@ namespace remix {
     // The backdrop's radiance: what displays as its colour at this exposure.
     std::array<float, 3> backdropRadiance{};
     if (backdrop) {
-      backdropRadiance = displayedRadiance(options.backdropColor, options.prism,
+      backdropRadiance = displayedRadiance(options.backdropColor, options.prism, options.prismPrimaries == 1,
                                            options.contrast ? options.contrastAmount : 0.f);
       for (float &c : backdropRadiance)
         c /= std::max(exposure, 1e-12f);
@@ -1499,6 +1500,7 @@ namespace remix {
     recordRegir(command);
     recordVolume(command);
     recordSharc(command);
+    recordXrEyes(command);
     recordOrca(command, extent);
     recordSparse(command, extent);
     if (denoiser) {
@@ -1938,11 +1940,40 @@ namespace remix {
     const auto multiSheetPipeline = forceFallback ? VK_NULL_HANDLE
                                     : denoiser    ? temporalTransparencyCompute
                                                   : transparencyCompute;
+    // The camera's media (the traced medium, or raster fog and its glow, and
+    // light shafts) in front of every pixel's first surface that is not a
+    // sheet, in a stage of their own: inlined in the composition stages they
+    // ran at the occupancy of the sheets' code (glass filling the screen:
+    // 8.1 ms of single-sheet composition, 3 ms without the media) and cost
+    // the plain tiles most of theirs. The composition stages read the result
+    // (featureCameraFogPass); without a medium they compose none.
+    const bool rasterFog = frame.volumeConfig[0] == 0 && frame.volumeConfig[1] == 1;
+    const bool media = (frame.volumeConfig[0] & 1) || rasterFog || frame.volumeShaftConfig[0];
+    // (It compiles with the raw or the temporal lighting passes; never a frame
+    // without the media for want of it.)
+    if (media && !cameraFogCompute)
+      awaitLightingPipelines({{trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false}});
+    const bool cameraFog = media && cameraFogCompute;
+    // The scattered light at half resolution: a sample of each 2x2 block
+    // (rtx.native.pathtrace.volumetricHalfResolution).
+    const bool fogHalf = options.volumetricHalfResolution;
+    const uint32_t fogFeatures = cameraFog ? featureCameraFogPass | (fogHalf ? featureCameraFogHalf : 0u) : 0u;
+    if (cameraFog) {
+      const VkExtent2D fogExtent = fogHalf ? VkExtent2D{(extent.width + 1) / 2, (extent.height + 1) / 2} : extent;
+      gpu::GpuScope scope(command, "Camera fog (volumetrics)", fogExtent);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+      bindTrace(command, cameraFogCompute, layout, defaultFeatures | fogFeatures);
+      vkCmdDispatch(command, (fogExtent.width + 7) / 8, (fogExtent.height + 7) / 8, 1);
+      barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
     // Sheet tiles (sheet_tiles.cpp): the sheet passes launch over the tiles
     // with a sheet, the plain composition over the rest.
     const bool tiled = sheetTiles.active;
-    if (tiled) {
+    if (tiled)
       recordSheetTiles(command, extent);
+    if (tiled || cameraFog) {
+      // (Both bind the tracer's set with the base layout.)
       if (denoiser) {
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 0, 1, &set, 0, nullptr);
         auto inputs = denoiser->inputs();
@@ -1974,7 +2005,24 @@ namespace remix {
         selectLightingPipeline(denoiser ? singleTemporalTransparencyCompute : singleTransparencyCompute);
     if (!multiSheetPipeline)
       selectedFeatures |= featureMultiSheetFallback;
-    {
+    selectedFeatures |= fogFeatures; // (the plain tiles' too)
+    if (tiled) {
+      // The sheet tiles' pixels with one sheet: the front composition, a
+      // fraction of the single-sheet stage, whose layers' walk and lighting
+      // (the multi-sheet fallback's, inlined paths and all) set its registers
+      // for every pixel. The layered tiles' layered pixels: the single-sheet
+      // stage (layeredComposition), while it composes them.
+      {
+        gpu::GpuScope scope(command, "Trace transparency (single sheet)", extent);
+        bindTrace(command, frontComposition(denoiser != nullptr), selectedLayout, selectedFeatures);
+        launchSheets(0);
+      }
+      if (!multiSheetPipeline) {
+        gpu::GpuScope scope(command, "Trace transparency (layered fallback)", extent);
+        bindTrace(command, singleTransparencyPipeline, selectedLayout, selectedFeatures | featureLayeredComposition);
+        launchSheets(32);
+      }
+    } else {
       gpu::GpuScope scope(command, "Trace transparency (single sheet)", extent);
       bindSelected(command, singleTransparencyPipeline);
       launchSheets(0);
@@ -1993,6 +2041,7 @@ namespace remix {
     const auto transparencyKey = selectedLightingKey;
     if (transparencyPipeline) {
       gpu::GpuScope scope(command, "Trace transparency (multi-sheet)", extent);
+      selectedFeatures |= fogFeatures;
       bindSelected(command, transparencyPipeline);
       launchSheets(0);
     }
@@ -2011,7 +2060,7 @@ namespace remix {
     if (skyActive)
       guardSky([&] {
         gpu::GpuScope scope(command, "NUMOS screen clouds");
-        const auto depth = denoiser ? denoiser->image(denoise::Depth) : upscale::Input{};
+        const auto depth = denoiser ? denoiser->image(denoise::OpaqueDepth) : upscale::Input{};
         numosSky->recordPostDepth(command, depth.image, depth.view);
       });
 #endif
@@ -2021,9 +2070,12 @@ namespace remix {
     if (skyActive && denoiser)
       guardSky([&] {
         gpu::GpuScope scope(command, "NUMOS composite", extent);
-        const auto color = denoiser->image(denoise::Composed), depth = denoiser->image(denoise::Depth);
+        const auto color = denoiser->image(denoise::Composed), depth = denoiser->image(denoise::OpaqueDepth);
+        const auto transmittance = denoiser->image(denoise::Transmission), background = denoiser->image(denoise::Direct);
         numosSky->recordComposite(command, color.image, color.view, depth.image, depth.view,
-                                  numosSky->environmentScale() * skySettings.radianceScale, skySettings.gameSky);
+                                  numosSky->environmentScale() * skySettings.radianceScale, skySettings.gameSky,
+                {transmittance.image, transmittance.view, background.image, background.view,
+                                   primary[0]->handle, primary[0]->view});
       });
 #endif
     stageTime(9);

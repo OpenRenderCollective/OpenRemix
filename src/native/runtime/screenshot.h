@@ -20,9 +20,10 @@ namespace remix {
   };
 
   // HDR10's back buffer texels (RGBA16F: gamma 2.2, BT.709, 1.0 at paper
-  // white, tone mapped up to `nits`' peak) as 8-bit RGBA, the image SDR
+  // white, tone mapped up to `nits`' peak, prism's curve in BT.709 when
+  // `bt709`, else in OpenRemix's primaries) as 8-bit RGBA, the image SDR
   // output would have shown.
-  void sdrFromHdr10(const uint16_t *halves, size_t pixels, HdrNits nits, uint8_t *rgba);
+  void sdrFromHdr10(const uint16_t *halves, size_t pixels, HdrNits nits, bool bt709, uint8_t *rgba);
 
   // One on-demand readback. All GPU access is on the presentation thread;
   // encoding and writing run on a worker of their own. Metal builds record
@@ -43,15 +44,16 @@ namespace remix {
     remixapi_ErrorCode requestSet(const std::filesystem::path &base, ScreenshotFormats formats, bool supported);
     // `image` in `layout`, which it is left in: 8-bit RGBA or BGRA, or
     // RGBA16F (HDR10's back buffer: gamma 2.2, BT.709, 1.0 at paper white,
-    // tone mapped up to `nits`' peak).
+    // tone mapped up to `nits`' peak, prism's curve in BT.709 when
+    // `prismBt709`, else in OpenRemix's primaries).
 #if defined(REMIX_METAL)
     // `texture` (an id<MTLTexture>) copied by `command` (an id<MTLCommandBuffer>).
-    void record(void *command, void *texture, HdrNits nits = {});
+    void record(void *command, void *texture, HdrNits nits = {}, bool prismBt709 = false);
     void complete(bool wait = false);
     void reset(bool keepRequest = false);
 #else
     void record(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer command, VkImage image, VkExtent2D extent,
-                VkFormat format, VkImageLayout layout, HdrNits nits = {});
+                VkFormat format, VkImageLayout layout, HdrNits nits = {}, bool prismBt709 = false);
     void submitted(VkFence fence);
     void complete(VkDevice device, bool wait = false);
     void reset(VkDevice device, bool keepRequest = false);
@@ -67,6 +69,7 @@ namespace remix {
     std::filesystem::path m_base; // a set's (m_requested only marks it)
     ScreenshotFormats m_formats;
     HdrNits m_nits;
+    bool m_prismBt709 = false;
 #if defined(REMIX_METAL)
     void *m_readback = nullptr, *m_command = nullptr; // retained id<MTLBuffer>, id<MTLCommandBuffer>
     struct {

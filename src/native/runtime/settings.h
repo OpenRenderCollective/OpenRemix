@@ -42,6 +42,38 @@ namespace remix::config {
     float intensity = .5f;
     bool operator==(const ParticleSettings &) const = default;
   };
+  // OpenXR stereo (runtime/xr_session.h, scene/stereo.h). The world is traced
+  // once as a center view covering both eyes; each eye is resolved from it by
+  // depth-tested reprojection. `enable` applies at startup (the XR runtime
+  // picks the Vulkan device); REMIX_XR=1 also enables it.
+  struct XrSettings {
+    bool enable = false;
+    // Compose the headset's pose onto the host's camera, recentred where the
+    // user faced when the session started (seated play in any game). A driver
+    // (remixapi_XrBeginFrameEXT) that places the host's camera at the head
+    // itself turns it off for its frames.
+    bool headLook = true;
+    float unitsPerMeter = 39.37f; // Source: inches
+    // Added to each side of the center view's horizontal field of view
+    // (tangent): what an eye sees beside near objects.
+    float parallaxMargin = .08f;
+    // The eyes' images, as a fraction of the runtime's recommended size.
+    float renderScale = 1;
+    // The traced center view's size, as a fraction of the eyes' pixel density
+    // over the union of their fields of view (runtime/xr_target.cpp); the
+    // desktop window shows it fitted. 0: the window's own size.
+    float resolution = 1;
+    // Depth-test tolerance of the reprojection, relative to the distance.
+    float depthTolerance = .03f;
+    // Trace each eye's own camera rays (path tracing with the radiance
+    // cache): its disocclusions show the surface the eye sees, lit from the
+    // cache, rather than the background stretched beside the occluder.
+    bool eyeTrace = true;
+    // Diagnostic: the desktop window shows the resolved eyes side by side;
+    // 2 also tints the disoccluded (filled) pixels.
+    uint32_t mirror = 0;
+    bool operator==(const XrSettings &) const = default;
+  };
   struct Settings {
     TraceOptions trace;
     forward::Options forward = forward::presets::source2();
@@ -119,6 +151,7 @@ namespace remix::config {
     bool hostPassEdges = true;
     SkySettings sky;
     ParticleSettings particles;
+    XrSettings xr;
     // Hidden textures
     std::vector<uint64_t> hideTextures;
     bool operator==(const Settings &) const = default;

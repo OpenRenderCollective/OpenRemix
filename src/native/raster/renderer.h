@@ -14,7 +14,7 @@ namespace remix {
     float eye[3] = {};
     float cellUnits = 0;
     uint32_t cellsPerSide = 0, levels = 0;
-    uint32_t hdr10 = 0;
+    uint32_t hdr10 = 0; // displayColor bits: 1 HDR10, 8 prism in BT.709
     float exposure = 1, peakNits = 0, paperWhiteNits = 0;
   };
   class RasterRenderer : public NativeResources {

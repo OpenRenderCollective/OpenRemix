@@ -182,6 +182,22 @@ namespace remix {
     void prepare(VkCommandBuffer command, RasterRenderer &resources, const TraceOptions &options,
                  scene::TraceFrame &scene);
     void record(VkCommandBuffer command);
+    // OpenXR eye visibility (runtime/xr_resolve.h, pathtrace/xr_eyes.cpp):
+    // before prepare, the eyes' cameras for that frame; after it, where the
+    // eye pass left its pixels (no addresses: it did not run).
+    struct XrEyes {
+      bool active = false;
+      uint32_t width = 0, height = 0; // per eye
+      float worldFromClip[2][16]{};   // inverse eye cameras (Vulkan Y), column-major
+      float position[2][3]{};
+    };
+    struct XrEyeTrace {
+      VkDeviceAddress eyes[2] = {0, 0}; // width * height uvec4 each (pathtrace.comp XR_EYE_PASS)
+      VkDeviceAddress calibration = 0;  // two slots of {int, uint} (xr_eye.frag)
+      uint32_t stride = 0, slot = 0;    // texels per row; the slot cleared for this frame
+    };
+    void setXrEyes(const XrEyes &eyes);
+    XrEyeTrace xrEyeTrace() const;
     remixapi_TracingStatisticsEXT statistics() const;
     bool adaptiveTerminationAvailable() const;
     void resetPerformance();

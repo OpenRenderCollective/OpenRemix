@@ -1,5 +1,6 @@
 // The per-instance material (remixapi_InstanceInfoMaterialEXT) and dynamic
 // textures.
+#include "scene/blend_type.h"
 #include "scene/emission.h"
 #include "scene/fixtures.h"
 #include "scene/opacity.h"
@@ -1259,6 +1260,70 @@ void floatDynamicTexture() {
     rejected([&] { r.updateTexture(plain, 0, 0, 1, 1, REMIXAPI_FORMAT_R16G16B16A16_SFLOAT_EXT, halves, 8); });
 }
 
+namespace {
+  // A material with its own alpha state sets its blend type (AperturePBR's
+  // blend_type, remixapi_MaterialInfoOpaqueEXT::blendType_value): its blend
+  // factors replace the draw call's, so an RTX Remix mod's or the toolkit's
+  // additive, multiplicative or inverted blending reaches the renderer.
+  void materialBlendType() {
+    remix::NativeResources r;
+    remixapi_MaterialInfoOpaqueEXT opaque{};
+    opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
+    opaque.albedoConstant = {1, 1, 1}; opaque.opacityConstant = 1; opaque.alphaTestType = 7;
+    remixapi_MaterialInfo info{};
+    info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO; info.pNext = &opaque;
+    uint64_t hash = 0x6100;
+    auto blendOf = [&](remixapi_InstanceInfoBlendEXT *state = nullptr) {
+      info.hash = ++hash;
+      remixapi_MaterialHandle handle;
+      r.createMaterial(info, handle);
+      auto drawInfo = instance(quad(r, ++hash, handle));
+      drawInfo.pNext = state;
+      r.drawInstance(drawInfo);
+      return r.draws().back().blend;
+    };
+    opaque.useDrawCallAlphaState = 0; opaque.blendType_hasvalue = 1; opaque.blendType_value = 6;
+    auto blend = blendOf();
+    require(blend.enabled && blend.src == 1 && blend.dst == 1, "Emissive blends ONE, ONE: additive, traced as light");
+    opaque.blendType_value = 1;
+    blend = blendOf();
+    require(blend.enabled && blend.src == 6 && blend.dst == 1, "Alpha emissive blends SRC_ALPHA, ONE");
+    opaque.blendType_value = 0; opaque.invertedBlend = 1;
+    blend = blendOf();
+    require(blend.enabled && blend.src == 7 && blend.dst == 6, "Inverted alpha swaps the source term for its complement");
+    opaque.invertedBlend = 0; opaque.blendType_value = 7;
+    blend = blendOf();
+    require(blend.src == 4 && blend.dst == 0, "Multiplicative blends DST_COLOR, ZERO");
+    // The draw call's blending, alpha untouched, behind a material blend.
+    remixapi_InstanceInfoBlendEXT drawBlend{};
+    drawBlend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT;
+    drawBlend.alphaTestCompareOp = 7; drawBlend.alphaBlendEnabled = 1;
+    drawBlend.srcColorBlendFactor = 6; drawBlend.dstColorBlendFactor = 7; drawBlend.colorBlendOp = 0;
+    drawBlend.srcAlphaBlendFactor = 1; drawBlend.dstAlphaBlendFactor = 1; drawBlend.alphaBlendOp = 0; drawBlend.writeMask = 15;
+    opaque.blendType_value = 6;
+    blend = blendOf(&drawBlend);
+    require(blend.src == 1 && blend.dst == 1 && blend.srcAlpha == 1 && blend.dstAlpha == 1,
+            "A material's blend type replaces the draw call's colour blend, keeping its alpha factors");
+    // The draw call's own alpha state keeps its blending; so does a material without a blend type.
+    opaque.useDrawCallAlphaState = 1;
+    blend = blendOf(&drawBlend);
+    require(blend.src == 6 && blend.dst == 7, "With the draw call's alpha state, its blending stays");
+    blend = blendOf();
+    require(!blend.enabled, "With the draw call's alpha state, the material's blend type is ignored");
+    opaque.useDrawCallAlphaState = 0; opaque.blendType_hasvalue = 0;
+    blend = blendOf(&drawBlend);
+    require(blend.enabled && blend.src == 6 && blend.dst == 7, "Without a blend type, the draw call's blending stays");
+    opaque.blendType_hasvalue = 1; opaque.blendType_value = 11;
+    rejected([&] { blendOf(); });
+    opaque.blendType_value = -1;
+    rejected([&] { blendOf(); });
+    // Every type has the factors its translation in dxvk-remix reads back as.
+    const std::array<std::array<uint32_t, 2>, 11> plain = {{{6, 7}, {6, 1}, {1, 6}, {2, 3}, {2, 1}, {1, 2}, {1, 1}, {4, 0}, {4, 2}, {1, 6}, {1, 2}}};
+    for (uint32_t type = 0; type < 11; ++type)
+      require(scene::blendTypeFactors(type, false) == plain[type], "Blend type factors match RTX Remix's");
+  }
+} // namespace
+
 int main() {
   reflectionBinding();
   replacementKeys();
@@ -1273,6 +1338,7 @@ int main() {
   gradientMap();
   woundCut();
   subsurface();
+  materialBlendType();
   std::puts("Instance material and dynamic textures passed");
   return 0;
 }
