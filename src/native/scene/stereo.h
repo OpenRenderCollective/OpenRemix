@@ -34,6 +34,9 @@ namespace remix::scene {
     // Added to each side of the union's horizontal tangents: what an eye sees
     // beside a near object that the center view does not.
     float parallaxMargin = 0.08f;
+    // Each eye rendered on its own (Forward+): the world camera is an eye's,
+    // not the center view covering both.
+    bool separateEyes = false;
     StereoPose reference; // recentre pose (head look), tracking space
     StereoPose head;      // tracking space
     std::array<StereoPose, 2> eyes;
@@ -49,6 +52,10 @@ namespace remix::scene {
     // framebuffer Y (as NativeResources::camera()).
     std::array<Matrix, 2> eyeCameras{};
     std::array<std::array<float, 3>, 2> eyePositions{};
+    // Each eye's world -> view and projection (without the Vulkan Y flip),
+    // and its tangents: for a renderer that draws each eye on its own.
+    std::array<Matrix, 2> eyeViews{}, eyeProjections{};
+    std::array<StereoTangents, 2> eyeTangents{};
     StereoTangents center;
   };
 

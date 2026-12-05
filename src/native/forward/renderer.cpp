@@ -93,6 +93,7 @@ namespace remix::forward {
   Renderer::Renderer() = default;
   Renderer::~Renderer() = default;
   Renderer::Gpu::~Gpu() {
+    destroyOtherView();
     localSelectionPreparation.reset();
     viewModelSun.reset();
     viewModelLocalMaps.reset();
@@ -268,7 +269,17 @@ namespace remix::forward {
       g.reflections->selectFrame(slot);
     g.rayLighting.selectFrame(slot);
     if (g.styledLighting) g.styledLighting->selectFrame(slot);
-    auto &frame = g.frames.at(slot);
+    g.resetFrame(g.frames.at(slot));
+    if (g.otherView) {
+      g.swapView();
+      if (g.reflections)
+        g.reflections->selectFrame(slot);
+      g.resetFrame(g.frames.at(slot));
+      g.swapView();
+    }
+    g.retireGeometry();
+  }
+  void Renderer::Gpu::resetFrame(Frame &frame) {
     frame.probeVisibility.reset();
     frame.styledLighting.reset();
     frame.commands.clear();
@@ -281,8 +292,99 @@ namespace remix::forward {
     frame.posedUsed = 0;
     frame.waterComposed = false;
     if (frame.pool)
-      check(vkResetDescriptorPool(g.device, frame.pool, 0));
-    g.retireGeometry();
+      check(vkResetDescriptorPool(device, frame.pool, 0));
+  }
+  void Renderer::selectView(uint32_t view) {
+    auto &g = *m_gpu;
+    view = view ? 1 : 0;
+    if (view == g.view)
+      return;
+    if (!g.otherView)
+      g.createOtherView();
+    g.swapView();
+  }
+  uint32_t Renderer::view() const { return m_gpu->view; }
+  void Renderer::Gpu::swapView() {
+    auto &o = *otherView;
+    std::swap(color, o.color);
+    std::swap(depth, o.depth);
+    std::swap(resolved, o.resolved);
+    std::swap(normalGuide, o.normalGuide);
+    std::swap(reflectanceGuide, o.reflectanceGuide);
+    std::swap(meterMaterial, o.meterMaterial);
+    std::swap(resolvedMeterMaterial, o.resolvedMeterMaterial);
+    std::swap(worldFramebuffer, o.worldFramebuffer);
+    std::swap(reflections, o.reflections);
+    std::swap(waterPass, o.waterPass);
+    std::swap(viewModelTarget, o.viewModelTarget);
+    std::swap(frames, o.frames);
+    std::swap(visibilityPool, o.visibilityPool);
+    view ^= 1;
+  }
+  void Renderer::Gpu::createOtherView() {
+    otherView = std::make_unique<View>();
+    swapView();
+    try {
+      createTargets(); // the passes exist: the images and framebuffer only
+      createViewPasses();
+      if (opaqueResumePass)
+        allocateVisibilitySets();
+      if (reflections)
+        reflections->selectFrame(slot);
+    } catch (...) {
+      swapView();
+      destroyOtherView();
+      throw;
+    }
+    swapView();
+  }
+  void Renderer::Gpu::destroyOtherView() {
+    if (!otherView)
+      return;
+    const bool selected = view != 0;
+    if (!selected)
+      swapView();
+    for (auto &frame : frames) {
+      if (frame.chartHighlightCopy) vkDestroyEvent(device, frame.chartHighlightCopy, nullptr);
+      if (frame.pool) vkDestroyDescriptorPool(device, frame.pool, nullptr);
+    }
+    frames = {};
+    if (worldFramebuffer) vkDestroyFramebuffer(device, worldFramebuffer, nullptr);
+    worldFramebuffer = VK_NULL_HANDLE;
+    reflections.reset();
+    waterPass.reset();
+    viewModelTarget.reset();
+    color.reset();
+    depth.reset();
+    resolved.reset();
+    normalGuide.reset();
+    reflectanceGuide.reset();
+    meterMaterial.reset();
+    resolvedMeterMaterial.reset();
+    if (visibilityPool) vkDestroyDescriptorPool(device, visibilityPool, nullptr);
+    visibilityPool = VK_NULL_HANDLE;
+    swapView(); // view 0's again
+    otherView.reset();
+  }
+  void Renderer::Gpu::createViewPasses() {
+    if (techniquePlan.reflectionResolve) {
+      reflections = std::make_unique<Reflections>();
+      reflections->initialize(physical, device, extent, samples, options, techniquePlan,
+                              {depth->view, normalGuide->view, reflectanceGuide->view,
+                               resolved ? resolved->view : color->view,
+                               resolved ? resolved->handle : color->handle});
+      statistics.targetBytes += reflections->targetBytes();
+    }
+    viewModelTarget = std::make_unique<viewmodel::Target>();
+    viewModelTarget->initialize(physical, device, extent, samples);
+    if (options.water) {
+      waterPass = std::make_unique<water::Pass>();
+      waterPass->initialize(physical, device, extent, samples, sceneLayout, materialLayout,
+                            {color->view, depth->view, resolved ? resolved->view : VK_NULL_HANDLE},
+                            {.rayReflections = techniquePlan.rayWater,
+                             .liveDiffuse = techniquePlan.rayDiffuse(),
+                             .bakedDirect = techniquePlan.composesBakedDirect()});
+    }
   }
   void Renderer::prepare(VkCommandBuffer command, RasterRenderer &resources, float seconds, double animationSeconds) {
     if (!std::isfinite(animationSeconds))
@@ -296,6 +398,26 @@ namespace remix::forward {
       milliseconds = std::chrono::duration<double, std::milli>(now - began).count();
       began = now;
     };
+    // A second view (XR's other eye) draws with this frame's shared work:
+    // only what is drawn from its camera is recorded again.
+    const bool secondary = m_gpu->view != 0;
+    if (secondary) {
+      auto &frame = m_gpu->frames[m_gpu->slot];
+      frame.rayInputs = m_gpu->primaryRayInputs;
+      gpu::GpuScope uploadTime(command, "Forward+ frame uploads (second view)");
+      m_gpu->prepareFrame(command, resources, animationSeconds, m_gpu->techniquePlan.receiverLighting);
+      uploadTime.close();
+      m_gpu->recordWorld(command);
+      if (m_gpu->reflections) {
+        gpu::GpuScope reflectionTime(command, "Forward+ reflection resolve and composition", m_gpu->extent);
+        m_gpu->reflections->record(command, m_gpu->slot, frame.data, m_gpu->options, frame.reflectionProbes,
+                                   {frame.skyConstants->descriptor(), m_gpu->baking->descriptor(), frame.skyImage},
+                                   m_gpu->rayLighting.reflections());
+      }
+      m_gpu->recordWater(command);
+      m_gpu->recordViewModels(command);
+      return;
+    }
     m_gpu->postProcessing->begin(command);
     gpu::GpuScope bakeTime(command, "Forward+ bake publication and transport");
     // Preset composition: offer shared inputs before diffuse work, then admit
@@ -318,6 +440,7 @@ namespace remix::forward {
                                               animationSeconds, m_gpu->slot);
     auto &frame = m_gpu->frames[m_gpu->slot];
     frame.rayInputs = rayInputs;
+    m_gpu->primaryRayInputs = rayInputs;
     step(cpu.liveScene);
     gpu::GpuScope uploadTime(command, "Forward+ frame uploads");
     m_gpu->prepareFrame(command, resources, animationSeconds, lightingPlan);

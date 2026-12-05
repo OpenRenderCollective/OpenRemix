@@ -289,8 +289,11 @@ namespace remix {
         return;
       Gpu::Command out = {};
       out.push.mvp = multiply(m_cameras[draw.camera], draw.model);
-      if (!draw.ui && !m_cameraValid[draw.camera] && draw.camera != REMIXAPI_CAMERA_TYPE_WORLD)
+      out.camera = draw.ui ? -1 : int8_t(draw.camera);
+      if (!draw.ui && !m_cameraValid[draw.camera] && draw.camera != REMIXAPI_CAMERA_TYPE_WORLD) {
         out.push.mvp = multiply(m_cameras[REMIXAPI_CAMERA_TYPE_WORLD], draw.model);
+        out.camera = REMIXAPI_CAMERA_TYPE_WORLD;
+      }
       if (cullEnabled && !silhouette && !draw.ui && !draw.spriteFlags && !draw.surface->bonesPerVertex &&
           outsideView(draw, g.mesh(draw.surface, command), out.push.mvp)) {
         ++m_profile.culledDraws;
@@ -815,6 +818,8 @@ namespace remix {
         bound.blendSet = true;
       }
       auto push = draw.push;
+      if (m_clipCorrected && draw.camera >= 0 && draw.camera < 2)
+        push.mvp = multiply(m_clipCorrection[draw.camera], push.mvp);
       if (draw.sprite) {
         std::copy_n(draw.spriteParameters, 4, push.factor);
         if (!soft)

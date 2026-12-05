@@ -183,7 +183,20 @@ namespace remix {
     // (remixapi_UpdateTextureEXT): the images are not what the last frame saw.
     uint64_t dynamicTextureGeneration() const;
 
+    // Recording the frame again for another camera (an XR eye drawn on its
+    // own): the world's and sky's draws are taken through these clip -> clip
+    // transforms (new camera * inverse(prepared camera)); nullptr: as prepared.
+    void setClipCorrection(const scene::Matrix *world, const scene::Matrix *sky) {
+      m_clipCorrected = world != nullptr;
+      if (world) {
+        m_clipCorrection[0] = *world;
+        m_clipCorrection[1] = sky ? *sky : *world;
+      }
+    }
+
   private:
+    bool m_clipCorrected = false;
+    std::array<scene::Matrix, 2> m_clipCorrection{};
     struct Gpu;
     std::unique_ptr<Gpu> m_gpu;
     Profile m_profile, m_completedProfile, m_worstProfile;

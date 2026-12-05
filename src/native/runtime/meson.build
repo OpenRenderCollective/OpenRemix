@@ -18,6 +18,7 @@ runtime_sources = files(
   'screenshot.cpp',
   'swapchain.cpp',
   'ui_status.cpp',
+  'xr_eyes.cpp',
   'xr_frame.cpp',
   'xr_target.cpp',
   'xr_ui.cpp',

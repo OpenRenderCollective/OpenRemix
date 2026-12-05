@@ -145,6 +145,11 @@ namespace remix {
           ImGui::SetTooltip("The headset view's pixel density, as a fraction of what the headset's runtime\n"
                             "recommends (SteamVR's or Meta's resolution setting). 0: the desktop window's size.\n"
                             "Capped by GPU memory. Lower it with DLSS's quality for frame rate.");
+        ui::Checkbox("Forward+: render each eye", &settings.xr.forwardStereo);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("With the Forward+ renderer, each eye is rendered with its own camera (exact\n"
+                            "stereo, about 1.5x the cost of one view). Off: one wider view is rendered and\n"
+                            "each eye is reprojected from it, as with path tracing.");
         if (!m_windowImages.empty())
           ImGui::TextDisabled("Rendering %ux%u (window %ux%u)", m_swapchainExtent.width, m_swapchainExtent.height,
                               m_windowExtent.width, m_windowExtent.height);

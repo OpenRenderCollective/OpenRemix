@@ -130,6 +130,9 @@ namespace remix::scene {
       const auto &f = input.fov[eye];
       const StereoTangents tangents{std::tan(f.left), std::tan(f.right), std::tan(f.up), std::tan(f.down)};
       const Matrix projection = stereoProjection(tangents, hostProjection);
+      result.cameras.eyeViews[eye] = inverse(eyeToWorld);
+      result.cameras.eyeProjections[eye] = projection;
+      result.cameras.eyeTangents[eye] = tangents;
       result.cameras.eyeCameras[eye] = stereoFlipY(multiply(projection, inverse(eyeToWorld)));
       result.cameras.eyePositions[eye] = {eyeToWorld[12], eyeToWorld[13], eyeToWorld[14]};
     }

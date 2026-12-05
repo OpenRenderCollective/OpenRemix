@@ -48,6 +48,12 @@ namespace remix::xr {
     void record(VkCommandBuffer command, uint32_t slot, VkImage target, VkImageLayout layout,
                 const VkDescriptorImageInfo &depth, const std::array<uint32_t, 2> &images, const ResolveParams &params);
 
+    // Each eye rendered on its own (Forward+ stereo): `sources` (the eyes'
+    // images, the center's format and size, in `layout`, left in it) drawn
+    // into the eyes' acquired images as they are.
+    void recordViews(VkCommandBuffer command, uint32_t slot, const std::array<VkImage, 2> &sources,
+                     VkImageLayout layout, const VkDescriptorImageInfo &depth, const std::array<uint32_t, 2> &images);
+
   private:
     struct Slot {
       VkImage image = VK_NULL_HANDLE;
@@ -64,7 +70,8 @@ namespace remix::xr {
     VkDevice m_device = VK_NULL_HANDLE;
     VkFormat m_centerFormat = VK_FORMAT_UNDEFINED;
     VkExtent2D m_centerExtent{};
-    std::vector<Slot> m_slots;
+    std::vector<Slot> m_slots; // per frame slot, then the second eye's per frame slot
+    uint32_t m_slotCount = 0;
     std::array<Eye, 2> m_eyes;
     VkRenderPass m_pass = VK_NULL_HANDLE;
     VkSampler m_linear = VK_NULL_HANDLE;

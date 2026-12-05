@@ -447,6 +447,7 @@ namespace remix {
       vkDestroySwapchainKHR(m_device, m_swapchain, nullptr);
     }
     m_swapchain = VK_NULL_HANDLE;
+    destroyXrSecondEye(); // its framebuffers are the scene pass's
     destroyXrTarget();
     m_swapchainImages.clear();
     m_swapchainExtent = {};

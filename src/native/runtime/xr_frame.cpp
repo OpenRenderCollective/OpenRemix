@@ -82,9 +82,21 @@ namespace remix {
       return;
     const auto &settings = m_profiles.current().xr;
     const float units = m_xrUnitsPerMeter > 0 ? m_xrUnitsPerMeter : settings.unitsPerMeter;
-    m_raster.applyStereoCamera(m_xr->stereo(settings.headLook && !m_xrDriverSeen, units, settings.parallaxMargin));
+    auto input = m_xr->stereo(settings.headLook && !m_xrDriverSeen, units, settings.parallaxMargin);
+    input.separateEyes = xrSeparateEyes();
+    m_raster.applyStereoCamera(input);
     if (m_raster.stereoCameras().valid) {
-      m_xrUnion = m_raster.stereoCameras().center;
+      const auto &stereo = m_raster.stereoCameras();
+      m_xrUnion = stereo.center;
+      if (input.separateEyes) {
+        // The frame's target is an eye's: the larger eye's field of view.
+        float width = 0, height = 0;
+        for (const auto &t : stereo.eyeTangents) {
+          width = std::max(width, std::abs(t.right - t.left));
+          height = std::max(height, std::abs(t.up - t.down));
+        }
+        m_xrUnion = {-width / 2, width / 2, height / 2, -height / 2};
+      }
       m_xrUnionKnown = true;
     }
     // The eyes' own camera rays, traced with this frame (pathtrace/xr_eyes.cpp).
@@ -116,6 +128,30 @@ namespace remix {
     const auto &stereo = raster.stereoCameras();
     if (!stereo.valid)
       return;
+    // Forward+, each eye on its own: the second eye drawn now, then both eyes'
+    // images as they are (runtime/xr_eyes.cpp).
+    if (raster.stereoEye() == 0 && xrSeparateEyes()) {
+      const VkImage second = xrRecordSecondEye(buffer);
+      if (second) {
+        std::array<uint32_t, 2> images{};
+        if (!m_xr->acquire(images))
+          return;
+        try {
+          if (!m_xrResolve.matches(m_swapchainFormat, m_swapchainExtent))
+            m_xrResolve.create(m_physicalDevice, m_device, m_xr->targets(), gpuFrameCount, m_swapchainFormat,
+                               m_swapchainExtent);
+        } catch (VkResult result) {
+          if (result == VK_ERROR_DEVICE_LOST)
+            throw;
+          SDL_Log("OpenRemix XR: eye resolve unavailable (Vulkan %d)", int(result));
+          return;
+        }
+        gpu::GpuScope scope(buffer, "OpenXR eyes", m_xr->status().eye);
+        m_xrResolve.recordViews(buffer, m_frameIndex, {target, second}, layout, {}, images);
+        m_xrRecorded = true;
+        return;
+      }
+    }
     // The scene's depth as the composite wrote it (soft overlays' copy).
     raster.requestSceneDepth();
     if (!raster.sceneDepth().imageView)
