@@ -1,4 +1,5 @@
 #include "scene/images.h"
+#include "scene/packages.h"
 #include <remix/remix_native_ext.h>
 
 #include <algorithm>
@@ -820,9 +821,36 @@ namespace remix::scene {
     return decode(uint32_t(width), uint32_t(height), 1, true, 0, false, pixels.get(), size_t(width) * height * 4);
   }
 
+  // loadTexturePreview's stand-in from a whole texture.
+  static Pixels previewOf(Pixels whole, uint32_t maxEdge) {
+    if (whole.compressed) {
+      const auto &c = *whole.compressed;
+      Pixels preview{c.previewWidth, c.previewHeight, whole.srgb, {c.preview}};
+      if (!c.hdrPreview.empty())
+        preview.hdrMips = {c.hdrPreview};
+      preview.twoChannel = whole.twoChannel;
+      return preview;
+    }
+    // HDR levels stay whole: a dome light's, loaded once.
+    if (!whole.hdrMips.empty() || std::max(whole.width, whole.height) <= maxEdge)
+      return whole;
+    if (whole.mips.size() < 2)
+      generateMips(whole);
+    size_t first = 0;
+    while (first + 1 < whole.mips.size() && std::max(whole.width >> first, whole.height >> first) > maxEdge)
+      ++first;
+    Pixels preview{std::max(1u, whole.width >> first), std::max(1u, whole.height >> first), whole.srgb};
+    preview.mips.assign(std::make_move_iterator(whole.mips.begin() + first), std::make_move_iterator(whole.mips.end()));
+    preview.twoChannel = whole.twoChannel;
+    return preview;
+  }
+
   Pixels loadTexture(const std::filesystem::path &path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
+      // A packaged mod's texture (scene/packages.h).
+      if (auto packaged = readPackaged(path); !packaged.empty())
+        return decodeTextureFile(packaged);
       throw REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     }
     const auto length = file.tellg();
@@ -840,7 +868,16 @@ namespace remix::scene {
   Pixels loadTexturePreview(const std::filesystem::path &path, uint32_t maxEdge) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
-      throw REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+      // A packaged mod's texture: only the levels that fit are read and inflated.
+      // One without a level that small takes the whole-texture path below.
+      auto packaged = readPackaged(path, maxEdge);
+      if (packaged.empty())
+        throw REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+      auto preview = decodeTextureFile(packaged);
+      // HDR levels stay whole, as previewOf keeps a loose file's.
+      if (preview.hdrMips.empty() && std::max(preview.width, preview.height) <= maxEdge)
+        return preview;
+      return previewOf(loadTexture(path), maxEdge);
     }
     const auto length = uint64_t(file.tellg());
     // Bytes per block of a block-compressed DDS's header, else 0.
@@ -906,27 +943,7 @@ namespace remix::scene {
       }
     }
     file.close();
-    auto whole = loadTexture(path);
-    if (whole.compressed) {
-      const auto &c = *whole.compressed;
-      Pixels preview{c.previewWidth, c.previewHeight, whole.srgb, {c.preview}};
-      if (!c.hdrPreview.empty())
-        preview.hdrMips = {c.hdrPreview};
-      preview.twoChannel = whole.twoChannel;
-      return preview;
-    }
-    // HDR levels stay whole: a dome light's, loaded once.
-    if (!whole.hdrMips.empty() || std::max(whole.width, whole.height) <= maxEdge)
-      return whole;
-    if (whole.mips.size() < 2)
-      generateMips(whole);
-    size_t first = 0;
-    while (first + 1 < whole.mips.size() && std::max(whole.width >> first, whole.height >> first) > maxEdge)
-      ++first;
-    Pixels preview{std::max(1u, whole.width >> first), std::max(1u, whole.height >> first), whole.srgb};
-    preview.mips.assign(std::make_move_iterator(whole.mips.begin() + first), std::make_move_iterator(whole.mips.end()));
-    preview.twoChannel = whole.twoChannel;
-    return preview;
+    return previewOf(loadTexture(path), maxEdge);
   }
 
   namespace {

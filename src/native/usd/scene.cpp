@@ -3,6 +3,8 @@
 #include "capture_categories.h"
 #include "skinning.h"
 #include "snapshot.h"
+#include "platform/utf8_path.h"
+#include "scene/packages.h"
 
 #include <algorithm>
 #include <array>
@@ -139,6 +141,9 @@ namespace remix::usd {
         auto resolved = ArGetResolver().Resolve(identifier);
         if (!resolved.empty())
           return resolved.GetPathString();
+        // A packaged mod's texture: in a Remix asset package, not on disk.
+        if (!identifier.empty() && !scene::packageOf(utf8Path(identifier)).empty())
+          return identifier;
         // A missing strong opinion must not silently fall back to a weaker texture.
         break;
       }

@@ -87,6 +87,7 @@ if not metal_backend
   subdir('third_party/openxr')
 endif
 subdir('third_party/xz-embedded')
+subdir('third_party/libdeflate-gdeflate')
 subdir('third_party/jxrlib')
 if metal_backend
   subdir('third_party/spirv-cross')

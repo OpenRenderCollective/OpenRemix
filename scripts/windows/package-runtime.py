@@ -108,6 +108,7 @@ def package(build, sdl, output):
         "src/native/pathtrace/shaders/LICENSE-eon.txt": "EON.txt",
         "third_party/fsr31/LICENSE.txt": "FSR31.txt",
         "third_party/xz-embedded/COPYING": "XZ-Embedded.txt",
+        "third_party/libdeflate-gdeflate/COPYING": "libdeflate.txt",
     }
     for source, name in notices.items():
         bundle.copy(root / source, "licenses/" + name)
