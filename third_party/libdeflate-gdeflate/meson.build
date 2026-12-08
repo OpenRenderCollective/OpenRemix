@@ -3,7 +3,7 @@
 gdeflate_include = include_directories('.')
 gdeflate_cpu = host_machine.cpu_family() in ['aarch64', 'arm'] ? 'lib/arm/cpu_features.c' : 'lib/x86/cpu_features.c'
 gdeflate_decoder = static_library('gdeflate_decoder',
-  ['lib/gdeflate_decompress.c', 'lib/utils.c', gdeflate_cpu],
+  ['lib/gdeflate_decompress.c', 'lib/crc32.c', 'lib/utils.c', gdeflate_cpu],
   include_directories : gdeflate_include,
   gnu_symbol_visibility : 'hidden', pic : true, override_options : ['warning_level=0', 'werror=false'])
 gdeflate_dep = declare_dependency(link_with : gdeflate_decoder, include_directories : gdeflate_include)

@@ -7,7 +7,8 @@ pins as its `3rdparty/libdeflate` submodule. Used under the MIT license in `COPY
 Only the files the GDeflate decoder and encoder include are vendored (`libdeflate.h`,
 `common/`, and the listed `lib/` files); `sources.sha256` lists the checksums.
 
-The runtime links the decoder (`gdeflate_decompress.c`, which includes
-`deflate_decompress.c`) to read GDeflate data blobs in Remix asset packages
-(`src/native/scene/packages.cpp`). The encoder (`gdeflate_compress.c`) is built
+The runtime links the decoder (`gdeflate_decompress.c`) and `crc32.c` to read and
+check GDeflate data blobs in Remix asset packages (`src/native/scene/packages.cpp`).
+The decoder does not bound its reads by the end of its input; `packages.cpp`
+reads blobs into a zero-padded buffer for that reason. The encoder (`gdeflate_compress.c`) is built
 only for tests that write packages.

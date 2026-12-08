@@ -874,7 +874,8 @@ namespace remix::scene {
       if (packaged.empty())
         throw REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
       auto preview = decodeTextureFile(packaged);
-      if (std::max(preview.width, preview.height) <= maxEdge)
+      // HDR levels stay whole, as previewOf keeps a loose file's.
+      if (preview.hdrMips.empty() && std::max(preview.width, preview.height) <= maxEdge)
         return preview;
       return previewOf(loadTexture(path), maxEdge);
     }

@@ -14,7 +14,8 @@ for manifest, base in [(root / 'tests/abi/headers.sha256', root),
                        (root / 'third_party/sharc/sources.sha256', root / 'third_party/sharc'),
                        (root / 'third_party/fsr31/sources.sha256', root / 'third_party/fsr31'),
                        (root / 'third_party/dlss/sources.sha256', root / 'third_party/dlss'),
-                       (root / 'third_party/xz-embedded/sources.sha256', root / 'third_party/xz-embedded')]:
+                       (root / 'third_party/xz-embedded/sources.sha256', root / 'third_party/xz-embedded'),
+                       (root / 'third_party/libdeflate-gdeflate/sources.sha256', root / 'third_party/libdeflate-gdeflate')]:
     for line in manifest.read_text().splitlines():
         checksum, filename = line.split('  ', 1)
         content = (base / filename).read_bytes()

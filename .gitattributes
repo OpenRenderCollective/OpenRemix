@@ -8,3 +8,4 @@ third_party/imgui/** -text
 third_party/nrd/** -text
 third_party/sharc/** -text
 third_party/xz-embedded/** -text
+third_party/libdeflate-gdeflate/** -text

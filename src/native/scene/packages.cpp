@@ -4,6 +4,7 @@
 #include <libdeflate.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstring>
 #include <fstream>
@@ -12,6 +13,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 
 // The container is dxvk-remix's AssetPackage (rtx_asset_package.h): a 16-byte
@@ -40,6 +42,15 @@ namespace remix::scene {
     constexpr size_t tileSize = 64 * 1024;
     // loadTexture's limit on a texture file.
     constexpr uint64_t maxTextureBytes = 512ull * 1024 * 1024;
+    // A package's tables (36 bytes and a name per texture): far above any real mod's.
+    constexpr uint64_t maxTableBytes = 64ull * 1024 * 1024;
+    // The vendored GDeflate decoder refills its bit buffers without checking the
+    // end of its input: a damaged tile reads on past it, by at most about an eighth
+    // of a tile and a block header before it fails. Blobs are read into a buffer
+    // this much longer, zero-filled (zeros fail the decoder's own checks quickly).
+    constexpr size_t inflateSlack = tileSize;
+    // How long a scanned folder is trusted before its packages are stat'ed again.
+    constexpr auto recheckInterval = std::chrono::seconds(1);
 
     enum class AssetType : uint8_t { unknown, image1d, image2d, image3d, imageCube, buffer };
     struct Asset {
@@ -53,6 +64,7 @@ namespace remix::scene {
       uint64_t offset = 0;
       uint8_t compression = 0, flags = 0;
       uint32_t size = 0;
+      uint32_t crc = 0; // CRC32 of the inflated bytes; 0: not given
     };
     struct Stamp {
       std::filesystem::file_time_type time{};
@@ -68,6 +80,10 @@ namespace remix::scene {
     };
     struct Folder {
       std::filesystem::file_time_type time{};
+      std::chrono::steady_clock::time_point checked{};
+      // Every package file seen, mounted or not: one that failed (say, half
+      // copied) is tried again once it changes.
+      std::map<std::filesystem::path, Stamp> files;
       std::vector<std::shared_ptr<const Package>> packages; // alphabetically last first
     };
 
@@ -75,6 +91,12 @@ namespace remix::scene {
       T value;
       std::memcpy(&value, data, sizeof(T));
       return value;
+    }
+    // A path as UTF-8 text: path::string() throws on Windows for names outside
+    // the ANSI code page. (Before C++20, and in GCC 8's library, u8string is std::string.)
+    std::string utf8(const std::filesystem::path &path) {
+      const auto text = path.generic_u8string();
+      return std::string(text.begin(), text.end());
     }
     std::string key(std::string name) {
       for (auto &c : name)
@@ -96,7 +118,7 @@ namespace remix::scene {
         return {};
       const uint64_t dictionary = read<uint64_t>(header + 8);
       if (read<uint32_t>(header) != packageMagic || read<uint32_t>(header + 4) != packageVersion ||
-          dictionary < sizeof(header) || dictionary + 4 > stamp.size)
+          dictionary < sizeof(header) || dictionary + 4 > stamp.size || stamp.size - dictionary > maxTableBytes)
         return {};
       // The tables are small (20 + 16 bytes an entry, a name each): read them whole.
       std::vector<uint8_t> tables(size_t(stamp.size - dictionary));
@@ -135,6 +157,7 @@ namespace remix::scene {
         b.compression = uint8_t(bits >> 40);
         b.flags = uint8_t(bits >> 48);
         b.size = read<uint32_t>(d + 8);
+        b.crc = read<uint32_t>(d + 12);
       }
       const char *name = reinterpret_cast<const char *>(tables.data() + namesAt);
       const char *end = reinterpret_cast<const char *>(tables.data() + tables.size());
@@ -149,43 +172,53 @@ namespace remix::scene {
     }
 
     std::mutex foldersLock;
-    std::unordered_map<std::string, Folder> folders;
+    std::map<std::filesystem::path, Folder> folders;
 
-    // The folder's packages, rescanned when the folder or one of them changed.
+    // The folder's packages, rescanned when the folder or one of its package
+    // files changed (checked at most every recheckInterval).
     std::vector<std::shared_ptr<const Package>> packagesIn(const std::filesystem::path &directory) {
+      const auto now = std::chrono::steady_clock::now();
+      std::lock_guard lock(foldersLock);
+      auto &folder = folders[directory];
+      if (folder.checked != std::chrono::steady_clock::time_point{} && now - folder.checked < recheckInterval)
+        return folder.packages;
+      folder.checked = now;
       std::error_code error;
       const auto time = std::filesystem::last_write_time(directory, error);
-      if (error)
+      if (error) {
+        folder = Folder{{}, now, {}, {}};
         return {};
-      std::lock_guard lock(foldersLock);
-      auto &folder = folders[directory.string()];
-      bool current = folder.time == time && folder.time != std::filesystem::file_time_type{};
-      for (size_t i = 0; current && i < folder.packages.size(); ++i) {
-        Stamp now;
-        current = stamp(folder.packages[i]->file, now) && now == folder.packages[i]->stamp;
+      }
+      bool current = folder.time == time;
+      for (auto it = folder.files.begin(); current && it != folder.files.end(); ++it) {
+        Stamp stamped;
+        current = stamp(it->first, stamped) && stamped == it->second;
       }
       if (current)
         return folder.packages;
       std::map<std::string, std::shared_ptr<const Package>, std::greater<>> found;
+      std::map<std::filesystem::path, Stamp> files;
       for (auto it = std::filesystem::directory_iterator(directory, error);
            !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
-        auto extension = key(it->path().extension().string());
+        const auto extension = key(utf8(it->path().extension()));
         std::error_code regular;
         if ((extension != ".pkg" && extension != ".rtxio") || !it->is_regular_file(regular))
           continue;
-        Stamp now;
-        if (!stamp(it->path(), now))
+        Stamp stamped;
+        if (!stamp(it->path(), stamped))
           continue;
+        files.emplace(it->path(), stamped);
         std::shared_ptr<const Package> package;
         for (const auto &old : folder.packages)
-          if (old->file == it->path() && old->stamp == now)
+          if (old->file == it->path() && old->stamp == stamped)
             package = old;
         if (!package)
-          package = mount(it->path(), now);
+          package = mount(it->path(), stamped);
         if (package)
-          found.emplace(it->path().filename().string(), std::move(package));
+          found.emplace(utf8(it->path().filename()), std::move(package));
       }
       folder.time = time;
+      folder.files = std::move(files);
       folder.packages.clear();
       for (auto &[name, package] : found)
         folder.packages.push_back(std::move(package));
@@ -196,15 +229,23 @@ namespace remix::scene {
       std::shared_ptr<const Package> package;
       uint32_t asset = 0;
     };
+    // Not found as well for a path the filesystem library rejects.
     Found find(const std::filesystem::path &path) {
-      const auto absolute = std::filesystem::absolute(path).lexically_normal();
-      for (auto directory = absolute.parent_path();; directory = directory.parent_path()) {
-        const auto name = key(absolute.lexically_relative(directory).generic_string());
-        for (const auto &package : packagesIn(directory))
-          if (auto it = package->names.find(name); it != package->names.end())
-            return {package, it->second};
-        if (directory == directory.parent_path() || directory.empty())
+      try {
+        std::error_code error;
+        const auto absolute = std::filesystem::absolute(path, error).lexically_normal();
+        if (error || absolute.empty())
           return {};
+        for (auto directory = absolute.parent_path();; directory = directory.parent_path()) {
+          const auto name = key(utf8(absolute.lexically_relative(directory)));
+          for (const auto &package : packagesIn(directory))
+            if (auto it = package->names.find(name); it != package->names.end())
+              return {package, it->second};
+          if (directory == directory.parent_path() || directory.empty())
+            return {};
+        }
+      } catch (const std::system_error &) { // filesystem_error included
+        return {};
       }
     }
 
@@ -248,8 +289,9 @@ namespace remix::scene {
       libdeflate_gdeflate_decompressor *d = libdeflate_alloc_gdeflate_decompressor();
       ~Decompressor() { libdeflate_free_gdeflate_decompressor(d); }
     };
-    // Inflates a GDEFLATE_1_0 blob into exactly out.size() bytes.
-    void inflate(const std::vector<uint8_t> &in, std::span<uint8_t> out) {
+    // Inflates a GDEFLATE_1_0 blob into exactly out.size() bytes. `in` must be
+    // followed by inflateSlack readable bytes.
+    void inflate(std::span<const uint8_t> in, std::span<uint8_t> out) {
       thread_local Decompressor decompressor;
       if (!decompressor.d)
         throw std::bad_alloc();
@@ -298,19 +340,25 @@ namespace remix::scene {
         throw unavailable;
       if (blob.compression > 1)
         throw unavailable;
-      if (blob.offset + blob.size > package.stamp.size || (!blob.compression && blob.size != bytes))
-        throw invalid;
-      std::vector<uint8_t> raw(blob.size);
-      file.seekg(std::streamoff(blob.offset));
-      if (!file.read(reinterpret_cast<char *>(raw.data()), std::streamsize(raw.size())))
+      if (blob.offset + blob.size > package.stamp.size || (!blob.compression && blob.size != bytes) ||
+          bytes > maxTextureBytes)
         throw invalid;
       const size_t at = out.size();
+      file.seekg(std::streamoff(blob.offset));
       if (!blob.compression) {
-        out.insert(out.end(), raw.begin(), raw.end());
-        return;
+        out.resize(at + blob.size);
+        if (!file.read(reinterpret_cast<char *>(out.data() + at), std::streamsize(blob.size)))
+          throw invalid;
+      } else {
+        std::vector<uint8_t> raw(size_t(blob.size) + inflateSlack);
+        if (!file.read(reinterpret_cast<char *>(raw.data()), std::streamsize(blob.size)))
+          throw invalid;
+        out.resize(at + size_t(bytes));
+        inflate(std::span<const uint8_t>(raw.data(), blob.size), std::span(out).subspan(at));
       }
-      out.resize(at + size_t(bytes));
-      inflate(raw, std::span(out).subspan(at));
+      // A package rewritten since it was mounted, or damaged, is not misread.
+      if (blob.crc && libdeflate_crc32(0, out.data() + at, out.size() - at) != blob.crc)
+        throw invalid;
     }
     void put(std::vector<uint8_t> &data, size_t at, uint32_t value) { std::memcpy(data.data() + at, &value, 4); }
   } // namespace
@@ -345,7 +393,8 @@ namespace remix::scene {
       else if (level >= loose)
         skipped += sizes[level];
     }
-    if (total > maxTextureBytes)
+    // `skipped` too: the whole tail is read before its upper levels are dropped.
+    if (total + skipped > maxTextureBytes)
       throw invalid;
 
     std::vector<uint8_t> dds(148);
