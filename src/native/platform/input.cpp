@@ -150,9 +150,10 @@ namespace remix {
         m_startedTextInput = true;
       }
     } else {
-      // In a host's own window the host may have text input on for itself
-      // (Xash3D's console): stopping it every frame left the console deaf.
-      if (SDL_TextInputActive(m_window) && (!m_embedded || m_startedTextInput))
+      // The host may have text input on for itself (Xash3D's console and
+      // menus), also in a window Remix made and the host took over: stopping
+      // it every frame left the host deaf. Only stop what Remix started.
+      if (SDL_TextInputActive(m_window) && m_startedTextInput)
         SDL_StopTextInput(m_window);
       m_startedTextInput = false;
     }
