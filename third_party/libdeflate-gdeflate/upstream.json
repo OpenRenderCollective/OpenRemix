@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/NVIDIA/libdeflate",
+  "revision": "8ba9502fb30d2bf728592d121f0d402e40c8cb05",
+  "pinnedBy": "https://github.com/microsoft/DirectStorage/tree/main/GDeflate (submodule GDeflate/3rdparty/libdeflate)",
+  "path": "third_party/libdeflate-gdeflate"
+}

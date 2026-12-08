@@ -68,3 +68,6 @@ test('Particle emitters: validation, presets, slices and spawns', particles_test
 stereo_test = executable('remix-stereo-test', 'stereo.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Stereo center camera, eyes and head look', stereo_test)
+packages_test = executable('remix-packages-test', 'packages.cpp',
+  include_directories : test_includes, link_with : scene_library, dependencies : gdeflate_encoder_dep)
+test('Remix asset packages and GDeflate blobs', packages_test, args : [meson.current_build_dir() / 'packages'], timeout : 120)

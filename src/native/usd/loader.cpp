@@ -1,5 +1,6 @@
 #include "usd/loader.h"
 #include "scene/images.h"
+#include "scene/packages.h"
 #include "scene/types.h"
 #include "platform/utf8_path.h"
 #include <charconv>
@@ -531,8 +532,13 @@ namespace remix::usd {
       for (auto &material : result.scene["materials"]) {
         material["hash"] = capturedHash(material["id"]);
         for (auto it = material.begin(); it != material.end(); ++it)
-          if (it.key().ends_with("_texture") && it.value().is_string() && !it.value().get<std::string>().empty())
+          if (it.key().ends_with("_texture") && it.value().is_string() && !it.value().get<std::string>().empty()) {
             result.dependencies.insert(it.value());
+            // A packaged texture changes with its package.
+            if (std::error_code missing; !std::filesystem::exists(utf8Path(it.value().get<std::string>()), missing))
+              if (auto package = scene::packageOf(utf8Path(it.value().get<std::string>())); !package.empty())
+                result.dependencies.insert(package.string());
+          }
       }
       for (const auto &light : result.scene["lights"])
         for (const char *key : {"texture", "ies", "cookie"})
