@@ -3669,6 +3669,66 @@ float rasterFogAmount(float viewDepth) {
   float k=frame.volumeParams.z*max(viewDepth,0);
   return 1-exp(-(frame.volumeParams.w==2?k*k:k));
 }
+// rasterFogAmount with the fog `mean` times as dense along the way
+// (rasterFogMeanDensity): its optical depth scaled, linear fog's amount.
+float rasterFogAmountScaled(float viewDepth,float mean) {
+  if(frame.volumeParams.w==3)return clamp((viewDepth-frame.volumeParams.x)*frame.volumeParams.y*mean,0,1);
+  float k=frame.volumeParams.z*max(viewDepth,0);
+  return 1-exp(-(frame.volumeParams.w==2?k*k:k)*mean);
+}
+// Raster fog's density noise (volume_policy.h rasterFogNoise; frame.volumeNoise
+// x strength, y cells per world unit, z reach, w the fog colour's samples):
+// value noise on a lattice of hashed corners, repeating every 256 cells (the
+// wind's offset wraps by that).
+float rasterNoise3(vec3 p) {
+  vec3 i=floor(p),f=p-i;
+  f=f*f*(3-2*f);
+  uvec3 c=uvec3(ivec3(i))&255u;
+  float corner[8];
+  for(uint k=0u;k<8u;++k) {
+    uvec3 at=(c+uvec3(k&1u,(k>>1)&1u,(k>>2)&1u))&255u;
+    corner[k]=float(hash(at.x+hash(at.y+hash(at.z+0x5bd1e995u)))>>8)*(1./16777216.);
+  }
+  return mix(mix(mix(corner[0],corner[1],f.x),mix(corner[2],corner[3],f.x),f.y),
+             mix(mix(corner[4],corner[5],f.x),mix(corner[6],corner[7],f.x),f.y),f.z);
+}
+// How dense the fog is at world point `p`, about 1 on average: three octaves,
+// each finer one blown faster by the wind (whole multiples of the offset, so
+// they too wrap with it), so the fog billows as it drifts. Pulled apart by a
+// smoothstep into thick patches and clear gaps, as much as the strength says.
+// `perUnit`: the noise's cells per world unit; `wind`: the wind's offset in
+// those cells (wrapped by the 256 they repeat over).
+float rasterFogNoise(vec3 p,float perUnit,vec3 wind) {
+  vec3 q=p*perUnit;
+  float n=rasterNoise3(q-wind)*.5714
+         +rasterNoise3((q-wind*2)*2+vec3(17.3,5.1,41.7))*.2857
+         +rasterNoise3((q-wind*3)*4+vec3(3.7,29.9,11.3))*.1429;
+  return mix(1,2*smoothstep(.25,.75,n),frame.volumeNoise.x);
+}
+float rasterFogDensity(vec3 p) {
+  return frame.volumeNoise.x<=0?1:rasterFogNoise(p,frame.volumeNoise.y,frame.volumeNoiseOffset.xyz);
+}
+// The sun's glow: noise of its own size (volumeNoiseSun), else the fog's
+// density `fog`.
+float rasterFogSunDensity(vec3 p,float fog) {
+  return frame.volumeNoise.x<=0||frame.volumeNoiseSun.w<=0?fog
+                                  :rasterFogNoise(p,frame.volumeNoiseSun.w,frame.volumeNoiseSun.xyz);
+}
+// The fog's mean density along [0, far] of a camera ray: the noise sampled
+// out to its reach (volumeNoise.z), spaced quadratically as rasterOpenGlow's
+// (the near fog counts most) at each span's middle (no jitter: the fog colour
+// is composed at full resolution without history); past it, even fog.
+float rasterFogMeanDensity(vec3 origin,vec3 direction,float far) {
+  if(frame.volumeNoise.x<=0||far<=0)return 1;
+  float reach=min(far,frame.volumeNoise.z),sum=0,near=0;
+  uint steps=max(uint(frame.volumeNoise.w),1u);
+  for(uint i=0u;i<steps;++i) {
+    float u=float(i+1u)/float(steps),next=reach*u*u;
+    sum+=rasterFogDensity(origin+direction*((near+next)*.5))*(next-near);
+    near=next;
+  }
+  return (sum+(far-reach))/far;
+}
 // The sun's and the sky's light scattered towards the camera by the raster
 // fog along [0, far], up to where the fog leaves 5% (rasterGlowMarch):
 // volumeFrame.z samples spaced quadratically (the near fog counts most),
@@ -3694,11 +3754,12 @@ vec3 rasterOpenGlow(vec3 origin,vec3 direction,float far,float forward,float jit
     float u=float(i+1u)/float(steps),next=reach*u*u;
     float t=mix(near,next,jitter);
     vec3 p=origin+direction*t;
-    float weight=(1-rasterFogAmount(t*forward))*(next-near);
+    float span=(1-rasterFogAmount(t*forward))*(next-near);
+    float fog=skySize!=0u||frame.volumeNoiseSun.w<=0?rasterFogDensity(p):1,weight=span*fog;
     if(sunSize!=0u) {
       float shadow=rasterMapShadow(rasterSunSlot,sunFirst,sunSize,p);
       if(shadow>=0)sunLit=shadow;
-      if(sunLit>0)sun+=sunLit*cloudShadow(p)*weight;
+      if(sunLit>0)sun+=sunLit*cloudShadow(p)*span*rasterFogSunDensity(p,fog);
     }
     for(uint part=0u;part<rasterSkyMaps;++part) {
       if(all(equal(skyLight[part],vec3(0))))continue;
@@ -3809,7 +3870,7 @@ vec3 rasterFogGlow(vec3 origin,vec3 direction,float far,float forward,float jitt
         intensity=intensityKind.rgb*mix(twoSided?.5:.25,facing,normalCoherence.w);
       }
       // Each sample's share of the integral of 1 / (d^2 + r^2) is angle / h.
-      sum+=intensity*(falloff*lit*(1-rasterFogAmount(t*forward)));
+      sum+=intensity*(falloff*lit*(1-rasterFogAmount(t*forward))*rasterFogDensity(toPoint+centre));
     }
     glow+=weight*(sphere?sum*(angle/h*3.14159265359*radius*radius*light.corners[1].w*frame.volumeLightScales.y)
                         :sum*(angle/h*frame.volumeLightScales.z));
@@ -3983,10 +4044,10 @@ float rasterFogForward(vec3 direction) {
   vec4 axisNear=frame.inverseCameraRelative*vec4(0,0,0,1),axisFar=frame.inverseCameraRelative*vec4(0,0,.99999,1);
   return max(dot(direction,normalize(axisFar.xyz/axisFar.w-axisNear.xyz/axisNear.w)),0);
 }
-void rasterFogFlat(vec3 direction,float far,out vec3 light,out float transmittance) {
+void rasterFogFlat(vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
   light=vec3(0);transmittance=1;
   if(!rasterFogActive||far>=1e30)return;
-  float amount=rasterFogAmount(far*rasterFogForward(direction));
+  float amount=rasterFogAmountScaled(far*rasterFogForward(direction),rasterFogMeanDensity(origin,direction,far));
   transmittance=1-amount;light=frame.volumeMedium.rgb*amount;
 }
 // What the media scatter towards the camera: the traced medium (volumeMarch,
@@ -4022,7 +4083,7 @@ void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 
 // Both parts (the Metal backend's composition, which has no camera fog pass).
 void cameraFog(ivec2 pixel,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
   vec3 flatLight;float flatTransmittance;
-  rasterFogFlat(direction,far,flatLight,flatTransmittance);
+  rasterFogFlat(origin,direction,far,flatLight,flatTransmittance);
   cameraFogScatter(pixel,origin,direction,far,light,transmittance);
   light+=flatLight;transmittance*=flatTransmittance;
 }
@@ -5219,7 +5280,7 @@ void main() {
   if(cameraFogPass) {
     float far=mediumFar(pixel,origin,depth);
     vec3 flatLight;float flatTransmittance;
-    rasterFogFlat(direction,far,flatLight,flatTransmittance);
+    rasterFogFlat(origin,direction,far,flatLight,flatTransmittance);
     cameraFogFetch(pixel,far,fogLight,fogTransmittance);
     fogLight+=flatLight;fogTransmittance*=flatTransmittance;
   }

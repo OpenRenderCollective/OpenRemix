@@ -34,6 +34,13 @@ nothing until there is a medium.
 | `volumetricRasterClearSky` | 0 | Raster fog: no sun or sky glow over the sky, as the game's fog leaves it clear (lights' halos still show). |
 | `volumetricRasterTemporal` | 1 | Raster fog: the glow's samples move along camera rays every frame, so the upscaler's history averages them; 0 keeps a fixed per-pixel pattern. |
 | `volumetricRasterBudget` | 32 | Raster fog: the lights' samples a camera ray takes in all, shared out by each light's unshadowed contribution along it (at most its own samples); dim lights are sampled at random and weighted (0-1024; 0: every light takes all of its own). |
+| `volumetricRasterNoise` | 1 | Raster fog: how much drifting world-space noise varies its density, into thick patches and clear gaps (0-1; 0: even fog). Both the fog colour and the glow follow it. |
+| `volumetricRasterNoiseScale` | 0.8 | Raster fog noise: meters across its largest patches (0.1-1000); two finer octaves ride on them. |
+| `volumetricRasterNoiseSunScale` | 2 | Raster fog noise: meters across the patches in the sun's glow (0-1000; 0: `volumetricRasterNoiseScale`). Same strength and wind. |
+| `volumetricRasterNoiseSpeed` | 0.27 | Raster fog noise: the wind, meters a second (0-100); the finer octaves move two and three times as fast, so the fog billows. Held while accumulating. |
+| `volumetricRasterNoiseDirection` | 139 | Raster fog noise: the wind's heading in degrees across the up axis (`volumetricUpAxis`), from the next axis towards the one after (Z up: from X towards Y). |
+| `volumetricRasterNoiseDistance` | 7 | Raster fog noise: meters along a camera ray the noise reaches (1-2000); past that the fog is even, as far noise would only shimmer. |
+| `volumetricRasterNoiseSteps` | 8 | Raster fog noise: samples the fog colour takes of it along a camera ray (1-16), spaced closer near the camera. |
 
 The game's fog is what `remixapi_SetFogState` last gave: exponential fog's
 density is the extinction; squared-exponential and linear fog get the

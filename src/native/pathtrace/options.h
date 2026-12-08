@@ -306,6 +306,19 @@ namespace remix {
     // share is under one sample is taken at random that often, weighted to
     // match. 0: every light the ray crosses takes all of its own.
     uint32_t volumetricRasterBudget = 32;
+    // Raster fog's density varied by drifting world-space noise (pathtrace.comp
+    // rasterFogDensity): volumetricRasterNoise its strength (0: uniform fog),
+    // volumetricRasterNoiseScale meters across its largest cells, blown
+    // volumetricRasterNoiseSpeed meters a second towards heading
+    // volumetricRasterNoiseDirection (degrees, across the up axis). It reaches
+    // volumetricRasterNoiseDistance meters along a camera ray (past that the
+    // fog is even: far noise only shimmers); the fog colour takes
+    // volumetricRasterNoiseSteps samples of it. The sun's glow takes noise of
+    // its own size, volumetricRasterNoiseSunScale meters (0: the fog's).
+    float volumetricRasterNoiseSunScale = 2;
+    float volumetricRasterNoise = 1, volumetricRasterNoiseScale = .8f, volumetricRasterNoiseSpeed = .27f;
+    float volumetricRasterNoiseDirection = 139, volumetricRasterNoiseDistance = 7;
+    uint32_t volumetricRasterNoiseSteps = 8;
     // Each source's share of the scattered light, on top of a light's own
     // volumetricRadianceScale: the sun, lights (sphere, rect, disk, cylinder),
     // emissive surfaces, the sky.

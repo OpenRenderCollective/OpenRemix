@@ -141,6 +141,9 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 previousRayPortals[32]; // rayPortals as the previous traced frame had them (zero: the pair was closed)
   vec4 volumeShafts[160]; // remixapi_DrawVolumeShaftsEXT, 5 per shaft (volume_policy.h packVolumeShaft)
   uvec4 volumeShaftConfig; // shafts drawn, reserved
+  vec4 volumeNoise; // raster fog noise (pathtrace.comp rasterFogDensity): strength (0 off), cells per world unit, reach (world units), fog colour samples
+  vec4 volumeNoiseOffset; // the wind's offset in the noise's cells (wrapped by 256); w reserved
+  vec4 volumeNoiseSun; // the sun glow's noise: the wind's offset in its cells, w its cells per world unit (0: the fog's noise)
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;

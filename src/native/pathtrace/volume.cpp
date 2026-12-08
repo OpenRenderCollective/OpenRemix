@@ -129,6 +129,23 @@ namespace remix {
       valid = true;
       return true;
     };
+    // Raster fog's density noise (volume_policy.h rasterFogNoise), blown by
+    // the wind in real time (held while accumulating, so samples agree). Set
+    // with the fog's constants, for its colour and its glow alike: true, so the
+    // fog goes on whether or not it varies.
+    std::fill_n(frame.volumeNoise, 4, 0.f);
+    std::fill_n(frame.volumeNoiseOffset, 4, 0.f);
+    std::fill_n(frame.volumeNoiseSun, 4, 0.f);
+    auto rasterNoise = [&] {
+      const auto now = std::chrono::steady_clock::now();
+      const float seconds = v.noiseTime == std::chrono::steady_clock::time_point{} || options.accumulate
+                                ? 0.f
+                                : std::chrono::duration<float>(now - v.noiseTime).count();
+      v.noiseTime = now;
+      trace::rasterFogNoise(options, uint32_t(frame.upAxis), seconds, v.noiseWind, frame.volumeNoise,
+                            frame.volumeNoiseOffset, frame.volumeNoiseSun);
+      return true;
+    };
     // Raster fog: constants (volume_policy.h rasterFog), and for its glow a
     // shadow cube per light, traced anew by the update pass every frame.
     if (options.volumetrics && options.volumetricRaster) {
@@ -137,7 +154,7 @@ namespace remix {
         trace::g_volumeState.raster = true;
       } else if (trace::rasterFog(options, trace::gameFog(), frame.volumeConfig, frame.volumeParams,
                                   frame.volumeMedium, frame.volumeLightScales, trace::g_volumeState) &&
-                 frame.volumeMedium[3] > 0 && pipeline()) {
+                 rasterNoise() && frame.volumeMedium[3] > 0 && pipeline()) {
         // The camera's axis: any depth of the screen's centre lies on it.
         const auto &m = frame.inverseCameraRelative;
         float forward[3], length = 0;

@@ -233,6 +233,47 @@ namespace remix::trace {
     return true;
   }
 
+  // Raster fog's density noise (pathtrace.comp rasterFogDensity): fills
+  // `noise` (strength, cells per world unit, reach in world units, the fog
+  // colour's samples), moves `wind` (world units, kept whole in double) with
+  // the wind for `seconds` across the plane of `upAxis`, and gives it in each
+  // noise's cells, wrapped by the 256 cells the noise repeats over (the
+  // shader's floats stay precise): `windCells` the fog's, `sun` the sun
+  // glow's (xyz) with its cells per world unit (w; 0: the fog's noise).
+  // False (all zero): no noise.
+  inline bool rasterFogNoise(const TraceOptions &options, uint32_t upAxis, float seconds, double wind[3],
+                             float noise[4], float windCells[4], float sun[4]) {
+    std::fill_n(noise, 4, 0.f);
+    std::fill_n(windCells, 4, 0.f);
+    std::fill_n(sun, 4, 0.f);
+    const float strength = std::clamp(options.volumetricRasterNoise, 0.f, 1.f);
+    if (!(strength > 0) || !(options.sceneScale > 0))
+      return false;
+    noise[0] = strength;
+    noise[1] = options.sceneScale / std::max(options.volumetricRasterNoiseScale, .1f);
+    noise[2] = std::max(options.volumetricRasterNoiseDistance, 1.f) / options.sceneScale;
+    noise[3] = float(std::clamp(options.volumetricRasterNoiseSteps, 1u, 16u));
+    if (options.volumetricRasterNoiseSunScale > 0)
+      sun[3] = options.sceneScale / std::max(options.volumetricRasterNoiseSunScale, .1f);
+    const uint32_t up = std::min(upAxis, 2u), a = (up + 1) % 3, b = (up + 2) % 3;
+    const double heading = double(options.volumetricRasterNoiseDirection) * 0.017453292519943295;
+    const double travel = double(std::max(options.volumetricRasterNoiseSpeed, 0.f)) / options.sceneScale *
+                          std::clamp(double(seconds), 0., .1);
+    wind[a] += std::cos(heading) * travel;
+    wind[b] += std::sin(heading) * travel;
+    for (int i = 0; i < 3; ++i) {
+      if (!std::isfinite(wind[i]) || std::abs(wind[i]) > 1e12)
+        wind[i] = 0;
+      auto cells = [&](float perUnit) {
+        const double c = wind[i] * perUnit;
+        return float(c - 256 * std::floor(c / 256));
+      };
+      windCells[i] = cells(noise[1]);
+      sun[i] = sun[3] > 0 ? cells(sun[3]) : 0;
+    }
+    return true;
+  }
+
   // Raster fog's shadowed glow (volume.glsl rasterShadowTexel, pathtrace.comp
   // rasterFogGlow). The buffer at Frame::volumeGrid starts with a
   // RasterGlowHeader, then each glowing light's cube of distances (six faces

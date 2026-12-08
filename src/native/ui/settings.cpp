@@ -1148,6 +1148,40 @@ namespace remix {
           if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Scales the game's fog density for the glow, as for the traced medium.");
         }
+        ui::SliderFloat("Fog noise", &options.volumetricRasterNoise, 0.f, 1.f, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Drifting world-space noise in the fog's density: thick patches and clear gaps,\n"
+                            "in the fog colour and the glow alike. 0: even fog.");
+        if (options.volumetricRasterNoise > 0) {
+          ImGui::Indent();
+          ui::SliderFloat("Noise size (m)", &options.volumetricRasterNoiseScale, .5f, 200.f, "%.1f",
+                          ImGuiSliderFlags_Logarithmic);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Meters across the largest patches; two finer octaves ride on them.");
+          ui::SliderFloat("Sun noise size (m)", &options.volumetricRasterNoiseSunScale, 0.f, 200.f, "%.1f",
+                          ImGuiSliderFlags_Logarithmic);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Meters across the patches in the sun's glow, so its shafts can break up\n"
+                              "coarser or finer than the rest of the fog. 0: the same as Noise size.");
+          ui::SliderFloat("Wind speed (m/s)", &options.volumetricRasterNoiseSpeed, 0.f, 20.f, "%.2f");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How fast the patches drift; the finer octaves move two and three times as fast,\n"
+                              "so the fog billows. Held while accumulating.");
+          ui::SliderFloat("Wind direction (deg)", &options.volumetricRasterNoiseDirection, 0.f, 360.f, "%.0f");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The wind's heading across the up axis.");
+          ui::SliderFloat("Noise distance (m)", &options.volumetricRasterNoiseDistance, 1.f, 2000.f, "%.0f",
+                          ImGuiSliderFlags_Logarithmic);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far along each view ray the noise reaches; past it the fog is even.\n"
+                              "Farther shows more variation in the fog colour, but far noise can swim.");
+          int noiseSteps = int(options.volumetricRasterNoiseSteps);
+          if (ui::SliderInt("Noise samples", &noiseSteps, 1, 16))
+            options.volumetricRasterNoiseSteps = uint32_t(noiseSteps);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Samples of the noise the fog colour takes along each view ray, closer near the camera.");
+          ImGui::Unindent();
+        }
         // Each source: a toggle, and its strength while on.
         auto source = [](const char *label, const char *slider, bool &on, float &scale, const char *tooltip) {
           ui::Checkbox(label, &on);
