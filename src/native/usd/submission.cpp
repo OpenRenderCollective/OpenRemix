@@ -680,8 +680,19 @@ namespace remix::usd {
       identity.classification = REMIXAPI_INSTANCE_DYNAMIC_EXT;
       identity.rasterVisible = true;
       instance.pNext = &identity;
-      if (parent)
-        instance.transform = transformed(parent->transform, instance.transform);
+      if (parent) {
+        // A rigid replacement of a skinned draw goes where the draw's first
+        // bone puts it: dxvk-remix places it by D3DTS_WORLD, world matrix 0,
+        // and a host whose bones carry the whole placement (instance transform
+        // identity) would otherwise leave it at the origin.
+        auto base = parent->transform;
+        if (!instance_bones_[i])
+          if (const auto *given = static_cast<const remixapi_InstanceInfoBoneTransformsEXT *>(
+                  scene::extension(parent->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_TRANSFORMS_EXT));
+              given && given->boneTransforms_count && given->boneTransforms_values)
+            base = transformed(parent->transform, given->boneTransforms_values[0]);
+        instance.transform = transformed(base, instance.transform);
+      }
       if (!applyMods_ || !modInstance(resources_, instance, instance_hashes_[i]))
         resources_.drawInstance(instance);
     }
