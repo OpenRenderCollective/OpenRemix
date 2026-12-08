@@ -290,6 +290,7 @@ namespace remix {
       Gpu::Command out = {};
       out.push.mvp = multiply(m_cameras[draw.camera], draw.model);
       out.camera = draw.ui ? -1 : int8_t(draw.camera);
+      out.model = draw.model;
       if (!draw.ui && !m_cameraValid[draw.camera] && draw.camera != REMIXAPI_CAMERA_TYPE_WORLD) {
         out.push.mvp = multiply(m_cameras[REMIXAPI_CAMERA_TYPE_WORLD], draw.model);
         out.camera = REMIXAPI_CAMERA_TYPE_WORLD;
@@ -818,8 +819,11 @@ namespace remix {
         bound.blendSet = true;
       }
       auto push = draw.push;
+      // Another eye: its own camera times the draw's model, exactly as its
+      // Forward+ world is drawn. A clip-space correction through the first
+      // eye's inverse loses depth precision, and decals z-fight their walls.
       if (m_clipCorrected && draw.camera >= 0 && draw.camera < 2)
-        push.mvp = multiply(m_clipCorrection[draw.camera], push.mvp);
+        push.mvp = multiply(m_cameras[draw.camera], draw.model);
       if (draw.sprite) {
         std::copy_n(draw.spriteParameters, 4, push.factor);
         if (!soft)

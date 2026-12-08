@@ -262,8 +262,10 @@ namespace remix {
     struct Command {
       Push push;
       // The camera push.mvp was made with (REMIXAPI_CAMERA_TYPE_*), or -1 for
-      // the UI's (setClipCorrection leaves it).
+      // the UI's (setOtherEye leaves it).
       int8_t camera = -1;
+      // push.mvp is m_cameras[camera] * model: another eye's camera remakes it.
+      scene::Matrix model{};
       VkPipeline pipeline;
       VkDescriptorSet set;
       VkBuffer vertices, indices;

@@ -6,8 +6,8 @@
 // images here, with Forward+'s second view (forward::Renderer::selectView),
 // which shares the frame's shadow maps, bake, captures, ray scene and
 // exposure. The raster overlays of the frame (the host's effects, sprites, its
-// sky) are recorded again for it through a clip-space correction: their
-// commands were prepared with the first eye's camera. The eyes' resolve then
+// sky) are recorded again for it with this eye's cameras times their models:
+// their commands were prepared with the first eye's camera. The eyes' resolve then
 // draws each eye's image into its swapchain image as it is.
 #include "runtime/runtime.h"
 
@@ -126,20 +126,15 @@ namespace remix {
     auto &raster = renderer();
     if (!m_forward || raster.stereoEye() != 0 || !createXrSecondEye())
       return VK_NULL_HANDLE;
-    constexpr uint32_t world = REMIXAPI_CAMERA_TYPE_WORLD, sky = REMIXAPI_CAMERA_TYPE_SKY;
-    const scene::Matrix world0 = raster.camera(world), sky0 = raster.camera(sky);
     raster.selectStereoEye(1);
     if (raster.stereoEye() != 1)
       return VK_NULL_HANDLE;
-    // The overlays' commands were made with the first eye's cameras.
-    const scene::Matrix worldCorrection = scene::multiply(raster.camera(world), scene::inverse(world0));
-    const scene::Matrix skyCorrection = scene::multiply(raster.camera(sky), scene::inverse(sky0));
     const auto &eye = m_xrSecondEye[m_frameIndex];
     struct Restore {
       RemixNativeRuntime &runtime;
       RasterRenderer &raster;
       ~Restore() {
-        raster.setClipCorrection(nullptr, nullptr);
+        raster.setOtherEye(false);
         runtime.m_forward->selectView(0);
         raster.selectStereoEye(0);
       }
@@ -157,7 +152,8 @@ namespace remix {
                                      .clearValueCount = 2,
                                      .pClearValues = clear};
     vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    raster.setClipCorrection(&worldCorrection, &skyCorrection);
+    // The overlays' commands were made with the first eye's cameras.
+    raster.setOtherEye(true);
     // As the frame's: the background, the raster sky, Forward+'s world, then
     // the world's and view model's raster layers (no HUD: it is the UI layer's).
     m_forward->background(buffer);
