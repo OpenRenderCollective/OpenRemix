@@ -51,25 +51,30 @@ void main() {
   // Match ray-hit geometric normals, including mirrored and skinned triangles.
   normal=cross(mat3(draw.model)*(b-a),mat3(draw.model)*(c-a));
   // A single-sided triangle seen from behind is not rasterized: gbuffer.frag's
-  // test at each pixel (the same for all of them: they are on its plane),
-  // made here at its first corner in front of the camera. All three vertices
-  // decide alike, and the triangle lies at one point. (With none in front it
-  // is clipped whole.) The G-buffer's SOLID fragments rely on this alone.
+  // test at each pixel (the same for all of them: they are on its plane), made
+  // here once against the camera's position. All three vertices decide alike,
+  // and the triangle lies at one point. The G-buffer's SOLID fragments rely on
+  // this alone. The position is where the inverse camera takes clip space's
+  // x = y = w = 0; it is not taken through a corner's projection, which loses
+  // the sign for large triangles whose corner lies just in front of the eye
+  // and far off screen (floors running under the camera vanished). A camera
+  // without a finite position (orthographic) looks along its axis instead.
   if((s.state.w&4u)==0u) {
-    vec3 corners[3]=vec3[3]((draw.model*vec4(a,1)).xyz,(draw.model*vec4(b,1)).xyz,(draw.model*vec4(c,1)).xyz);
-    for(int k=0;k<3;++k) {
-      vec4 projected=frame.camera*vec4(corners[k],1);
-      if(projected.w<=0)continue;
-      vec4 nearPoint=frame.inverseCamera*vec4(projected.xy/projected.w,0,1);
-      if(dot(normal,corners[k]-nearPoint.xyz/nearPoint.w)<=0) {
-        // (Every output the fragment stage declares, for the compiler.)
-        position=previousPosition=tangent=bitangent=authoredNormal=vec3(0);
-        corner0=corner1=corner2=cornerNormal0=cornerNormal1=cornerNormal2=woundH=vec3(0);
-        uv=vec2(0);color=woundW=vec4(0);triangleIdentity=0;
-        gl_Position=vec4(0,0,-1,1);
-        return;
-      }
-      break;
+    vec3 a0=(draw.model*vec4(a,1)).xyz;
+    vec4 eye=frame.inverseCamera*vec4(0,0,1,0);
+    vec3 view;
+    if(abs(eye.w)>1e-20)view=a0-eye.xyz/eye.w;
+    else {
+      vec4 near=frame.inverseCamera*vec4(0,0,0,1),far=frame.inverseCamera*vec4(0,0,1,1);
+      view=far.xyz/far.w-near.xyz/near.w;
+    }
+    if(dot(normal,view)<=0) {
+      // (Every output the fragment stage declares, for the compiler.)
+      position=previousPosition=tangent=bitangent=authoredNormal=vec3(0);
+      corner0=corner1=corner2=cornerNormal0=cornerNormal1=cornerNormal2=woundH=vec3(0);
+      uv=vec2(0);color=woundW=vec4(0);triangleIdentity=0;
+      gl_Position=vec4(0,0,-1,1);
+      return;
     }
   }
   mat3 normalMatrix=transpose(inverse(mat3(draw.model)));
