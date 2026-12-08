@@ -26,6 +26,11 @@ Copyright (c) 2022 Sergii Kudlai
 Both used under the MIT license; full notices: third_party/image/LICENSES.txt.
 Packages include ImageDecoders.txt. Source links/checksums: third_party/image/.
 
+libdeflate with GDeflate (NVIDIA fork; decodes Remix asset package blobs), commit 8ba9502fb30d2bf728592d121f0d402e40c8cb05
+Copyright 2016 Eric Biggers
+MIT license: third_party/libdeflate-gdeflate/COPYING; distributed as libdeflate.txt.
+Pin and checksums: third_party/libdeflate-gdeflate/upstream.json, sources.sha256.
+
 Vulkan-Headers
 Copyright The Khronos Group Inc.
 Apache-2.0 OR MIT; full notices: include/vulkan/LICENSE.md and LICENSES/.
