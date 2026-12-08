@@ -333,7 +333,7 @@ namespace remix::scene {
       throw invalid;
     // As loadTexturePreview picks a loose file's level.
     uint32_t first = 0;
-    while (maxEdge && std::max(asset.width >> first, asset.height >> first) > maxEdge && first + 1u < asset.mips)
+    while (maxEdge && uint32_t(std::max(asset.width >> first, asset.height >> first)) > maxEdge && first + 1u < asset.mips)
       ++first;
     const uint32_t loose = asset.mips - asset.tailMips;
     uint64_t total = 0, skipped = 0; // skipped: the tail's levels above `first`
