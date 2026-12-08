@@ -88,8 +88,10 @@ namespace remix {
     if (m_raster.stereoCameras().valid) {
       const auto &stereo = m_raster.stereoCameras();
       m_xrUnion = stereo.center;
-      if (input.separateEyes) {
-        // The frame's target is an eye's: the larger eye's field of view.
+      if (xrEyeSizedTarget()) {
+        // The frame's target is an eye's: the larger eye's field of view. By
+        // the chosen backend, not the renderer in place: Forward+ is made again
+        // for a new size, and Raster draws meanwhile.
         float width = 0, height = 0;
         for (const auto &t : stereo.eyeTangents) {
           width = std::max(width, std::abs(t.right - t.left));

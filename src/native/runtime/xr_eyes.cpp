@@ -34,6 +34,11 @@ namespace remix {
            m_profiles.current().xr.forwardStereo && !m_headless;
   }
 
+  bool RemixNativeRuntime::xrEyeSizedTarget() const {
+    const auto &settings = m_profiles.current();
+    return xrActive() && settings.backend == config::Backend::ForwardPlus && settings.xr.forwardStereo && !m_headless;
+  }
+
   void RemixNativeRuntime::destroyXrSecondEye() {
     for (auto &eye : m_xrSecondEye) {
       if (eye.framebuffer)

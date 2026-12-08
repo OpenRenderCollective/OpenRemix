@@ -469,6 +469,10 @@ namespace remix {
     // Forward+ with each eye rendered on its own (runtime/xr_eyes.cpp): the
     // frame is the first eye's; the second is drawn into its own images.
     bool xrSeparateEyes() const;
+    // The target sized for an eye: Forward+ chosen with each eye on its own,
+    // whether or not its renderer is ready (one being made for the new size
+    // must not change the size back).
+    bool xrEyeSizedTarget() const;
     bool createXrSecondEye();
     void destroyXrSecondEye();
     VkImage xrRecordSecondEye(VkCommandBuffer buffer); // outside a render pass; null: not drawn
