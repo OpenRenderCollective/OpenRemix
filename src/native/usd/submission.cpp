@@ -706,6 +706,15 @@ namespace remix::usd {
       if (group && !parent)
         continue;
       if (parent) {
+        // Not a dome or distant light: those light the whole world, not the
+        // asset, and dxvk-remix ignores them under a mesh replacement (its
+        // replacements know neither as an attached light). An asset exported
+        // with its tool's environment would otherwise become the world's sky:
+        // Half-Life 2 RTX's Ravenholm truss carries Blender's, and once it was
+        // drawn everything was lit white.
+        const auto type = light_origins_[i].value("type", std::string());
+        if (type == "DomeLight" || type == "DistantLight")
+          continue;
         auto data = light_origins_[i];
         data["id"] = std::to_string(parentId) + ":" + id;
         auto handle = create_light(data, transformed(parent->transform, transform(data["transform"])));
