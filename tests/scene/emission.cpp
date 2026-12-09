@@ -229,5 +229,37 @@ int main() {
         require(std::abs(reduced[c] - linear * m.emission[c]) < 1e-5f,
                 "Encoded emission channel conversion changed energy");
     }
+  // A dense skinned emitter (made again every frame it moves) is thinned to
+  // about a thousand triangles that carry its power; a rigid one keeps all.
+  {
+    Draw dense;
+    dense.material = std::make_shared<Material>();
+    std::fill_n(dense.material->emission, 3, 3.f);
+    dense.surface = std::make_shared<Surface>();
+    auto &s = *dense.surface;
+    const uint32_t count = 4000;
+    double power = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      const float x = float(i), size = 1 + float(i % 7); // areas size^2 / 2
+      s.vertices.push_back({{x, 0, 0}, {0, 0}, {}});
+      s.vertices.push_back({{x + size, 0, 0}, {1, 0}, {}});
+      s.vertices.push_back({{x, size, 0}, {0, 1}, {}});
+      s.indices.insert(s.indices.end(), {3 * i, 3 * i + 1, 3 * i + 2});
+      power += .5 * size * size * 3;
+    }
+    const std::array<float, 4> transform{1, 1, 0, 0};
+    SurfaceEmissionCache rigid;
+    require(rigid.reduce(dense, transform)->size() == count, "A rigid emitter's triangles were thinned");
+    s.bonesPerVertex = 1;
+    SurfaceEmissionCache skinned;
+    const auto thinned = skinned.reduce(dense, transform);
+    double kept = 0;
+    for (const auto &t : *thinned) {
+      const float size = 1 + float(t.index % 7);
+      kept += .5 * size * size * t.radiance[0];
+    }
+    require(thinned->size() > 900 && thinned->size() < 1150, "A dense skinned emitter was not thinned to its budget");
+    require(std::abs(kept / power - 1) < .05, "Thinning a skinned emitter changed its power");
+  }
   std::puts("Emission color, atlas region, transforms, flux, caching and validation passed");
 }
