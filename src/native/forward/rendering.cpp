@@ -2,6 +2,7 @@
 #include "forward/material.h"
 #include "forward/lightmap/upload.h"
 #include "platform/gpu_timers.h"
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -391,6 +392,24 @@ namespace remix::forward {
     vkCmdNextSubpass(command, VK_SUBPASS_CONTENTS_INLINE);
     drawGeometry(command, true);
     vkCmdEndRenderPass(command);
+    // A periodic line of the shadow caches' work, for sessions where the
+    // developer panel is hard to reach (a headset).
+    static uint64_t nextShadowLog = 0;
+    if (view == 0 && SDL_GetTicks() >= nextShadowLog) {
+      nextShadowLog = SDL_GetTicks() + 5000;
+      uint32_t liveStatic = 0;
+      for (const auto &draw : frame.commands)
+        liveStatic += uint32_t(!draw.captured && draw.source.classification == REMIXAPI_INSTANCE_STATIC_EXT);
+      const auto &calls = statistics.drawCalls;
+      SDL_Log("OpenRemix Forward+ shadows: casters captured %u live %u (static %u); sun draws static %u moving %u, "
+              "layers static %u moving %u; local lights %u, static updates %u, moving updates %u reuses %u, "
+              "draws static %u moving %u; depth draws %u captured %u",
+              statistics.capturedCasters, statistics.liveCasters, liveStatic, calls.staticSunShadow,
+              calls.movingSunShadow, statistics.staticSunUpdates, statistics.movingSunUpdates,
+              statistics.shadowedLights, statistics.staticShadowUpdates, statistics.movingLocalUpdates,
+              statistics.movingLocalReuses, calls.staticLocalShadow, calls.movingLocalShadow, calls.worldDepth,
+              calls.capturedDepth);
+    }
   }
   void Renderer::composite(VkCommandBuffer command) { m_gpu->display(command, false); }
   void Renderer::Gpu::recordWater(VkCommandBuffer command) {
