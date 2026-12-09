@@ -20,6 +20,7 @@
 #include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/metrics.h>
+#include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/subset.h>
 #include <pxr/usd/usdSkel/bindingAPI.h>
@@ -551,7 +552,11 @@ namespace remix::usd {
       std::lock_guard lock(shared);
       result["warnings"].push_back(text);
     };
-    const auto compose_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world) {
+    // copies: none, the mesh once at `world`; else a PointInstancer's
+    // prototype mesh (world: its place in its prototype), composed once and
+    // emitted at world * each copy, as instances of the same geometry.
+    const auto compose_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world,
+                                  const std::vector<GfMatrix4d> &copies = {}) {
       const auto path = prim.GetPath().GetString();
       const UsdGeomMesh mesh(prim);
       try {
@@ -723,26 +728,99 @@ namespace remix::usd {
         composed.alphaState = capture_alpha(prim);
         composed.ignoreAlpha = attribute(prim, "remix_category:ignore_alpha_channel", false);
         composed.alphaBlendToCutout = attribute(prim, "remix_category:alpha_blend_to_cutout", false);
-        if (scope.meshSink)
-          scope.meshSink(std::move(composed));
-        else
-          result["meshes"].push_back(mesh_json(composed));
+        const auto emit_mesh = [&](ComposedMesh &&mesh) {
+          if (scope.meshSink) {
+            scope.meshSink(std::move(mesh));
+          } else {
+            std::lock_guard lock(shared);
+            result["meshes"].push_back(mesh_json(mesh));
+          }
+        };
+        if (copies.empty()) {
+          emit_mesh(std::move(composed));
+        } else {
+          // Each copy its own id (an instance identity of its own), after the
+          // mesh's path so it stays in the mesh's replacement.
+          for (size_t k = 0; k < copies.size(); ++k) {
+            ComposedMesh copy = k + 1 < copies.size() ? composed : std::move(composed);
+            copy.id = path + ":instance" + std::to_string(k);
+            const GfMatrix4d placed = world * copies[k];
+            for (int row = 0; row < 4; ++row)
+              for (int col = 0; col < 4; ++col)
+                copy.transform[row * 4 + col] = placed[row][col];
+            emit_mesh(std::move(copy));
+          }
+        }
       } catch (const std::exception &error) {
         warn(path + ": " + error.what());
       }
     };
-    std::vector<std::pair<UsdPrim, GfMatrix4d>> deferred;
-    for (auto prim : UsdPrimRange::Stage(stage, traversal())) {
+    struct Deferred {
+      UsdPrim prim;
+      GfMatrix4d world;
+      std::vector<GfMatrix4d> copies;
+    };
+    std::vector<Deferred> deferred;
+    const auto add_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world, std::vector<GfMatrix4d> copies) {
+      if (scope.meshSink)
+        deferred.push_back({prim, world, std::move(copies)});
+      else
+        compose_mesh(prim, world, copies);
+    };
+    // A PointInstancer's meshes, at each of its points (remix mods scatter
+    // grass and debris with them). Its prototypes are drawn only there.
+    const auto add_instancer = [&](const UsdGeomPointInstancer &instancer, const GfMatrix4d &world) {
+      const auto path = instancer.GetPath().GetString();
+      SdfPathVector prototypes;
+      instancer.GetPrototypesRel().GetForwardedTargets(&prototypes);
+      VtIntArray protoIndices;
+      instancer.GetProtoIndicesAttr().Get(&protoIndices, time);
+      VtMatrix4dArray placements;
+      if (prototypes.empty() || protoIndices.empty() ||
+          !instancer.ComputeInstanceTransformsAtTime(&placements, time, time, UsdGeomPointInstancer::IncludeProtoXform,
+                                                     UsdGeomPointInstancer::IgnoreMask) ||
+          placements.size() != protoIndices.size()) {
+        if (!protoIndices.empty())
+          warn(path + ": point instancer's transforms could not be computed; not drawn");
+        return;
+      }
+      const auto mask = instancer.ComputeMaskAtTime(time);
+      std::vector<std::vector<GfMatrix4d>> copies(prototypes.size());
+      for (size_t i = 0; i < protoIndices.size(); ++i) {
+        const int proto = protoIndices[i];
+        if (proto < 0 || size_t(proto) >= prototypes.size() || (!mask.empty() && !mask[i]))
+          continue;
+        copies[size_t(proto)].push_back(placements[i] * world);
+      }
+      for (size_t p = 0; p < prototypes.size(); ++p) {
+        if (copies[p].empty())
+          continue;
+        const auto prototype = stage->GetPrimAtPath(prototypes[p]);
+        if (!prototype) {
+          warn(path + ": point instancer prototype " + prototypes[p].GetString() + " not found");
+          continue;
+        }
+        // Its meshes' places in the prototype (whose own transform the
+        // placements include).
+        const auto inverse = transforms.GetLocalToWorldTransform(prototype).GetInverse();
+        for (auto mesh : UsdPrimRange(prototype, traversal()))
+          if (UsdGeomMesh(mesh) && !UsdSkelBindingAPI(mesh).GetSkeletonRel().HasAuthoredTargets())
+            add_mesh(mesh, transforms.GetLocalToWorldTransform(mesh) * inverse, copies[p]);
+      }
+    };
+    const auto range = UsdPrimRange::Stage(stage, traversal());
+    for (auto it = range.begin(); it != range.end(); ++it) {
+      const UsdPrim prim = *it;
       auto imageable = UsdGeomImageable(prim);
       if (imageable && imageable.ComputeVisibility() == UsdGeomTokens->invisible)
         continue;
       const auto path = prim.GetPath().GetString();
       const auto world = transforms.GetLocalToWorldTransform(prim);
-      if (UsdGeomMesh(prim)) {
-        if (scope.meshSink)
-          deferred.emplace_back(prim, world);
-        else
-          compose_mesh(prim, world);
+      if (const UsdGeomPointInstancer instancer{prim}) {
+        it.PruneChildren();
+        add_instancer(instancer, world);
+      } else if (UsdGeomMesh(prim)) {
+        add_mesh(prim, world, {});
       } else if (auto light = UsdLuxLightAPI(prim)) {
         result["lights"].push_back(light_json(prim, world, result["warnings"]));
       } else if (auto camera = UsdGeomCamera(prim)) {
@@ -759,7 +837,7 @@ namespace remix::usd {
       const auto work = [&] {
         for (size_t i; (i = next++) < deferred.size();) {
           try {
-            compose_mesh(deferred[i].first, deferred[i].second);
+            compose_mesh(deferred[i].prim, deferred[i].world, deferred[i].copies);
           } catch (...) {
             // The sink's to report. Exceptions stay on their thread.
           }
