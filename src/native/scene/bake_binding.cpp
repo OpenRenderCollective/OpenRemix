@@ -10,6 +10,12 @@ namespace remix::scene {
              a.alphaOpTexture == b.alphaOpTexture && a.alpha1 == b.alpha1 && a.alpha2 == b.alpha2 &&
              a.factor == b.factor;
     }
+    // One material across texture streaming: a USD mod's material is remade
+    // whenever its texture levels stream in or out (its token stays), which
+    // must not unbind its surfaces from their bake.
+    bool sameMaterial(const std::shared_ptr<Material> &a, const std::shared_ptr<Material> &b) {
+      return a == b || (a && b && a->streamUse && a->streamUse == b->streamUse);
+    }
   } // namespace
   bool sameBakeReceiverBindings(const BakeScene &a, const BakeScene &b) {
     if (!a.receiverBindingHash || a.receiverBindingHash != b.receiverBindingHash ||
@@ -19,7 +25,7 @@ namespace remix::scene {
       const auto surface = a.bindings[i].surface.lock();
       const auto material = a.bindings[i].material.lock();
       if (!surface || surface != b.bindings[i].surface.lock() ||
-          !material || material != b.bindings[i].material.lock()) return false;
+          !material || !sameMaterial(material, b.bindings[i].material.lock())) return false;
     }
     return true;
   }
@@ -31,7 +37,7 @@ namespace remix::scene {
     const auto &binding = scene.bindings[index];
     return draw.instanceId == expected.instanceId && draw.instanceIndex == expected.instanceIndex &&
            draw.surfaceIndex == expected.surfaceIndex && draw.surface == binding.surface.lock() &&
-           (scene.receiverOnly(index) || draw.material == binding.material.lock()) && draw.model == expected.model &&
+           (scene.receiverOnly(index) || sameMaterial(draw.material, binding.material.lock())) && draw.model == expected.model &&
            draw.firstIndex == expected.firstIndex && draw.indexCount == expected.indexCount &&
            draw.vertexOffset == expected.vertexOffset && draw.doubleSided == expected.doubleSided &&
            draw.reflectionOnly == expected.reflectionOnly &&

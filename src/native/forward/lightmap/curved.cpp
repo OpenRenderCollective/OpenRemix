@@ -18,7 +18,9 @@ namespace remix::forward::lightmap {
       struct Metric {
         double u, uv, v, area;
       };
-      std::optional<Metric> metric(const Surface &surface, std::span<const Uv> uv, size_t first) {
+      // A triangle that owns atlas area: zero-area ones (and rounding
+      // slivers) carry no metric.
+      std::optional<double> ownedArea(const Surface &surface, size_t first) {
         const auto a = surface.corners[first], b = surface.corners[first + 1], c = surface.corners[first + 2];
         const auto e = difference(surface.positions[b], surface.positions[a]),
                    f = difference(surface.positions[c], surface.positions[a]);
@@ -35,6 +37,17 @@ namespace remix::forward::lightmap {
         // already own no atlas area. Match the planar joining tolerance.
         if (std::abs(originalArea) < 1e-12 && area / longest <= .0001)
           return std::nullopt;
+        return area;
+      }
+      std::optional<Metric> metric(const Surface &surface, std::span<const Uv> uv, size_t first) {
+        const auto owned = ownedArea(surface, first);
+        if (!owned)
+          return std::nullopt;
+        const double area = *owned;
+        const auto a = surface.corners[first], b = surface.corners[first + 1], c = surface.corners[first + 2];
+        const auto e = difference(surface.positions[b], surface.positions[a]),
+                   f = difference(surface.positions[c], surface.positions[a]);
+        const double longest = std::max({length(e), length(f), length(difference(e, f))});
         const Uv s{uv[b][0] - uv[a][0], uv[b][1] - uv[a][1]}, t{uv[c][0] - uv[a][0], uv[c][1] - uv[a][1]};
         const double determinant = s[0] * t[1] - s[1] * t[0];
         if (std::abs(determinant) <= 1e-20) {
@@ -143,6 +156,16 @@ namespace remix::forward::lightmap {
     // triangle. Validate its metric before selecting it; an open fan has an
     // exact intrinsic alternative. Do not discard geometry or relax density
     // checks to make a malformed parameterization pass.
+    // Every triangle degenerate (a collapsed displacement or prop strip): the
+    // chart owns no atlas area and no texel samples it. Give it a point.
+    bool area = false;
+    for (size_t first = 0; first < surface.corners.size() && !area; first += 3)
+      area = curved::ownedArea(surface, first).has_value();
+    if (!area) {
+      CurvedCoordinates result;
+      result.metres.assign(surface.corners.size(), curved::Uv{0, 0});
+      return result;
+    }
     std::optional<std::vector<curved::Uv>> corrected;
     const auto accept = [&](const auto &candidate) {
       if (!candidate)

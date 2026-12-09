@@ -287,6 +287,18 @@ void curvedLightmapTests() {
               layout.mappings[0].width, layout.mappings[0].height, waveLayout.mappings[0].width,
               waveLayout.mappings[0].height, holeLayout.mappings[0].width, holeLayout.mappings[0].height,
               fitted.luxelMetres);
+  // A collapsed strip (every triangle zero area, e.g. a flattened
+  // displacement) owns no atlas area; it never fails the whole bake.
+  auto degenerate = patch(true);
+  auto flat = std::make_shared<scene::Surface>(*degenerate.draws[0].surface);
+  for (auto &vertex : flat->vertices)
+    vertex.position[0] = vertex.position[1] = vertex.position[2] = 1;
+  degenerate.draws[0].surface = flat;
+  degenerate.charts.push_back(wave.charts[0]);
+  degenerate.draws.push_back(wave.draws[0]);
+  degenerate.charts[1].draw = 1;
+  const auto degenerateLayout = lm::plan(degenerate, options);
+  require(degenerateLayout.mappings.size() == 2, "A zero-area curved chart is laid out as a point");
   std::stop_source cancellation;
   cancellation.request_stop();
   bool stopped = false;

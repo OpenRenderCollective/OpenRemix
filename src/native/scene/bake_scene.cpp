@@ -618,6 +618,17 @@ namespace remix {
         std::fill_n(next->receiverDraws.begin() + base->second, entry->records.size(), uint8_t(1));
       }
     }
+    // Glass without an explicit mean interface (a mod's transmissive
+    // replacement of host glass) has no static transport model, and live
+    // transport leaves it out as well. It keeps its charts as a receiver but
+    // neither occludes nor bounces, rather than failing the whole bake.
+    for (size_t d = 0; d < next->draws.size(); ++d) {
+      const auto &material = next->draws[d].material;
+      if (material && material->transmission && !material->bakeSmoothBoundary) {
+        next->receiverDraws.resize(next->draws.size());
+        next->receiverDraws[d] = 1;
+      }
+    }
     if (surfaces) {
       next->chartRevision = surfaceInfo->chartRevision;
       uint64_t totalCorners = 0;

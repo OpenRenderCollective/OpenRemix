@@ -77,6 +77,8 @@ namespace remix::forward::lightmap {
       double fallbackArea = 0;
       bake::Point fallbackPoint;
       uint32_t fallbackX = 0, fallbackY = 0;
+      bake::Point degeneratePoint;
+      uint32_t degenerateX = 0, degenerateY = 0;
       for (size_t triangle = 0; triangle < source.texcoords.size(); triangle += 3) {
         check(cancelled);
         std::array<Uv, 3> uv;
@@ -88,6 +90,17 @@ namespace remix::forward::lightmap {
           positions[c] =
               transformPoint(draw.model, {vertex.position[0], vertex.position[1], vertex.position[2]});
           normals[c] = transformVector(normal, {vertex.normal[0], vertex.normal[1], vertex.normal[2]});
+        }
+        if (triangle == 0) {
+          // A chart of only degenerate triangles draws no texel, but keeps one
+          // donor at a real vertex so the atlas and its seams stay complete.
+          Vec3 n = dot(normals[0], normals[0]) < 1e-12f ? Vec3{0, 0, 1} : normalized(normals[0]);
+          for (uint32_t c = 0; c < 3; ++c) {
+            degeneratePoint.position[c] = positions[0][c];
+            degeneratePoint.normal[c] = n[c];
+          }
+          degenerateX = uint32_t(std::clamp<long>(std::lround(uv[0][0]), 0, long(allocation.width) - 1));
+          degenerateY = uint32_t(std::clamp<long>(std::lround(uv[0][1]), 0, long(allocation.height) - 1));
         }
         const double area = edge(uv[0], uv[1], uv[2][0], uv[2][1]);
         if (std::abs(area) < 1e-12)
@@ -185,10 +198,14 @@ namespace remix::forward::lightmap {
         }
       }
       if (queue.empty()) {
-        if (fallbackArea == 0)
-          throw std::invalid_argument("Surface lightmap chart has no nondegenerate surface: draw " +
-                                      std::to_string(source.draw) + ", first index " +
-                                      std::to_string(source.firstIndex));
+        if (fallbackArea == 0) {
+          for (uint32_t c = 0; c < 3; ++c)
+            if (!std::isfinite(degeneratePoint.position[c]))
+              throw std::invalid_argument("Lightmap surface transform is not finite");
+          fallbackPoint = degeneratePoint;
+          fallbackX = degenerateX;
+          fallbackY = degenerateY;
+        }
         // A subtexel face may miss every integer luxel centre. Its donor
         // still belongs to the actual surface, never an extrapolated plane.
         const uint32_t local = (fallbackY + options.padding) * paddedWidth + fallbackX + options.padding;
