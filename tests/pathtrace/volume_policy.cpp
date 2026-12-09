@@ -107,5 +107,52 @@ int main() {
     rasterGlowFrame(glowOptions, emitters, {}, true, eye, forward, sun, sunRadiance, 10, scored, *header, glow);
     require(header->budget == 1024 && header->temporal == 0, "The budget is capped; the jitter can hold still");
   }
+  {
+    // Raster fog's density noise: on by default, of its tuned size and wind.
+    TraceOptions noiseOptions;
+    require(noiseOptions.volumetricRasterNoise == 1 && noiseOptions.volumetricRasterNoiseScale == .8f &&
+                noiseOptions.volumetricRasterNoiseSunScale == 2 && noiseOptions.volumetricRasterNoiseSpeed == .27f &&
+                noiseOptions.volumetricRasterNoiseDirection == 139 && noiseOptions.volumetricRasterNoiseDistance == 7 &&
+                noiseOptions.volumetricRasterNoiseSteps == 8,
+            "Noise defaults");
+    // Off: its fields zero.
+    noiseOptions.volumetricRasterNoise = 0;
+    noiseOptions.volumetricRasterNoiseSunScale = 0;
+    noiseOptions.sceneScale = .5f;
+    float noise[4] = {1, 1, 1, 1}, windCells[4] = {1, 1, 1, 1}, sun[4] = {1, 1, 1, 1};
+    double wind[3] = {};
+    require(!rasterFogNoise(noiseOptions, 2, .05f, wind, noise, windCells, sun) && noise[0] == 0 && noise[3] == 0 &&
+                windCells[0] == 0 && sun[3] == 0,
+            "No noise with no strength");
+    noiseOptions.volumetricRasterNoise = .5f;
+    noiseOptions.volumetricRasterNoiseScale = 8;
+    noiseOptions.volumetricRasterNoiseSpeed = 2;
+    noiseOptions.volumetricRasterNoiseDirection = 90;
+    noiseOptions.volumetricRasterNoiseDistance = 100;
+    noiseOptions.volumetricRasterNoiseSteps = 40;
+    require(rasterFogNoise(noiseOptions, 2, .05f, wind, noise, windCells, sun), "Noise with a strength");
+    require(noise[0] == .5f && approximately(noise[1], 1 / 16.f) && approximately(noise[2], 200) && noise[3] == 16,
+            "Noise fields: strength, cells per unit, reach in units, capped samples");
+    require(sun[3] == 0, "The sun's glow takes the fog's noise by default");
+    // 2 m/s for 0.05 s at 0.5 m a unit: 0.2 units, at 90 degrees across z up
+    // (from x towards y): 0.2 / 16 cells.
+    require(std::abs(wind[0]) < 1e-9 && approximately(float(wind[1]), .2f) && wind[2] == 0,
+            "The wind blows across the up axis");
+    require(approximately(windCells[1], .2f / 16), "The wind in the noise's cells");
+    rasterFogNoise(noiseOptions, 2, 10, wind, noise, windCells, sun);
+    require(approximately(float(wind[1]), .6f), "A long frame moves the wind at most 0.1 s");
+    // The sun's own size: its cells per unit and the wind in them.
+    noiseOptions.volumetricRasterNoiseSunScale = 2;
+    rasterFogNoise(noiseOptions, 2, 0, wind, noise, windCells, sun);
+    require(approximately(sun[3], .25f) && approximately(sun[1], .6f * .25f), "The sun's noise has its own size");
+    // Far along, each noise's wind stays within the 256 cells it repeats over.
+    wind[1] = 1e6;
+    rasterFogNoise(noiseOptions, 2, 0, wind, noise, windCells, sun);
+    require(windCells[1] >= 0 && windCells[1] < 256 && sun[1] >= 0 && sun[1] < 256,
+            "The wind wraps in each noise's cells");
+    require(approximately(sun[1], float(std::fmod(1e6 * .25, 256.))) &&
+                approximately(windCells[1], float(std::fmod(1e6 / 16, 256.))),
+            "Wrapping changes nothing within a noise");
+  }
   return 0;
 }

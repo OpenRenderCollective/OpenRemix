@@ -416,6 +416,13 @@ namespace remix::config {
         TRACE(volumetricRasterClearSky, 0, 1);
         TRACE(volumetricRasterTemporal, 0, 1);
         TRACE(volumetricRasterBudget, 0, 1024);
+        TRACE(volumetricRasterNoise, 0, 1);
+        TRACE(volumetricRasterNoiseSunScale, 0, 1000);
+        TRACE(volumetricRasterNoiseScale, .1f, 1000);
+        TRACE(volumetricRasterNoiseSpeed, 0, 100);
+        TRACE(volumetricRasterNoiseDirection, 0, 360);
+        TRACE(volumetricRasterNoiseDistance, 1, 2000);
+        TRACE(volumetricRasterNoiseSteps, 1, 16);
         TRACE(volumetricRasterSunSize, 64, 2048);
         TRACE(volumetricRasterSunSteps, 1, 64);
         TRACE(volumetricRasterSunExtent, 1, 10000);
