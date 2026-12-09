@@ -804,7 +804,14 @@ namespace remix::usd {
     info.wrapModeV = data.value("wrap_mode_v", 1);
     remixapi_MaterialInfoOpaqueEXT opaque{};
     opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
-    opaque.albedoConstant = vector3(data.value("albedo", Json::array({0.7, 0.7, 0.7})));
+    // AperturePBR's diffuse_color_constant is the albedo without a texture
+    // (dxvk-remix: the texture replaces it), while the runtime multiplies its
+    // constant into the texture as a tint. An asset whose constant was left
+    // coloured beside its texture was tinted: Half-Life 2 RTX's revolver was
+    // green.
+    opaque.albedoConstant = albedo.empty() || data.value("kind", std::string()) == "translucent"
+                                ? vector3(data.value("albedo", Json::array({0.7, 0.7, 0.7})))
+                                : remixapi_Float3D{1, 1, 1};
     opaque.opacityConstant = data.value("opacity", 1.f);
     opaque.roughnessConstant = data.value("roughness", 0.5f);
     opaque.metallicConstant = data.value("metallic", 0.f);
