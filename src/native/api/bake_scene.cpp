@@ -19,14 +19,17 @@ remixapi_SetBakeSceneEXT(const remixapi_BakeSceneInfoEXT *info) {
 #else
   return remix::api::resourceCall([&](auto &resources) {
     const auto before = resources.bakeScene();
+    const auto started = SDL_GetTicksNS();
     resources.setBakeScene(info);
+    const double ms = double(SDL_GetTicksNS() - started) / 1e6;
     // Each new scene is a capture (and a bake restarted): a host re-capturing
     // every frame stalls everything behind the API lock. Logged sparsely.
     static uint64_t captures = 0;
     if (const auto &after = resources.bakeScene(); after && after != before &&
         (++captures <= 16 || (captures & (captures - 1)) == 0))
-      SDL_Log("OpenRemix bake scene capture #%llu: %zu lights, %zu draws, ready %d",
-              (unsigned long long)captures, after->lights.size(), after->draws.size(), int(after->ready));
+      SDL_Log("OpenRemix bake scene capture #%llu: %zu lights, %zu draws, ready %d, %.1f ms, because: %s",
+              (unsigned long long)captures, after->lights.size(), after->draws.size(), int(after->ready), ms,
+              before ? resources.bakeStale() : "first");
   });
 #endif
 }

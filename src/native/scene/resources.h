@@ -477,6 +477,13 @@ namespace remix {
     // scene was made at.
     std::unordered_map<uint64_t, std::vector<uint64_t>> m_lightExpansions;
     uint64_t m_lightExpansionGeneration = 0, m_bakeExpansionGeneration = 0;
+
+  public:
+    // Why the last bake request was not current (diagnostics).
+    const char *bakeStale() const { return m_bakeStale; }
+
+  protected:
+    mutable const char *m_bakeStale = "";
     std::shared_ptr<const scene::BakeScene> m_bakeScene;
     std::shared_ptr<const scene::ReflectionVolumes> m_reflectionVolumes;
     std::vector<std::pair<uint64_t, uint64_t>> m_bakeInstances;

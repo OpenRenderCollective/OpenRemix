@@ -209,7 +209,7 @@ namespace remix {
       auto direction = unit(z);
       shaping = {{direction[0], direction[1], direction[2]},
                  value(usd->pConeAngleRadians, pi) * 180 / pi,
-                 value(usd->pConeSoftness, 0),
+                 std::clamp(value(usd->pConeSoftness, 0), 0.f, 1.f), // authored past 1 (HL2RTX); dxvk-remix takes it
                  value(usd->pFocus, 0)};
       shaped = shaping.coneAngleDegrees < 180 || shaping.focusExponent > 0;
       volumetric = value(usd->pVolumetricRadianceScale, 1);
