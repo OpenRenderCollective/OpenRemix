@@ -669,7 +669,12 @@ namespace remix {
           if (const auto found = m_lights.find(drawn); found != m_lights.end() && !found->second.dynamic)
             sources.push_back(&found->second);
       for (const auto *source : sources) {
-        next->lights.insert(next->lights.end(), source->emitters.begin(), source->emitters.end());
+        if (source == &light)
+          next->lights.insert(next->lights.end(), source->emitters.begin(), source->emitters.end());
+        else // a replacement darkened in favour of the lights under it bakes nothing
+          for (const auto &emitter : source->emitters)
+            if (emitter.radiance[0] > 0 || emitter.radiance[1] > 0 || emitter.radiance[2] > 0)
+              next->lights.push_back(emitter);
         if (source->distant.isDistant) {
           if (next->sun.isDistant)
             throw invalid; // one sun, never silently overwrite another

@@ -476,7 +476,12 @@ namespace remix {
     if (!added && entry->second == lights)
       return;
     entry->second = std::move(lights);
-    ++m_lightExpansionGeneration;
+    // Only a light of the bake scene: mods draw their own lights through
+    // modLight too, and the scene reads the expansions when it is made.
+    const auto gameLight = entry->first;
+    if (std::any_of(m_bakeLights.begin(), m_bakeLights.end(),
+                    [&](const auto &dependency) { return dependency.handle == gameLight; }))
+      ++m_lightExpansionGeneration;
   }
   void NativeResources::clearLightExpansions() {
     if (m_lightExpansions.empty())

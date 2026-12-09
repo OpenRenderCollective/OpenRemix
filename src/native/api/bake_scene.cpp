@@ -1,4 +1,5 @@
 #include "api/state.h"
+#include <SDL3/SDL.h>
 #include <remix/remix_bake_ext.h>
 #include <remix/remix_reflection_ext.h>
 
@@ -16,7 +17,17 @@ remixapi_SetBakeSceneEXT(const remixapi_BakeSceneInfoEXT *info) {
   (void)info;
   return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
 #else
-  return remix::api::resourceCall([&](auto &resources) { resources.setBakeScene(info); });
+  return remix::api::resourceCall([&](auto &resources) {
+    const auto before = resources.bakeScene();
+    resources.setBakeScene(info);
+    // Each new scene is a capture (and a bake restarted): a host re-capturing
+    // every frame stalls everything behind the API lock. Logged sparsely.
+    static uint64_t captures = 0;
+    if (const auto &after = resources.bakeScene(); after && after != before &&
+        (++captures <= 16 || (captures & (captures - 1)) == 0))
+      SDL_Log("OpenRemix bake scene capture #%llu: %zu lights, %zu draws, ready %d",
+              (unsigned long long)captures, after->lights.size(), after->draws.size(), int(after->ready));
+  });
 #endif
 }
 
