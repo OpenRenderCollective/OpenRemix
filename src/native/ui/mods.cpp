@@ -217,6 +217,32 @@ namespace remix::ui {
         if (!saveError.empty())
           ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", saveError.c_str());
         ImGui::EndDisabled();
+
+        // Remove mod (with inline confirmation so it cannot be triggered by accident).
+        static std::string confirmRemoveMod;
+        static std::string removeError;
+        if (confirmRemoveMod == mod.name) {
+          ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.18f, 0.18f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.25f, 0.25f, 1.0f));
+          if (ImGui::SmallButton("Confirm delete")) {
+            removeError = usd::removeMod(mod.name);
+            confirmRemoveMod.clear();
+          }
+          ImGui::PopStyleColor(2);
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Cancel"))
+            confirmRemoveMod.clear();
+        } else {
+          if (ImGui::SmallButton("Remove mod")) {
+            confirmRemoveMod = mod.name;
+            removeError.clear();
+          }
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Permanently delete \"%s\" from the mods folder.", mod.name.c_str());
+        }
+        if (!removeError.empty() && confirmRemoveMod.empty())
+          ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", removeError.c_str());
+
         ImGui::TreePop();
       }
       if (changed)

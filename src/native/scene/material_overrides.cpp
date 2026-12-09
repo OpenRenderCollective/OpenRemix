@@ -197,7 +197,7 @@ namespace remix::scene {
         sss.transmittance[c] = clampFinite(ov.sssTransmittance[c], 0.f, 1.f, 1.f);
         sss.singleScatteringAlbedo[c] = clampFinite(ov.sssSingleScatteringAlbedo[c], 0.f, 1.f, 0.5f);
       }
-      sss.radiusScale = clampFinite(ov.sssRadiusScale, 1e-4f, 1000.f, 1.f);
+      sss.radiusScale = clampFinite(ov.sssRadiusScale, 1e-4f, 100000.f, 200.f);
       sss.maxSampleRadius = clampFinite(ov.sssMaxSampleRadius, 1e-3f, 1.f, 1.f);
       sss.anisotropy = clampFinite(ov.sssAnisotropy, -0.9f, 0.9f, 0.f);
       sss.measurementDistance = sss.diffusionProfile
@@ -206,6 +206,11 @@ namespace remix::scene {
       if (sss.weight > 0.f) {
         if (sss.diffusionProfile && sss.radius[0] <= 0.f && sss.radius[1] <= 0.f && sss.radius[2] <= 0.f)
           sss.radius[0] = sss.radius[1] = sss.radius[2] = 0.05f;
+        // Thin-opaque Hanrahan scattering computes tau = -log(transmittance) * depth;
+        // pure white (1,1,1) produces tau == 0 and zero scattering, so fall back to neutral 0.5.
+        if (!sss.diffusionProfile && sss.transmittance[0] >= 0.9999f && sss.transmittance[1] >= 0.9999f &&
+            sss.transmittance[2] >= 0.9999f)
+          sss.transmittance[0] = sss.transmittance[1] = sss.transmittance[2] = 0.5f;
       }
     }
 

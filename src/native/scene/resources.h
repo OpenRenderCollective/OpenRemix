@@ -165,6 +165,10 @@ namespace remix {
     // Live per-texture material PBR overrides (Textures tab editor).
     void syncMaterialOverrides(const scene::MaterialOverrideMap &overrides);
     const scene::MaterialOverrideMap &materialOverrides() const { return m_materialOverrides; }
+    // Texture hash to outline with a cursor-colored silhouette halo (0 = none).
+    void setSelectedTextureHalo(uint64_t hash) { m_selectedTextureHalo = hash; }
+    uint64_t selectedTextureHalo() const { return m_selectedTextureHalo; }
+    void appendSelectedTextureHalo();
     // Representative base material (before user overrides) referencing `textureHash`.
     std::shared_ptr<const scene::Material> findMaterialForTexture(uint64_t textureHash,
                                                                   size_t *matchCount = nullptr) const;
@@ -525,6 +529,7 @@ namespace remix {
     std::vector<scene::HaloGroup> m_halos;
     std::vector<VolumeShaft> m_volumeShafts;
     size_t m_haloDraws = 0;
+    uint64_t m_selectedTextureHalo = 0;
     // Moves a halo instance's draws into its group (the group with equal
     // parameters, or a new one); origin: a retained replay's scene origin.
     void appendHalo(const scene::Halo &halo, std::vector<scene::Draw> &&draws, const float *origin = nullptr);

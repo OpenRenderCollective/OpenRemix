@@ -76,13 +76,14 @@ namespace remix::usd {
   void setActiveEditMod(const std::string &name);
   // Creates a new empty RTX Remix mod (<modsDir>/<name>/mod.usda) and selects it as edit target.
   std::string createMod(const std::string &name);
+  // Permanently deletes a mod directory (or mod file) from the mods directory and reloads mods.
+  std::string removeMod(const std::string &name);
   // Material overrides authored in the given mod's mod.usda.
   scene::MaterialOverrideMap modMaterialOverrides(const std::string &name);
   // Bumped whenever mods finish loading or a mod's saved material overrides change.
   uint64_t modMaterialGeneration();
-  // Live unsaved draft overrides from the Textures tab for `modName`, plus optional world highlight.
-  void setMaterialEditorPreview(const std::string &modName, const scene::MaterialOverrideMap &draft, bool hasDraft,
-                                uint64_t highlightHash);
+  // Live unsaved draft overrides from the Textures tab for `modName`.
+  void setMaterialEditorPreview(const std::string &modName, const scene::MaterialOverrideMap &draft, bool hasDraft);
   // Writes material overrides into `modName`'s mod.usda in RTX Remix USDA format.
   // Returns empty string on success, or an error message.
   std::string saveModMaterialOverrides(const std::string &modName, const scene::MaterialOverrideMap &overrides);

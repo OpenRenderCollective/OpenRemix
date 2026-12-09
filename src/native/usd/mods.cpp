@@ -64,7 +64,6 @@ namespace remix::usd {
       std::string previewMod;
       scene::MaterialOverrideMap previewDraft;
       bool previewActive = false;
-      uint64_t previewHighlightHash = 0;
       bool materialOverridesDirty = true;
       uint64_t materialGeneration = 1;
       Options options;
@@ -182,16 +181,6 @@ namespace remix::usd {
           for (const auto &[hash, ov] : *src)
             combined.try_emplace(hash, ov);
         }
-      }
-      if (state.previewHighlightHash != 0) {
-        auto &hi = combined[state.previewHighlightHash];
-        hi.enabled = true;
-        hi.overrideEmission = true;
-        hi.emissiveColor[0] = 0.08f;
-        hi.emissiveColor[1] = 0.90f;
-        hi.emissiveColor[2] = 1.00f;
-        hi.emissiveIntensity = 1.5f;
-        hi.suppressEmissionLight = true;
       }
       resources.syncMaterialOverrides(combined);
       state.materialOverridesDirty = false;
@@ -999,6 +988,45 @@ namespace remix::usd {
     state.reload = true;
     return {};
   }
+  std::string removeMod(const std::string &name) {
+    if (!state.enabled)
+      return "Mod loading is disabled for this session";
+    for (const auto &mod : state.active.mods) {
+      if (mod.name != name)
+        continue;
+      std::error_code ec;
+      const auto rootDir = std::filesystem::weakly_canonical(utf8Path(state.directory), ec);
+      const auto modFile = std::filesystem::weakly_canonical(utf8Path(mod.path), ec);
+      const auto modDir = modFile.parent_path();
+      if (ec || modFile.empty())
+        return "Could not resolve mod path for " + name;
+      // Only remove the mod's folder if it is strictly inside the mods root directory;
+      // if mod.usda sits directly in the root directory, remove only that file.
+      if (modDir != rootDir) {
+        const auto rel = modDir.lexically_relative(rootDir);
+        if (rel.empty() || rel == "." || rel.string().starts_with(".."))
+          return "Refusing to remove directory outside mods folder: " + modDir.string();
+        std::filesystem::remove_all(modDir, ec);
+      } else {
+        std::filesystem::remove(modFile, ec);
+      }
+      if (ec)
+        return "Could not remove mod " + name + ": " + ec.message();
+      state.modParts.erase(name);
+      state.lightScales.erase(name);
+      if (state.activeEditMod == name)
+        state.activeEditMod.clear();
+      if (state.previewMod == name) {
+        state.previewMod.clear();
+        state.previewActive = false;
+        state.previewDraft.clear();
+      }
+      state.materialOverridesDirty = true;
+      state.reload = true;
+      return {};
+    }
+    return "No mod " + name;
+  }
   scene::MaterialOverrideMap modMaterialOverrides(const std::string &name) {
     for (size_t i = 0; i < state.active.mods.size(); ++i) {
       if (state.active.mods[i].name == name && i < state.active.materialOverrides.size())
@@ -1007,14 +1035,11 @@ namespace remix::usd {
     return {};
   }
   uint64_t modMaterialGeneration() { return state.materialGeneration; }
-  void setMaterialEditorPreview(const std::string &modName, const scene::MaterialOverrideMap &draft, bool hasDraft,
-                                uint64_t highlightHash) {
-    if (state.previewMod == modName && state.previewActive == hasDraft &&
-        state.previewHighlightHash == highlightHash && (!hasDraft || state.previewDraft == draft))
+  void setMaterialEditorPreview(const std::string &modName, const scene::MaterialOverrideMap &draft, bool hasDraft) {
+    if (state.previewMod == modName && state.previewActive == hasDraft && (!hasDraft || state.previewDraft == draft))
       return;
     state.previewMod = modName;
     state.previewActive = hasDraft;
-    state.previewHighlightHash = highlightHash;
     if (hasDraft)
       state.previewDraft = draft;
     else

@@ -131,6 +131,8 @@ namespace remix {
     overlays(m_uiDraws);
     // Halo outlines: compiled on first use. A frame never waits for them; it
     // is drawn without halos until they are ready (prepare()).
+    if (!m_replica)
+      appendSelectedTextureHalo();
     if (!m_halos.empty()) {
       try {
         m_gpu->prepareHalo();

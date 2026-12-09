@@ -29,6 +29,7 @@ namespace remix {
     m_overlay.clear();
     m_halos.clear();
     m_haloDraws = 0;
+    m_selectedTextureHalo = 0;
     m_volumeShafts.clear();
     m_masks.clear();
     m_maskDraws = 0;
@@ -462,5 +463,44 @@ namespace remix {
     if (hits.size() > 12)
       hits.resize(12);
     return hits;
+  }
+
+  void NativeResources::appendSelectedTextureHalo() {
+    if (!m_selectedTextureHalo)
+      return;
+    scene::Halo halo{};
+    // Exact match to the Textures tab viewport picker cursor (0xE040E8FF = RGB 255, 232, 64).
+    halo.color[0] = 1.0f;
+    halo.color[1] = 232.f / 255.f;
+    halo.color[2] = 64.f / 255.f;
+    halo.blurX = 3.5f;
+    halo.blurY = 3.5f;
+    halo.passes = 2;
+    halo.additive = true;
+    halo.ignoreZ = false;
+
+    std::vector<scene::Draw> matching;
+    auto collect = [&](const scene::Draw &draw) {
+      if (m_haloDraws + matching.size() >= maxHaloDraws)
+        return;
+      if (!draw.surface || !draw.material || draw.ui || draw.viewModel || !draw.rasterVisible || isDrawHidden(draw))
+        return;
+      const uint64_t texHash = draw.material->texture ? draw.material->texture->getHash() : 0;
+      if (texHash != m_selectedTextureHalo && draw.material->sourceHash != m_selectedTextureHalo)
+        return;
+      matching.push_back(draw);
+    };
+
+    for (const auto &draw : m_draws)
+      collect(draw);
+    for (const auto &entry : m_retained) {
+      if (!entry.visible || !entry.placed || entry.description.hidden || entry.description.halo ||
+          entry.description.maskSource)
+        continue;
+      for (const auto &draw : entry.records)
+        collect(draw);
+    }
+    if (!matching.empty())
+      appendHalo(halo, std::move(matching));
   }
 } // namespace remix

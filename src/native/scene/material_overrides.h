@@ -91,10 +91,10 @@ namespace remix::scene {
 
     // Subsurface scattering
     bool overrideSubsurface = false;
-    float sssWeight = 0.f;
+    float sssWeight = 1.f;
     bool sssDiffusionProfile = true;
     float sssRadius[3] = {0.5f, 0.5f, 0.5f};
-    float sssRadiusScale = 1.f;
+    float sssRadiusScale = 200.f;
     float sssMaxSampleRadius = 1.f;
     float sssAnisotropy = 0.f;
     float sssTransmittance[3] = {1.f, 1.f, 1.f};

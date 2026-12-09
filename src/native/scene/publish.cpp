@@ -118,6 +118,8 @@ namespace remix {
     frame.m_staticDrawn = m_staticDrawn;
     frame.m_staticDraws = m_staticDraws;
     frame.m_staticEmissive = m_staticEmissive;
+    frame.m_selectedTextureHalo = m_selectedTextureHalo;
+    frame.appendSelectedTextureHalo();
     finishFrame();
   }
 

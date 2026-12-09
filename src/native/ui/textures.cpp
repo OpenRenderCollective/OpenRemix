@@ -33,12 +33,11 @@ namespace {
 
   // Browser filter & selection state.
   char s_searchFilter[64] = {};
-  int s_filterMode = 0; // 0: All, 1: Visible, 2: Hidden, 3: Edited
+  int s_filterMode = 0; // 0: All, 1: Edited
   float s_thumbSize = 80.0f;
   uint64_t s_selectedHash = 0;
   bool s_scrollToSelected = false;
   bool s_texturesTabActiveThisFrame = false;
-  bool s_texturesTabActiveLastFrame = false;
 
   // Material PBR editor state backed by the USD Mod system (mod.usda).
   struct MaterialEditorState {
@@ -49,10 +48,7 @@ namespace {
     bool dirtySync = true;
     std::string status;
 
-    // Viewport picking & world highlight (active only while the Textures tab is open).
-    bool pickMode = false;
-    bool highlightSelected = false;
-    uint64_t lastHighlightedHash = 0;
+    // Viewport picking (always active while the Textures tab is open).
     float lastClickPos[2] = {-1e9f, -1e9f};
     std::vector<PickedSurface> lastHits;
     size_t lastHitIndex = 0;
@@ -60,11 +56,7 @@ namespace {
     PickedSurface pickedMarker{};
 
     void selectHash(uint64_t hash, bool scroll = false) {
-      if (s_selectedHash != hash) {
-        s_selectedHash = hash;
-        if (highlightSelected)
-          dirtySync = true;
-      }
+      s_selectedHash = hash;
       if (scroll && hash != 0)
         s_scrollToSelected = true;
     }
@@ -117,20 +109,7 @@ namespace {
       dirtySync = true;
     }
 #else
-    MaterialOverrideMap effectiveNoUsd(bool highlightVisible) const {
-      MaterialOverrideMap combined = edits;
-      if (highlightSelected && highlightVisible && s_selectedHash != 0) {
-        auto &hi = combined[s_selectedHash];
-        hi.enabled = true;
-        hi.overrideEmission = true;
-        hi.emissiveColor[0] = 0.08f;
-        hi.emissiveColor[1] = 0.90f;
-        hi.emissiveColor[2] = 1.00f;
-        hi.emissiveIntensity = 1.5f;
-        hi.suppressEmissionLight = true;
-      }
-      return combined;
-    }
+    MaterialOverrideMap effectiveNoUsd() const { return edits; }
 #endif
   } s_editor;
 
@@ -552,8 +531,8 @@ namespace {
         changed |= remix::ui::Checkbox("Override absorption distance", &ov.overrideTransmittanceDistance);
         if (ov.overrideTransmittanceDistance) {
           ImGui::Indent();
-          changed |= remix::ui::DragFloat("Measurement distance", &ov.transmittanceDistance, 0.1f, 0.001f, 10000.f,
-                                          "%.3f", ImGuiSliderFlags_Logarithmic);
+          changed |= remix::ui::DragFloat("Measurement distance", &ov.transmittanceDistance, 0.05f, 0.001f, 1000.f,
+                                          "%.3f");
           if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Distance over which light attenuates to the transmittance color.");
           ImGui::Unindent();
@@ -567,8 +546,7 @@ namespace {
             ImGui::SetTooltip("On: thin dielectric sheet (window glass).\n"
                               "Off: thick refractive volume (water / solid glass body).");
           if (ov.thinWall) {
-            changed |= remix::ui::DragFloat("Wall thickness", &ov.thinWallThickness, 0.02f, 0.001f, 1000.f, "%.3f",
-                                            ImGuiSliderFlags_Logarithmic);
+            changed |= remix::ui::DragFloat("Wall thickness", &ov.thinWallThickness, 0.02f, 0.001f, 100.f, "%.3f");
           }
           ImGui::Unindent();
         }
@@ -637,8 +615,9 @@ namespace {
       if (ov.overrideEmission) {
         ImGui::Indent();
         changed |= remix::ui::ColorEdit3("Emissive color", ov.emissiveColor);
-        const float speed = std::max(ov.emissiveIntensity * 0.02f, 0.02f);
-        changed |= remix::ui::DragFloat("Emissive intensity", &ov.emissiveIntensity, speed, 0.f, 1e5f, "%.3f");
+        changed |= remix::ui::DragFloat("Emissive intensity", &ov.emissiveIntensity, 0.05f, 0.f, 1000.f, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Linear drag (Ctrl+click to type larger values).");
         changed |= remix::ui::Checkbox("Suppress emitted light", &ov.suppressEmissionLight);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Keeps the glowing appearance without casting path-traced area light into the scene.");
@@ -685,21 +664,31 @@ namespace {
     if (!effectiveTranslucent) {
       const ImGuiTreeNodeFlags sssFlags = ov.overrideSubsurface ? ImGuiTreeNodeFlags_DefaultOpen : 0;
       if (remix::ui::Panel panel{"Subsurface Scattering", sssFlags}) {
-        changed |= remix::ui::Checkbox("Override subsurface", &ov.overrideSubsurface);
+        if (remix::ui::Checkbox("Override subsurface", &ov.overrideSubsurface)) {
+          changed = true;
+          if (ov.overrideSubsurface && ov.sssWeight <= 0.f)
+            ov.sssWeight = 1.f;
+        }
         if (ov.overrideSubsurface) {
           ImGui::Indent();
           changed |= remix::ui::SliderFloat("SSS weight", &ov.sssWeight, 0.f, 1.f, "%.2f");
-          changed |= remix::ui::Checkbox("Diffusion profile", &ov.sssDiffusionProfile);
+          if (remix::ui::Checkbox("Diffusion profile", &ov.sssDiffusionProfile)) {
+            changed = true;
+            if (!ov.sssDiffusionProfile && ov.sssTransmittance[0] >= 0.9999f && ov.sssTransmittance[1] >= 0.9999f &&
+                ov.sssTransmittance[2] >= 0.9999f) {
+              ov.sssTransmittance[0] = ov.sssTransmittance[1] = ov.sssTransmittance[2] = 0.5f;
+            }
+          }
           if (ov.sssDiffusionProfile) {
             changed |= remix::ui::ColorEdit3("Scattering radius", ov.sssRadius);
-            changed |= remix::ui::DragFloat("Radius scale", &ov.sssRadiusScale, 0.01f, 0.001f, 100.f, "%.3f",
-                                            ImGuiSliderFlags_Logarithmic);
+            changed |= remix::ui::DragFloat("Radius scale", &ov.sssRadiusScale, 2.f, 0.f, 5000.f, "%.1f");
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("Scales the scattering mean free path (100 = 1 cm at radius 1.0).");
             changed |= remix::ui::SliderFloat("Max sample radius", &ov.sssMaxSampleRadius, 0.005f, 1.f, "%.3f m");
             changed |= remix::ui::ColorEdit3("SSS transmittance", ov.sssTransmittance);
           } else {
             changed |= remix::ui::ColorEdit3("SSS transmittance", ov.sssTransmittance);
-            changed |= remix::ui::DragFloat("SSS distance", &ov.sssMeasurementDistance, 0.05f, 0.001f, 1000.f, "%.3f",
-                                            ImGuiSliderFlags_Logarithmic);
+            changed |= remix::ui::DragFloat("SSS distance", &ov.sssMeasurementDistance, 0.05f, 0.001f, 100.f, "%.3f");
             changed |= remix::ui::ColorEdit3("Single scatter albedo", ov.sssSingleScatteringAlbedo);
           }
           changed |= remix::ui::SliderFloat("Anisotropy", &ov.sssAnisotropy, -0.9f, 0.9f, "%.2f");
@@ -739,26 +728,16 @@ namespace remix::ui {
 
 namespace remix {
   void RemixNativeRuntime::syncMaterialEditorOverrides() {
-    const bool uiVisible = (m_uiState != REMIXAPI_UI_STATE_NONE && s_texturesTabActiveLastFrame);
-    const uint64_t wantHighlight = (s_editor.highlightSelected && uiVisible) ? s_selectedHash : 0;
 #if REMIX_HAS_USD
     s_editor.followMods();
-    if (wantHighlight != s_editor.lastHighlightedHash) {
-      s_editor.lastHighlightedHash = wantHighlight;
-      s_editor.dirtySync = true;
-    }
     if (s_editor.dirtySync) {
       usd::setMaterialEditorPreview(s_editor.targetMod, s_editor.edits,
-                                    !s_editor.targetMod.empty() && s_editor.anyUnsaved(), wantHighlight);
+                                    !s_editor.targetMod.empty() && s_editor.anyUnsaved());
       s_editor.dirtySync = false;
     }
 #else
-    if (wantHighlight != s_editor.lastHighlightedHash) {
-      s_editor.lastHighlightedHash = wantHighlight;
-      s_editor.dirtySync = true;
-    }
     if (s_editor.dirtySync) {
-      m_raster.syncMaterialOverrides(s_editor.effectiveNoUsd(uiVisible));
+      m_raster.syncMaterialOverrides(s_editor.effectiveNoUsd());
       s_editor.dirtySync = false;
     }
 #endif
@@ -767,32 +746,17 @@ namespace remix {
   void RemixNativeRuntime::drawTexturePickerOverlay() {
     const bool texturesTabOpen = s_texturesTabActiveThisFrame;
     s_texturesTabActiveThisFrame = false;
-    if (texturesTabOpen != s_texturesTabActiveLastFrame) {
-      s_texturesTabActiveLastFrame = texturesTabOpen;
-      if (s_editor.highlightSelected) {
-        s_editor.dirtySync = true;
-        syncMaterialEditorOverrides();
-      }
-    }
-    // Viewport picking is strictly active only while the Textures tab is open.
-    if (!texturesTabOpen || !s_editor.pickMode || m_uiState == REMIXAPI_UI_STATE_NONE)
+    const bool active = texturesTabOpen && m_uiState != REMIXAPI_UI_STATE_NONE;
+    // Always outline the selected material with a cursor-colored halo while in the Textures tab.
+    m_raster.setSelectedTextureHalo(active ? s_selectedHash : 0);
+    // Viewport picking is always enabled while the Textures tab is open.
+    if (!active)
       return;
     const auto &io = ImGui::GetIO();
     if (!(io.DisplaySize.x > 0.f && io.DisplaySize.y > 0.f))
       return;
 
     auto *drawList = ImGui::GetBackgroundDrawList();
-
-    // Subtle top banner when pick mode is active.
-    const char *banner = "Material Pick Mode: click a surface in the scene to select its texture (click again to cycle layers)";
-    const ImVec2 textSize = ImGui::CalcTextSize(banner);
-    const float cx = io.DisplaySize.x * 0.5f;
-    const float y = 18.f;
-    drawList->AddRectFilled(ImVec2(cx - textSize.x * 0.5f - 10.f, y - 4.f),
-                            ImVec2(cx + textSize.x * 0.5f + 10.f, y + textSize.y + 4.f), 0xB810141Au, 4.f);
-    drawList->AddRect(ImVec2(cx - textSize.x * 0.5f - 10.f, y - 4.f),
-                      ImVec2(cx + textSize.x * 0.5f + 10.f, y + textSize.y + 4.f), 0xD0FFD040u, 4.f, 0, 1.5f);
-    drawList->AddText(ImVec2(cx - textSize.x * 0.5f, y), 0xFF80E8FFu, banner);
 
     // Handle viewport click only when the mouse is completely off the ImGui UI.
     const bool overUi = io.WantCaptureMouse ||
@@ -869,9 +833,8 @@ namespace remix {
     }
   }
 
-  void RemixNativeRuntime::drawTexturesTab(config::Settings &settings) {
+  void RemixNativeRuntime::drawTexturesTab([[maybe_unused]] config::Settings &settings) {
     s_texturesTabActiveThisFrame = true;
-    s_texturesTabActiveLastFrame = true;
     syncMaterialEditorOverrides();
 
     const auto &allTextures = textures();
@@ -880,7 +843,6 @@ namespace remix {
     struct TextureItem {
       uint64_t hash = 0;
       std::shared_ptr<scene::Texture> texture;
-      bool hidden = false;
       bool edited = false;
     };
 
@@ -900,25 +862,20 @@ namespace remix {
       }
     }
 
-    size_t hiddenCount = 0;
     size_t editedCount = 0;
     for (const auto &[hash, tex] : combined) {
       if (!tex)
         continue;
-      const bool hidden =
-          std::find(settings.hideTextures.begin(), settings.hideTextures.end(), hash) != settings.hideTextures.end();
       const bool edited = s_editor.isEdited(hash);
-      if (hidden)
-        ++hiddenCount;
       if (edited)
         ++editedCount;
-      items.push_back({hash, tex, hidden, edited});
+      items.push_back({hash, tex, edited});
     }
 
     std::sort(items.begin(), items.end(), [](const TextureItem &a, const TextureItem &b) { return a.hash < b.hash; });
 
     // --- Header Summary & Mod Target Controls ---
-    ImGui::Text("Textures: %zu | Hidden: %zu | Mod overrides: %zu%s", items.size(), hiddenCount, s_editor.edits.size(),
+    ImGui::Text("Textures: %zu | Mod overrides: %zu%s", items.size(), s_editor.edits.size(),
                 s_editor.anyUnsaved() ? " (unsaved)" : "");
 
 #if REMIX_HAS_USD
@@ -994,12 +951,7 @@ namespace remix {
     ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1.0f), "Built without USD support (live preview only)");
 #endif
 
-    ImGui::Checkbox("Pick from viewport", &s_editor.pickMode);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Textures-tab only: click any surface in the 3D viewport to select its texture.\n"
-                        "Click the same spot again to cycle through glass / decal layers.");
 #if REMIX_HAS_USD
-    ImGui::SameLine();
     ImGui::BeginDisabled(s_editor.targetMod.empty());
     if (ImGui::SmallButton("Save to mod")) {
       s_editor.saveToMod();
@@ -1025,13 +977,6 @@ namespace remix {
     }
     ImGui::EndDisabled();
 #endif
-    if (hiddenCount > 0) {
-      ImGui::SameLine();
-      if (ImGui::SmallButton("Unhide all")) {
-        settings.hideTextures.clear();
-        m_raster.syncHiddenTextures(settings.hideTextures);
-      }
-    }
 
     if (!s_editor.status.empty())
       ImGui::TextColored(ImVec4(0.65f, 0.72f, 0.8f, 1.0f), "%s", s_editor.status.c_str());
@@ -1059,15 +1004,9 @@ namespace remix {
 
       ImGui::RadioButton("All", &s_filterMode, 0);
       ImGui::SameLine();
-      char visLabel[32], hidLabel[32], edtLabel[32];
-      std::snprintf(visLabel, sizeof(visLabel), "Visible (%zu)", items.size() - hiddenCount);
-      std::snprintf(hidLabel, sizeof(hidLabel), "Hidden (%zu)", hiddenCount);
+      char edtLabel[32];
       std::snprintf(edtLabel, sizeof(edtLabel), "Edited (%zu)", editedCount);
-      ImGui::RadioButton(visLabel, &s_filterMode, 1);
-      ImGui::SameLine();
-      ImGui::RadioButton(hidLabel, &s_filterMode, 2);
-      ImGui::SameLine();
-      ImGui::RadioButton(edtLabel, &s_filterMode, 3);
+      ImGui::RadioButton(edtLabel, &s_filterMode, 1);
 
       ui::SliderFloat("Size", &s_thumbSize, 48.0f, 160.0f, "%.0f px");
 
@@ -1075,11 +1014,7 @@ namespace remix {
       std::vector<const TextureItem *> displayItems;
       displayItems.reserve(items.size());
       for (const auto &item : items) {
-        if (s_filterMode == 1 && item.hidden)
-          continue;
-        if (s_filterMode == 2 && !item.hidden)
-          continue;
-        if (s_filterMode == 3 && !item.edited)
+        if (s_filterMode == 1 && !item.edited)
           continue;
         if (!matchesSearch(item.hash, s_searchFilter))
           continue;
@@ -1123,10 +1058,7 @@ namespace remix {
         ImGui::BeginGroup();
 
         const bool isSelected = (item.hash == s_selectedHash);
-        if (item.hidden) {
-          ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.15f, 0.15f, 0.85f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.25f, 0.25f, 1.0f));
-        } else if (isSelected) {
+        if (isSelected) {
           ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.82f, 0.95f));
           ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.72f, 0.95f, 1.0f));
         } else if (item.edited) {
@@ -1157,10 +1089,6 @@ namespace remix {
           gridDrawList->AddRect(rMin, rMax, 0xFF40E8FFu, 2.f, 0, 2.5f);
           gridDrawList->AddRectFilled(rMin, ImVec2(rMin.x + 28.f, rMin.y + 15.f), 0xE60B2838u, 2.f);
           gridDrawList->AddText(ImVec2(rMin.x + 3.f, rMin.y + 1.f), 0xFF80F0FFu, "SEL");
-        } else if (item.hidden) {
-          gridDrawList->AddRect(rMin, rMax, 0xE04040FFu, 2.f, 0, 1.5f);
-          gridDrawList->AddRectFilled(rMin, ImVec2(rMin.x + 28.f, rMin.y + 15.f), 0xE0380C0Cu, 2.f);
-          gridDrawList->AddText(ImVec2(rMin.x + 3.f, rMin.y + 1.f), 0xFF8080FFu, "HID");
         } else if (item.edited) {
           gridDrawList->AddRect(rMin, rMax, 0xE040B8FFu, 2.f, 0, 1.5f);
           gridDrawList->AddRectFilled(rMin, ImVec2(rMin.x + 22.f, rMin.y + 15.f), 0xE0382408u, 2.f);
@@ -1198,20 +1126,6 @@ namespace remix {
 
           ImGui::Separator();
 
-          if (ImGui::MenuItem(item.hidden ? "Unhide Texture" : "Hide Texture")) {
-            if (item.hidden) {
-              settings.hideTextures.erase(
-                  std::remove(settings.hideTextures.begin(), settings.hideTextures.end(), item.hash),
-                  settings.hideTextures.end());
-            } else {
-              if (std::find(settings.hideTextures.begin(), settings.hideTextures.end(), item.hash) ==
-                  settings.hideTextures.end()) {
-                settings.hideTextures.push_back(item.hash);
-              }
-            }
-            m_raster.syncHiddenTextures(settings.hideTextures);
-          }
-
           if (ImGui::MenuItem("Copy Hash (Hex)")) {
             ImGui::SetClipboardText(hexBuffer);
           }
@@ -1234,10 +1148,6 @@ namespace remix {
           ImGui::Text("Size: %u x %u (%u mips)", item.texture->pixels.width, item.texture->pixels.height,
                       item.texture->pixels.levels());
           ImGui::Text("Color space: %s", item.texture->pixels.srgb ? "sRGB" : "Linear");
-          if (item.hidden)
-            ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "Status: HIDDEN");
-          else
-            ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "Status: VISIBLE");
           if (item.edited)
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "PBR Override: %s",
                                s_editor.targetMod.empty() ? "unsaved" : s_editor.targetMod.c_str());
@@ -1309,14 +1219,6 @@ namespace remix {
         ImGui::TextDisabled("Texture hash not currently in texture table");
       }
 
-      if (ImGui::Checkbox("Highlight in world", &s_editor.highlightSelected)) {
-        s_editor.dirtySync = true;
-        syncMaterialEditorOverrides();
-      }
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Temporarily glows all surfaces using this texture in cyan so you can see\n"
-                          "exactly what you're editing (automatically turns off when the menu closes).");
-      ImGui::SameLine();
       if (ImGui::SmallButton("Jump in grid"))
         s_scrollToSelected = true;
       ImGui::SameLine();
@@ -1325,31 +1227,6 @@ namespace remix {
       ImGui::SameLine();
       if (ImGui::SmallButton("Deselect"))
         s_editor.selectHash(0);
-
-      const bool isHidden = std::find(settings.hideTextures.begin(), settings.hideTextures.end(), s_selectedHash) !=
-                            settings.hideTextures.end();
-      if (isHidden) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.8f, 0.25f, 0.25f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.9f, 0.35f, 0.35f, 1.0f));
-        if (ImGui::SmallButton("Unhide Texture")) {
-          settings.hideTextures.erase(
-              std::remove(settings.hideTextures.begin(), settings.hideTextures.end(), s_selectedHash),
-              settings.hideTextures.end());
-          m_raster.syncHiddenTextures(settings.hideTextures);
-        }
-        ImGui::PopStyleColor(2);
-      } else {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f, 0.3f, 0.35f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.7f, 0.2f, 0.2f, 1.0f));
-        if (ImGui::SmallButton("Hide Texture")) {
-          if (std::find(settings.hideTextures.begin(), settings.hideTextures.end(), s_selectedHash) ==
-              settings.hideTextures.end()) {
-            settings.hideTextures.push_back(s_selectedHash);
-            m_raster.syncHiddenTextures(settings.hideTextures);
-          }
-        }
-        ImGui::PopStyleColor(2);
-      }
       ImGui::EndGroup();
 
       // Clickable picked-layers selector when a viewport click hit multiple overlapping surfaces.
@@ -1392,7 +1269,7 @@ namespace remix {
         ImGui::PopID();
       }
     } else {
-      ImGui::TextDisabled("Select a texture above, or enable \"Pick from viewport\" and click a surface in the world.");
+      ImGui::TextDisabled("Select a texture above, or click any surface in the 3D viewport to pick its material.");
     }
   }
 } // namespace remix
