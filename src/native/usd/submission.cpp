@@ -7,6 +7,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -86,6 +87,36 @@ namespace remix::usd {
             result.matrix[r][c] += delta.matrix[r][3];
         }
       return result;
+    }
+    // The inverse of an affine transform (its 3 x 3 part invertible).
+    std::optional<remixapi_Transform> inverted(const remixapi_Transform &t) {
+      const auto &m = t.matrix;
+      const double det = double(m[0][0]) * (double(m[1][1]) * m[2][2] - double(m[1][2]) * m[2][1]) -
+                         double(m[0][1]) * (double(m[1][0]) * m[2][2] - double(m[1][2]) * m[2][0]) +
+                         double(m[0][2]) * (double(m[1][0]) * m[2][1] - double(m[1][1]) * m[2][0]);
+      if (!std::isfinite(det) || std::abs(det) < 1e-12)
+        return std::nullopt;
+      remixapi_Transform result{};
+      auto &r = result.matrix;
+      r[0][0] = float((double(m[1][1]) * m[2][2] - double(m[1][2]) * m[2][1]) / det);
+      r[0][1] = float((double(m[0][2]) * m[2][1] - double(m[0][1]) * m[2][2]) / det);
+      r[0][2] = float((double(m[0][1]) * m[1][2] - double(m[0][2]) * m[1][1]) / det);
+      r[1][0] = float((double(m[1][2]) * m[2][0] - double(m[1][0]) * m[2][2]) / det);
+      r[1][1] = float((double(m[0][0]) * m[2][2] - double(m[0][2]) * m[2][0]) / det);
+      r[1][2] = float((double(m[0][2]) * m[1][0] - double(m[0][0]) * m[1][2]) / det);
+      r[2][0] = float((double(m[1][0]) * m[2][1] - double(m[1][1]) * m[2][0]) / det);
+      r[2][1] = float((double(m[0][1]) * m[2][0] - double(m[0][0]) * m[2][1]) / det);
+      r[2][2] = float((double(m[0][0]) * m[1][1] - double(m[0][1]) * m[1][0]) / det);
+      for (int row = 0; row < 3; ++row)
+        r[row][3] = -(r[row][0] * m[0][3] + r[row][1] * m[1][3] + r[row][2] * m[2][3]);
+      return result;
+    }
+    bool isIdentity(const remixapi_Transform &t) {
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+          if (t.matrix[r][c] != (r == c ? 1.f : 0.f))
+            return false;
+      return true;
     }
   Submission::Submission(NativeResources &resources, const Snapshot &snapshot, uint64_t namespaceId, bool applyMods)
       : resources_(resources), namespace_(namespaceId), applyMods_(applyMods),
@@ -659,6 +690,22 @@ namespace remix::usd {
           bones.boneTransforms_values = palette.data();
           bones.boneTransforms_count = needed;
         }
+        // The bones move the replaced draw's bind pose, which the mesh
+        // reaches through its own transform (an asset authored Y-up sits
+        // under a rotation): that transform goes before them. The runtime
+        // applies the instance transform after skinning, so each bone becomes
+        // own^-1 * bone * own. After the bones, it turned a skinned draw's
+        // world position about the origin: Half-Life 2 RTX's headcrab
+        // canisters (bones in world space) were drawn thousands of units away.
+        if (!isIdentity(instance.transform))
+          if (const auto own = inverted(instance.transform)) {
+            std::vector<remixapi_Transform> conjugated(needed);
+            for (uint32_t b = 0; b < needed; ++b)
+              conjugated[b] = transformed(*own, transformed(bones.boneTransforms_values[b], instance.transform));
+            palette = std::move(conjugated);
+            bones.boneTransforms_values = palette.data();
+            bones.boneTransforms_count = needed;
+          }
         instance.pNext = &bones;
       }
       // What the draw it replaces is (its view model, sky...).
