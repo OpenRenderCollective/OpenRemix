@@ -177,6 +177,10 @@ namespace remix {
     // cameras are kept for their resolve. Inactive input restores the host's.
     void applyStereoCamera(const scene::StereoInput &input);
     const scene::StereoCameras &stereoCameras() const { return m_stereo; }
+    // Each eye drawn on its own (StereoInput::separateEyes): the world and sky
+    // cameras become eye 0's or 1's (until the next applyStereoCamera).
+    void selectStereoEye(int eye);
+    int stereoEye() const { return m_stereoEye; }
     void drawInstance(const remixapi_InstanceInfo &info, remixapi_MaterialHandle materialOverride = nullptr);
     // Scene instances (remixapi_AddSceneInstancesEXT). Handles are nonzero and never reused.
     uint64_t createRetained(const remixapi_InstanceInfo &info);
@@ -341,6 +345,13 @@ namespace remix {
     remixapi_LightHandle overrideLight(remixapi_LightHandle original, uint64_t hash,
                                        const remixapi_LightInfoUSDEXT &overrides, bool transform,
                                        remixapi_Path texture = nullptr);
+    // A game light a mod replaces (usd/mods.cpp modLight): the lights drawn in
+    // its place, its replacement and the lights authored under it (none:
+    // hidden). The bake scene is lit by those instead of the game light, which
+    // may be a dim stand-in (Half-Life 2 RTX's recompiled maps); a change of
+    // them re-bakes.
+    void setLightExpansion(remixapi_LightHandle original, std::vector<uint64_t> lights);
+    void clearLightExpansions();
     std::shared_ptr<scene::Material> defaultMaterial() {
       if (!m_default) {
         m_default = std::make_shared<scene::Material>();
@@ -451,6 +462,7 @@ namespace remix {
     bool m_freeCamActive = false;
     std::array<scene::Matrix, 3> m_authoredProjections;
     scene::StereoCameras m_stereo;
+    int m_stereoEye = -1; // the eye the world camera is (selectStereoEye), or -1: the center view
     struct LightDefinition {
       uint64_t revision = 0;
       bool dynamic = false;
@@ -461,6 +473,17 @@ namespace remix {
     };
     std::unordered_map<uint64_t, LightDefinition> m_lights;
     uint64_t m_lightRevision = 0;
+    // setLightExpansion's, by game light (sorted); the generation the bake
+    // scene was made at.
+    std::unordered_map<uint64_t, std::vector<uint64_t>> m_lightExpansions;
+    uint64_t m_lightExpansionGeneration = 0, m_bakeExpansionGeneration = 0;
+
+  public:
+    // Why the last bake request was not current (diagnostics).
+    const char *bakeStale() const { return m_bakeStale; }
+
+  protected:
+    mutable const char *m_bakeStale = "";
     std::shared_ptr<const scene::BakeScene> m_bakeScene;
     std::shared_ptr<const scene::ReflectionVolumes> m_reflectionVolumes;
     std::vector<std::pair<uint64_t, uint64_t>> m_bakeInstances;

@@ -47,7 +47,7 @@ namespace remix::forward {
     } drawCalls;
     uint32_t shadowedLights = 0, shadowOverflow = 0, staticShadowUpdates = 0;
     uint32_t movingLocalUpdates = 0, movingLocalReuses = 0;
-    uint32_t staticSunUpdates = 0, movingSunUpdates = 0, capturedCasters = 0, liveCasters = 0;
+    uint32_t staticSunUpdates = 0, movingSunUpdates = 0, capturedCasters = 0, settledCasters = 0, liveCasters = 0;
     std::array<uint32_t, cascadeCount> movingSunDraws{}; // submitted draws per world cascade
     uint32_t staticCasterPreparations = 0, emptyMovingShadowMaps = 0;
     struct LocalShadowDraws {
@@ -128,6 +128,13 @@ namespace remix::forward {
     const Options &options() const;
     bool owns(const scene::Draw &draw) const;
     void updateLighting(const Options &options); // target-compatible edits, on the render thread
+    // XR, each eye rendered on its own: view 1 is a second camera with its own
+    // targets and frame state (made on first use). prepare() with view 1
+    // selected draws only what is seen from its camera, with view 0's shared
+    // work of the same frame (bake, captures, ray scene, shadow maps,
+    // exposure): select it after view 0's prepare, and view 0 again after.
+    void selectView(uint32_t view);
+    uint32_t view() const;
 
   private:
     struct Gpu;

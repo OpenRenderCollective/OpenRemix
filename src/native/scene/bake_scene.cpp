@@ -413,12 +413,14 @@ namespace remix {
       return *m_publishedBakeLightValidity;
     if (!m_bakeScene)
       return {};
+    if (m_bakeExpansionGeneration != m_lightExpansionGeneration)
+      return m_bakeStale = "light expansions", BakeLightValidity{}; // a mod replaced a game light, or no longer does
     BakeLightValidity validity{true, true};
     for (const auto &dependency : m_bakeLights) {
       const auto found = m_lights.find(dependency.handle);
       if (found == m_lights.end() || found->second.revision != dependency.revision) {
-        if (dependency.receiverDirect) return {};
-        validity.combined = false;
+        if (dependency.receiverDirect) return m_bakeStale = "light revision", BakeLightValidity{};
+        validity.combined = false, m_bakeStale = "light revision (combined)";
       }
     }
     for (const auto &previous : m_bakeStyledLights) {
@@ -428,7 +430,7 @@ namespace remix {
           authored->second.revision != previous.authoredRevision || runtime->second.dynamic ||
           runtime->second.distant.isDistant || runtime->second.dome.enabled ||
           scene::styledShapeHash(runtime->second.emitters) != previous.runtimeShape)
-        return {};
+        return m_bakeStale = "styled light", BakeLightValidity{};
     }
     return validity;
   }
@@ -443,62 +445,69 @@ namespace remix {
     const bool surfaces = reflections || info.version == REMIXAPI_BAKE_SCENE_SURFACES_VERSION_EXT;
     const bool bounded = surfaces || info.version == REMIXAPI_BAKE_SCENE_BOUNDS_VERSION_EXT;
     if (!m_bakeScene || m_bakeScene->hasBounds != bounded || m_bakeScene->partition != m_visibilityPartition)
-      return false;
+      return (m_bakeStale = "partition or bounds kind", false);
     const auto *receiverInfo = receivers ? reinterpret_cast<const remixapi_BakeSceneReceiversInfoEXT *>(&info) : nullptr;
     if (m_bakeScene->receiverInstances.size() != (receivers ? receiverInfo->receiverCount : 0) ||
         (receivers && !std::equal(m_bakeScene->receiverInstances.begin(), m_bakeScene->receiverInstances.end(),
-                                  receiverInfo->receivers))) return false;
+                                  receiverInfo->receivers))) return (m_bakeStale = "receivers", false);
     if (reflections) {
       const auto &request = *reinterpret_cast<const remixapi_BakeSceneReflectionsInfoEXT *>(&info);
       if (m_bakeScene->reflectionRevision != request.reflectionRevision ||
           m_bakeScene->reflectionHints.size() != request.positionCount)
-        return false;
+        return (m_bakeStale = "reflection hints", false);
     } else if (m_bakeScene->reflectionRevision || !m_bakeScene->reflectionHints.empty()) {
-      return false;
+      return (m_bakeStale = "reflection hints dropped", false);
     }
     if (surfaces) {
       const auto &request = *reinterpret_cast<const remixapi_BakeSceneSurfacesInfoEXT *>(&info);
       if (m_bakeScene->chartRevision != request.chartRevision ||
           m_bakeScene->charts.size() != request.chartCount)
-        return false;
+        return (m_bakeStale = "charts", false);
     } else if (!m_bakeScene->charts.empty()) {
-      return false;
+      return (m_bakeStale = "charts dropped", false);
     }
     if (bounded) {
       const auto &bounds = *reinterpret_cast<const remixapi_BakeSceneBoundsInfoEXT *>(&info);
       if (!std::equal(std::begin(bounds.minimum), std::end(bounds.minimum), m_bakeScene->minimum.begin()) ||
           !std::equal(std::begin(bounds.maximum), std::end(bounds.maximum), m_bakeScene->maximum.begin()))
-        return false;
+        return (m_bakeStale = "bounds", false);
     }
     if (!m_bakeScene || m_bakeScene->sceneId != info.sceneId || m_bakeScene->revision != info.revision ||
         m_bakeScene->sceneScale != info.sceneScale ||
         m_bakeScene->ready != (info.state == REMIXAPI_BAKE_SCENE_READY_EXT) ||
         m_bakeInstances.size() != info.instanceCount || m_bakeLights.size() != info.lightCount)
-      return false;
+      return (m_bakeStale = "scene id/revision/scale/ready/counts", false);
     const auto *styledInfo = styled ? reinterpret_cast<const remixapi_BakeSceneStyledLightsInfoEXT *>(&info) : nullptr;
-    if (m_bakeStyledLights.size() != (styled ? styledInfo->styledLightCount : 0)) return false;
+    if (m_bakeStyledLights.size() != (styled ? styledInfo->styledLightCount : 0)) return (m_bakeStale = "styled count", false);
     for (size_t i = 0; i < m_bakeStyledLights.size(); ++i) {
       const auto &previous = m_bakeStyledLights[i];
       const auto &requested = styledInfo->styledLights[i];
       if (previous.info.authoredLight != requested.authoredLight ||
           previous.info.runtimeLight != requested.runtimeLight || previous.info.style != requested.style)
-        return false;
+        return (m_bakeStale = "styled lights", false);
     }
     for (uint32_t i = 0; i < info.instanceCount; ++i) {
       const auto [handle, revision] = m_bakeInstances[i];
       if (handle != info.instances[i])
-        return false;
+        return (m_bakeStale = "instance changed", false);
       const auto *entry = retained(handle);
       const bool receiver = std::find(m_bakeScene->receiverInstances.begin(), m_bakeScene->receiverInstances.end(),
                                        handle) != m_bakeScene->receiverInstances.end();
-      if (!entry || entry->revision != revision || retainedStale(*entry) || (!entry->visible && !receiver) ||
-          entry->resolvedModGeneration != m_modGeneration)
-        return false;
+      if (!entry)
+        return (m_bakeStale = "instance gone", false);
+      if (entry->revision != revision)
+        return (m_bakeStale = "instance revision", false);
+      if (retainedStale(*entry))
+        return (m_bakeStale = "instance stale", false);
+      if (!entry->visible && !receiver)
+        return (m_bakeStale = "instance hidden", false);
+      if (entry->resolvedModGeneration != m_modGeneration)
+        return (m_bakeStale = "mod generation", false);
     }
     for (uint32_t i = 0; i < info.lightCount; ++i) {
       const auto handle = m_bakeLights[i].handle;
       if (handle != uint64_t(reinterpret_cast<uintptr_t>(info.lights[i])))
-        return false;
+        return (m_bakeStale = "light handles", false);
     }
     return bakeLightsCurrent();
   }
@@ -655,16 +664,34 @@ namespace remix {
       if (light.dynamic)
         throw invalid;
       lights.push_back({key, light.revision, !light.emitters.empty()});
-      next->lights.insert(next->lights.end(), light.emitters.begin(), light.emitters.end());
-      if (light.distant.isDistant) {
-        if (next->sun.isDistant)
-          throw invalid; // one sun, never silently overwrite another
-        next->sun = light.distant;
-      }
-      if (light.dome.enabled) {
-        if (next->dome.enabled)
-          throw invalid;
-        next->dome = light.dome;
+      // What a mod draws in the game light's place lights the bake in its
+      // place (setLightExpansion); those lights are made anew every frame,
+      // so the expansion's generation stands for their revisions.
+      const auto expansion = m_lightExpansions.find(key);
+      std::vector<const LightDefinition *> sources;
+      if (expansion == m_lightExpansions.end())
+        sources.push_back(&light);
+      else
+        for (const auto drawn : expansion->second)
+          if (const auto found = m_lights.find(drawn); found != m_lights.end()) // (mod lights are made dynamic for the editor)
+            sources.push_back(&found->second);
+      for (const auto *source : sources) {
+        if (source == &light)
+          next->lights.insert(next->lights.end(), source->emitters.begin(), source->emitters.end());
+        else // a replacement darkened in favour of the lights under it bakes nothing
+          for (const auto &emitter : source->emitters)
+            if (emitter.radiance[0] > 0 || emitter.radiance[1] > 0 || emitter.radiance[2] > 0)
+              next->lights.push_back(emitter);
+        if (source->distant.isDistant) {
+          if (next->sun.isDistant)
+            throw invalid; // one sun, never silently overwrite another
+          next->sun = source->distant;
+        }
+        if (source->dome.enabled) {
+          if (next->dome.enabled)
+            throw invalid;
+          next->dome = source->dome;
+        }
       }
     }
     std::vector<BakeStyledDependency> styledDependencies;
@@ -695,6 +722,7 @@ namespace remix {
       scene::freezeBakeScene(*next);
     m_bakeInstances = std::move(instances);
     m_bakeLights = std::move(lights);
+    m_bakeExpansionGeneration = m_lightExpansionGeneration;
     m_bakeStyledLights = std::move(styledDependencies);
     m_bakeScene = std::move(next);
     m_publishedBakeLightValidity.reset();

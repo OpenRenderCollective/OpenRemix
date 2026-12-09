@@ -2,6 +2,7 @@
 #include "forward/material.h"
 #include "forward/lightmap/upload.h"
 #include "platform/gpu_timers.h"
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -200,14 +201,16 @@ namespace remix::forward {
     vkCmdDrawIndexed(command, draw.count, 1, draw.source.firstIndex, draw.source.vertexOffset, 0);
   }
 
-  void Renderer::Gpu::drawSunCasters(VkCommandBuffer command, uint32_t cascade, bool staticCasters) {
+  void Renderer::Gpu::drawSunCasters(VkCommandBuffer command, uint32_t cascade, shadows::Layer layer) {
     const auto &frame = frames[slot];
-    const auto &commands = staticCasters ? frame.staticCommands : frame.commands;
+    const bool staticCasters = layer != shadows::Layer::Moving;
+    const auto &commands = layer == shadows::Layer::Static ? frame.staticCommands : frame.commands;
     const ClipFrustum frustum(frame.data.shadows[cascade]);
     uint32_t draws = 0;
     DrawBindings bindings;
     for (const auto &draw : commands) {
-      if ((!staticCasters && draw.captured) || !frustum.intersects(draw.worldBounds))
+      if ((layer == shadows::Layer::Settled && !draw.settled) ||
+          (layer == shadows::Layer::Moving && draw.shadowStatic()) || !frustum.intersects(draw.worldBounds))
         continue;
       if (draws == 0) {
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
@@ -223,13 +226,16 @@ namespace remix::forward {
     }
   }
   void Renderer::Gpu::drawLocalCasters(VkCommandBuffer command, uint32_t lightSlot, uint32_t face,
-                                       bool staticCasters) {
+                                       shadows::Layer layer) {
     const auto &frame = frames[slot];
     const auto &view = shadowSelection.views[lightSlot];
-    const auto &candidates = staticCasters ? frame.staticLocalCasters[lightSlot] : frame.movingLocalCasters[lightSlot];
+    const bool staticCasters = layer != shadows::Layer::Moving;
+    const auto &candidates = layer == shadows::Layer::Static ? frame.staticLocalCasters[lightSlot]
+                             : layer == shadows::Layer::Settled ? frame.settledLocalCasters[lightSlot]
+                                                                : frame.movingLocalCasters[lightSlot];
     if (candidates.empty()) return;
     const ClipFrustum frustum(view.matrices[face]);
-    const auto &commands = staticCasters ? frame.staticCommands : frame.commands;
+    const auto &commands = layer == shadows::Layer::Static ? frame.staticCommands : frame.commands;
     auto &counts = statistics.localShadowDraws[lightSlot];
     auto &faceDraws = (staticCasters ? counts.frozen : counts.moving)[face];
     DrawBindings bindings;
@@ -298,27 +304,50 @@ namespace remix::forward {
                            0, 0, nullptr, 1, &barrier, 0, nullptr);
     };
     if (!deferClusters) recordClusters();
+    // The shadow maps are drawn once a frame, with the first view (a second
+    // view, XR's other eye, samples them).
+    if (view == 0) {
     // Initialization and enable/source transitions clear every layer. Once
     // disabled, those neutral maps remain valid without repeating empty passes.
     const VkClearValue shadowClear{.depthStencil = {1, 0}};
     const VkExtent2D size{options.shadowResolution, options.shadowResolution};
     gpu::GpuScope sunTime(command, "Forward+ sun shadow cascades", size);
     statistics.movingSunUpdates = 0;
-    for (uint32_t c = 0; c < sunShadowLayers; ++c) {
-      if (!frame.staticSunDirty[c % cascadeCount] && (c < cascadeCount || !frame.data.target[3]))
-        continue;
+    const auto sunLayer = [&](uint32_t layer, bool load, auto &&draw) {
       const VkRenderPassBeginInfo pass{.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-                                       .renderPass = shadowPass,
-                                       .framebuffer = sunMaps->framebuffer(c),
+                                       .renderPass = load ? sunMaps->loadPass() : shadowPass,
+                                       .framebuffer = sunMaps->framebuffer(layer),
                                        .renderArea = {{0, 0}, size},
                                        .clearValueCount = 1,
                                        .pClearValues = &shadowClear};
       vkCmdBeginRenderPass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
       viewport(command, size);
-      if (frame.data.target[3])
-        drawSunCasters(command, c % cascadeCount, c < cascadeCount);
+      draw();
       vkCmdEndRenderPass(command);
-      statistics.movingSunUpdates += uint32_t(c >= cascadeCount);
+    };
+    const bool sunEnabled = frame.data.target[3] != 0;
+    for (uint32_t c = 0; c < cascadeCount; ++c)
+      if (frame.staticSunDirty[c])
+        sunLayer(c, false, [&] { if (sunEnabled) drawSunCasters(command, c, shadows::Layer::Static); });
+    if (sunEnabled) {
+      // Each moving cascade starts from its settled casters' layer.
+      for (uint32_t c = 0; c < cascadeCount; ++c)
+        if (frame.settledSunDirty[c])
+          sunLayer(shadows::SunMaps::settledLayer + c, false,
+                   [&] { drawSunCasters(command, c, shadows::Layer::Settled); });
+      shadows::copyDepthLayers(command, sunMaps->image(), shadows::SunMaps::settledLayer, sunMaps->image(),
+                               cascadeCount, cascadeCount, sunMaps->resolution());
+      for (uint32_t c = 0; c < cascadeCount; ++c) {
+        sunLayer(cascadeCount + c, true, [&] { drawSunCasters(command, c, shadows::Layer::Moving); });
+        ++statistics.movingSunUpdates;
+      }
+    } else {
+      // Initialization and disabling clear every layer.
+      for (uint32_t c = 0; c < cascadeCount; ++c)
+        if (frame.staticSunDirty[c]) {
+          sunLayer(cascadeCount + c, false, [] {});
+          sunLayer(shadows::SunMaps::settledLayer + c, false, [] {});
+        }
     }
     sunTime.close();
     gpu::GpuScope localTime(command, "Forward+ local shadow maps", options.localShadowResolution,
@@ -338,14 +367,17 @@ namespace remix::forward {
         if ((!draw.opaqueDepth && !movingCasterScratch.back().alpha.cacheable) ||
             movingCasterScratch.size() > shadows::MovingCache::maximumCasters) break;
       }
-      movingDirty[lightSlot] = cache.update(shadowSelection.views[lightSlot], movingCasterScratch);
+      // A redrawn settled layer is the moving layer's new start.
+      movingDirty[lightSlot] = cache.update(shadowSelection.views[lightSlot], movingCasterScratch) ||
+                               frame.settledLocalDirty[lightSlot];
       ++(movingDirty[lightSlot] ? statistics.movingLocalUpdates : statistics.movingLocalReuses);
     }
     movingCasterScratch.clear();
-    localMaps->record(command, shadowSelection, [&](uint32_t lightSlot, uint32_t face, bool staticCasters) {
-      drawLocalCasters(command, lightSlot, face, staticCasters);
-    }, movingDirty);
+    localMaps->record(command, shadowSelection, [&](uint32_t lightSlot, uint32_t face, shadows::Layer layer) {
+      drawLocalCasters(command, lightSlot, face, layer);
+    }, movingDirty, frame.settledLocalDirty);
     localTime.close();
+    }
     fragmentStatistics->reset(command, extent, samples, baking->volume() ? baking->volume()->hash : 0);
     gpu::GpuScope worldTime(command, "Forward+ opaque world shading", extent);
     const VkClearValue clear[] = {{.color = {{0, 0, 0, 0}}},
@@ -387,6 +419,24 @@ namespace remix::forward {
     vkCmdNextSubpass(command, VK_SUBPASS_CONTENTS_INLINE);
     drawGeometry(command, true);
     vkCmdEndRenderPass(command);
+    // A periodic line of the shadow caches' work, for sessions where the
+    // developer panel is hard to reach (a headset).
+    static uint64_t nextShadowLog = 0;
+    if (view == 0 && SDL_GetTicks() >= nextShadowLog) {
+      nextShadowLog = SDL_GetTicks() + 5000;
+      uint32_t liveStatic = 0;
+      for (const auto &draw : frame.commands)
+        liveStatic += uint32_t(!draw.shadowStatic() && draw.source.classification == REMIXAPI_INSTANCE_STATIC_EXT);
+      const auto &calls = statistics.drawCalls;
+      SDL_Log("OpenRemix Forward+ shadows: casters captured %u settled %u live %u (static %u); sun draws static %u moving %u, "
+              "layers static %u moving %u; local lights %u, static updates %u, moving updates %u reuses %u, "
+              "draws static %u moving %u; depth draws %u captured %u",
+              statistics.capturedCasters, statistics.settledCasters, statistics.liveCasters, liveStatic, calls.staticSunShadow,
+              calls.movingSunShadow, statistics.staticSunUpdates, statistics.movingSunUpdates,
+              statistics.shadowedLights, statistics.staticShadowUpdates, statistics.movingLocalUpdates,
+              statistics.movingLocalReuses, calls.staticLocalShadow, calls.movingLocalShadow, calls.worldDepth,
+              calls.capturedDepth);
+    }
   }
   void Renderer::composite(VkCommandBuffer command) { m_gpu->display(command, false); }
   void Renderer::Gpu::recordWater(VkCommandBuffer command) {

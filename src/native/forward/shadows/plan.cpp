@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace remix::forward::shadows {
   static View viewParameters(const scene::SphereLight &light, float range, float sceneScale) {
@@ -133,18 +134,65 @@ namespace remix::forward::shadows {
       uint32_t index;
       float range, priority;
       bool fallback;
+      Vec3 position;
     };
     std::vector<Candidate> candidates;
     candidates.reserve(lights.size());
+    const auto priority = [&](const Vec3 &position, float range) {
+      Vec3 delta;
+      for (uint32_t c = 0; c < 3; ++c)
+        delta[c] = eye[c] - position[c];
+      return range * range / std::max(dot(delta, delta), 1e-6f);
+    };
+    // An area light's triangle emitters (64 for a disk) each carry a small
+    // share of its light: shadowing a few of them darkens nothing visible.
+    // They take one map together, at the light's centre.
+    struct Group {
+      Vec3 sum{}, normal{};
+      uint32_t count = 0, index = 0;
+      float range = 0;
+      bool fallback = true;
+    };
+    std::unordered_map<uint64_t, Group> groups;
     for (uint32_t i = 0; i < lights.size(); ++i) {
       const float range = ranges.empty() ? influenceRadius(lights[i], cutoff) : ranges[i].influence;
       if (!std::isfinite(range) || range <= 0)
         continue;
-      Vec3 delta;
-      for (uint32_t c = 0; c < 3; ++c)
-        delta[c] = eye[c] - lights[i].position[c];
-      candidates.push_back({lights[i].id, i, range, range * range / std::max(dot(delta, delta), 1e-6f),
-                            !fallbackLights.empty() && fallbackLights[i] != 0});
+      const bool fallback = !fallbackLights.empty() && fallbackLights[i] != 0;
+      const auto &light = lights[i];
+      if (light.shadowSource) {
+        auto [found, inserted] = groups.try_emplace(light.shadowSource);
+        auto &group = found->second;
+        if (inserted) group.index = i;
+        ++group.count;
+        group.range = std::max(group.range, range);
+        group.fallback = group.fallback && fallback;
+        for (uint32_t c = 0; c < 3; ++c) group.sum[c] += light.position[c];
+        if (light.triangle == 1) {
+          Vec3 u, v;
+          for (uint32_t c = 0; c < 3; ++c) {
+            u[c] = light.corners[1][c] - light.corners[0][c];
+            v[c] = light.corners[2][c] - light.corners[0][c];
+          }
+          group.normal[0] += u[1] * v[2] - u[2] * v[1];
+          group.normal[1] += u[2] * v[0] - u[0] * v[2];
+          group.normal[2] += u[0] * v[1] - u[1] * v[0];
+        }
+        continue;
+      }
+      const Vec3 position{light.position[0], light.position[1], light.position[2]};
+      candidates.push_back({light.id, i, range, priority(position, range), fallback, position});
+    }
+    for (const auto &[source, group] : groups) {
+      Vec3 position;
+      for (uint32_t c = 0; c < 3; ++c) position[c] = group.sum[c] / float(group.count);
+      // Off a one-sided light's face (2 cm), so its own fixture does not
+      // cover the map.
+      if (const float length = std::sqrt(dot(group.normal, group.normal)); length > 0)
+        for (uint32_t c = 0; c < 3; ++c) position[c] += group.normal[c] / length * (.02f / sceneScale);
+      // Each emitter's reach is its share's: the whole light reaches further.
+      const float range = group.range * std::sqrt(float(group.count));
+      candidates.push_back({source, group.index, range, priority(position, range), group.fallback, position});
     }
     const auto ranksBefore = [](const Candidate &a, const Candidate &b) {
       if (a.fallback != b.fallback)
@@ -231,7 +279,10 @@ namespace remix::forward::shadows {
       if (slot == UINT32_MAX) continue;
       // Projection matrices are needed only by lights that own a map. Keep
       // the ranked candidates compact instead of sorting six matrices each.
-      auto view = viewParameters(lights[candidate.index], std::min(candidate.range, distance / sceneScale), sceneScale);
+      scene::SphereLight shape;
+      shape.id = candidate.id;
+      std::copy_n(candidate.position.begin(), 3, shape.position);
+      auto view = viewParameters(shape, std::min(candidate.range, distance / sceneScale), sceneScale);
       result.active[slot] = true;
       result.strength[slot] = m_strength[slot];
       result.dirty[slot] = !m_valid[slot] || !sameView(m_views[slot], view);
@@ -242,6 +293,11 @@ namespace remix::forward::shadows {
       }
       result.views[slot] = m_views[slot];
     }
+    // An area light's emitters all use its map.
+    if (!groups.empty())
+      for (uint32_t i = 0; i < lights.size(); ++i)
+        if (const auto group = groups.find(lights[i].shadowSource); lights[i].shadowSource && group != groups.end())
+          result.slots[i] = result.slots[group->second.index];
     // Inactive cached maps remain reusable until their slots are overwritten.
     return result;
   }

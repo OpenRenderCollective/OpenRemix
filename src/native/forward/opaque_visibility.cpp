@@ -73,6 +73,11 @@ namespace remix::forward {
         ? compute(opaqueTilesSingleShader, sizeof(opaqueTilesSingleShader), &tileInfo)
         : compute(opaqueTilesShader, sizeof(opaqueTilesShader), &tileInfo);
     visibilityPipeline = compute(opaqueCullShader, sizeof(opaqueCullShader));
+    allocateVisibilitySets();
+  }
+
+  // The selected view's frames' sets (a second view has its own pool).
+  void Renderer::Gpu::allocateVisibilitySets() {
     const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, gpuFrameCount},
                                          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, gpuFrameCount * 3}};
     const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,

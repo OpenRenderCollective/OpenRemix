@@ -17,6 +17,7 @@
 #include "forward/resources.h"
 #include "forward/shadows/maps.h"
 #include "forward/shadows/moving_cache.h"
+#include "forward/shadows/settled.h"
 #include "forward/shadows/sun_maps.h"
 #include "forward/water/pass.h"
 #include "forward/viewmodel/target.h"
@@ -67,6 +68,8 @@ namespace remix::forward {
     std::weak_ptr<scene::Texture> classifiedSkyTexture;
     bool skyTextureHasZeroRgb = false;
     VkRenderPass worldPass = VK_NULL_HANDLE, shadowPass = VK_NULL_HANDLE;
+    // shadowPass over copied contents (shadows::Layer::Settled).
+    VkRenderPass shadowLoadPass = VK_NULL_HANDLE;
     VkRenderPass opaqueResumePass = VK_NULL_HANDLE;
     VkDescriptorSetLayout visibilitySetLayout = VK_NULL_HANDLE;
     VkPipelineLayout visibilityLayout = VK_NULL_HANDLE, coveredClusterLayout = VK_NULL_HANDLE;
@@ -122,6 +125,7 @@ namespace remix::forward {
     shadows::Selection shadowSelection;
     std::array<shadows::MovingCache, shadows::maximumLights> movingShadowCache;
     std::vector<shadows::MovingCaster> movingCasterScratch;
+    shadows::SettledCasters settledCasters;
     HighlightSelection highlightSelection;
     std::weak_ptr<const mixed::Bindings> highlightSource;
     mixed::ChartHighlightWork chartHighlightWork;
@@ -146,6 +150,10 @@ namespace remix::forward {
       const lightmap::Geometry::Entry *lightmap = nullptr;
       Bounds worldBounds;
       bool captured = false;
+      // A live caster at rest, drawn into the static shadow layers
+      // (shadows::SettledCasters).
+      bool settled = false;
+      bool shadowStatic() const { return captured || settled; }
       bool cameraVisible = false;
       bool needsMaterial = true;
       bool unconditionalCoverage = false;
@@ -220,6 +228,11 @@ namespace remix::forward {
       std::vector<Command> viewModelCasters;
       std::array<std::vector<uint32_t>, shadows::maximumLights> staticLocalCasters;
       std::array<std::vector<uint32_t>, shadows::maximumLights> movingLocalCasters;
+      // Settled casters (indices into commands) of maps whose settled layer
+      // is redrawn this frame.
+      std::array<std::vector<uint32_t>, shadows::maximumLights> settledLocalCasters;
+      std::array<bool, shadows::maximumLights> settledLocalDirty{};
+      std::array<bool, cascadeCount> settledSunDirty{};
       // Rewritten only after this slot's fence. Poses remain fresh every draw;
       // the buffers, rather than the animated vertex data, survive slot reuse.
       std::vector<std::shared_ptr<Geometry>> posedGeometry;
@@ -230,6 +243,33 @@ namespace remix::forward {
       FrameData data;
     };
     std::array<Frame, gpuFrameCount> frames;
+    // A second camera (XR, each eye rendered on its own: Renderer::selectView):
+    // what is drawn from a camera. The selected view's are the members above;
+    // swapView exchanges them with the other's. The scene, its lights and
+    // shadow maps, the bake, captures, ray scene and exposure are shared.
+    struct View {
+      std::unique_ptr<Image> color, depth, resolved, normalGuide, reflectanceGuide;
+      std::unique_ptr<Image> meterMaterial, resolvedMeterMaterial;
+      VkFramebuffer worldFramebuffer = VK_NULL_HANDLE;
+      std::unique_ptr<Reflections> reflections;
+      std::unique_ptr<water::Pass> waterPass;
+      std::unique_ptr<viewmodel::Target> viewModelTarget;
+      std::array<Frame, gpuFrameCount> frames;
+      VkDescriptorPool visibilityPool = VK_NULL_HANDLE;
+    };
+    std::unique_ptr<View> otherView;
+    uint32_t view = 0; // the selected view; 1 draws with view 0's frame work
+    // View 0's, for view 1 in the same frame: the sun's cascades (both eyes
+    // see the same shadows) and the ray scene's inputs.
+    std::array<Matrix, cascadeCount> primaryShadows{};
+    Vec4 primarySplits{};
+    ray::Provider::FrameInputs primaryRayInputs;
+    void swapView();
+    void createOtherView();
+    void destroyOtherView();
+    void createViewPasses();
+    void allocateVisibilitySets();
+    void resetFrame(Frame &frame);
     // CPU-only upload scratch. prepareFrame runs serially and Buffer::write
     // copies these records before returning; no submitted frame retains them.
     // Reuse capacity rather than reallocating/copying the draw table every frame.
@@ -277,9 +317,9 @@ namespace remix::forward {
     void prepareViewModelDescriptors();
     void prepareDepthBatch(std::shared_ptr<const bake::Volume> source, std::span<const DrawData> materials);
     void recordExposure(VkCommandBuffer command, RasterRenderer &resources, float seconds);
-    void drawLocalCasters(VkCommandBuffer command, uint32_t slot, uint32_t face, bool staticCasters);
+    void drawLocalCasters(VkCommandBuffer command, uint32_t slot, uint32_t face, shadows::Layer layer);
     void drawGeometry(VkCommandBuffer command, bool terrain = false, bool depthOnly = false, bool indirect = false);
-    void drawSunCasters(VkCommandBuffer command, uint32_t cascade, bool staticCasters);
+    void drawSunCasters(VkCommandBuffer command, uint32_t cascade, shadows::Layer layer);
     void submitShadowCaster(VkCommandBuffer command, const Command &draw, uint32_t layer, DrawBindings &bindings);
     void prepareSky(VkCommandBuffer command, RasterRenderer &resources);
     void display(VkCommandBuffer command, bool background);

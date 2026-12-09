@@ -209,7 +209,7 @@ namespace remix {
       auto direction = unit(z);
       shaping = {{direction[0], direction[1], direction[2]},
                  value(usd->pConeAngleRadians, pi) * 180 / pi,
-                 value(usd->pConeSoftness, 0),
+                 std::clamp(value(usd->pConeSoftness, 0), 0.f, 1.f), // authored past 1 (HL2RTX); dxvk-remix takes it
                  value(usd->pFocus, 0)};
       shaped = shaping.coneAngleDegrees < 180 || shaping.focusExponent > 0;
       volumetric = value(usd->pVolumetricRadianceScale, 1);
@@ -373,6 +373,7 @@ namespace remix {
         std::swap(b, c);
       auto light = prototype;
       light.triangle = 1;
+      light.shadowSource = info.hash | 1;
       uint64_t identity[2] = {info.hash, definition.emitters.size() + 1};
       light.id = hashBytes(identity, sizeof(identity));
       auto center = scale(add(add(a, b), c), 1.f / 3);
@@ -470,6 +471,25 @@ namespace remix {
     createLight(replacement, handle);
   }
   void NativeResources::destroyLight(remixapi_LightHandle handle) { m_lights.erase(key(handle)); }
+  void NativeResources::setLightExpansion(remixapi_LightHandle original, std::vector<uint64_t> lights) {
+    std::sort(lights.begin(), lights.end());
+    auto [entry, added] = m_lightExpansions.try_emplace(key(original));
+    if (!added && entry->second == lights)
+      return;
+    entry->second = std::move(lights);
+    // Only a light of the bake scene: mods draw their own lights through
+    // modLight too, and the scene reads the expansions when it is made.
+    const auto gameLight = entry->first;
+    if (std::any_of(m_bakeLights.begin(), m_bakeLights.end(),
+                    [&](const auto &dependency) { return dependency.handle == gameLight; }))
+      ++m_lightExpansionGeneration;
+  }
+  void NativeResources::clearLightExpansions() {
+    if (m_lightExpansions.empty())
+      return;
+    m_lightExpansions.clear();
+    ++m_lightExpansionGeneration;
+  }
   void NativeResources::drawLight(remixapi_LightHandle handle) {
     auto it = m_lights.find(key(handle));
     if (it == m_lights.end())

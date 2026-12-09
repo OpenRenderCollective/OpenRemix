@@ -660,11 +660,35 @@ int main() {
     dirty = stable.update(source, true, request, 1024);
     require(std::count(dirty.begin(), dirty.end(), true) == 0 && request == matrices,
             "Subtexel fit noise retains the exact projection used to render cached sunlight");
-    request[0][12] += 2.f / 1024;
-    request[2][14] += .001f;
-    dirty = stable.update(source, true, request, 1024);
-    require(dirty[0] && dirty[2] && std::count(dirty.begin(), dirty.end(), true) == 2,
-            "Pixel-scale camera movement and meaningful depth changes still redraw their layers");
+    {
+      // Fits arrive unpadded; the cache renders them with a margin.
+      shadows::SunCache moving;
+      std::array<Matrix, cascadeCount> fits;
+      fits.fill(scene::identity());
+      auto rendered = fits;
+      moving.update(source, true, rendered, 1024);
+      require(rendered[0] != fits[0], "Static cascades are rendered over a padded box");
+      auto fit = fits;
+      fit[0][12] += 2.f / 1024;
+      fit[2][14] += .001f;
+      dirty = moving.update(source, true, fit, 1024);
+      require(std::count(dirty.begin(), dirty.end(), true) == 0 && fit == rendered,
+              "Camera movement within the rendered margin keeps cached sunlight");
+      fit = fits;
+      fit[0][12] += .5f;
+      fit[2][14] += .5f;
+      dirty = moving.update(source, true, fit, 1024);
+      require(dirty[0] && dirty[2] && std::count(dirty.begin(), dirty.end(), true) == 2,
+              "Movement past the margin and meaningful depth changes still redraw their layers");
+      fit = fits;
+      fit[1][0] = fit[1][5] = .5f;
+      dirty = moving.update(source, true, fit, 1024);
+      require(dirty[1], "A cascade that grows past its rendered box is redrawn");
+      fit = fits;
+      fit[1][0] = fit[1][5] = 2;
+      dirty = moving.update(source, true, fit, 1024);
+      require(dirty[1], "A cascade that shrank is redrawn rather than kept coarse");
+    }
     dirty = stable.update(source, true, request, 2048);
     require(std::count(dirty.begin(), dirty.end(), true) == cascadeCount,
             "Changed resolution invalidates the texel-dependent projection cache");

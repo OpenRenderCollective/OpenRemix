@@ -388,6 +388,7 @@ namespace remix::usd {
       state.reindex = state.active.partsVersion != state.partsVersion;
       state.loadSeconds = std::chrono::duration<double>(Clock::now() - state.loadStarted).count();
       applyMaterials(resources);
+      resources.clearLightExpansions(); // the next frame's modLight calls make them again
       // This frame already draws them.
       for (size_t i = 0; i < state.submissions.size(); ++i)
         state.submissions[i]->setLightScale(lightScale(i));
@@ -606,6 +607,7 @@ namespace remix::usd {
       state.reindex = false;
       index(state.active, state.modParts, state.modsEnabled, state.partsVersion);
       applyMaterials(resources);
+      resources.clearLightExpansions();
     }
     if (!state.hostAxis && state.options.axis != scene::sceneUpAxis.load())
       state.reload = true;
@@ -702,8 +704,12 @@ namespace remix::usd {
     if (it == state.active.lights.end())
       return false;
     auto &[index, entry] = it->second;
-    if (entry.value("hidden", false))
+    if (entry.value("hidden", false)) {
+      resources.setLightExpansion(handle, {});
       return true;
+    }
+    // What the bake scene lights in its place (setLightExpansion).
+    std::vector<uint64_t> expansion;
     // Lights authored under the replacement (dxvk-remix processLight): in
     // the game light's frame, or as authored when the replacement places
     // itself (its transform authored).
@@ -720,7 +726,7 @@ namespace remix::usd {
       identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
       identity.instanceId = original ? original : 1;
       parent.pNext = &identity;
-      state.submissions[index]->draw(false, 1, &parent, entry["path"], false, true);
+      state.submissions[index]->draw(false, 1, &parent, entry["path"], false, true, &expansion);
     }
     const auto &o = entry["overrides"];
     const std::map<std::string, remixapi_StructType> types{
@@ -774,6 +780,8 @@ namespace remix::usd {
                                                o.contains("texture") ? texture.c_str() : nullptr);
     state.overriddenLights.insert(replacement);
     resources.drawLight(replacement);
+    expansion.push_back(uint64_t(reinterpret_cast<uintptr_t>(replacement)));
+    resources.setLightExpansion(handle, std::move(expansion));
     return true;
   }
   const char *modDiagnostic() { return state.diagnostic.c_str(); }

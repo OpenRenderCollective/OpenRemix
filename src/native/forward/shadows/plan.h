@@ -64,6 +64,12 @@ namespace remix::forward::shadows {
                      double seconds = 0, float fadeSeconds = 0,
                      std::span<const uint8_t> fallbackLights = {}, std::span<const LightRange> ranges = {});
     bool captured(const scene::Draw &draw) const;
+    // Cached maps of lights without a slot this frame are redrawn when
+    // they return (their static casters changed meanwhile).
+    void invalidateInactive(const Selection &selection) {
+      for (uint32_t i = 0; i < maximumLights; ++i)
+        if (!selection.active[i]) m_valid[i] = false;
+    }
     const std::shared_ptr<const scene::BakeScene> &source() const { return m_source; }
 
   private:

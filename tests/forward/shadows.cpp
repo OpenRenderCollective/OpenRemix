@@ -1,5 +1,6 @@
 #include "forward/shadows/plan.h"
 #include "forward/shadows/moving_cache.h"
+#include "forward/shadows/settled.h"
 #include "scene/fixtures.h"
 #include <cmath>
 
@@ -106,7 +107,76 @@ void movingCacheTests(const s::View &view) {
   casters[0].bones = std::make_shared<const std::vector<Matrix>>(s::MovingCache::maximumPoseMatrices + 1);
   require(cache.update(view, casters), "Pose retention has a bounded matrix budget");
 }
+void settledCasterTests() {
+  s::SettledCasters casters;
+  // Runs one frame over the given (key, signature) casters, as prepareFrame
+  // does; returns whether the static layers were redrawn.
+  auto frame = [&](std::initializer_list<std::pair<uint64_t, uint64_t>> draws, bool *settled = nullptr) {
+    casters.begin();
+    uint32_t i = 0;
+    for (const auto &[key, signature] : draws) {
+      const bool result = casters.classify(key, signature);
+      if (settled) settled[i++] = result;
+    }
+    if (casters.changed()) casters.redrawn();
+    return casters.changed();
+  };
+  bool settled[2] = {};
+  uint32_t commits = 0;
+  for (uint32_t i = 0; i < s::SettledCasters::settleFrames + s::SettledCasters::commitInterval + 1; ++i)
+    commits += frame({{1, 10}, {2, 20}}, settled);
+  require(commits == 1 && settled[0] && settled[1] && casters.count() == 2,
+          "Casters at rest settle together in one static layer redraw");
+  require(!frame({{1, 10}, {2, 20}}), "Settled casters keep the static layers cached");
+  require(frame({{1, 11}, {2, 20}}, settled) && !settled[0] && settled[1],
+          "A settled caster that moves leaves the static layers at once");
+  require(!frame({{1, 12}}), "An undrawn settled caster does not redraw the static layers");
+  require(!frame({{1, 13}, {2, 20}}, settled) && settled[1],
+          "A settled caster back in view still lies in the unchanged static layers");
+  require(!casters.settled(1, 13) && casters.settled(2, 20) && !casters.settled(2, 21),
+          "A second view reads the first view's classification");
+}
+void areaLightShadowTests() {
+  // A disk's triangle emitters near the eye and a sphere light further off.
+  std::vector<scene::SphereLight> lights;
+  for (uint32_t i = 0; i < 8; ++i) {
+    scene::SphereLight emitter;
+    emitter.id = 100 + i;
+    emitter.triangle = 1;
+    emitter.shadowSource = 77;
+    emitter.radius = .1f;
+    emitter.radiance[0] = 1;
+    const float a = 6.2831853f * i / 8, b = 6.2831853f * (i + 1) / 8;
+    const float corners[3][3] = {{0, 0, 2}, {std::cos(a), std::sin(a), 2}, {std::cos(b), std::sin(b), 2}};
+    std::copy_n(&corners[0][0], 9, &emitter.corners[0][0]);
+    for (uint32_t c = 0; c < 3; ++c)
+      emitter.position[c] = (corners[0][c] + corners[1][c] + corners[2][c]) / 3;
+    lights.push_back(emitter);
+  }
+  scene::SphereLight sphere;
+  sphere.id = 5;
+  sphere.position[0] = 6;
+  sphere.radius = .25f;
+  sphere.radiance[0] = 1;
+  lights.push_back(sphere);
+  s::Planner planner;
+  auto frame = planner.update(lights, {}, 2, .001f, 100, 1, nullptr);
+  const uint32_t shared = frame.slots[0];
+  require(shared != UINT32_MAX && std::all_of(frame.slots.begin(), frame.slots.begin() + 8,
+                                              [&](uint32_t slot) { return slot == shared; }),
+          "An area light's emitters share one shadow map");
+  require(frame.slots[8] != UINT32_MAX && frame.slots[8] != shared,
+          "An area light takes one slot of the budget, not one per emitter");
+  const auto &view = frame.views[shared];
+  require(view.id == 77 && std::abs(view.position[0]) < 1e-5f && std::abs(view.position[1]) < 1e-5f &&
+              view.position[2] != 2,
+          "The shared map lies at the light's centre, off its emitting face");
+  frame = planner.update(lights, {}, 2, .001f, 100, 1, nullptr);
+  require(!frame.dirty[shared], "The shared map stays cached while the light holds still");
+}
 int main() {
+  settledCasterTests();
+  areaLightShadowTests();
   scene::SphereLight light;
   light.id = 10;
   light.position[0] = 2;

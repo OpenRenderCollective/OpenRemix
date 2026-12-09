@@ -38,6 +38,7 @@ namespace remix {
     frame.m_projections = m_projections;
     frame.m_authoredProjections = m_authoredProjections;
     frame.m_stereo = m_stereo;
+    frame.m_stereoEye = m_stereoEye;
     frame.m_reverseDepth = m_reverseDepth;
     frame.m_cameraValid = m_cameraValid;
     frame.m_temporalEpoch = m_temporalEpoch;

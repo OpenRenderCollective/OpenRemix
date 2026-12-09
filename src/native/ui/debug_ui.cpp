@@ -10,10 +10,39 @@
 #include <algorithm>
 #include <cmath>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_vulkan.h>
 
 namespace remix {
+  // XR's frame target (runtime/xr_target.cpp) is larger than the window, which
+  // shows it fitted: the UI is laid out in that fitted rectangle (its size in
+  // the window's points) and drawn over the whole target, so it is the size it
+  // would be in the window; the mouse's window positions are moved into it.
+  void RemixNativeRuntime::fitUiToXrTarget() {
+    if (m_windowImages.empty() || !m_swapchainExtent.width || !m_swapchainExtent.height)
+      return;
+    auto &io = ImGui::GetIO();
+    const ImVec2 points = io.DisplaySize, scale = io.DisplayFramebufferScale;
+    if (points.x <= 0 || points.y <= 0 || scale.x <= 0 || scale.y <= 0)
+      return;
+    const float targetW = float(m_swapchainExtent.width), targetH = float(m_swapchainExtent.height);
+    const float windowW = points.x * scale.x, windowH = points.y * scale.y; // pixels
+    const float fit = std::min(windowW / targetW, windowH / targetH);
+    const ImVec2 size(targetW * fit / scale.x, targetH * fit / scale.y);
+    const ImVec2 offset((windowW - targetW * fit) * .5f / scale.x, (windowH - targetH * fit) * .5f / scale.y);
+    io.DisplaySize = size;
+    io.DisplayFramebufferScale = ImVec2(targetW / size.x, targetH / size.y);
+    // This frame's mouse positions (those queued since the last NewFrame; the
+    // ones it left for this frame were moved then).
+    auto &queue = ImGui::GetCurrentContext()->InputEventsQueue;
+    for (int i = std::min(m_uiEventsAdjusted, queue.Size); i < queue.Size; ++i)
+      if (queue[i].Type == ImGuiInputEventType_MousePos && queue[i].MousePos.PosX != -FLT_MAX) {
+        queue[i].MousePos.PosX -= offset.x;
+        queue[i].MousePos.PosY -= offset.y;
+      }
+  }
+
   void RemixNativeRuntime::drawUi(VkCommandBuffer commandBuffer) {
     if (!m_gui)
       return;
@@ -39,7 +68,9 @@ namespace remix {
     // draw ImGui's own while the menu is open and the OS cursor is hidden.
     ImGui::GetIO().MouseDrawCursor = m_window.embedded() && m_uiState != REMIXAPI_UI_STATE_NONE && !SDL_CursorVisible();
     ui::theme::setColors(m_profiles.panel().background, m_profiles.panel().accent);
+    fitUiToXrTarget();
     ImGui::NewFrame();
+    m_uiEventsAdjusted = ImGui::GetCurrentContext()->InputEventsQueue.Size;
     if (preparationPending() || !m_preparationFailure.empty()) {
       const auto stats = m_pipelines->statistics();
       const auto &io = ImGui::GetIO();

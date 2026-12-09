@@ -231,6 +231,12 @@ bool occluderEdge(EyeTexels texels, ivec2 pixel, float distance) {
 
 void main() {
   vec2 pixel = gl_FragCoord.xy;
+  if (eye.depth.w > 2.5) {
+    // Mode 3: the eye was rendered on its own (Forward+ stereo): its image,
+    // as it is, at this pixel's place.
+    result = vec4(max(gammaDecodeSafe(texture(centerColor, pixel / eye.extents.xy).rgb, 2.2), vec3(0)), 1);
+    return;
+  }
   vec2 ndc = pixel / eye.extents.xy * 2 - 1;
   vec4 onRay = eye.eyeWorldFromClip * vec4(ndc, 0.5, 1);
   vec3 origin = eye.eyePosition.xyz;
