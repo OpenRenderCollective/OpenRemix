@@ -198,26 +198,38 @@ float rasterMapShadow(uint block,uint first,uint size,vec3 p) {
 // The nearest opaque surface from `origin` along `direction` within
 // [minimum, maximum]: as a shadow ray sees it, but blended sheets let the
 // light through (the glow behind a window is not cut off at the glass).
-float rasterShadowLayer(accelerationStructureEXT scene,vec3 origin,vec3 direction,float minimum,float maximum) {
+// A light's cube rays start inside the place they light and meet its walls'
+// fronts, as a shadow ray towards the light meets them from the lit point.
+// The sun's and the sky's map rays (`fromOutside`) start far outside the
+// world and travel with the light: a one-sided surface stops them where they
+// meet its back, the side a shadow ray from below would meet. Else a sealed
+// world's ceilings (one sided, nothing above them) let them through to the
+// floor beneath, and closed rooms and tunnels glowed with sunlight.
+float rasterShadowLayer(accelerationStructureEXT scene,vec3 origin,vec3 direction,float minimum,float maximum,
+                        bool fromOutside) {
   rayQueryEXT query;
-  rayQueryInitializeEXT(query,scene,shadowFlags(),shadowMask(),origin,minimum,direction,maximum);
+  uint flags=shadowFlags();
+  // Hardware face culling (traceFlags) culls the faces this ray passes.
+  if(fromOutside&&(flags&gl_RayFlagsCullBackFacingTrianglesEXT)!=0u)
+    flags=(flags&~gl_RayFlagsCullBackFacingTrianglesEXT)|gl_RayFlagsCullFrontFacingTrianglesEXT;
+  rayQueryInitializeEXT(query,scene,flags,shadowMask(),origin,minimum,direction,maximum);
   while(rayQueryProceedEXT(query)) {
     if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
     Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+rayQueryGetIntersectionGeometryIndexEXT(query,false)];
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue;
-    if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false))continue;
+    if((s.state.w&4)==0&&rayQueryGetIntersectionFrontFaceEXT(query,false)==fromOutside)continue;
     if((s.state.w&2)!=0)continue;
     if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
     rayQueryConfirmIntersectionEXT(query);
   }
   return rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT?rayQueryGetIntersectionTEXT(query,true):maximum;
 }
-float rasterShadowRay(vec3 origin,vec3 direction,float minimum,float maximum) {
+float rasterShadowRay(vec3 origin,vec3 direction,float minimum,float maximum,bool fromOutside) {
   float distance=maximum;
   if(maximum<=minimum)return maximum;
-  if((frame.target.z&1)!=0)distance=rasterShadowLayer(staticScene,origin,direction,minimum,distance);
-  if((frame.target.z&2)!=0)distance=rasterShadowLayer(dynamicScene,origin,direction,minimum,distance);
+  if((frame.target.z&1)!=0)distance=rasterShadowLayer(staticScene,origin,direction,minimum,distance,fromOutside);
+  if((frame.target.z&2)!=0)distance=rasterShadowLayer(dynamicScene,origin,direction,minimum,distance,fromOutside);
   return distance;
 }
 // One texel of a map (rasterMapShadow): a ray against the map's direction
@@ -227,7 +239,7 @@ void rasterMapTexel(uint block,uint first,uint size,uint index) {
   vec4 up=rasterGlowSlot(block/4u,2u),toward=rasterGlowSlot(block/4u,3u);
   vec2 xy=((vec2(index%size,index/size)+.5)/float(size)*2-1)*centre.w;
   vec3 origin=centre.xyz+right.xyz*xy.x+up.xyz*xy.y+toward.xyz*right.w;
-  RasterShadows(frame.volumeGrid).data[first+index]=rasterShadowRay(origin,-toward.xyz,0,2*right.w);
+  RasterShadows(frame.volumeGrid).data[first+index]=rasterShadowRay(origin,-toward.xyz,0,2*right.w,true);
 }
 // A sky part's mean radiance (volume_policy.h RasterGlowHeader): part 0 the
 // cap within cosine 0.8 of the zenith, parts 1..4 the quarters of the band
@@ -266,7 +278,7 @@ void rasterShadowTexel(uint index) {
     vec4 originReach=rasterGlowSlot(slot,0u),limits=rasterGlowSlot(slot,3u);
     uint first=rasterCube(slot,size);
     RasterShadows(frame.volumeGrid).data[first+local]=
-        rasterShadowRay(originReach.xyz,normalize(rasterCubeDirection(face,uv)),limits.y,originReach.w);
+        rasterShadowRay(originReach.xyz,normalize(rasterCubeDirection(face,uv)),limits.y,originReach.w,false);
     return;
   }
   index-=cubeTexels;
