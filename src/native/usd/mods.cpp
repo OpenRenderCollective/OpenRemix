@@ -1,4 +1,6 @@
 #include "usd/mods.h"
+#include "platform/utf8_path.h"
+#include "usd/material_overrides_usd.h"
 #include "usd/mod_cache.h"
 #include "usd/submission.h"
 #include <pxr/usd/sdf/layer.h>
@@ -19,7 +21,9 @@ namespace remix::usd {
     struct Set {
       Stamps stamps; // of the mods' files as this load ended
       std::vector<Snapshot> snapshots;
-      std::vector<ModInfo> mods; // per snapshot
+      std::vector<ModInfo> mods;                                 // per snapshot
+      std::vector<scene::MaterialOverrideMap> materialOverrides; // per snapshot
+      std::vector<std::set<uint64_t>> editorOnlyMaterials;       // per snapshot
       // Replacements of the enabled mods (the first mod in path order wins).
       std::map<uint64_t, std::pair<size_t, Json>> meshes, lights, materials;
       std::set<std::string> dependencies;
@@ -56,6 +60,12 @@ namespace remix::usd {
       bool hostAxis = false;
       std::map<std::string, ModParts> modParts; // by mod name; absent: defaults
       std::map<std::string, float> lightScales; // the Mods tab's, by mod name; absent: authored
+      std::string activeEditMod;
+      std::string previewMod;
+      scene::MaterialOverrideMap previewDraft;
+      bool previewActive = false;
+      bool materialOverridesDirty = true;
+      uint64_t materialGeneration = 1;
       Options options;
       std::string directory, diagnostic;
       std::future<Set> pending;
@@ -142,9 +152,38 @@ namespace remix::usd {
           for (const auto &entry : replacements["lights"])
             set.lights.try_emplace(entry["hash"].get<uint64_t>(), i, entry);
         if (parts.materials)
-          for (const auto &entry : replacements["materials"])
-            set.materials.try_emplace(entry["hash"].get<uint64_t>(), i, entry);
+          for (const auto &entry : replacements["materials"]) {
+            const uint64_t h = entry["hash"].get<uint64_t>();
+            if (i < set.editorOnlyMaterials.size() && set.editorOnlyMaterials[i].contains(h))
+              continue;
+            set.materials.try_emplace(h, i, entry);
+          }
       }
+    }
+    // Syncs combined MaterialOverrides from all enabled mods (plus any live
+    // draft edits & world highlight from the Textures tab) into NativeResources.
+    void applyMaterialOverrides(NativeResources &resources) {
+      scene::MaterialOverrideMap combined;
+      if (state.modsEnabled) {
+        for (size_t i = 0; i < state.active.mods.size(); ++i) {
+          const auto &mod = state.active.mods[i];
+          auto it = state.modParts.find(mod.name);
+          const ModParts parts = it == state.modParts.end() ? ModParts{} : it->second;
+          if (!parts.enabled || !parts.materials)
+            continue;
+          const scene::MaterialOverrideMap *src = nullptr;
+          if (state.previewActive && mod.name == state.previewMod)
+            src = &state.previewDraft;
+          else if (i < state.active.materialOverrides.size())
+            src = &state.active.materialOverrides[i];
+          if (!src)
+            continue;
+          for (const auto &[hash, ov] : *src)
+            combined.try_emplace(hash, ov);
+        }
+      }
+      resources.syncMaterialOverrides(combined);
+      state.materialOverridesDirty = false;
     }
     // The mod materials of the active set, all at once: from now on what they
     // replace draws them. The next frame's streaming pulls in their files.
@@ -164,6 +203,7 @@ namespace remix::usd {
       }
       for (size_t i = 0; i < keys.size(); ++i)
         state.submissions[i]->setMaterialKeys(std::move(keys[i]));
+      applyMaterialOverrides(resources);
     }
     // Reads each file's low levels and the textures lights use whole; the rest
     // comes when drawn (Submission::service). A file that cannot be read is left
@@ -308,6 +348,11 @@ namespace remix::usd {
         const float scale = snapshot.scene.value("light_scale", 1.0);
         result.mods.push_back({modName(directory, path), count("meshes"), attached, count("lights"), count("materials"),
                                missing, path, scale, scale});
+        scene::MaterialOverrideMap modOverrides;
+        std::set<uint64_t> editorOnly;
+        loadModMaterialOverrides(path, modOverrides, &editorOnly);
+        result.materialOverrides.push_back(std::move(modOverrides));
+        result.editorOnlyMaterials.push_back(std::move(editorOnly));
         snapshot.scene.erase("lights");
         result.dependencies.insert(snapshot.dependencies.begin(), snapshot.dependencies.end());
         result.snapshots.push_back(std::move(snapshot));
@@ -387,6 +432,26 @@ namespace remix::usd {
       // A toggle during the load is not in this set's tables.
       state.reindex = state.active.partsVersion != state.partsVersion;
       state.loadSeconds = std::chrono::duration<double>(Clock::now() - state.loadStarted).count();
+      // Keep activeEditMod pointing at an existing mod (defaulting to the first enabled mod).
+      bool targetExists = false;
+      for (const auto &mod : state.active.mods) {
+        if (mod.name == state.activeEditMod) {
+          targetExists = true;
+          break;
+        }
+      }
+      if (!targetExists) {
+        state.activeEditMod.clear();
+        for (const auto &mod : state.active.mods) {
+          if (mod.parts.enabled) {
+            state.activeEditMod = mod.name;
+            break;
+          }
+        }
+        if (state.activeEditMod.empty() && !state.active.mods.empty())
+          state.activeEditMod = state.active.mods.front().name;
+      }
+      ++state.materialGeneration;
       applyMaterials(resources);
       // This frame already draws them.
       for (size_t i = 0; i < state.submissions.size(); ++i)
@@ -513,6 +578,7 @@ namespace remix::usd {
     *state.cacheCancel = true;
     state.cacheWrites.clear();
     resources.clearModMaterials();
+    resources.syncMaterialOverrides({});
     for (auto light : state.overriddenLights)
       resources.destroyLight(light);
     state.submissions.clear();
@@ -606,6 +672,8 @@ namespace remix::usd {
       state.reindex = false;
       index(state.active, state.modParts, state.modsEnabled, state.partsVersion);
       applyMaterials(resources);
+    } else if (state.materialOverridesDirty) {
+      applyMaterialOverrides(resources);
     }
     if (!state.hostAxis && state.options.axis != scene::sceneUpAxis.load())
       state.reload = true;
@@ -889,5 +957,118 @@ namespace remix::usd {
   void reloadMods() {
     if (state.enabled)
       state.reload = true;
+  }
+  std::string activeEditMod() { return state.activeEditMod; }
+  void setActiveEditMod(const std::string &name) {
+    if (state.activeEditMod == name)
+      return;
+    state.activeEditMod = name;
+    state.materialOverridesDirty = true;
+  }
+  std::string createMod(const std::string &name) {
+    if (!state.enabled)
+      return "Mod loading is disabled for this session";
+    if (name.empty())
+      return "Mod name cannot be empty";
+    for (char c : name) {
+      if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+        return "Mod name contains invalid path characters";
+    }
+    if (name == "." || name == ".." || name.find("..") != std::string::npos)
+      return "Invalid mod name";
+    const auto modPath = utf8Path(state.directory) / name / "mod.usda";
+    std::error_code ec;
+    if (std::filesystem::exists(modPath, ec))
+      return "Mod already exists: " + name;
+    const auto [meters, axis] = modUnits();
+    std::string err;
+    if (!createEmptyModFile(modPath, meters, axis, &err))
+      return err;
+    state.activeEditMod = name;
+    state.reload = true;
+    return {};
+  }
+  std::string removeMod(const std::string &name) {
+    if (!state.enabled)
+      return "Mod loading is disabled for this session";
+    for (const auto &mod : state.active.mods) {
+      if (mod.name != name)
+        continue;
+      std::error_code ec;
+      const auto rootDir = std::filesystem::weakly_canonical(utf8Path(state.directory), ec);
+      const auto modFile = std::filesystem::weakly_canonical(utf8Path(mod.path), ec);
+      const auto modDir = modFile.parent_path();
+      if (ec || modFile.empty())
+        return "Could not resolve mod path for " + name;
+      // Only remove the mod's folder if it is strictly inside the mods root directory;
+      // if mod.usda sits directly in the root directory, remove only that file.
+      if (modDir != rootDir) {
+        const auto rel = modDir.lexically_relative(rootDir);
+        if (rel.empty() || rel == "." || rel.string().starts_with(".."))
+          return "Refusing to remove directory outside mods folder: " + modDir.string();
+        std::filesystem::remove_all(modDir, ec);
+      } else {
+        std::filesystem::remove(modFile, ec);
+      }
+      if (ec)
+        return "Could not remove mod " + name + ": " + ec.message();
+      state.modParts.erase(name);
+      state.lightScales.erase(name);
+      if (state.activeEditMod == name)
+        state.activeEditMod.clear();
+      if (state.previewMod == name) {
+        state.previewMod.clear();
+        state.previewActive = false;
+        state.previewDraft.clear();
+      }
+      state.materialOverridesDirty = true;
+      state.reload = true;
+      return {};
+    }
+    return "No mod " + name;
+  }
+  scene::MaterialOverrideMap modMaterialOverrides(const std::string &name) {
+    for (size_t i = 0; i < state.active.mods.size(); ++i) {
+      if (state.active.mods[i].name == name && i < state.active.materialOverrides.size())
+        return state.active.materialOverrides[i];
+    }
+    return {};
+  }
+  uint64_t modMaterialGeneration() { return state.materialGeneration; }
+  void setMaterialEditorPreview(const std::string &modName, const scene::MaterialOverrideMap &draft, bool hasDraft) {
+    if (state.previewMod == modName && state.previewActive == hasDraft && (!hasDraft || state.previewDraft == draft))
+      return;
+    state.previewMod = modName;
+    state.previewActive = hasDraft;
+    if (hasDraft)
+      state.previewDraft = draft;
+    else
+      state.previewDraft.clear();
+    state.materialOverridesDirty = true;
+  }
+  std::string saveModMaterialOverrides(const std::string &modName, const scene::MaterialOverrideMap &overrides) {
+    for (size_t i = 0; i < state.active.mods.size(); ++i) {
+      const auto &mod = state.active.mods[i];
+      if (mod.name != modName)
+        continue;
+      std::set<uint64_t> removed;
+      if (i < state.active.materialOverrides.size()) {
+        for (const auto &[hash, _] : state.active.materialOverrides[i]) {
+          if (overrides.find(hash) == overrides.end())
+            removed.insert(hash);
+        }
+      }
+      std::string err;
+      if (!remix::usd::saveModMaterialOverrides(mod.path, overrides, removed, &err))
+        return err;
+      if (i < state.active.materialOverrides.size())
+        state.active.materialOverrides[i] = overrides;
+      state.previewActive = false;
+      state.previewDraft.clear();
+      ++state.materialGeneration;
+      state.materialOverridesDirty = true;
+      return {};
+    }
+    return "No mod " + modName;
   }
 } // namespace remix::usd

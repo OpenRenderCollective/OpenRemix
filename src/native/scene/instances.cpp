@@ -735,6 +735,7 @@ namespace remix {
           draw.material = modMaterial(materialOverride, d.materialOverride);
           draw.reflectionMaterial = d.materialOverride;
         }
+        draw.material = applyUserMaterialOverride(draw.material);
         // A scene instance replays these records without coming back here.
         if (draw.material && draw.material->streamUse)
           *draw.material->streamUse = std::max<uint8_t>(*draw.material->streamUse, resolved ? 2 : 1);
@@ -760,12 +761,16 @@ namespace remix {
         if (d.hasRasterState && d.disableColorWrites)
           draw.blend.mask = 0;
         draw.blend.enabled |= draw.material->translucent;
+        if (draw.material->forceOpaque)
+          draw.blend.enabled = false;
         // A ray portal pairs by the frame's transforms (scene/portals.h): it
         // is in every frame's draw list, never part of the static set.
         if (draw.material->rayPortal && draw.classification == REMIXAPI_INSTANCE_STATIC_EXT)
           draw.classification = REMIXAPI_INSTANCE_DYNAMIC_EXT;
         draw.doubleSided = d.doubleSided;
         draw.ignoreAlpha = (d.categoryFlags & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_ALPHA_CHANNEL) != 0;
+        if (draw.material->transmission && draw.material->translucent)
+          draw.ignoreAlpha = false;
         if (draw.ignoreAlpha) {
           draw.blend.enabled = false;
         }

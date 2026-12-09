@@ -27,3 +27,7 @@ capture_test = executable('remix-usd-capture-test', 'capture.cpp',
 test('USD scene capture round trip', capture_test, timeout : 120)
 
 test('USD generated PBR materials and immutable bake reload', replacements_test, args : ['--pbr'], timeout : 30)
+material_overrides_usd_test = executable('remix-usd-material-overrides-test', 'material_overrides_usd.cpp',
+  include_directories : test_includes, cpp_args : usd_args,
+  dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
+test('USD mod material overrides round trip', material_overrides_usd_test, timeout : 60)

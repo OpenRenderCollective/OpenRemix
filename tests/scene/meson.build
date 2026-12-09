@@ -47,6 +47,9 @@ test('Ray portal frames from standalone portal draws', portals_test)
 materials_ext_test = executable('remix-material-extensions-test', 'materials_ext.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Instance material and dynamic textures', materials_ext_test)
+material_overrides_test = executable('remix-material-overrides-test', 'material_overrides.cpp',
+  include_directories : test_includes, link_with : scene_library, cpp_args : test_cpp_args)
+test('Material PBR overrides, persistence and viewport picking', material_overrides_test)
 opacity_test = executable('remix-opacity-test', 'opacity.cpp',
   include_directories : test_includes, link_with : scene_library, cpp_args : test_cpp_args)
 test('Opaque traversal atlas coverage and snapshot ownership', opacity_test)

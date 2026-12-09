@@ -6,8 +6,10 @@ layout(set = 1, binding = 3) uniform sampler2D metallicMap;
 layout(set = 1, binding = 4) uniform sampler2D emissionMap;
 #include "material-common.glsl"
 vec4 surfaceColor(Material m, vec4 albedo, vec4 vertexColor) {
-  return surfaceColorValues(m.state, m.factor, m.tint,
+  vec4 result = surfaceColorValues(m.state, m.factor, m.tint,
       decodeColorTexel(albedo, (m.maps.x & 32u) != 0u), vertexColor);
+  result.rgb = clamp(result.rgb + m.pbrSurface.rgb, vec3(0), vec3(1));
+  return result;
 }
 float surfaceAlpha(Material m, vec2 uv, float vertexAlpha) {
   uint op = FORWARD_ALPHA_OP(m.state.x);
@@ -57,5 +59,6 @@ vec3 mappedNormal(Material m, vec2 uv, vec3 positionDx, vec3 positionDy, vec3 n,
     local.z = sqrt(max(0, 1 - dot(local.xy, local.xy)));
   if (m.maps.y == 3u)
     local.y = -local.y;
+  local.xy *= m.pbrSurface.w;
   return tangentNormal(local, uv, positionDx, positionDy, n, v);
 }

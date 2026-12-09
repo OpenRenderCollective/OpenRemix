@@ -75,8 +75,13 @@ namespace remix::trace::detail {
     uint32_t subsurfaceMaps[4] = {};
     // A gradient map's burn (gradientFields; 0 none); the rest unused.
     uint32_t gradient[4] = {};
+    // Post-evaluation PBR adjustments (Material PBR editor / overrides):
+    // pbrScaleBias: roughnessScale, roughnessBias, metallicScale, metallicBias
+    // pbrSurface:   albedoBias (r, g, b), normalStrength
+    float pbrScaleBias[4] = {1.f, 0.f, 1.f, 0.f};
+    float pbrSurface[4] = {0.f, 0.f, 0.f, 1.f};
   };
-  static_assert(sizeof(TraceSurface) == 368);
+  static_assert(sizeof(TraceSurface) == 400);
   // IEEE binary16 bits of v, rounded to nearest (subnormals kept).
   inline uint32_t halfBits(float v) {
     uint32_t bits;
@@ -387,6 +392,8 @@ namespace remix::trace {
     uint32_t filmMaps[4] = {};
     float subsurface[4] = {}, subsurfaceColor[4] = {}, subsurfaceThin[4] = {};
     uint32_t subsurfaceMaps[4] = {};
+    float pbrScaleBias[4] = {1.f, 0.f, 1.f, 0.f};
+    float pbrSurface[4] = {0.f, 0.f, 0.f, 1.f};
   };
   // One entry of the frame's texture descriptor array, in first-use order:
   // Albedo (sampledMaterial), Map (sampledTexture of *texture) or Emission.
@@ -402,7 +409,7 @@ namespace remix::trace {
   };
   // Byte layouts of the SHARC geometry and scene signatures.
   constexpr size_t staticInstanceBytes = 8 + 4 + sizeof(scene::Matrix) + sizeof(uintptr_t) + 8 + 8;
-  constexpr size_t staticSurfaceBytes = 4 * 4 * 4 + sizeof(SheetMaterial);
+  constexpr size_t staticSurfaceBytes = 4 * 4 * 4 + 2 * 4 * 4 + sizeof(SheetMaterial);
   constexpr size_t dynamicInstanceBytes = 8 + 4 + sizeof(scene::Matrix) + 8 + 8;
   constexpr size_t sceneInstanceBytes = sizeof(scene::Matrix) + 8 + 8 + 4 + 4;
   constexpr size_t sceneSurfaceBytes = offsetof(TraceSurface, previousVertices);
@@ -867,8 +874,10 @@ namespace remix::trace {
                             (material.colorModulation &&
                              (material.colorModulation->scroll[0] != 0 || material.colorModulation->scroll[1] != 0));
       f.subsurface = material.subsurface.weight > 0;
+      const float effectiveRoughness =
+          std::clamp(material.roughness * material.roughnessScale + material.roughnessBias, 0.f, 1.f);
       const bool rough =
-          !material.pbr || material.roughnessTexture || material.roughness >= REMIX_SHARC_PBR_MIN_ROUGHNESS;
+          !material.pbr || material.roughnessTexture || effectiveRoughness >= REMIX_SHARC_PBR_MIN_ROUGHNESS;
       const bool opaque = !surface.blend.enabled, fixed = surface.classification == 0;
       f.receivers = fixed && opaque && rough;
       f.sharpReceivers = fixed && opaque && !rough;
@@ -888,6 +897,12 @@ namespace remix::trace {
       const auto decode = scene::materialDecode(material);
       std::copy_n(material.emission, 3, entry.emission);
       entry.emission[3] = decode.selfIlluminationScale;
+      entry.pbrScaleBias[0] = material.roughnessScale;
+      entry.pbrScaleBias[1] = material.roughnessBias;
+      entry.pbrScaleBias[2] = material.metallicScale;
+      entry.pbrScaleBias[3] = material.metallicBias;
+      std::copy_n(material.albedoBias, 3, entry.pbrSurface);
+      entry.pbrSurface[3] = material.normalStrength;
       return entry;
     }
 
@@ -1022,6 +1037,14 @@ namespace remix::trace {
       std::copy_n(value.subsurfaceColor, 4, entry.subsurfaceColor);
       std::copy_n(value.subsurfaceThin, 4, entry.subsurfaceThin);
       std::copy_n(value.subsurfaceMaps, 4, entry.subsurfaceMaps);
+      entry.pbrScaleBias[0] = material.roughnessScale;
+      entry.pbrScaleBias[1] = material.roughnessBias;
+      entry.pbrScaleBias[2] = material.metallicScale;
+      entry.pbrScaleBias[3] = material.metallicBias;
+      std::copy_n(material.albedoBias, 3, entry.pbrSurface);
+      entry.pbrSurface[3] = material.normalStrength;
+      append(entry.pbrScaleBias, sizeof(entry.pbrScaleBias));
+      append(entry.pbrSurface, sizeof(entry.pbrSurface));
       return entry;
     }
 
@@ -1153,6 +1176,8 @@ namespace remix::trace {
         std::copy_n(entry.subsurfaceColor, 4, value.subsurfaceColor);
         std::copy_n(entry.subsurfaceThin, 4, value.subsurfaceThin);
         std::copy_n(entry.subsurfaceMaps, 4, value.subsurfaceMaps);
+        std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
+        std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
         value.vertices = view.vertices.at(surface.surfaceIndex)->address;
         if (wounded) {
           value.textureState[1] = uint32_t(recordIndex);
@@ -1239,6 +1264,8 @@ namespace remix::trace {
           write(staticCursor, value.factor, sizeof(value.factor));
           write(staticCursor, value.state, sizeof(value.state));
           write(staticCursor, value.material, sizeof(value.material));
+          write(staticCursor, value.pbrScaleBias, sizeof(value.pbrScaleBias));
+          write(staticCursor, value.pbrSurface, sizeof(value.pbrSurface));
           write(staticCursor, &entry.sheet, sizeof(entry.sheet));
         }
         *primaryOut = {model,     uint32_t(next), uint32_t(surface.surface->indices.size()),
@@ -1540,6 +1567,8 @@ namespace remix::trace {
             std::copy_n(entry.subsurfaceColor, 4, value.subsurfaceColor);
             std::copy_n(entry.subsurfaceThin, 4, value.subsurfaceThin);
             std::copy_n(entry.subsurfaceMaps, 4, value.subsurfaceMaps);
+            std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
+            std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
             out[s] = value;
           }
           for (size_t d = 0; d < unit.primary.size(); ++d) {

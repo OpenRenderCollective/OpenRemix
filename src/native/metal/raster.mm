@@ -939,6 +939,8 @@ namespace remix::metal {
     // the screen.
     g.halo.groups.clear();
     g.halo.commands.clear();
+    if (!m_replica)
+      appendSelectedTextureHalo();
     if (!m_halos.empty()) {
       g.prepareHalo();
       for (const auto &source : m_halos) {

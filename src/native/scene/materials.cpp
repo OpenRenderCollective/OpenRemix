@@ -600,6 +600,10 @@ namespace remix {
              a.bakeTintAxes == b.bakeTintAxes && a.iridescence == b.iridescence &&
              a.subsurface == b.subsurface && a.metalColored == b.metalColored &&
              std::equal(a.metalColor, a.metalColor + 3, b.metalColor) && a.pbrBlur == b.pbrBlur &&
+             std::equal(a.albedoBias, a.albedoBias + 3, b.albedoBias) &&
+             a.roughnessScale == b.roughnessScale && a.roughnessBias == b.roughnessBias &&
+             a.metallicScale == b.metallicScale && a.metallicBias == b.metallicBias &&
+             a.normalStrength == b.normalStrength && a.forceOpaque == b.forceOpaque &&
              (a.gradient == b.gradient || (a.gradient && b.gradient && *a.gradient == *b.gradient)) &&
              (a.portalRim == b.portalRim || (a.portalRim && b.portalRim && *a.portalRim == *b.portalRim)) &&
              (a.solidEnergy == b.solidEnergy || (a.solidEnergy && b.solidEnergy && *a.solidEnergy == *b.solidEnergy)) &&

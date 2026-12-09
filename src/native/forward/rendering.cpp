@@ -139,9 +139,11 @@ namespace remix::forward {
       else if (terrain) selected = !mapped ? terrainPipeline : mapped->fullyMapped ? terrainLightmapPipeline : terrainPartialLightmapPipeline;
       else selected = !mapped ? opaquePipeline : mapped->fullyMapped ? mappedPipeline : partialLightmapPipeline;
       constexpr uint32_t roughnessOrMetallicTexture = 1u | 2u;
+      const auto &sb = drawScratch[draw.index].pbrScaleBias;
       const bool roughDielectric = !depthOnly && !terrain && !gi && mapped && indexed &&
           indexedRoughDielectricPipeline && !(drawScratch[draw.index].maps[0] & roughnessOrMetallicTexture) &&
-          drawScratch[draw.index].pbr[0] == 1.f && drawScratch[draw.index].pbr[1] == 0.f;
+          std::clamp(drawScratch[draw.index].pbr[0] * sb[0] + sb[1], 0.f, 1.f) == 1.f &&
+          std::clamp(drawScratch[draw.index].pbr[1] * sb[2] + sb[3], 0.f, 1.f) == 0.f;
       const VkPipeline drawMapped = roughDielectric ? indexedRoughDielectricPipeline : mappedPipeline;
       if (selected == mappedPipeline) selected = drawMapped;
       auto bindPipeline = [&](VkPipeline pipeline) {

@@ -20,6 +20,7 @@ struct Material {
   vec4 tint, uv, pbr, emission, factor;
   vec4 remap[2];
   uvec4 state, maps;
+  vec4 pbrScaleBias, pbrSurface;
 };
 layout(set = 0, binding = 3, std430) readonly buffer Materials {
   Material materials[];

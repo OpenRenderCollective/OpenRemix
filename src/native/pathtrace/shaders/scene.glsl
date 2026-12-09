@@ -44,6 +44,11 @@ struct Surface {
   // A gradient map's burn (frame_tables.h gradientFields): x its slot + 1 |
   // half strength << 16 (0 none).
   uvec4 gradient;
+  // Post-evaluation PBR adjustments (Material PBR editor / overrides):
+  // pbrScaleBias: roughnessScale, roughnessBias, metallicScale, metallicBias
+  // pbrSurface:   albedoBias (r, g, b), normalStrength
+  vec4 pbrScaleBias;
+  vec4 pbrSurface;
 };
 // Shading reads the AS index order directly. Only debug identity needs the
 // original triangle mapping; motion still addresses the original vertex array.
@@ -319,8 +324,10 @@ vec4 materialRoughnessTexel(Surface s,uint index,vec2 uv) {
 }
 vec2 materialParameters(Surface s,vec2 uv,inout vec3 albedo) {
   float metallic=s.pbrTextures.y==0?s.pbr.y:materialMapValue(s,1,materialTexel(s,s.pbrTextures.y-1,uv));
-  if(s.pbrTextures.x==0)return clamp(vec2(s.pbr.x,metallic),0,1);
-  return clamp(vec2(materialMapValue(s,0,materialRoughnessTexel(s,s.pbrTextures.x-1,uv)),metallic),0,1);
+  float roughness=s.pbrTextures.x==0?s.pbr.x:materialMapValue(s,0,materialRoughnessTexel(s,s.pbrTextures.x-1,uv));
+  roughness=roughness*s.pbrScaleBias.x+s.pbrScaleBias.y;
+  metallic=metallic*s.pbrScaleBias.z+s.pbrScaleBias.w;
+  return clamp(vec2(roughness,metallic),0,1);
 }
 // As materialTexel, at UVs scaled by k (the footprint scales with them).
 vec4 materialTexelScaled(Surface s,uint index,vec2 uv,float k) {
@@ -497,6 +504,7 @@ vec3 materialLocalNormal(Surface s,vec2 uv) {
   if(s.pbrTextures.w==2) { local.xy=vec2(local.x+local.y,local.x-local.y)*.5; local.z=1-abs(local.x)-abs(local.y); }
   if((s.pbrTextures.w&4)!=0)local.y=-local.y;
   if(dot(local,local)<1e-8)return vec3(0);
+  local.xy*=s.pbrSurface.w;
   return vec3(local.xy,max(local.z,.001));
 }
 vec3 materialNormal(Surface s,vec2 uv,mat3 basis,vec3 wo) {
@@ -650,6 +658,7 @@ vec4 materialColor(Surface s, vec4 texel, vec4 vertex) {
   vec4 color = combineColor((op&3)|((op>>10)&4), arg((op>>2)&3,texel,vertex,s.factor), arg((op>>4)&3,texel,vertex,s.factor));
   vec4 alpha = combine(((op>>6)&3)|((op>>11)&4), arg((op>>8)&3,texel,vertex,s.factor), arg((op>>10)&3,texel,vertex,s.factor));
   vec4 result = vec4(color.rgb, alpha.a)*s.tint;
+  result.rgb += s.pbrSurface.rgb;
   if ((s.state.w&8)!=0) result.a*=0.2; // Basic thin tinted-sheet approximation.
   if ((s.state.w&1)!=0) result.a=1;
   return clamp(result,0,1);
