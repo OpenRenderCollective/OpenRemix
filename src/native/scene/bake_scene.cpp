@@ -413,6 +413,8 @@ namespace remix {
       return *m_publishedBakeLightValidity;
     if (!m_bakeScene)
       return {};
+    if (m_bakeExpansionGeneration != m_lightExpansionGeneration)
+      return {}; // a mod replaced a game light, or no longer does
     BakeLightValidity validity{true, true};
     for (const auto &dependency : m_bakeLights) {
       const auto found = m_lights.find(dependency.handle);
@@ -655,16 +657,29 @@ namespace remix {
       if (light.dynamic)
         throw invalid;
       lights.push_back({key, light.revision, !light.emitters.empty()});
-      next->lights.insert(next->lights.end(), light.emitters.begin(), light.emitters.end());
-      if (light.distant.isDistant) {
-        if (next->sun.isDistant)
-          throw invalid; // one sun, never silently overwrite another
-        next->sun = light.distant;
-      }
-      if (light.dome.enabled) {
-        if (next->dome.enabled)
-          throw invalid;
-        next->dome = light.dome;
+      // What a mod draws in the game light's place lights the bake in its
+      // place (setLightExpansion); those lights are made anew every frame,
+      // so the expansion's generation stands for their revisions.
+      const auto expansion = m_lightExpansions.find(key);
+      std::vector<const LightDefinition *> sources;
+      if (expansion == m_lightExpansions.end())
+        sources.push_back(&light);
+      else
+        for (const auto drawn : expansion->second)
+          if (const auto found = m_lights.find(drawn); found != m_lights.end() && !found->second.dynamic)
+            sources.push_back(&found->second);
+      for (const auto *source : sources) {
+        next->lights.insert(next->lights.end(), source->emitters.begin(), source->emitters.end());
+        if (source->distant.isDistant) {
+          if (next->sun.isDistant)
+            throw invalid; // one sun, never silently overwrite another
+          next->sun = source->distant;
+        }
+        if (source->dome.enabled) {
+          if (next->dome.enabled)
+            throw invalid;
+          next->dome = source->dome;
+        }
       }
     }
     std::vector<BakeStyledDependency> styledDependencies;
@@ -695,6 +710,7 @@ namespace remix {
       scene::freezeBakeScene(*next);
     m_bakeInstances = std::move(instances);
     m_bakeLights = std::move(lights);
+    m_bakeExpansionGeneration = m_lightExpansionGeneration;
     m_bakeStyledLights = std::move(styledDependencies);
     m_bakeScene = std::move(next);
     m_publishedBakeLightValidity.reset();

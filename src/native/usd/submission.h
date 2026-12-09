@@ -95,8 +95,9 @@ namespace remix::usd {
     size_t materialsInFull() const { return materialsInFull_; }
     void retireAttachments();
     // `meshes`/`lights` select what of the subtree draws (mod part toggles).
+    // `drawnLights`: the lights drawn attached to `parent`, by key.
     void draw(bool camera, float aspect, const remixapi_InstanceInfo *parent = nullptr, const std::string &root = "",
-              bool meshes = true, bool lights = true);
+              bool meshes = true, bool lights = true, std::vector<uint64_t> *drawnLights = nullptr);
     // Materials are created on first use; their textures load then unless
     // already cached (NativeResources::cacheTexturePath).
     remixapi_MaterialHandle materialHandle(const std::string &id);

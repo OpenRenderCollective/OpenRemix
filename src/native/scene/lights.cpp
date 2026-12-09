@@ -470,6 +470,20 @@ namespace remix {
     createLight(replacement, handle);
   }
   void NativeResources::destroyLight(remixapi_LightHandle handle) { m_lights.erase(key(handle)); }
+  void NativeResources::setLightExpansion(remixapi_LightHandle original, std::vector<uint64_t> lights) {
+    std::sort(lights.begin(), lights.end());
+    auto [entry, added] = m_lightExpansions.try_emplace(key(original));
+    if (!added && entry->second == lights)
+      return;
+    entry->second = std::move(lights);
+    ++m_lightExpansionGeneration;
+  }
+  void NativeResources::clearLightExpansions() {
+    if (m_lightExpansions.empty())
+      return;
+    m_lightExpansions.clear();
+    ++m_lightExpansionGeneration;
+  }
   void NativeResources::drawLight(remixapi_LightHandle handle) {
     auto it = m_lights.find(key(handle));
     if (it == m_lights.end())

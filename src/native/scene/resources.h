@@ -345,6 +345,13 @@ namespace remix {
     remixapi_LightHandle overrideLight(remixapi_LightHandle original, uint64_t hash,
                                        const remixapi_LightInfoUSDEXT &overrides, bool transform,
                                        remixapi_Path texture = nullptr);
+    // A game light a mod replaces (usd/mods.cpp modLight): the lights drawn in
+    // its place, its replacement and the lights authored under it (none:
+    // hidden). The bake scene is lit by those instead of the game light, which
+    // may be a dim stand-in (Half-Life 2 RTX's recompiled maps); a change of
+    // them re-bakes.
+    void setLightExpansion(remixapi_LightHandle original, std::vector<uint64_t> lights);
+    void clearLightExpansions();
     std::shared_ptr<scene::Material> defaultMaterial() {
       if (!m_default) {
         m_default = std::make_shared<scene::Material>();
@@ -466,6 +473,10 @@ namespace remix {
     };
     std::unordered_map<uint64_t, LightDefinition> m_lights;
     uint64_t m_lightRevision = 0;
+    // setLightExpansion's, by game light (sorted); the generation the bake
+    // scene was made at.
+    std::unordered_map<uint64_t, std::vector<uint64_t>> m_lightExpansions;
+    uint64_t m_lightExpansionGeneration = 0, m_bakeExpansionGeneration = 0;
     std::shared_ptr<const scene::BakeScene> m_bakeScene;
     std::shared_ptr<const scene::ReflectionVolumes> m_reflectionVolumes;
     std::vector<std::pair<uint64_t, uint64_t>> m_bakeInstances;

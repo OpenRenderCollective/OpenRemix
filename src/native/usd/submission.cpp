@@ -537,7 +537,7 @@ namespace remix::usd {
     used_attachments_.clear();
   }
   void Submission::draw(bool camera, float aspect, const remixapi_InstanceInfo *parent, const std::string &root,
-                        bool meshes, bool lights) {
+                        bool meshes, bool lights, std::vector<uint64_t> *drawnLights) {
     if (parent) {
       auto *batch = static_cast<const remixapi_InstanceInfoGpuInstancingEXT *>(
           scene::extension(parent->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_GPU_INSTANCING_EXT));
@@ -701,6 +701,8 @@ namespace remix::usd {
         attached_lights_.insert(handle);
         used_attachments_.insert(handle);
         resources_.drawLight(handle);
+        if (drawnLights)
+          drawnLights->push_back(uint64_t(reinterpret_cast<uintptr_t>(handle)));
       } else if (!applyMods_ || !modLight(resources_, lights_[i], light_origins_[i].value("hash", uint64_t(0))))
         resources_.drawLight(lights_[i]);
     }

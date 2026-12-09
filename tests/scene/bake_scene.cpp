@@ -498,6 +498,26 @@ int main() {
   resources.setBakeScene(&info);
   require(resources.bakeScene()->contentHash == beforeCutoff->contentHash,
           "Zero cutoff preserves the prior bake identity");
+  // A mod's replacement of a game light (setLightExpansion) lights the bake
+  // in its place: captured when it appears, changes or goes.
+  const auto beforeExpansion = resources.bakeScene();
+  const uint64_t replacementKey = uint64_t(reinterpret_cast<uintptr_t>(dynamicLamp));
+  resources.setLightExpansion(lamp, {replacementKey});
+  require(!resources.bakeLightsCurrent(), "A mod replacing a baked light invalidates the captured lighting");
+  resources.setBakeScene(&info);
+  require(resources.bakeLightsCurrent() && resources.bakeScene()->lights.size() == 1 &&
+              resources.bakeScene()->lights[0].radiance[0] == 1 && resources.bakeScene()->lights[0].radiance[1] == 0,
+          "The replacement's emitters are baked instead of the game light's");
+  resources.setLightExpansion(lamp, {replacementKey});
+  require(resources.bakeLightsCurrent(), "The same replacement drawn every frame keeps the bake");
+  resources.setLightExpansion(lamp, {});
+  require(!resources.bakeLightsCurrent(), "Hiding a replaced light invalidates the captured lighting");
+  resources.setBakeScene(&info);
+  require(resources.bakeScene()->lights.empty(), "A hidden game light leaves the bake");
+  resources.clearLightExpansions();
+  resources.setBakeScene(&info);
+  require(resources.bakeScene()->contentHash == beforeExpansion->contentHash,
+          "Without the mod the game light's own bake identity returns");
   sphere.pNext = nullptr;
   light.isDynamic = 1;
   resources.updateLight(lamp, light);
