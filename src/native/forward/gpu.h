@@ -230,6 +230,33 @@ namespace remix::forward {
       FrameData data;
     };
     std::array<Frame, gpuFrameCount> frames;
+    // A second camera (XR, each eye rendered on its own: Renderer::selectView):
+    // what is drawn from a camera. The selected view's are the members above;
+    // swapView exchanges them with the other's. The scene, its lights and
+    // shadow maps, the bake, captures, ray scene and exposure are shared.
+    struct View {
+      std::unique_ptr<Image> color, depth, resolved, normalGuide, reflectanceGuide;
+      std::unique_ptr<Image> meterMaterial, resolvedMeterMaterial;
+      VkFramebuffer worldFramebuffer = VK_NULL_HANDLE;
+      std::unique_ptr<Reflections> reflections;
+      std::unique_ptr<water::Pass> waterPass;
+      std::unique_ptr<viewmodel::Target> viewModelTarget;
+      std::array<Frame, gpuFrameCount> frames;
+      VkDescriptorPool visibilityPool = VK_NULL_HANDLE;
+    };
+    std::unique_ptr<View> otherView;
+    uint32_t view = 0; // the selected view; 1 draws with view 0's frame work
+    // View 0's, for view 1 in the same frame: the sun's cascades (both eyes
+    // see the same shadows) and the ray scene's inputs.
+    std::array<Matrix, cascadeCount> primaryShadows{};
+    Vec4 primarySplits{};
+    ray::Provider::FrameInputs primaryRayInputs;
+    void swapView();
+    void createOtherView();
+    void destroyOtherView();
+    void createViewPasses();
+    void allocateVisibilitySets();
+    void resetFrame(Frame &frame);
     // CPU-only upload scratch. prepareFrame runs serially and Buffer::write
     // copies these records before returning; no submitted frame retains them.
     // Reuse capacity rather than reallocating/copying the draw table every frame.

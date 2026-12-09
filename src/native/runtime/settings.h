@@ -69,6 +69,9 @@ namespace remix::config {
     // cache): its disocclusions show the surface the eye sees, lit from the
     // cache, rather than the background stretched beside the occluder.
     bool eyeTrace = true;
+    // Forward+: each eye rendered on its own, with its own camera, instead of
+    // reprojected from a center view (forward/renderer.h selectView).
+    bool forwardStereo = true;
     // Diagnostic: the desktop window shows the resolved eyes side by side;
     // 2 also tints the disoccluded (filled) pixels.
     uint32_t mirror = 0;

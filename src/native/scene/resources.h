@@ -191,6 +191,10 @@ namespace remix {
     // cameras are kept for their resolve. Inactive input restores the host's.
     void applyStereoCamera(const scene::StereoInput &input);
     const scene::StereoCameras &stereoCameras() const { return m_stereo; }
+    // Each eye drawn on its own (StereoInput::separateEyes): the world and sky
+    // cameras become eye 0's or 1's (until the next applyStereoCamera).
+    void selectStereoEye(int eye);
+    int stereoEye() const { return m_stereoEye; }
     void drawInstance(const remixapi_InstanceInfo &info, remixapi_MaterialHandle materialOverride = nullptr);
     // Scene instances (remixapi_AddSceneInstancesEXT). Handles are nonzero and never reused.
     uint64_t createRetained(const remixapi_InstanceInfo &info);
@@ -477,6 +481,7 @@ namespace remix {
     bool m_freeCamActive = false;
     std::array<scene::Matrix, 3> m_authoredProjections;
     scene::StereoCameras m_stereo;
+    int m_stereoEye = -1; // the eye the world camera is (selectStereoEye), or -1: the center view
     struct LightDefinition {
       uint64_t revision = 0;
       bool dynamic = false;

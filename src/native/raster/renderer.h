@@ -183,7 +183,13 @@ namespace remix {
     // (remixapi_UpdateTextureEXT): the images are not what the last frame saw.
     uint64_t dynamicTextureGeneration() const;
 
+    // Recording the frame again for another camera (an XR eye drawn on its
+    // own, selectStereoEye): the world's and sky's draws take the cameras now
+    // selected, not those they were prepared with.
+    void setOtherEye(bool other) { m_clipCorrected = other; }
+
   private:
+    bool m_clipCorrected = false;
     struct Gpu;
     std::unique_ptr<Gpu> m_gpu;
     Profile m_profile, m_completedProfile, m_worstProfile;

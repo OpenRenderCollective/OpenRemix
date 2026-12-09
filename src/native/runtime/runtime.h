@@ -468,6 +468,25 @@ namespace remix {
     void xrRecordUi(VkCommandBuffer buffer);
     void xrDestroyUi();
     bool xrResolving() const;
+    // Forward+ with each eye rendered on its own (runtime/xr_eyes.cpp): the
+    // frame is the first eye's; the second is drawn into its own images.
+    bool xrSeparateEyes() const;
+    // The target sized for an eye: Forward+ chosen with each eye on its own,
+    // whether or not its renderer is ready (one being made for the new size
+    // must not change the size back).
+    bool xrEyeSizedTarget() const;
+    bool createXrSecondEye();
+    void destroyXrSecondEye();
+    VkImage xrRecordSecondEye(VkCommandBuffer buffer); // outside a render pass; null: not drawn
+    struct XrSecondEye {
+      VkImage color = VK_NULL_HANDLE, depth = VK_NULL_HANDLE;
+      VkDeviceMemory colorMemory = VK_NULL_HANDLE, depthMemory = VK_NULL_HANDLE;
+      VkImageView colorView = VK_NULL_HANDLE, depthView = VK_NULL_HANDLE;
+      VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    };
+    std::array<XrSecondEye, gpuFrameCount> m_xrSecondEye{};
+    VkExtent2D m_xrSecondEyeExtent{};
+    VkFormat m_xrSecondEyeFormat = VK_FORMAT_UNDEFINED;
     // XR's frame target (runtime/xr_target.cpp): offscreen images at the
     // headset's pixel density (rtx.native.xr.resolution) in place of the
     // window's, blitted into the window's image before Present.
@@ -476,6 +495,9 @@ namespace remix {
     bool createXrTarget(VkExtent2D extent);
     void destroyXrTarget();
     void xrBlitToWindow(VkCommandBuffer buffer, uint32_t imageIndex);
+    // The developer UI over XR's frame target, as the window shows it (ui/debug_ui.cpp).
+    void fitUiToXrTarget();
+    int m_uiEventsAdjusted = 0;
     // The window's swapchain size (the frame's target's size without XR's).
     VkExtent2D windowExtent() const { return m_windowImages.empty() ? m_swapchainExtent : m_windowExtent; }
     // Particle emitters (runtime/particles.cpp). publishParticles: Present

@@ -300,6 +300,9 @@ namespace remix::forward {
                            0, 0, nullptr, 1, &barrier, 0, nullptr);
     };
     if (!deferClusters) recordClusters();
+    // The shadow maps are drawn once a frame, with the first view (a second
+    // view, XR's other eye, samples them).
+    if (view == 0) {
     // Initialization and enable/source transitions clear every layer. Once
     // disabled, those neutral maps remain valid without repeating empty passes.
     const VkClearValue shadowClear{.depthStencil = {1, 0}};
@@ -348,6 +351,7 @@ namespace remix::forward {
       drawLocalCasters(command, lightSlot, face, staticCasters);
     }, movingDirty);
     localTime.close();
+    }
     fragmentStatistics->reset(command, extent, samples, baking->volume() ? baking->volume()->hash : 0);
     gpu::GpuScope worldTime(command, "Forward+ opaque world shading", extent);
     const VkClearValue clear[] = {{.color = {{0, 0, 0, 0}}},

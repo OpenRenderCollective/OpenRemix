@@ -377,6 +377,15 @@ namespace remix::forward {
                        options.shadowDistance / options.sceneScale, options.shadowResolution);
     data.shadows = cascades.matrices;
     data.splits = cascades.splits;
+    // A second view (XR's other eye) samples the first's cascades: the maps
+    // are drawn once a frame and both eyes see the same shadows.
+    if (view != 0) {
+      data.shadows = primaryShadows;
+      data.splits = primarySplits;
+    } else {
+      primaryShadows = data.shadows;
+      primarySplits = data.splits;
+    }
     if (!disableShadowCoverage && options.shadows && sun.isDistant) {
       data.clusterInfo[3] |= movingSunCoverageFlag;
       data.movingSunCoverage.fill({1, 1, -1, -1});

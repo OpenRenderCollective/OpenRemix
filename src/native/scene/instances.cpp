@@ -266,9 +266,8 @@ namespace remix {
     }
   }
 
-  void NativeResources::applyStereoCamera(const scene::StereoInput &input) {
-    constexpr uint32_t world = REMIXAPI_CAMERA_TYPE_WORLD, sky = REMIXAPI_CAMERA_TYPE_SKY;
-    auto reverseDepthOf = [](const Matrix &projection, const Matrix &view) {
+  namespace {
+    std::array<float, 4> stereoReverseDepth(const Matrix &projection, const Matrix &view) {
       std::array<float, 4> result{};
       for (int c = 0; c < 4; ++c) {
         double value = 0;
@@ -277,7 +276,34 @@ namespace remix {
         result[c] = float(value);
       }
       return result;
-    };
+    }
+  } // namespace
+
+  void NativeResources::selectStereoEye(int eye) {
+    constexpr uint32_t world = REMIXAPI_CAMERA_TYPE_WORLD, sky = REMIXAPI_CAMERA_TYPE_SKY;
+    if (!m_stereo.valid || eye < 0 || eye > 1 || eye == m_stereoEye)
+      return;
+    m_stereoEye = eye;
+    const Matrix projection = stereoFlipY(m_stereo.eyeProjections[eye]);
+    m_projections[world] = projection;
+    m_views[world] = m_stereo.eyeViews[eye];
+    m_cameras[world] = m_stereo.eyeCameras[eye];
+    m_reverseDepth[world] = stereoReverseDepth(m_stereo.eyeProjections[eye], m_stereo.eyeViews[eye]);
+    if (m_cameraValid[sky]) {
+      // The sky's view turns with the head (applyStereoCamera); each eye has
+      // its own field of view.
+      const Matrix skyProjection =
+          stereoProjection(m_stereo.eyeTangents[eye], stereoFlipY(m_authoredProjections[sky]));
+      m_projections[sky] = stereoFlipY(skyProjection);
+      m_cameras[sky] = stereoFlipY(multiply(skyProjection, m_views[sky]));
+      m_reverseDepth[sky] = stereoReverseDepth(skyProjection, m_views[sky]);
+    }
+  }
+
+  void NativeResources::applyStereoCamera(const scene::StereoInput &input) {
+    constexpr uint32_t world = REMIXAPI_CAMERA_TYPE_WORLD, sky = REMIXAPI_CAMERA_TYPE_SKY;
+    const auto reverseDepthOf = stereoReverseDepth;
+    m_stereoEye = -1;
     if (!input.active || !m_cameraValid[world]) {
       if (m_stereo.valid) {
         // The host's own cameras again (a free camera rebuilds its own).
@@ -319,6 +345,9 @@ namespace remix {
         m_reverseDepth[sky] = reverseDepthOf(skyProjection, skyView);
       }
       m_stereo = composed.cameras;
+      // Each eye drawn on its own: the frame's cameras are the first eye's.
+      if (input.separateEyes)
+        selectStereoEye(0);
     } catch (...) {
       m_stereo = {};
     }

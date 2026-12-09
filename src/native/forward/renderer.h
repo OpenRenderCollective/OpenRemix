@@ -128,6 +128,13 @@ namespace remix::forward {
     const Options &options() const;
     bool owns(const scene::Draw &draw) const;
     void updateLighting(const Options &options); // target-compatible edits, on the render thread
+    // XR, each eye rendered on its own: view 1 is a second camera with its own
+    // targets and frame state (made on first use). prepare() with view 1
+    // selected draws only what is seen from its camera, with view 0's shared
+    // work of the same frame (bake, captures, ray scene, shadow maps,
+    // exposure): select it after view 0's prepare, and view 0 again after.
+    void selectView(uint32_t view);
+    uint32_t view() const;
 
   private:
     struct Gpu;

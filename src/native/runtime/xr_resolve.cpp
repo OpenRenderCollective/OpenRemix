@@ -119,9 +119,12 @@ namespace remix::xr {
       const VkDescriptorSetLayoutCreateInfo setLayout{
           .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = bindings};
       check(vkCreateDescriptorSetLayout(device, &setLayout, nullptr, &m_setLayout));
-      const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * slots};
+      // Two per frame slot: the center view's copy, and (each eye rendered on
+      // its own, recordViews) the second eye's.
+      m_slotCount = slots;
+      const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * slots};
       const VkDescriptorPoolCreateInfo pool{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-                                            .maxSets = slots,
+                                            .maxSets = 2 * slots,
                                             .poolSizeCount = 1,
                                             .pPoolSizes = &size};
       check(vkCreateDescriptorPool(device, &pool, nullptr, &m_pool));
@@ -135,7 +138,7 @@ namespace remix::xr {
 
       VkPhysicalDeviceMemoryProperties memory{};
       vkGetPhysicalDeviceMemoryProperties(physical, &memory);
-      m_slots.resize(slots);
+      m_slots.resize(2 * slots);
       for (auto &slot : m_slots) {
         const VkImageCreateInfo image{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                                       .imageType = VK_IMAGE_TYPE_2D,
@@ -282,6 +285,67 @@ namespace remix::xr {
     m_device = VK_NULL_HANDLE;
     m_centerFormat = VK_FORMAT_UNDEFINED;
     m_centerExtent = {};
+  }
+
+  void Resolve::recordViews(VkCommandBuffer command, uint32_t slot, const std::array<VkImage, 2> &sources,
+                            VkImageLayout layout, const VkDescriptorImageInfo &depth,
+                            const std::array<uint32_t, 2> &images) {
+    constexpr auto colorStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    for (int e = 0; e < 2; ++e) {
+      auto &s = m_slots[slot + e * m_slotCount];
+      const VkImage source = sources[e];
+      barrier(command, source, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+              colorStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
+      barrier(command, s.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+              VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+      const VkImageCopy copy{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                             .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                             .extent = {m_centerExtent.width, m_centerExtent.height, 1}};
+      vkCmdCopyImage(command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.image,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+      barrier(command, s.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+      barrier(command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout, VK_ACCESS_TRANSFER_READ_BIT,
+              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+              VK_PIPELINE_STAGE_TRANSFER_BIT, colorStages);
+      // The depth binding is unread in this mode; any valid image fills it.
+      const VkDescriptorImageInfo infos[] = {{m_linear, s.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                             depth.imageView ? depth
+                                                             : VkDescriptorImageInfo{m_linear, s.view,
+                                                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+      VkWriteDescriptorSet writes[2]{};
+      for (uint32_t i = 0; i < 2; ++i)
+        writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                     .dstSet = s.set,
+                     .dstBinding = i,
+                     .descriptorCount = 1,
+                     .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                     .pImageInfo = &infos[i]};
+      vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
+      const auto &eye = m_eyes[e];
+      Push push{};
+      push.extents[0] = float(eye.extent.width);
+      push.extents[1] = float(eye.extent.height);
+      push.extents[2] = float(m_centerExtent.width);
+      push.extents[3] = float(m_centerExtent.height);
+      push.depth[3] = 3; // the eye's own image
+      const VkRenderPassBeginInfo pass{.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                                       .renderPass = m_pass,
+                                       .framebuffer = eye.framebuffers[images[e]],
+                                       .renderArea = {{0, 0}, eye.extent}};
+      vkCmdBeginRenderPass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
+      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &s.set, 0, nullptr);
+      const VkViewport viewport{0, 0, float(eye.extent.width), float(eye.extent.height), 0, 1};
+      const VkRect2D scissor{{0, 0}, eye.extent};
+      vkCmdSetViewport(command, 0, 1, &viewport);
+      vkCmdSetScissor(command, 0, 1, &scissor);
+      vkCmdPushConstants(command, m_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+      vkCmdDraw(command, 3, 1, 0, 0);
+      vkCmdEndRenderPass(command);
+    }
   }
 
   void Resolve::record(VkCommandBuffer command, uint32_t slot, VkImage target, VkImageLayout layout,
