@@ -76,6 +76,9 @@ def Xform "RootNode" {
    def SphereLight "attached" {
     float inputs:intensity = 3
    }
+   def DomeLight "environment" {
+    float inputs:intensity = 683
+   }
   }
  }
  def Scope "Looks" {
@@ -143,6 +146,7 @@ custom int preserveOriginalDrawCall = 0
     require(identities.size() == 4, "attachments derive identities from repeated live parents");
     auto lights = resources.sphereLights();
     require(lights.size() == 2 && lights[0].id != lights[1].id, "attached lights have distinct identities");
+    require(!resources.dome().enabled, "a mesh replacement's dome light does not become the world's");
     require(resources.draws().back().material->texture->pixels.mips[0][0] == 200,
             "material-only hash override and Windows texture path");
     resources.finishFrame();
