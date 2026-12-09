@@ -7,6 +7,7 @@
 
 namespace remix::scene {
   namespace {
+    constexpr size_t skinnedEmitterBudget = 1024;
     // Texture channels have only 256 possible inputs. Animated texture snapshots
     // invalidate the reduction cache, but not this conversion or the quadrature.
     const auto linearChannels = [] {
@@ -81,6 +82,63 @@ namespace remix::scene {
     c.scale *= std::clamp(draw.material->tint[3], 0.f, 1.f);
     return c;
   }
+  // A skinned surface's emitters are made again every frame it moves, and
+  // the light tree's dynamic part with them: a dense emissive replacement
+  // mesh (100k triangles) made tens of thousands of lights a frame. Beyond
+  // skinnedEmitterBudget its triangles are kept each with a probability in
+  // proportion to its power (radiance times its area at rest), chosen by a
+  // hash of the triangle (the same ones every frame), and a kept one carries
+  // its expected share of the power left out: the surface lights its
+  // surroundings as before, from fewer, brighter triangles. It still shows
+  // its whole emission where seen (the material, not these lights).
+  static void thinEmitters(const Surface &s, SurfaceEmissionCache::Reduction &reduction) {
+    const size_t count = reduction.size();
+    std::vector<double> power(count);
+    for (size_t i = 0; i < count; ++i) {
+      const auto &t = reduction[i];
+      const float *p[3];
+      for (unsigned v = 0; v < 3; ++v)
+        p[v] = s.vertices[s.indices[t.index * 3 + v]].position;
+      const double a[3] = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]},
+                   b[3] = {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]};
+      const double cross[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+      const double area = .5 * std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
+      power[i] = area * (.2126 * t.radiance[0] + .7152 * t.radiance[1] + .0722 * t.radiance[2]);
+    }
+    // Probabilities min(1, k power), k such that they sum to the budget: the
+    // triangles that reach 1 are kept whole and the rest share what is left.
+    std::vector<double> sorted(power);
+    std::sort(sorted.begin(), sorted.end(), std::greater<>());
+    double rest = 0;
+    for (const double value : sorted)
+      rest += value;
+    if (!(rest > 0))
+      return;
+    double scale = 0;
+    for (size_t whole = 0; whole < count; ++whole) {
+      scale = double(skinnedEmitterBudget - whole) / rest;
+      if (whole + 1 >= skinnedEmitterBudget || sorted[whole] * scale <= 1)
+        break;
+      rest -= sorted[whole];
+    }
+    size_t kept = 0;
+    for (size_t i = 0; i < count; ++i) {
+      const double chance = std::min(1., power[i] * scale);
+      auto t = reduction[i];
+      // splitmix64 of the triangle's index: in [0, 1).
+      uint64_t z = t.index + 0x9e3779b97f4a7c15ull;
+      z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+      z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+      z ^= z >> 31;
+      if (!(chance > 0) || double(z >> 11) * 0x1p-53 >= chance)
+        continue;
+      for (auto &channel : t.radiance)
+        channel = float(channel / chance);
+      reduction[kept++] = t;
+    }
+    reduction.resize(kept);
+  }
+
   std::shared_ptr<const SurfaceEmissionCache::Reduction> SurfaceEmissionCache::reduce(const Draw &draw,
                                                                                       const std::array<float, 4> &uv) {
     const auto &m = *draw.material;
@@ -141,6 +199,8 @@ namespace remix::scene {
       if (radiance[0] > 0 || radiance[1] > 0 || radiance[2] > 0)
         result->push_back({triangle, radiance, m.emissionTexture ? emissionHistoryKey(draw, triangle) : 0});
     }
+    if (s.bonesPerVertex && result->size() > skinnedEmitterBudget)
+      thinEmitters(s, *result);
     if (dynamic.any) {
       // What this cost bounds how soon the material's estimates are remade.
       const auto spent = std::chrono::steady_clock::now() - now;
@@ -502,11 +562,27 @@ namespace remix::scene {
       // the average so small masks keep their coverage and do not gain energy.
       // A dynamic texture's estimate, which is made again as its picture
       // changes, takes an 8x8 subset of them.
-      const bool coarse = (m.emissionTexture && m.emissionTexture->dynamic) ||
-                          ((m.selfIllumination || textureCoverage) && m.texture && m.texture->dynamic);
-      const float weight = coarse ? 1.f / 64 : 1.f / 256;
+      bool coarse = (m.emissionTexture && m.emissionTexture->dynamic) ||
+                    ((m.selfIllumination || textureCoverage) && m.texture && m.texture->dynamic);
+      // A triangle covering a few texels of the maps sampled (a dense mesh's,
+      // or any on a compressed texture's <=64x64 preview) has no detail for
+      // 256 samples to find: 64 up to 32 texels, 16 up to 4.
+      bool sparse = false;
+      {
+        uint64_t texels = 0;
+        for (const Map *map : {&emissive, &albedo})
+          if (*map)
+            texels = std::max(texels, uint64_t(map->width) * map->height);
+        const float area = .5f * std::abs((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) -
+                                          (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1])) * float(texels);
+        if (texels && area <= 32)
+          coarse = true;
+        if (texels && area <= 4)
+          sparse = true;
+      }
+      const float weight = sparse ? 1.f / 16 : coarse ? 1.f / 64 : 1.f / 256;
       for (size_t sample = 0; sample < emissionSamples.size(); ++sample) {
-        if (coarse && !((sample & 1) && (sample >> 4 & 1)))
+        if (sparse ? (sample & 3) != 1 || (sample >> 4 & 3) != 1 : coarse && !((sample & 1) && (sample >> 4 & 1)))
           continue;
         const auto &w = emissionSamples[sample];
         float u = 0, v = 0;
