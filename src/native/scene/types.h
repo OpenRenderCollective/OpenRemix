@@ -460,6 +460,9 @@ namespace remix {
       // leaves of runs of them (LightBvh::setClusterSize).
       uint64_t group = 0;
       uint32_t rank = 0;
+      // Triangle emitters of one area light (rect, disk, cylinder): that
+      // light's identity, never 0. Forward+ gives them one shared shadow map.
+      uint64_t shadowSource = 0;
       float forwardCutoff = 0; // explicit Forward+ cutoff, in scene units
       // Spheres: nothing nearer the centre than this shadows the light
       // (remixapi_LightInfoShadowClearanceEXT), in scene units.

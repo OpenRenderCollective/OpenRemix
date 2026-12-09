@@ -373,6 +373,7 @@ namespace remix {
         std::swap(b, c);
       auto light = prototype;
       light.triangle = 1;
+      light.shadowSource = info.hash | 1;
       uint64_t identity[2] = {info.hash, definition.emitters.size() + 1};
       light.id = hashBytes(identity, sizeof(identity));
       auto center = scale(add(add(a, b), c), 1.f / 3);

@@ -136,8 +136,47 @@ void settledCasterTests() {
   require(!casters.settled(1, 13) && casters.settled(2, 20) && !casters.settled(2, 21),
           "A second view reads the first view's classification");
 }
+void areaLightShadowTests() {
+  // A disk's triangle emitters near the eye and a sphere light further off.
+  std::vector<scene::SphereLight> lights;
+  for (uint32_t i = 0; i < 8; ++i) {
+    scene::SphereLight emitter;
+    emitter.id = 100 + i;
+    emitter.triangle = 1;
+    emitter.shadowSource = 77;
+    emitter.radius = .1f;
+    emitter.radiance[0] = 1;
+    const float a = 6.2831853f * i / 8, b = 6.2831853f * (i + 1) / 8;
+    const float corners[3][3] = {{0, 0, 2}, {std::cos(a), std::sin(a), 2}, {std::cos(b), std::sin(b), 2}};
+    std::copy_n(&corners[0][0], 9, &emitter.corners[0][0]);
+    for (uint32_t c = 0; c < 3; ++c)
+      emitter.position[c] = (corners[0][c] + corners[1][c] + corners[2][c]) / 3;
+    lights.push_back(emitter);
+  }
+  scene::SphereLight sphere;
+  sphere.id = 5;
+  sphere.position[0] = 6;
+  sphere.radius = .25f;
+  sphere.radiance[0] = 1;
+  lights.push_back(sphere);
+  s::Planner planner;
+  auto frame = planner.update(lights, {}, 2, .001f, 100, 1, nullptr);
+  const uint32_t shared = frame.slots[0];
+  require(shared != UINT32_MAX && std::all_of(frame.slots.begin(), frame.slots.begin() + 8,
+                                              [&](uint32_t slot) { return slot == shared; }),
+          "An area light's emitters share one shadow map");
+  require(frame.slots[8] != UINT32_MAX && frame.slots[8] != shared,
+          "An area light takes one slot of the budget, not one per emitter");
+  const auto &view = frame.views[shared];
+  require(view.id == 77 && std::abs(view.position[0]) < 1e-5f && std::abs(view.position[1]) < 1e-5f &&
+              view.position[2] != 2,
+          "The shared map lies at the light's centre, off its emitting face");
+  frame = planner.update(lights, {}, 2, .001f, 100, 1, nullptr);
+  require(!frame.dirty[shared], "The shared map stays cached while the light holds still");
+}
 int main() {
   settledCasterTests();
+  areaLightShadowTests();
   scene::SphereLight light;
   light.id = 10;
   light.position[0] = 2;
