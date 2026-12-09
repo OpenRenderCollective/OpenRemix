@@ -211,8 +211,14 @@ namespace remix::forward {
                                             .dependencyCount = 2,
                                             .pDependencies = shadowDependencies};
     check(pipeline::createRenderPass(device, &shadowInfo, nullptr, &shadowPass));
+    auto loadAttachment = shadowAttachment;
+    loadAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    loadAttachment.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    auto loadInfo = shadowInfo;
+    loadInfo.pAttachments = &loadAttachment;
+    check(pipeline::createRenderPass(device, &loadInfo, nullptr, &shadowLoadPass));
     sunMaps = std::make_unique<shadows::SunMaps>();
-    sunMaps->initialize(physical, device, shadowPass, options.shadowResolution);
+    sunMaps->initialize(physical, device, shadowPass, options.shadowResolution, shadowLoadPass);
     statistics.targetBytes += sunMaps->memoryBytes();
   }
   void Renderer::Gpu::createLayouts() {

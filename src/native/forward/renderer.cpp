@@ -139,7 +139,7 @@ namespace remix::forward {
       if (handle) pipeline::destroyPipeline(device, handle, nullptr);
     if (visibilityLayout) pipeline::destroyPipelineLayout(device, visibilityLayout, nullptr);
     if (visibilitySetLayout) pipeline::destroyDescriptorSetLayout(device, visibilitySetLayout, nullptr);
-    for (auto handle : {worldPass, shadowPass, opaqueResumePass})
+    for (auto handle : {worldPass, shadowPass, shadowLoadPass, opaqueResumePass})
       if (handle)
         pipeline::destroyRenderPass(device, handle, nullptr);
     for (auto handle : {sampler, surfaceSampler, skySampler})
@@ -187,7 +187,7 @@ namespace remix::forward {
     next->statistics.targetBytes += next->postProcessing->statistics().memoryBytes;
     next->localMaps = std::make_unique<shadows::Maps>();
     next->localMaps->initialize(physical, device, next->shadowPass, options.localShadowLights,
-                                options.localShadowResolution);
+                                options.localShadowResolution, true, next->shadowLoadPass);
     next->statistics.targetBytes += next->localMaps->memoryBytes();
     if (next->techniquePlan.reflectionResolve) {
       next->reflections = std::make_unique<Reflections>();

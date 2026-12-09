@@ -68,6 +68,8 @@ namespace remix::forward {
     std::weak_ptr<scene::Texture> classifiedSkyTexture;
     bool skyTextureHasZeroRgb = false;
     VkRenderPass worldPass = VK_NULL_HANDLE, shadowPass = VK_NULL_HANDLE;
+    // shadowPass over copied contents (shadows::Layer::Settled).
+    VkRenderPass shadowLoadPass = VK_NULL_HANDLE;
     VkRenderPass opaqueResumePass = VK_NULL_HANDLE;
     VkDescriptorSetLayout visibilitySetLayout = VK_NULL_HANDLE;
     VkPipelineLayout visibilityLayout = VK_NULL_HANDLE, coveredClusterLayout = VK_NULL_HANDLE;
@@ -226,6 +228,11 @@ namespace remix::forward {
       std::vector<Command> viewModelCasters;
       std::array<std::vector<uint32_t>, shadows::maximumLights> staticLocalCasters;
       std::array<std::vector<uint32_t>, shadows::maximumLights> movingLocalCasters;
+      // Settled casters (indices into commands) of maps whose settled layer
+      // is redrawn this frame.
+      std::array<std::vector<uint32_t>, shadows::maximumLights> settledLocalCasters;
+      std::array<bool, shadows::maximumLights> settledLocalDirty{};
+      std::array<bool, cascadeCount> settledSunDirty{};
       // Rewritten only after this slot's fence. Poses remain fresh every draw;
       // the buffers, rather than the animated vertex data, survive slot reuse.
       std::vector<std::shared_ptr<Geometry>> posedGeometry;
@@ -310,9 +317,9 @@ namespace remix::forward {
     void prepareViewModelDescriptors();
     void prepareDepthBatch(std::shared_ptr<const bake::Volume> source, std::span<const DrawData> materials);
     void recordExposure(VkCommandBuffer command, RasterRenderer &resources, float seconds);
-    void drawLocalCasters(VkCommandBuffer command, uint32_t slot, uint32_t face, bool staticCasters);
+    void drawLocalCasters(VkCommandBuffer command, uint32_t slot, uint32_t face, shadows::Layer layer);
     void drawGeometry(VkCommandBuffer command, bool terrain = false, bool depthOnly = false, bool indirect = false);
-    void drawSunCasters(VkCommandBuffer command, uint32_t cascade, bool staticCasters);
+    void drawSunCasters(VkCommandBuffer command, uint32_t cascade, shadows::Layer layer);
     void submitShadowCaster(VkCommandBuffer command, const Command &draw, uint32_t layer, DrawBindings &bindings);
     void prepareSky(VkCommandBuffer command, RasterRenderer &resources);
     void display(VkCommandBuffer command, bool background);

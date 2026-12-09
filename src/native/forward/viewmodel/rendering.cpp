@@ -9,7 +9,7 @@ namespace remix::forward {
     if (viewModelLocalMaps) {
       gpu::GpuScope shadowTime(command, "Forward+ viewmodel local self shadows",
                                 options.localShadowResolution, options.localShadowResolution);
-      viewModelLocalMaps->record(command, shadowSelection, [&](uint32_t slot, uint32_t face, bool) {
+      viewModelLocalMaps->record(command, shadowSelection, [&](uint32_t slot, uint32_t face, shadows::Layer) {
         const uint32_t cascade = slot * shadows::faces + face;
         const ClipFrustum casterFrustum(frame.data.localShadows[cascade]);
         bool hasDraws = false;
