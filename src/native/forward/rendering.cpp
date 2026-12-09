@@ -208,7 +208,7 @@ namespace remix::forward {
     uint32_t draws = 0;
     DrawBindings bindings;
     for (const auto &draw : commands) {
-      if ((!staticCasters && draw.captured) || !frustum.intersects(draw.worldBounds))
+      if ((!staticCasters && draw.shadowStatic()) || !frustum.intersects(draw.worldBounds))
         continue;
       if (draws == 0) {
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
@@ -399,12 +399,12 @@ namespace remix::forward {
       nextShadowLog = SDL_GetTicks() + 5000;
       uint32_t liveStatic = 0;
       for (const auto &draw : frame.commands)
-        liveStatic += uint32_t(!draw.captured && draw.source.classification == REMIXAPI_INSTANCE_STATIC_EXT);
+        liveStatic += uint32_t(!draw.shadowStatic() && draw.source.classification == REMIXAPI_INSTANCE_STATIC_EXT);
       const auto &calls = statistics.drawCalls;
-      SDL_Log("OpenRemix Forward+ shadows: casters captured %u live %u (static %u); sun draws static %u moving %u, "
+      SDL_Log("OpenRemix Forward+ shadows: casters captured %u settled %u live %u (static %u); sun draws static %u moving %u, "
               "layers static %u moving %u; local lights %u, static updates %u, moving updates %u reuses %u, "
               "draws static %u moving %u; depth draws %u captured %u",
-              statistics.capturedCasters, statistics.liveCasters, liveStatic, calls.staticSunShadow,
+              statistics.capturedCasters, statistics.settledCasters, statistics.liveCasters, liveStatic, calls.staticSunShadow,
               calls.movingSunShadow, statistics.staticSunUpdates, statistics.movingSunUpdates,
               statistics.shadowedLights, statistics.staticShadowUpdates, statistics.movingLocalUpdates,
               statistics.movingLocalReuses, calls.staticLocalShadow, calls.movingLocalShadow, calls.worldDepth,

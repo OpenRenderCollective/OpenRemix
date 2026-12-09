@@ -17,6 +17,7 @@
 #include "forward/resources.h"
 #include "forward/shadows/maps.h"
 #include "forward/shadows/moving_cache.h"
+#include "forward/shadows/settled.h"
 #include "forward/shadows/sun_maps.h"
 #include "forward/water/pass.h"
 #include "forward/viewmodel/target.h"
@@ -122,6 +123,7 @@ namespace remix::forward {
     shadows::Selection shadowSelection;
     std::array<shadows::MovingCache, shadows::maximumLights> movingShadowCache;
     std::vector<shadows::MovingCaster> movingCasterScratch;
+    shadows::SettledCasters settledCasters;
     HighlightSelection highlightSelection;
     std::weak_ptr<const mixed::Bindings> highlightSource;
     mixed::ChartHighlightWork chartHighlightWork;
@@ -146,6 +148,10 @@ namespace remix::forward {
       const lightmap::Geometry::Entry *lightmap = nullptr;
       Bounds worldBounds;
       bool captured = false;
+      // A live caster at rest, drawn into the static shadow layers
+      // (shadows::SettledCasters).
+      bool settled = false;
+      bool shadowStatic() const { return captured || settled; }
       bool cameraVisible = false;
       bool needsMaterial = true;
       bool unconditionalCoverage = false;

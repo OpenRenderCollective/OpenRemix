@@ -291,8 +291,31 @@ namespace remix::forward {
                    : acceptsSurfaceLayer(draw) ? frame.terrainCommands : frame.commands, false, liquid);
     }
     if (!frame.viewModelCommands.empty()) viewModelTarget->ensure();
+    // Live casters at rest join the static shadow layers. The first view
+    // decides; the second, which draws no shadow maps, follows it.
+    if (view == 0) settledCasters.begin();
+    for (auto &draw : frame.commands) {
+      const auto &source = draw.source;
+      if (draw.captured || !source.instanceId) continue;
+      const uint64_t subdraw = (uint64_t(source.instanceIndex) << 32) | source.surfaceIndex;
+      const uint64_t key = scene::fastHash(&subdraw, sizeof(subdraw), source.instanceId);
+      const struct {
+        const void *surface;
+        uint32_t firstIndex, count;
+        int32_t vertexOffset;
+        uint32_t opaque;
+      } shape{source.surface.get(), source.firstIndex, draw.count, source.vertexOffset, draw.opaqueDepth};
+      uint64_t signature = scene::fastHash(&source.model, sizeof(source.model),
+                                           scene::fastHash(&shape, sizeof(shape)));
+      if (source.bones && !source.bones->empty())
+        signature = scene::fastHash(source.bones->data(), source.bones->size() * sizeof(source.bones->front()),
+                                    signature);
+      draw.settled = view == 0 ? settledCasters.classify(key, signature) : settledCasters.settled(key, signature);
+    }
     const uint32_t capturedCasters = uint32_t(std::count_if(frame.commands.begin(), frame.commands.end(),
         [](const auto &draw) { return draw.captured; }));
+    const uint32_t staticCasters = uint32_t(std::count_if(frame.commands.begin(), frame.commands.end(),
+        [](const auto &draw) { return draw.shadowStatic(); }));
     static const bool disableShadowCoverage = std::getenv("REMIX_DEBUG_DISABLE_SHADOW_COVERAGE") != nullptr;
     auto emptyMovingShadows = shadowSelection.active;
     std::array<shadows::Coverage, shadows::maximumLights> movingCoverage;
@@ -307,10 +330,10 @@ namespace remix::forward {
     // Keep moving caster selection independent of camera visibility. Reuse
     // the ordered radial candidates for coverage, cache keys and all six faces.
     for (auto &casters : frame.movingLocalCasters) casters.clear();
-    if (!activeShadowSlots.empty() && capturedCasters != frame.commands.size())
+    if (!activeShadowSlots.empty() && staticCasters != frame.commands.size())
       for (uint32_t i = 0; i < frame.commands.size(); ++i) {
         const auto &draw = frame.commands[i];
-        if (draw.captured) continue;
+        if (draw.shadowStatic()) continue;
         for (uint32_t lightSlot : activeShadowSlots) {
           const auto &view = shadowSelection.views[lightSlot];
           if (!shadows::intersects(draw.worldBounds, view)) continue;
@@ -389,10 +412,10 @@ namespace remix::forward {
     if (!disableShadowCoverage && options.shadows && sun.isDistant) {
       data.clusterInfo[3] |= movingSunCoverageFlag;
       data.movingSunCoverage.fill({1, 1, -1, -1});
-      if (capturedCasters != frame.commands.size()) {
+      if (staticCasters != frame.commands.size()) {
         const auto projections = shadows::coverageProjections(data.shadows);
         for (const auto &draw : frame.commands)
-          if (!draw.captured)
+          if (!draw.shadowStatic())
             for (uint32_t cascade = 0; cascade < cascadeCount; ++cascade)
               projections[cascade].include(data.movingSunCoverage[cascade], draw.worldBounds);
       }
@@ -525,6 +548,12 @@ namespace remix::forward {
     data.target = {extent.width, extent.height, uint32_t(lights.size()),
                    uint32_t(options.shadows && sun.isDistant)};
     frame.staticSunDirty = sunMaps->update(shadowPlanner.source(), data.target[3] != 0, data.shadows);
+    if (view == 0 && settledCasters.changed()) {
+      // Every static layer holds the settled casters: redraw them all.
+      if (data.target[3]) frame.staticSunDirty.fill(true);
+      for (uint32_t lightSlot : activeShadowSlots) shadowSelection.dirty[lightSlot] = true;
+      shadowPlanner.invalidateInactive(shadowSelection);
+    }
     const bool refreshLocal = std::any_of(shadowSelection.dirty.begin(), shadowSelection.dirty.end(),
                                          [](bool dirty) { return dirty; });
     const bool refreshSun = data.target[3] && std::any_of(frame.staticSunDirty.begin(), frame.staticSunDirty.end(),
@@ -533,6 +562,11 @@ namespace remix::forward {
       for (size_t i = 0; i < shadowPlanner.source()->draws.size(); ++i)
         if (!shadowPlanner.source()->receiverOnly(i))
           append(shadowPlanner.source()->draws[i], frame.staticCommands, true);
+    if (refreshLocal || refreshSun) {
+      for (const auto &draw : frame.commands)
+        if (draw.settled) frame.staticCommands.push_back(draw);
+      if (view == 0) settledCasters.redrawn();
+    }
     for (auto &casters : frame.staticLocalCasters) casters.clear();
     for (uint32_t lightSlot : activeShadowSlots) {
       if (!shadowSelection.dirty[lightSlot]) continue;
@@ -848,7 +882,8 @@ namespace remix::forward {
         uint32_t(std::count(shadowSelection.dirty.begin(), shadowSelection.dirty.end(), true));
     statistics.staticSunUpdates = uint32_t(std::count(frame.staticSunDirty.begin(), frame.staticSunDirty.end(), true));
     statistics.capturedCasters = capturedCasters;
-    statistics.liveCasters = uint32_t(frame.commands.size()) - statistics.capturedCasters;
+    statistics.settledCasters = staticCasters - capturedCasters;
+    statistics.liveCasters = uint32_t(frame.commands.size()) - staticCasters;
     statistics.staticCasterPreparations = uint32_t(frame.staticCommands.size());
     probes::dumpFrameData(".shadow-preparation.bin", &statistics.staticCasterPreparations,
                           sizeof(statistics.staticCasterPreparations));
