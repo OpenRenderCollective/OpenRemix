@@ -46,6 +46,11 @@ namespace remix {
     ++m_staticEpoch;
     m_materials.clear();
     m_modMaterials.clear();
+    m_modParts.clear();
+    m_modMerged.clear();
+    m_materialOverrides.clear();
+    m_overrideRevisions.clear();
+    m_overrideMerged.clear();
     m_meshes.clear();
     m_surfaceContent.clear();
     m_textures.clear();
@@ -132,5 +137,330 @@ namespace remix {
       m_hiddenTextures = std::move(next);
       restartStatic();
     }
+  }
+
+  void NativeResources::syncMaterialOverrides(const scene::MaterialOverrideMap &overrides) {
+    bool changed = false;
+    for (const auto &[hash, oldOv] : m_materialOverrides) {
+      auto it = overrides.find(hash);
+      if (it == overrides.end() || it->second != oldOv) {
+        m_overrideRevisions[hash] = ++m_nextOverrideRevision;
+        changed = true;
+      }
+    }
+    for (const auto &[hash, newOv] : overrides) {
+      if (m_materialOverrides.find(hash) == m_materialOverrides.end()) {
+        m_overrideRevisions[hash] = ++m_nextOverrideRevision;
+        changed = true;
+      }
+    }
+    if (!changed)
+      return;
+    m_materialOverrides = overrides;
+    for (auto it = m_overrideMerged.begin(); it != m_overrideMerged.end();) {
+      if (it->second.base.expired()) {
+        it = m_overrideMerged.erase(it);
+        continue;
+      }
+      const auto revIt = m_overrideRevisions.find(it->second.hash);
+      const uint64_t rev = revIt == m_overrideRevisions.end() ? 0 : revIt->second;
+      if (it->second.revision != rev)
+        it = m_overrideMerged.erase(it);
+      else
+        ++it;
+    }
+    ++m_modGeneration;
+    restartStatic();
+  }
+
+  std::shared_ptr<scene::Material> NativeResources::applyUserMaterialOverride(
+      const std::shared_ptr<scene::Material> &base) {
+    if (!base || m_materialOverrides.empty())
+      return base;
+    uint64_t matchedHash = 0;
+    const scene::MaterialOverride *found = nullptr;
+    auto tryKey = [&](uint64_t h) {
+      if (!h || found)
+        return;
+      auto it = m_materialOverrides.find(h);
+      if (it != m_materialOverrides.end() && it->second.enabled && !it->second.isIdentity()) {
+        matchedHash = h;
+        found = &it->second;
+      }
+    };
+    if (base->texture)
+      tryKey(base->texture->getHash());
+    tryKey(base->sourceHash);
+    for (uint64_t alt : base->replacementKeys)
+      tryKey(alt);
+    if (!found)
+      return base;
+
+    const auto revIt = m_overrideRevisions.find(matchedHash);
+    const uint64_t rev = revIt == m_overrideRevisions.end() ? 0 : revIt->second;
+    const uintptr_t cacheKey = reinterpret_cast<uintptr_t>(base.get());
+    auto &entry = m_overrideMerged[cacheKey];
+    if (entry.merged && entry.base.lock() == base && entry.hash == matchedHash && entry.revision == rev)
+      return entry.merged;
+
+    entry.base = base;
+    entry.hash = matchedHash;
+    entry.revision = rev;
+    entry.merged = scene::applyMaterialOverride(base, *found);
+    return entry.merged;
+  }
+
+  std::shared_ptr<const scene::Material> NativeResources::findMaterialForTexture(uint64_t textureHash,
+                                                                                 size_t *matchCount) const {
+    if (matchCount)
+      *matchCount = 0;
+    if (!textureHash)
+      return nullptr;
+    std::shared_ptr<const scene::Material> best;
+    int bestScore = -1;
+    size_t count = 0;
+    for (const auto &[matHash, mat] : m_materials) {
+      if (!mat)
+        continue;
+      const bool directTex = mat->texture && mat->texture->getHash() == textureHash;
+      const bool sourceMatch = mat->sourceHash == textureHash;
+      if (!directTex && !sourceMatch)
+        continue;
+      ++count;
+      int score = (directTex ? 16 : 0) + (mat->pbr ? 4 : 0) + (mat->normalTexture ? 4 : 0) +
+                  (mat->roughnessTexture ? 2 : 0) + (mat->metallicTexture ? 2 : 0) + (mat->transmission ? 2 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = mat;
+      }
+    }
+    if (matchCount)
+      *matchCount = count;
+    return best;
+  }
+
+  std::vector<scene::PickedSurface> NativeResources::pickSurfacesAt(float ndcX, float ndcY) const {
+    if (!m_cameraValid[REMIXAPI_CAMERA_TYPE_WORLD] || !std::isfinite(ndcX) || !std::isfinite(ndcY))
+      return {};
+
+    float eyePos[3] = {};
+    scene::Matrix invRel{};
+    try {
+      const auto eye = scene::inverse(m_views[REMIXAPI_CAMERA_TYPE_WORLD]);
+      std::copy_n(eye.data() + 12, 3, eyePos);
+      auto rot = eye;
+      rot[12] = rot[13] = rot[14] = 0.f;
+      invRel = scene::multiply(rot, scene::inverse(m_projections[REMIXAPI_CAMERA_TYPE_WORLD]));
+    } catch (...) {
+      try {
+        invRel = scene::inverse(m_cameras[REMIXAPI_CAMERA_TYPE_WORLD]);
+        eyePos[0] = eyePos[1] = eyePos[2] = 0.f;
+      } catch (...) {
+        return {};
+      }
+    }
+
+    auto unproject = [&](float z) {
+      const float x = invRel[0] * ndcX + invRel[4] * ndcY + invRel[8] * z + invRel[12];
+      const float y = invRel[1] * ndcX + invRel[5] * ndcY + invRel[9] * z + invRel[13];
+      const float pz = invRel[2] * ndcX + invRel[6] * ndcY + invRel[10] * z + invRel[14];
+      const float w = invRel[3] * ndcX + invRel[7] * ndcY + invRel[11] * z + invRel[15];
+      const float invW = std::fabs(w) > 1e-12f ? 1.f / w : 1.f;
+      return std::array<float, 3>{eyePos[0] + x * invW, eyePos[1] + y * invW, eyePos[2] + pz * invW};
+    };
+
+    const auto nearPt = unproject(0.f);
+    const auto farPt = unproject(0.99999f);
+    float rayDir[3] = {farPt[0] - nearPt[0], farPt[1] - nearPt[1], farPt[2] - nearPt[2]};
+    const float dirLen = std::sqrt(rayDir[0] * rayDir[0] + rayDir[1] * rayDir[1] + rayDir[2] * rayDir[2]);
+    if (!(dirLen > 1e-8f) || !std::isfinite(dirLen))
+      return {};
+    rayDir[0] /= dirLen;
+    rayDir[1] /= dirLen;
+    rayDir[2] /= dirLen;
+    const float rayOrigin[3] = {nearPt[0], nearPt[1], nearPt[2]};
+
+    std::unordered_map<uint64_t, scene::PickedSurface> bestByHash;
+
+    auto ensureBounds = [](const scene::Surface &surf) {
+      if (surf.boundsValid)
+        return;
+      if (surf.vertices.empty()) {
+        surf.boundsMin = {0.f, 0.f, 0.f};
+        surf.boundsMax = {0.f, 0.f, 0.f};
+        surf.boundsValid = true;
+        return;
+      }
+      std::array<float, 3> lo = {1e30f, 1e30f, 1e30f};
+      std::array<float, 3> hi = {-1e30f, -1e30f, -1e30f};
+      for (const auto &v : surf.vertices) {
+        for (int a = 0; a < 3; ++a) {
+          lo[a] = std::min(lo[a], v.position[a]);
+          hi[a] = std::max(hi[a], v.position[a]);
+        }
+      }
+      for (int a = 0; a < 3; ++a) {
+        lo[a] -= 1e-2f;
+        hi[a] += 1e-2f;
+      }
+      surf.boundsMin = lo;
+      surf.boundsMax = hi;
+      surf.boundsValid = true;
+    };
+
+    auto rayHitsBox = [](const float o[3], const float d[3], const std::array<float, 3> &lo,
+                         const std::array<float, 3> &hi, float tLimit) {
+      float tmin = 1e-3f;
+      float tmax = tLimit;
+      for (int a = 0; a < 3; ++a) {
+        if (std::fabs(d[a]) < 1e-12f) {
+          if (o[a] < lo[a] || o[a] > hi[a])
+            return false;
+        } else {
+          const float inv = 1.f / d[a];
+          float t0 = (lo[a] - o[a]) * inv;
+          float t1 = (hi[a] - o[a]) * inv;
+          if (t0 > t1)
+            std::swap(t0, t1);
+          tmin = std::max(tmin, t0);
+          tmax = std::min(tmax, t1);
+          if (tmax < tmin)
+            return false;
+        }
+      }
+      return tmax >= 1e-3f;
+    };
+
+    auto testDraw = [&](const scene::Draw &draw) {
+      if (draw.ui || draw.viewModel || draw.reflectionOnly || draw.camera != REMIXAPI_CAMERA_TYPE_WORLD ||
+          draw.blend.mask == 0 || draw.backdrop == 3 || !draw.surface || !draw.material || isDrawHidden(draw))
+        return;
+      uint64_t texHash = 0;
+      if (draw.material->texture && !isDefaultTexture(draw.material->texture.get()))
+        texHash = draw.material->texture->getHash();
+      if (!texHash)
+        texHash = draw.material->sourceHash;
+      if (!texHash)
+        return;
+
+      const auto &surf = *draw.surface;
+      if (surf.indices.size() < 3 || surf.vertices.empty())
+        return;
+
+      auto existing = bestByHash.find(texHash);
+      float bestT = existing != bestByHash.end() ? existing->second.distance : 1e30f;
+
+      const auto &m = draw.model;
+      const bool isIdent = m[0] == 1.f && m[1] == 0.f && m[2] == 0.f && m[3] == 0.f && m[4] == 0.f && m[5] == 1.f &&
+                           m[6] == 0.f && m[7] == 0.f && m[8] == 0.f && m[9] == 0.f && m[10] == 1.f && m[11] == 0.f &&
+                           m[12] == 0.f && m[13] == 0.f && m[14] == 0.f && m[15] == 1.f;
+      float objO[3];
+      float objD[3];
+      if (isIdent) {
+        std::copy_n(rayOrigin, 3, objO);
+        std::copy_n(rayDir, 3, objD);
+      } else {
+        scene::Matrix invModel;
+        try {
+          invModel = scene::inverse(m);
+        } catch (...) {
+          return;
+        }
+        for (int r = 0; r < 3; ++r) {
+          objO[r] = invModel[r] * rayOrigin[0] + invModel[4 + r] * rayOrigin[1] + invModel[8 + r] * rayOrigin[2] +
+                    invModel[12 + r];
+          objD[r] = invModel[r] * rayDir[0] + invModel[4 + r] * rayDir[1] + invModel[8 + r] * rayDir[2];
+        }
+      }
+
+      ensureBounds(surf);
+      if (!rayHitsBox(objO, objD, surf.boundsMin, surf.boundsMax, bestT))
+        return;
+
+      const size_t vertCount = surf.vertices.size();
+      bool hitAny = false;
+      float hitLocalN[3] = {0.f, 0.f, 1.f};
+      for (size_t i = 0; i + 2 < surf.indices.size(); i += 3) {
+        const uint32_t i0 = surf.indices[i];
+        const uint32_t i1 = surf.indices[i + 1];
+        const uint32_t i2 = surf.indices[i + 2];
+        if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount)
+          continue;
+        const float *p0 = surf.vertices[i0].position;
+        const float *p1 = surf.vertices[i1].position;
+        const float *p2 = surf.vertices[i2].position;
+        const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        const float h[3] = {objD[1] * e2[2] - objD[2] * e2[1], objD[2] * e2[0] - objD[0] * e2[2],
+                            objD[0] * e2[1] - objD[1] * e2[0]};
+        const float det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+        if (std::fabs(det) < 1e-10f)
+          continue;
+        const float invDet = 1.f / det;
+        const float s[3] = {objO[0] - p0[0], objO[1] - p0[1], objO[2] - p0[2]};
+        const float u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) * invDet;
+        if (u < 0.f || u > 1.f)
+          continue;
+        const float q[3] = {s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]};
+        const float v = (objD[0] * q[0] + objD[1] * q[1] + objD[2] * q[2]) * invDet;
+        if (v < 0.f || u + v > 1.f)
+          continue;
+        const float t = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * invDet;
+        if (t > 1e-3f && t < bestT) {
+          bestT = t;
+          hitAny = true;
+          hitLocalN[0] = e1[1] * e2[2] - e1[2] * e2[1];
+          hitLocalN[1] = e1[2] * e2[0] - e1[0] * e2[2];
+          hitLocalN[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        }
+      }
+
+      if (hitAny) {
+        scene::PickedSurface pick;
+        pick.textureHash = texHash;
+        pick.materialHash = draw.reflectionMaterial;
+        pick.distance = bestT;
+        for (int a = 0; a < 3; ++a)
+          pick.position[a] = rayOrigin[a] + rayDir[a] * bestT;
+        float wn[3];
+        if (isIdent) {
+          std::copy_n(hitLocalN, 3, wn);
+        } else {
+          for (int r = 0; r < 3; ++r)
+            wn[r] = m[r] * hitLocalN[0] + m[4 + r] * hitLocalN[1] + m[8 + r] * hitLocalN[2];
+        }
+        const float nLen = std::sqrt(wn[0] * wn[0] + wn[1] * wn[1] + wn[2] * wn[2]);
+        if (nLen > 1e-8f) {
+          const float dot = wn[0] * rayDir[0] + wn[1] * rayDir[1] + wn[2] * rayDir[2];
+          const float sign = dot > 0.f ? -1.f / nLen : 1.f / nLen;
+          pick.normal[0] = wn[0] * sign;
+          pick.normal[1] = wn[1] * sign;
+          pick.normal[2] = wn[2] * sign;
+        }
+        pick.translucent = draw.material->translucent || draw.material->transmission || draw.blend.enabled;
+        pick.decal = draw.decal;
+        bestByHash[texHash] = pick;
+      }
+    };
+
+    for (const auto &draw : m_draws)
+      testDraw(draw);
+    for (const auto &entry : m_retained) {
+      if (!entry.visible || !entry.placed || entry.description.hidden || entry.description.halo ||
+          entry.description.maskSource)
+        continue;
+      for (const auto &draw : entry.records)
+        testDraw(draw);
+    }
+
+    std::vector<scene::PickedSurface> hits;
+    hits.reserve(bestByHash.size());
+    for (const auto &[hash, pick] : bestByHash)
+      hits.push_back(pick);
+    std::sort(hits.begin(), hits.end(),
+              [](const scene::PickedSurface &a, const scene::PickedSurface &b) { return a.distance < b.distance; });
+    if (hits.size() > 12)
+      hits.resize(12);
+    return hits;
   }
 } // namespace remix

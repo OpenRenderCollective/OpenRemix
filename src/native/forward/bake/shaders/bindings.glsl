@@ -10,6 +10,7 @@ struct RayShading {
   vec4 tint, uv, pbr, emission, factor;
   vec4 remap[2];
   uvec4 state, maps;
+  vec4 pbrScaleBias, pbrSurface;
 };
 struct RayMaterial {
   RayShading shading;

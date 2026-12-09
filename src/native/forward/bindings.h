@@ -48,6 +48,7 @@ namespace remix::forward {
     Vec4 tint{}, uv{1, 1, 0, 0}, pbr{}, emission{}, factor{};
     Vec4 remap[2]{};
     std::array<uint32_t, 4> state{}, maps{};
+    Vec4 pbrScaleBias{1, 0, 1, 0}, pbrSurface{0, 0, 0, 1};
   };
   static_assert(sizeof(FrameData) == 13104);
   static_assert(sizeof(FrameData) <= 16384); // the uniform buffer range every device supports
@@ -55,5 +56,5 @@ namespace remix::forward {
   static_assert(sizeof(LightData) == 144);
   static_assert(offsetof(LightData, responseWeights) == 112);
   static_assert(offsetof(LightData, clusterBounds) == 128);
-  static_assert(sizeof(DrawData) == 272);
+  static_assert(sizeof(DrawData) == 304);
 } // namespace remix::forward

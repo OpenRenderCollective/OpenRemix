@@ -84,6 +84,6 @@ namespace remix::forward::bake {
     Vec4 sunDirection{}, sunRadiance{}, domeRadiance{}, trace{}; // domeRadiance.w: live tint animation seconds
     UInt4 counts{}, control{};
   };
-  static_assert(sizeof(Vertex) == 64 && sizeof(Material) == 320);
+  static_assert(sizeof(Vertex) == 64 && sizeof(Material) == 352);
   static_assert(sizeof(Point) == 32 && sizeof(Result) == 256 && sizeof(Frame) == 160);
 } // namespace remix::forward::bake

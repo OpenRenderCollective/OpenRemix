@@ -255,6 +255,15 @@ namespace remix {
       float metalColor[3] = {1, 1, 1};
       // remixapi_MaterialPbrBlurEXT: the roughness map's least mip.
       float pbrBlur = 0;
+      // Post-evaluation PBR adjustments (Material PBR editor / overrides):
+      // Albedo: clamp(albedo * tint + albedoBias, 0, 1);
+      // Roughness / metallic: clamp(value * scale + bias, 0, 1);
+      // Normal: local.xy *= normalStrength.
+      float albedoBias[3] = {0, 0, 0};
+      float roughnessScale = 1, roughnessBias = 0;
+      float metallicScale = 1, metallicBias = 0;
+      float normalStrength = 1;
+      bool forceOpaque = false;
       // remixapi_MaterialGradientMapEXT (null: none); texture is then a data
       // texture (as stored).
       std::shared_ptr<const GradientMap> gradient;
@@ -408,6 +417,9 @@ namespace remix {
       uint32_t bonesPerVertex = 0;
       remixapi_MaterialHandle material = nullptr;
       std::array<float, 3> center = {};
+      mutable bool boundsValid = false;
+      mutable std::array<float, 3> boundsMin = {};
+      mutable std::array<float, 3> boundsMax = {};
     };
     struct MeshUpdateStream {};
     // Counts destroyed Mesh objects: a consumer holding weak references to

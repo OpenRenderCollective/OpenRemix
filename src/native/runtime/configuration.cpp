@@ -158,6 +158,7 @@ namespace remix {
     scene::sceneUpAxis = settings.zUp ? 2 : 1;
     m_raster.setRefreshGeometry(settings.refreshGeometry);
     m_raster.syncHiddenTextures(settings.hideTextures);
+    syncMaterialEditorOverrides();
     // Read by the frame's recording (the render thread with asynchronous presentation).
     m_gpuTimersEnabled = settings.gpuPassTimers;
     // Startup needs the requested presenter settings before there is a target.

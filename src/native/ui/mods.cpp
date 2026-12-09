@@ -115,6 +115,26 @@ namespace remix::ui {
                   status.materials);
     if (!status.diagnostic.empty())
       ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", status.diagnostic.c_str());
+
+    // Create a new RTX Remix mod directory + mod.usda and select it as edit target.
+    static char newModName[96] = {};
+    static std::string createModError;
+    ImGui::SetNextItemWidth(std::max(120.f, ImGui::GetContentRegionAvail().x - 104.f));
+    ImGui::InputTextWithHint("##NewModName", "New mod name...", newModName, sizeof newModName);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(status.loading || newModName[0] == '\0');
+    if (ImGui::Button("Create mod")) {
+      createModError = usd::createMod(newModName);
+      if (createModError.empty())
+        newModName[0] = '\0';
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      ImGui::SetTooltip("Create a new RTX Remix mod (<mods>/<name>/mod.usda) and select it as the\n"
+                        "active target for Material PBR edits in the Textures tab.");
+    if (!createModError.empty())
+      ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", createModError.c_str());
+
     ImGui::Separator();
     if (status.mods.empty()) {
       ImGui::TextWrapped(status.loading ? "No mods loaded yet." : "No mods found (mod.usda, mod.usdc or mod.usd).");
@@ -138,13 +158,26 @@ namespace remix::ui {
         usd::setModParts(mod.name, {.enabled = mod.parts.enabled});
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Apply every part of each enabled mod");
+    const std::string editTarget = usd::activeEditMod();
     ImGui::BeginDisabled(!status.enabled);
     for (const auto &mod : status.mods) {
       auto parts = mod.parts;
       ImGui::PushID(mod.name.c_str());
       bool changed = ui::checkbox("##enabled", &parts.enabled);
       ImGui::SameLine();
+      const bool isTarget = (mod.name == editTarget);
+      if (ImGui::RadioButton("##editTarget", isTarget))
+        usd::setActiveEditMod(mod.name);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Select \"%s\" as the active target mod for Material PBR edits\n"
+                          "(saved to this mod's mod.usda from the Textures tab).",
+                          mod.name.c_str());
+      ImGui::SameLine();
       const bool open = ImGui::TreeNodeEx(mod.name.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth);
+      if (isTarget) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.35f, 0.88f, 1.0f, 1.0f), "[Edit target]");
+      }
       if (!(parts == usd::ModParts{.enabled = parts.enabled})) {
         ImGui::SameLine();
         ImGui::TextDisabled("(partial)");

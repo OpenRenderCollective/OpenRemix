@@ -358,6 +358,8 @@ namespace remix {
     void drawDiagnosticsTab(config::Settings &settings);
     void drawCaptureTab(config::Settings &settings);
     void drawTexturesTab(config::Settings &settings);
+    void syncMaterialEditorOverrides();
+    void drawTexturePickerOverlay();
     // The developer UI's view of the runtime (ui/status.h, runtime/ui_status.cpp):
     // the shared tabs ask through these what differs from the Metal runtime.
     bool reconstructionDenoises() const;

@@ -339,6 +339,8 @@ namespace remix {
     void drawCaptureTab(config::Settings &settings);
     void drawGpuPassTimings(bool enabled);
     void drawTexturesTab(config::Settings &settings);
+    void syncMaterialEditorOverrides();
+    void drawTexturePickerOverlay();
     // The diagnostics tab's path inspector (uiPathInspection).
     bool m_inspecting = false;
     int m_inspectX = -1, m_inspectY = -1;

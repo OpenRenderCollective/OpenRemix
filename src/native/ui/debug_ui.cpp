@@ -91,6 +91,7 @@ namespace remix {
       if (!open)
         setUiState(REMIXAPI_UI_STATE_NONE);
     }
+    drawTexturePickerOverlay();
     remixapi_imgui_InvokeOverlayCallback();
     ImGui::Render();
     const auto &io = ImGui::GetIO();

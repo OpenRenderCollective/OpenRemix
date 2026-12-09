@@ -222,6 +222,8 @@ fragment half4 uiFragment(VertexOut in [[stage_in]], texture2d<half, access::sam
       if (!open)
         setUiState(REMIXAPI_UI_STATE_NONE);
     }
+    syncMaterialEditorOverrides();
+    drawTexturePickerOverlay();
     remixapi_imgui_InvokeOverlayCallback();
     ImGui::Render();
     const auto &io = ImGui::GetIO();

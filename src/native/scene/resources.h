@@ -6,6 +6,7 @@
 #include "scene/light_visibility.h"
 #include "scene/retained.h"
 #include "scene/temporal.h"
+#include "scene/material_overrides.h"
 #include "scene/types.h"
 
 #include <array>
@@ -161,6 +162,15 @@ namespace remix {
     void setTextureHidden(uint64_t hash, bool hidden);
     void clearHiddenTextures();
     void syncHiddenTextures(const std::vector<uint64_t> &hashes);
+    // Live per-texture material PBR overrides (Textures tab editor).
+    void syncMaterialOverrides(const scene::MaterialOverrideMap &overrides);
+    const scene::MaterialOverrideMap &materialOverrides() const { return m_materialOverrides; }
+    // Representative base material (before user overrides) referencing `textureHash`.
+    std::shared_ptr<const scene::Material> findMaterialForTexture(uint64_t textureHash,
+                                                                  size_t *matchCount = nullptr) const;
+    // CPU raycast against the current frame's world draws and retained instances
+    // at Vulkan NDC ([-1, 1], Y down). Returns distinct texture hits nearest first.
+    std::vector<scene::PickedSurface> pickSurfacesAt(float ndcX, float ndcY) const;
     // "Keep BC textures compressed": applies to textures created afterwards.
     // Atomic so the API layer can choose the preparation path before locking.
     void setKeepCompressedTextures(bool value) { m_keepCompressed.store(value, std::memory_order_relaxed); }
@@ -438,6 +448,18 @@ namespace remix {
       std::shared_ptr<scene::Material> merged;
     };
     std::unordered_map<uint64_t, ModMerged> m_modMerged;
+    // Live per-texture material PBR overrides and their per-base merged cache.
+    scene::MaterialOverrideMap m_materialOverrides;
+    std::unordered_map<uint64_t, uint64_t> m_overrideRevisions;
+    uint64_t m_nextOverrideRevision = 1;
+    struct OverrideMerged {
+      std::weak_ptr<scene::Material> base;
+      uint64_t hash = 0;
+      uint64_t revision = 0;
+      std::shared_ptr<scene::Material> merged;
+    };
+    std::unordered_map<uintptr_t, OverrideMerged> m_overrideMerged;
+    std::shared_ptr<scene::Material> applyUserMaterialOverride(const std::shared_ptr<scene::Material> &base);
     // Weak content entries share immutable payloads, never mesh lifetimes.
     std::shared_ptr<scene::Surface> shareSurface(std::shared_ptr<scene::Surface> surface);
     std::unordered_map<uint64_t, std::weak_ptr<scene::Surface>> m_surfaceContent;

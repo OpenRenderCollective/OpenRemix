@@ -93,6 +93,8 @@ namespace remix::forward {
       data.remap[i] = {r.exponent, r.bias, r.scale, 0};
       data.maps[2 + i] = r.channel | uint32_t(r.invert) << 3 | uint32_t(r.curve) << 4;
     }
+    data.pbrScaleBias = {m.roughnessScale, m.roughnessBias, m.metallicScale, m.metallicBias};
+    data.pbrSurface = {m.albedoBias[0], m.albedoBias[1], m.albedoBias[2], m.normalStrength};
     return data;
   }
 } // namespace remix::forward

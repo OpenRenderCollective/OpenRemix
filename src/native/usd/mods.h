@@ -1,4 +1,6 @@
 #pragma once
+#include "scene/material_overrides.h"
+#include <cstdint>
 #include <remix/remix_c.h>
 #include <string>
 #include <utility>
@@ -68,4 +70,20 @@ namespace remix::usd {
   void setModLightScale(const std::string &name, float scale);
   // Writes a mod's light scale into its mod.usda. Empty, or why it could not.
   std::string saveModLightScale(const std::string &name);
+
+  // Active target mod for Material PBR editing (shared between Capture -> Mods and Textures tabs).
+  std::string activeEditMod();
+  void setActiveEditMod(const std::string &name);
+  // Creates a new empty RTX Remix mod (<modsDir>/<name>/mod.usda) and selects it as edit target.
+  std::string createMod(const std::string &name);
+  // Material overrides authored in the given mod's mod.usda.
+  scene::MaterialOverrideMap modMaterialOverrides(const std::string &name);
+  // Bumped whenever mods finish loading or a mod's saved material overrides change.
+  uint64_t modMaterialGeneration();
+  // Live unsaved draft overrides from the Textures tab for `modName`, plus optional world highlight.
+  void setMaterialEditorPreview(const std::string &modName, const scene::MaterialOverrideMap &draft, bool hasDraft,
+                                uint64_t highlightHash);
+  // Writes material overrides into `modName`'s mod.usda in RTX Remix USDA format.
+  // Returns empty string on success, or an error message.
+  std::string saveModMaterialOverrides(const std::string &modName, const scene::MaterialOverrideMap &overrides);
 } // namespace remix::usd
