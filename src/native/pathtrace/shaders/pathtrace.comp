@@ -5073,8 +5073,15 @@ void main() {
   // the mirror plane, which moves with the camera like a real surface would.
   Mirror mirror=loadMirror(pixel);
   vec3 guidePosition=primary.p,guidePrevious=primary.previousPosition;
+  // SCCR depth offset: depth and motion at the relief point along the view
+  // ray (never nearer than half the mesh's distance); shading keeps the mesh.
+  if(opaque&&(primary.relief.x|primary.relief.y)!=0u&&primary.t<1e30) {
+    float shift=reliefGuideShift(primary.t,reliefRecordDepthOffset(uvec4(0,0,primary.relief)));
+    guidePosition-=primary.wo*shift;guidePrevious-=primary.wo*shift;
+    z=abs((temporal.view*vec4(guidePosition,1)).z);
+  }
   if(mirror.replaced&&opaque) {
-    guidePosition=mirrorPoint(mirror,primary.p);guidePrevious=mirrorPoint(mirror,primary.previousPosition);
+    guidePosition=mirrorPoint(mirror,guidePosition);guidePrevious=mirrorPoint(mirror,guidePrevious);
     N=mirrorVector(mirror,N);z=abs((temporal.view*vec4(guidePosition,1)).z);
   }
   // A surface on a screen: its guides are the screen's point (the image moves
@@ -5090,8 +5097,8 @@ void main() {
   bool screenChanged=false;
   if(portalView(screen)) {
     if(opaque) {
-      guidePosition=portalVirtualPoint(screen,primary.p);
-      guidePrevious=portalPreviousVirtualPoint(screen,primary.previousPosition);
+      guidePosition=portalVirtualPoint(screen,guidePosition);
+      guidePrevious=portalPreviousVirtualPoint(screen,guidePrevious);
       N=normalize(portalVirtualVector(screen,N));z=abs((temporal.view*vec4(guidePosition,1)).z);
     }
     screenChanged=!portalsKnown(screen);

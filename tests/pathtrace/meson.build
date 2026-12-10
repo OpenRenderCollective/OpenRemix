@@ -441,3 +441,6 @@ if get_option('gpu_tests')
   test('Opacity micromaps render the same image with fewer alpha tests', opacity_micromap_test,
     args : [meson.current_build_dir() / 'opacity-micromap'], timeout : 300)
 endif
+relief_march_test = executable('remix-relief-march-test', 'relief_march.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('SCCR layer 1 march, self-shadows and G-buffer record', relief_march_test, timeout : 120)

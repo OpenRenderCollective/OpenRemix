@@ -484,6 +484,9 @@ uvec4 reliefPack(vec2 uv,uint triangle,uint surface,bool shell,bool flipped,floa
                (id&0xffffu)|packHalf2x16(vec2(depthOffset,0))<<16);
 }
 bool reliefRecorded(uvec4 r) { return r!=uvec4(0); }
+// How far the depth and motion guides move along a view ray of length t for
+// a depth offset: to t + offset, never nearer than t / 2.
+float reliefGuideShift(float t,float offset) { return max(t+offset,.5*t)-t; }
 uint reliefTriangle(uvec4 r) { return r.z&0xffffffu; }
 // The surface index, or ~0u without a record.
 uint reliefRecordSurface(uvec4 r) { return ((r.z>>26)<<16|(r.w&0xffffu))-1u; }
