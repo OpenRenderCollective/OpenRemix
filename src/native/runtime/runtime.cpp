@@ -241,8 +241,38 @@ namespace remix {
 
   remixapi_ErrorCode RemixNativeRuntime::fail(VkResult result) {
     m_failed = true;
+    const bool firstLoss = result == VK_ERROR_DEVICE_LOST && !m_deviceLost;
     m_deviceLost |= result == VK_ERROR_DEVICE_LOST;
     SDL_Log("Remix Vulkan failure: %d", static_cast<int>(result));
+    if (firstLoss && m_deviceFault && m_device) {
+      // The driver's account of the loss, once.
+      const auto query =
+          reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(vkGetDeviceProcAddr(m_device, "vkGetDeviceFaultInfoEXT"));
+      VkDeviceFaultCountsEXT counts = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+      if (query && query(m_device, &counts, nullptr) >= VK_SUCCESS) {
+        counts.vendorBinarySize = 0;
+        std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+        std::vector<VkDeviceFaultVendorInfoEXT> vendors(counts.vendorInfoCount);
+        VkDeviceFaultInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT,
+                                     .pAddressInfos = addresses.data(),
+                                     .pVendorInfos = vendors.data()};
+        if (query(m_device, &counts, &info) >= VK_SUCCESS) {
+          SDL_Log("Remix device fault: %s (%u addresses, %u vendor records)", info.description,
+                  counts.addressInfoCount, counts.vendorInfoCount);
+          for (uint32_t i = 0; i < counts.addressInfoCount; ++i)
+            SDL_Log("Remix device fault address: type %d address 0x%llx precision 0x%llx",
+                    static_cast<int>(addresses[i].addressType),
+                    static_cast<unsigned long long>(addresses[i].reportedAddress),
+                    static_cast<unsigned long long>(addresses[i].addressPrecision));
+          for (uint32_t i = 0; i < counts.vendorInfoCount; ++i)
+            SDL_Log("Remix device fault vendor: %s code 0x%llx data 0x%llx", vendors[i].description,
+                    static_cast<unsigned long long>(vendors[i].vendorFaultCode),
+                    static_cast<unsigned long long>(vendors[i].vendorFaultData));
+        }
+      } else {
+        SDL_Log("Remix device fault: the driver gave no fault information");
+      }
+    }
     return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
   }
 

@@ -625,6 +625,7 @@ namespace remix {
     bool m_fragmentAtomics = false;
     bool m_textureCompression = false; // textureCompressionBC enabled on m_device.
     bool m_opacityMicromaps = false;   // VK_EXT_opacity_micromap enabled on m_device.
+    bool m_deviceFault = false;        // VK_EXT_device_fault enabled.
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.
     uint32_t m_memoryShortFrames = 0;
     bool m_memoryShort = false;

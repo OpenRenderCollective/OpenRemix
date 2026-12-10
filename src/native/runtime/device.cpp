@@ -449,6 +449,23 @@ namespace remix {
         features.pNext = &antiLag;
       }
     }
+    // VK_EXT_device_fault: what the driver knows about a lost device (the
+    // faulting address, its own description), logged by fail().
+    VkPhysicalDeviceFaultFeaturesEXT deviceFault = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    m_deviceFault = false;
+    if (m_instanceApiVersion >= VK_API_VERSION_1_1 &&
+        supportsDeviceExtension(selection.physicalDevice, VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
+      VkPhysicalDeviceFeatures2 available = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                             .pNext = &deviceFault};
+      vkGetPhysicalDeviceFeatures2(selection.physicalDevice, &available);
+      if (deviceFault.deviceFault) {
+        m_deviceFault = true;
+        deviceFault.deviceFaultVendorBinary = VK_FALSE;
+        extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        deviceFault.pNext = features.pNext;
+        features.pNext = &deviceFault;
+      }
+    }
     // Frame latency statistics: GPU timestamps on the host's clock
     // (latency::FrameStamps) need calibrated timestamps with the host domain
     // the statistics use. KHR or the EXT it was promoted from.
