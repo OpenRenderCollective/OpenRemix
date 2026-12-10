@@ -257,7 +257,7 @@ void testCaptureWork() {
   require(p::CaptureWork::inputHash(captures) ==
               (remix::scene::fastHash(work.rays().data(), work.rays().size_bytes()) | 1),
           "Bounded cached provenance matches complete deduplicated capture ray bytes");
-  for (uint64_t seed : {0ull, 1ull, UINT64_MAX}) {
+  for (uint64_t seed : {uint64_t(0), uint64_t(1), UINT64_MAX}) {
     std::array<uint8_t, 513> bytes;
     for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = uint8_t(i * 37);
     for (size_t size = 0; size <= bytes.size(); ++size)

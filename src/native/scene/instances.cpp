@@ -607,6 +607,13 @@ namespace remix {
                 merged->selfIllumination = mod->selfIllumination;
                 merged->selfIlluminationScale = mod->selfIlluminationScale;
               }
+              if (p & ModParts::displacement) {
+                merged->heightTexture = mod->heightTexture;
+                merged->reliefField = mod->reliefField;
+                merged->reliefCones = mod->reliefCones;
+                merged->displaceIn = mod->displaceIn;
+                merged->displaceOut = mod->displaceOut;
+              }
               if (p & ModParts::film)
                 merged->iridescence = mod->iridescence;
               if (p & ModParts::subsurface)

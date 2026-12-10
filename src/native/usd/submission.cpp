@@ -791,6 +791,7 @@ namespace remix::usd {
     auto roughness = native_path(data.value("roughness_texture", std::string()));
     auto metal = native_path(data.value("metallic_texture", std::string()));
     auto emission = native_path(data.value("emissive_texture", std::string()));
+    auto height = native_path(data.value("height_texture", std::string()));
     info.albedoTexture = albedo.c_str();
     info.normalTexture = normal.c_str();
     info.emissiveTexture = emission.c_str();
@@ -817,6 +818,9 @@ namespace remix::usd {
     opaque.metallicConstant = data.value("metallic", 0.f);
     opaque.roughnessTexture = roughness.c_str();
     opaque.metallicTexture = metal.c_str();
+    opaque.heightTexture = height.c_str();
+    opaque.displaceIn = data.value("displace_in", 0.f);
+    opaque.displaceOut = data.value("displace_out", 0.f);
     opaque.alphaTestType = data.value("alpha_test", 7);
     opaque.alphaReferenceValue = data.value("alpha_reference", 128);
     opaque.useDrawCallAlphaState = data.value("use_legacy_alpha", true);

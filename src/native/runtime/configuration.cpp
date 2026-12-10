@@ -20,6 +20,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include "platform/utf8_path.h"
 #include "runtime/runtime.h"
 #include "upscale/camera.h"
 #include "upscale/ngx.h"
@@ -154,6 +155,21 @@ namespace remix {
     const auto &settings = m_profiles.current();
     m_requestedBackend = settings.backend;
     m_raster.setKeepCompressedTextures(settings.compressedTextures);
+    {
+      const auto &d = settings.trace.displacement;
+      scene::relief::Settings relief;
+      relief.enabled = d.on();
+      relief.cones = d.coneMap.enable;
+      relief.coarseOnly = d.coneMap.quality == 1;
+      relief.maxResolution = d.coneMap.maxResolution;
+      relief.nearRadius = d.coneMap.nearRadius;
+      relief.raySteps = d.coneMap.rayStepsPerCandidate;
+      relief.diskCache = d.coneMap.enableDiskCache;
+      relief.cacheDirectory = utf8Path(d.coneMap.cachePath);
+      relief.cacheMaxBytes = uint64_t(d.coneMap.cacheMaxMB) << 20;
+      m_raster.setReliefSettings(relief);
+      m_raster.serviceRelief();
+    }
     scene::retainCompressedUploads = kCaptures && settings.captureRetainTextureData;
     scene::sceneUpAxis = settings.zUp ? 2 : 1;
     m_raster.setRefreshGeometry(settings.refreshGeometry);

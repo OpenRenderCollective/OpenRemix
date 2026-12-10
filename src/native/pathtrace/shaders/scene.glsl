@@ -49,6 +49,14 @@ struct Surface {
   // pbrSurface:   albedoBias (r, g, b), normalStrength
   vec4 pbrScaleBias;
   vec4 pbrSurface;
+  // SCCR displacement (frame_tables.h reliefFields): x the relief field's
+  // slot + 1 (bits 0-15) | cones in G (bit 16) | shell eligible (bit 17)
+  // (0: not displaced); y, z float bits of displace in and out; w reserved.
+  // shell: the mesh's shell data (relief_shell.glsl; 0: none).
+  uvec4 relief;
+  uint64_t shell, shellReserved;
+  // The draw's object-to-world transform this frame (frame_tables.h).
+  mat4 model;
 };
 // Shading reads the AS index order directly. Only debug identity needs the
 // original triangle mapping; motion still addresses the original vertex array.
@@ -149,6 +157,11 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 volumeNoise; // raster fog noise (pathtrace.comp rasterFogDensity): strength (0 off), cells per world unit, reach (world units), fog colour samples
   vec4 volumeNoiseOffset; // the wind's offset in the noise's cells (wrapped by 256); w reserved
   vec4 volumeNoiseSun; // the sun glow's noise: the wind's offset in its cells, w its cells per world unit (0: the fog's noise)
+  // SCCR displacement (pathtrace/gpu.h, relief.glsl; zero: off): flags and
+  // budgets; depth factors and scales; step LOD, curvature, zero plane,
+  // indirect shadow footprint; the shell's hand-off distance.
+  uvec4 reliefConfig;
+  vec4 reliefDepth, reliefParams, reliefShell;
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;

@@ -96,6 +96,10 @@ if get_option('gpu_tests')
     args : [meson.current_build_dir() / 'debug-view-scenes'], timeout : 300)
   test('PBR local diagnostics preserve zero-bounce lighting', debug_views_test,
     args : [meson.current_build_dir() / 'debug-view-pbr-scenes', 'pbr'], timeout : 300)
+  relief_gpu_test = executable('remix-relief-gpu-test', 'relief.cpp',
+    include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
+  test('SCCR displacement on a quad and a boulder', relief_gpu_test,
+    args : [meson.current_build_dir() / 'relief-scenes'], timeout : 300)
   adaptive_sampling_test = executable('remix-adaptive-sampling-test', 'adaptive_sampling.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
   test('Adaptive light budget continuity and configured floors', adaptive_sampling_test,
@@ -441,3 +445,9 @@ if get_option('gpu_tests')
   test('Opacity micromaps render the same image with fewer alpha tests', opacity_micromap_test,
     args : [meson.current_build_dir() / 'opacity-micromap'], timeout : 300)
 endif
+relief_march_test = executable('remix-relief-march-test', 'relief_march.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('SCCR layer 1 march, self-shadows and G-buffer record', relief_march_test, timeout : 120)
+relief_shell_march_test = executable('remix-relief-shell-march-test', 'relief_shell_march.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('SCCR layer 2 shell march and shell shadows', relief_shell_march_test, timeout : 120)

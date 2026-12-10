@@ -64,6 +64,7 @@ namespace remix::usd {
           {roughness, {"inputs:reflection_roughness_constant", "inputs:reflectionroughness_texture"}},
           {metallic, {"inputs:metallic_constant", "inputs:metallic_texture"}},
           {normal, {"inputs:normalmap_texture", "inputs:encoding"}},
+          {displacement, {"inputs:height_texture", "inputs:displace_in", "inputs:displace_out"}},
           {emission,
            {"inputs:enable_emission", "inputs:emissive_intensity", "inputs:emissive_color_constant",
             "inputs:emissive_mask_texture"}},
@@ -154,7 +155,8 @@ namespace remix::usd {
   std::vector<std::string> materialTextureFiles(const Json &material) {
     std::vector<std::string> paths;
     for (const char *key :
-         {"albedo_texture", "normal_texture", "roughness_texture", "metallic_texture", "emissive_texture"})
+         {"albedo_texture", "normal_texture", "roughness_texture", "metallic_texture", "emissive_texture",
+          "height_texture"})
       if (auto path = material.value(key, std::string()); !path.empty())
         paths.push_back(path);
     if (const auto film = material.find("iridescence"); film != material.end())

@@ -211,6 +211,16 @@ namespace remix::usd {
           {"roughness_texture", texture(shader, "inputs:reflectionroughness_texture", warnings)},
           {"metallic_texture", texture(shader, "inputs:metallic_texture", warnings)},
           {"emissive_texture", texture(shader, "inputs:emissive_mask_texture", warnings)}};
+      // AperturePBR's height map and its depths below and above the surface
+      // (RTX Remix's defaults 0.05 and 0), kept only with a map so other
+      // materials keep their hashes.
+      if (!translucent) {
+        if (auto height = texture(shader, "inputs:height_texture", warnings); !height.empty()) {
+          result["height_texture"] = height;
+          result["displace_in"] = std::clamp(attribute(shader, "inputs:displace_in", 0.05f), 0.f, 65504.f);
+          result["displace_out"] = std::clamp(attribute(shader, "inputs:displace_out", 0.0f), 0.f, 65504.f);
+        }
+      }
       // AperturePBR's thin film, with OpenRemix's iridescence attributes
       // (openremix:iridescence:*, outside the MDL inputs). OpenRemix also
       // reads the film on AperturePBR_Translucent, which has none of its own.

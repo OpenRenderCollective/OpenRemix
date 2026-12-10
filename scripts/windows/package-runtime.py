@@ -106,6 +106,7 @@ def package(build, sdl, output):
         "third_party/sharc/License.md": "SHARC.md",
         "src/native/forward/shaders/SBOX-LICENSE.txt": "sbox-SSR.txt",
         "src/native/pathtrace/shaders/LICENSE-eon.txt": "EON.txt",
+        "src/native/scene/LICENSE-sccr.txt": "SCCR.txt",
         "third_party/fsr31/LICENSE.txt": "FSR31.txt",
         "third_party/xz-embedded/COPYING": "XZ-Embedded.txt",
         "third_party/libdeflate-gdeflate/COPYING": "libdeflate.txt",

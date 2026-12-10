@@ -88,6 +88,9 @@ over "Shader" {
  asset inputs:normalmap_texture = @./normal.dds@ (colorSpace = "raw")
  asset inputs:reflectionroughness_texture = @./roughness.dds@ (colorSpace = "raw")
  float inputs:metallic_constant = 0.7
+ asset inputs:height_texture = @./roughness.dds@ (colorSpace = "raw")
+ float inputs:displace_in = 0.1
+ float inputs:displace_out = 0.02
 }
 }
 over "mat_A1E8B08914979321" {
@@ -137,7 +140,7 @@ over "Shader" {
   const auto before = resources.bakeScene();
   require(usd::configureMods(directory.string().c_str(), .01, 2, false) == REMIXAPI_ERROR_CODE_SUCCESS,
           "Generated PBR replacement directory configures");
-  settle(resources, handle, [](const auto &m) { return m.normalTexture && m.roughnessTexture; });
+  settle(resources, handle, [](const auto &m) { return m.normalTexture && m.roughnessTexture && m.heightTexture; });
   const auto replaced = resources.retained(handle)->records.front();
   const auto &m = *replaced.material;
   require(m.texture == originalMaterial->texture && std::equal(m.tint, m.tint + 4, originalMaterial->tint) &&
@@ -147,6 +150,9 @@ over "Shader" {
   require(!m.normalTexture->pixels.srgb && !m.roughnessTexture->pixels.srgb && m.normalEncoding == 1,
           "Generated raw PBR textures and MDL normal encoding reach the shared "
           "scene correctly");
+  require(!m.heightTexture->pixels.srgb && m.displaceIn == .1f && m.displaceOut == .02f &&
+              scene::displacedMaterial(m),
+          "A generated height map and its depths reach the shared scene (displacement)");
   const auto shading = forward::materialData(replaced);
   require((shading.maps[0] & 5) == 5 && shading.maps[1] == 1 && shading.pbr[1] == .7f,
           "Forward+ consumes the resolved normal, roughness and metallic "

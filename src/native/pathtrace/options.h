@@ -1,8 +1,99 @@
 #pragma once
 #include "upscale/options.h"
 #include <cstdint>
+#include <iterator>
+#include <string>
 
 namespace remix {
+  // SCCR displacement of materials with a height map (RTX Remix's
+  // rtx.displacement.*, which are their setting names; ported from Remix
+  // Plus, docs/features/sccr-displacement.md). Defaults are Remix Plus's
+  // except the mode, off until tested in a game.
+  struct DisplacementOptions {
+    // 0 off, 3 SCCR. 1 (RTX Remix's RaymarchPOM) marches in linear steps
+    // without cones or the curvature correction, for comparison; 2
+    // (QuadtreePOM) is SCCR.
+    uint32_t mode = 0;
+    bool enableDirectLighting = true, enableIndirectLighting = true;
+    // Indirect hits march too (expensive); a displaced surface may be a
+    // perfect mirror (its reflection then ignores the relief).
+    bool enableIndirectHit = false, enablePSR = false;
+    float displacementFactor = 1, displacementInFactor = 1, displacementOutFactor = 1;
+    uint32_t maxIterations = 64, coneSteps = 16, binarySteps = 5, coneShadowSteps = 8;
+    bool enableStepLod = true;
+    float stepLodScale = 1;
+    bool enableStableFrame = false, enableCurvatureCorrection = true;
+    float curvatureScale = 1;
+    bool enableWorldUnitDepth = false;
+    float referenceWorldUnitsPerUv = 256, zeroPlane = -1, maxWorldUnitDepthScale = 4;
+    uint32_t indirectShadowSteps = 2;
+    float indirectShadowFootprintScale = 1;
+    bool enableDepthOffset = true;
+    // rtx.displacement.coneMap.*: cone maps derived from height maps on the
+    // CPU (scene/relief_maps.h). quality 0 full, 1 coarse cones only.
+    struct ConeMap {
+      bool enable = true;
+      uint32_t quality = 0, maxResolution = 4096, nearRadius = 2, rayStepsPerCandidate = 4;
+      bool enableDiskCache = true;
+      std::string cachePath; // empty: <configuration folder>/cache/relief_cones
+      uint32_t cacheMaxMB = 1024;
+      bool operator==(const ConeMap &) const = default;
+    } coneMap;
+    // rtx.displacement.shell.*: layer 2, the march through prisms between a
+    // static mesh and an inner copy of it (scene/relief_shell.h).
+    struct Shell {
+      bool enable = false;
+      float maxDistance = 2000;
+      uint32_t maxPrisms = 32, maxSteps = 128;
+      bool foldGuard = true, shadows = true;
+      uint32_t maxShadowPrisms = 4;
+      float weldEpsilon = 0;
+      uint32_t maxMB = 128, buildTrianglesPerFrame = 500000;
+      bool operator==(const Shell &) const = default;
+    } shell;
+    bool on() const { return mode != 0; }
+    // Shell tracing runs: SCCR with a reference density for its depth.
+    bool shellActive() const { return mode >= 2 && shell.enable && referenceWorldUnitsPerUv > 0; }
+    bool operator==(const DisplacementOptions &) const = default;
+  };
+  // The march budgets of each quality level (Remix Plus's SccrShellManager
+  // levels: High is the default). The hand-off distance is in units of
+  // referenceWorldUnitsPerUv (2000 world units at 256).
+  struct DisplacementQuality {
+    const char *name;
+    uint32_t shellSteps, shellPrisms, shellShadowPrisms, coneSteps, binarySteps, coneShadowSteps,
+        indirectShadowSteps;
+    float handOffReferenceUvs, stepLodScale;
+  };
+  inline constexpr DisplacementQuality displacementQualities[] = {
+      {"High", 128, 32, 4, 16, 5, 8, 2, 7.8125f, 1.f},
+      {"Medium", 96, 24, 3, 12, 4, 6, 1, 5.859375f, .75f},
+      {"Low", 64, 16, 2, 8, 3, 4, 1, 3.90625f, .5f}};
+  inline void applyDisplacementQuality(DisplacementOptions &o, uint32_t level) {
+    if (level >= std::size(displacementQualities))
+      return;
+    const auto &q = displacementQualities[level];
+    o.shell.maxSteps = q.shellSteps;
+    o.shell.maxPrisms = q.shellPrisms;
+    o.shell.maxShadowPrisms = q.shellShadowPrisms;
+    o.shell.maxDistance = q.handOffReferenceUvs * o.referenceWorldUnitsPerUv;
+    o.coneSteps = q.coneSteps;
+    o.binarySteps = q.binarySteps;
+    o.coneShadowSteps = q.coneShadowSteps;
+    o.indirectShadowSteps = q.indirectShadowSteps;
+    o.stepLodScale = q.stepLodScale;
+  }
+  // The level the budgets match, or std::size(displacementQualities): Custom.
+  inline uint32_t displacementQuality(const DisplacementOptions &o) {
+    uint32_t level = 0;
+    for (; level < std::size(displacementQualities); ++level) {
+      auto same = o;
+      applyDisplacementQuality(same, level);
+      if (same == o)
+        break;
+    }
+    return level;
+  }
   struct TraceOptions {
     uint32_t samples = 1, bounces = 16;
     bool russianRoulette = true;
@@ -455,6 +546,7 @@ namespace remix {
     // RTX Remix's rtx.subsurface.* (which are their setting names): the kinds,
     // their maps, a profile's far side (light through thin parts), a scale of
     // every profile's radius and of every thin surface's thickness.
+    DisplacementOptions displacement;
     bool subsurfaceDiffusionProfile = true, subsurfaceThinOpaque = true, subsurfaceTextureMaps = true,
          subsurfaceTransmission = true;
     float subsurfaceProfileScale = 1, subsurfaceThicknessScale = 1;

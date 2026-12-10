@@ -43,6 +43,8 @@ layout(local_size_x=8, local_size_y=8) in;
 #endif
 #include "scene.glsl"
 #include "iridescence.glsl"
+#include "relief.glsl"
+#include "relief_shell.glsl"
 #include "debug.glsl"
 #if defined(SHARC_QUERY) || defined(SHARC_UPDATE_PASS)
 #include "sharc.glsl"
@@ -89,6 +91,9 @@ layout(set=0,binding=15,rgba16f) uniform image2D meterMaterial;
 // pixels of a 1920-wide output, y saturation, z contrast, w 1 (0 elsewhere).
 // Written by the primary surface replacement pass.
 layout(set=0,binding=16,rgba16f) uniform image2D viewEffects;
+// SCCR displacement's primary record (relief.glsl reliefPack; all zero: not
+// displaced): the displaced UV, triangle, surface and depth offset.
+layout(set=0,binding=17,rgba32ui) PRIMARY_ACCESS uniform uimage2D primaryRelief;
 
 // Per-dispatch switches, pushed with the pipeline (Gpu::bindTrace). They were
 // specialization constants: as variants each cost a 20-45 s compile, while
@@ -111,6 +116,9 @@ layout(push_constant) uniform Features { layout(offset=28) uint bits; } features
 // (the separate indirect pass 272 -> 176 bytes; RTX 5080, 6% of a frame).
 layout(constant_id=14) const bool paintCapable=true;
 layout(constant_id=15) const bool subsurfaceCapable=true;
+// SCCR displacement is a variant as well (variantNoDisplacement: scenes
+// without a displaced material, or displacement off).
+layout(constant_id=19) const bool displacementCapable=true;
 #define enableDecals (paintCapable&&(features.bits&1u)!=0u)
 #define enableRussianRoulette ((features.bits&2u)!=0u)
 #define enablePbrReuse ((features.bits&4u)!=0u)
@@ -224,6 +232,13 @@ vec4 albedo(Surface s, uint triangle, vec2 bary, bool emissive, out vec3 emissio
   vec3 w = vec3(1-bary.x-bary.y, bary);
   return materialSurface(s, a.uv.xy*w.x + b.uv.xy*w.y + c.uv.xy*w.z, a.color*w.x + b.color*w.y + c.color*w.z, emissive, emission, self);
 }
+// albedo at a given mesh UV (an SCCR-displaced hit's).
+vec4 albedoAt(Surface s, uint triangle, vec2 bary, vec2 uv, bool emissive, out vec3 emission, out vec3 self) {
+  uint base = triangle * 3;
+  Vertex a = s.vertices.v[s.indices.i[base]], b = s.vertices.v[s.indices.i[base+1]], c = s.vertices.v[s.indices.i[base+2]];
+  vec3 w = vec3(1-bary.x-bary.y, bary);
+  return materialSurface(s, uv, a.color*w.x + b.color*w.y + c.color*w.z, emissive, emission, self);
+}
 vec4 albedo(Surface s, uint triangle, vec2 bary) {
   woundTerm = 0;
   uint base = triangle * 3;
@@ -252,7 +267,7 @@ bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
 }
 // color: what the surface reflects. self: the part of its colour that emits
 // instead (remixapi_MaterialInfoSelfIlluminationEXT), set with the emission.
-struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; };
+struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; vec2 reliefUv; uvec2 relief; };
 // An additively blended layer (scene.glsl additiveHit): zero coverage, its
 // emission added whole and everything behind it passed. A coverage layer
 // never has zero coverage (visibleAlpha; the G-buffer keeps at least 1/255).
@@ -534,6 +549,74 @@ void surfaceSubsurface(Surface s,vec2 uv,inout Hit hit) {
   float g=s.subsurfaceColor.w,phase=(1-g*g)/(4*3.14159265*pow(max(1+g*g-2*g*cosine,1e-4),1.5));
   hit.sss=vec4(max(3.14159265*single*enters*enters*tau/(cosine*cosine)*phase*exp(-tau/cosine),vec3(1e-6)),-s.subsurface.w);
 }
+// Rays whose displaced hits march (SCCR layer 1, relief.glsl): camera rays
+// (cameraHit) and a PSR mirror's reflection; bounce hits only with
+// rtx.displacement.enableIndirectHit. Of traced hits only a PSR mirror's
+// reflection marches the shell (layer 2, relief_shell.glsl).
+bool reliefRay=false;
+#ifdef PSR_PASS
+// The mirror's distance from the camera (replaceMirror), for the shell's
+// hand-off distance; and a shell hit's result: its triangle (the surface's
+// own order), face normal and tangent basis (shellReframe).
+float reliefMirrorDistance=0;
+bool reliefShellHit=false;
+uint reliefShellTriangle=0u;
+vec3 reliefShellFace=vec3(0);
+mat3 reliefShellBasis=mat3(1);
+#endif
+// The displaced mesh UV of a traced hit (s with its trace indices, tri its
+// first index, t its distance) and its record; false where it stays flat.
+// uvGradX/Y hold its footprint (hitFootprint).
+bool reliefTraced(Surface s,uint surface,uint tri,vec3 w,mat4x3 model,vec3 direction,float t,out vec2 uv,
+                  out uvec4 record) {
+  record=uvec4(0);
+  Vertex va=s.vertices.v[s.indices.i[tri]],vb=s.vertices.v[s.indices.i[tri+1]],vc=s.vertices.v[s.indices.i[tri+2]];
+  uv=va.uv.xy*w.x+vb.uv.xy*w.y+vc.uv.xy*w.z;
+#ifdef PSR_PASS
+  reliefShellHit=false;
+#endif
+  if(!displacementCapable||!reliefSurface(s)||
+     !(reliefRay||(frame.reliefConfig.x&reliefFlagIndirectHits)!=0u))return false;
+#ifdef PSR_PASS
+  if(reliefRay&&shellSurface(s)) {
+    // The shell reads the surface's own triangle order (the partition keeps
+    // each triangle's corners in order).
+    Surface o=s;
+    o.indices=surfaces[surface].indices;
+    float distance=reliefMirrorDistance+t,pixelWorld=coneSpread<0?cameraPixelAngle()*distance:coneWidth+coneSpread*t;
+    ShellResult r;
+    vec3 face;
+    mat3 basis;
+    float uvScale;
+    if(shellMarch(o,originalTriangle(s,tri/3),w,direction,uvGradX*s.uv.xy,uvGradY*s.uv.xy,distance,pixelWorld,r)&&
+       r.reason==shellHit&&shellReframe(o,r,-direction,face,basis,uvScale)) {
+      vec2 moved=(r.uv-s.uv.zw)/s.uv.xy;
+      if(!any(isnan(moved))&&!any(isinf(moved))) {
+        uv=moved;
+        uvGradX*=uvScale;
+        uvGradY*=uvScale;
+        reliefShellHit=true;
+        reliefShellTriangle=r.triangle;
+        reliefShellFace=face;
+        reliefShellBasis=basis;
+        record=reliefPack(moved,r.triangle,surface,true,r.orientation<0,
+                          (frame.reliefConfig.x&reliefFlagDepthOffset)!=0u?r.distance:0.);
+        return true;
+      }
+    }
+  }
+#endif
+  mat3 toWorld=transpose(inverse(mat3(model)));
+  vec3 na=vertexNormal(va),nb=vertexNormal(vb),nc=vertexNormal(vc);
+  vec2 displaced;float offset;
+  if(!reliefDisplace(s,model*vec4(va.position.xyz,1),model*vec4(vb.position.xyz,1),model*vec4(vc.position.xyz,1),
+                     va.uv.xy,vb.uv.xy,vc.uv.xy,normalize(toWorld*na),normalize(toWorld*nb),normalize(toWorld*nc),
+                     toWorld*(na*w.x+nb*w.y+nc*w.z),w,-direction,uv,uvGradX,uvGradY,displaced,offset))
+    return false;
+  uv=displaced;
+  record=reliefPack(displaced,originalTriangle(s,tri/3),surface,false,false,offset);
+  return true;
+}
 void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   profileRay(5);
   hit.t=x.t;
@@ -556,11 +639,17 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
                  s.vertices.v[s.indices.i[tri+1]].uv.xy-ua,s.vertices.v[s.indices.i[tri+2]].uv.xy-ua);
   }
   woundTerm=x.wound;
-  hit.color=albedo(s,tri/3,bary,motion||pathEmission,hit.emission,hit.self);
+  vec3 w=vec3(1-bary.x-bary.y,bary);
+  vec2 uv;uvec4 record;
+  if(reliefTraced(s,x.surface,tri,w,model,direction,hit.t,uv,record)) {
+    hit.color=albedoAt(s,tri/3,bary,uv,motion||pathEmission,hit.emission,hit.self);
+    hit.reliefUv=uv;hit.relief=record.zw;
+  } else {
+    hit.color=albedo(s,tri/3,bary,motion||pathEmission,hit.emission,hit.self);
+    hit.reliefUv=vec2(0);hit.relief=uvec2(0);
+  }
   hit.lift=0;
   hit.identity=motion&&frame.splitLocal.w==3?debugTriangle(s.debugIdentity,originalTriangle(s,tri/3)):0;
-  vec3 w=vec3(1-bary.x-bary.y,bary);
-  vec2 uv=s.vertices.v[s.indices.i[tri]].uv.xy*w.x+s.vertices.v[s.indices.i[tri+1]].uv.xy*w.y+s.vertices.v[s.indices.i[tri+2]].uv.xy*w.z;
   {
     hit.ng=hit.n;hit.horizon=hit.ng;hit.wo=-direction;hit.rm=materialParameters(s,uv,hit.color.rgb);hit.pbr=s.pbr.z!=0;hit.metal=materialMetal(s);
     vec2 ua=s.vertices.v[s.indices.i[tri]].uv.xy;
@@ -574,8 +663,24 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
         normalize(toWorld*vertexNormal(s.vertices.v[s.indices.i[tri]])),normalize(toWorld*vertexNormal(s.vertices.v[s.indices.i[tri+1]])),
         normalize(toWorld*vertexNormal(s.vertices.v[s.indices.i[tri+2]])),w,hit.ng,
         frame.localProbeParams.w,uintBitsToFloat(frame.visibilityConfig.w),hit.horizon);
+#ifdef PSR_PASS
+    // A shell hit shades from its result triangle (gbuffer.frag does the same).
+    if(reliefShellHit) {
+      hit.ng=hit.horizon=reliefShellFace;
+      hit.lift=0;
+      normal=shadingNormal(reliefShellBasis[2],hit.ng,hit.wo);
+      mat3 basis=reliefShellBasis;
+      vec3 t=basis[0]-normal*dot(normal,basis[0]);
+      if(dot(t,t)<1e-12)t=cross(abs(normal.z)<.999?vec3(0,0,1):vec3(0,1,0),normal);
+      t=normalize(t);
+      vec3 bt=cross(normal,t);
+      hit.n=materialNormal(s,uv,mat3(t,dot(bt,basis[1])<0?-bt:bt,normal),hit.wo);
+    } else
+#endif
+    {
     normal=shadingNormal(toWorld*normal,hit.ng,hit.wo);
     hit.n=materialNormal(s,uv,materialBasis(normal,model*vec4(b-a,0),model*vec4(c-a,0),ub-ua,uc-ua),hit.wo);
+    }
     // A thin film, its structural colour in the albedo (iridescence.glsl).
     hit.film=surfaceFilm(s,uv,a+bary.x*(b-a)+bary.y*(c-a),hit.color.a);
     surfaceSubsurface(s,uv,hit);
@@ -619,7 +724,7 @@ Intersection nearest(vec3 origin,vec3 direction,float maximum,float minimum) {
 Hit missedHit(vec3 direction,float maximum) {
   Hit hit; hit.t=maximum; hit.p=vec3(0);hit.n=vec3(0);hit.color=vec4(0);hit.blended=false;hit.blendedDraw=false;hit.decal=false;hit.decalMode=0u;hit.cacheable=false;hit.previousPosition=vec3(0);hit.previousNormal=vec3(0);hit.historyValid=false;
   hit.sheetIndex=0u;hit.sheetDepth=vec3(0);
-  hit.emission=vec3(0);hit.self=vec3(0);hit.tinted=false;hit.thick=vec2(0);hit.film=vec4(0);hit.sss=vec4(0);hit.surface=-1;
+  hit.emission=vec3(0);hit.self=vec3(0);hit.tinted=false;hit.thick=vec2(0);hit.film=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   hit.identity=0;hit.ng=vec3(0);hit.wo=-direction;hit.rm=vec2(1,0);hit.pbr=false;hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);
   return hit;
 }
@@ -848,7 +953,7 @@ Hit closest(vec3 origin,vec3 direction) { return closest(origin,direction,1e30,t
 // backdrop alone (a third pass), and what it finds, or the sky, is the hit.
 // (One closest() in a loop: it is inlined wherever cameraHit is.)
 Hit cameraHit(vec3 origin,vec3 direction) {
-  cameraCut=pixelCut;cameraRay=frame.cameraCull.x!=0u&&!screenSheets;passOriginPaint=false;
+  cameraCut=pixelCut;cameraRay=frame.cameraCull.x!=0u&&!screenSheets;passOriginPaint=false;reliefRay=true;
   Hit hit;backdropPortal=1e30;
   for(uint pass=(frame.pathConfig.w&0x100u)!=0u&&!screenSheets?0u:1u;pass<3u;++pass) {
     if(pass==2u) {
@@ -860,7 +965,7 @@ Hit cameraHit(vec3 origin,vec3 direction) {
     if(pass==0u&&hit.t<1e30){viewModelPath=true;break;}
   }
   backdropQuery=false;
-  traceMask=cameraMask;cameraCut=0u;cameraRay=false;passOriginPaint=true;return hit;
+  traceMask=cameraMask;cameraCut=0u;cameraRay=false;passOriginPaint=true;reliefRay=false;return hit;
 }
 // How far from a layer met at hit.t lies what is at its distance: a few
 // float steps of its position (a raster layer's distance, from its G-buffer
@@ -1050,7 +1155,7 @@ Hit rasterSurface(ivec2 pixel, vec3 origin, bool traceCamera) {
   // which the G-buffer does not hold: film.x -1 has its ray traced again
   // (gbuffer.frag); plus 32: a screen camera's surface (the PSR pass
   // replaces it; replaceMirror).
-  Hit hit;hit.film=vec4(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;
+  Hit hit;hit.film=vec4(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   if(normal.w>=32)normal.w-=32;
   if(normal.w>=16){normal.w-=16;hit.film.x=-1;}
   if(normal.w>=8){normal.w-=8;viewModelPath=true;}
@@ -1067,6 +1172,9 @@ Hit rasterSurface(ivec2 pixel, vec3 origin, bool traceCamera) {
   float identity=imageLoad(primaryEmission,pixel).a;
   hit.identity=max(identity,0);
   hit.self=hit.color.rgb*clamp(-identity,0,1);hit.color.rgb-=hit.self;
+  // SCCR displacement's record (gbuffer.frag displace; zero: flat).
+  uvec4 relief=imageLoad(primaryRelief,pixel);
+  hit.reliefUv=uintBitsToFloat(relief.xy);hit.relief=relief.zw;
   vec4 pbr=imageLoad(primaryPbr,pixel);
   hit.ng=decodeGeometricNormal(pbr.zw);hit.rm=vec2(max(0,pbr.x),pbr.y);hit.pbr=pbr.x>=0;
   unpackPreviousW(previous.w,hit.ng,hit.historyValid,hit.lift,hit.horizon);
@@ -1105,8 +1213,10 @@ Hit rasterPrimary(ivec2 pixel, vec3 origin) {
 }
 // Geometry diagnostics show the first visible sheet. Lighting and temporal
 // guides belong to the opaque receiver behind transparent sheets.
+vec3 reliefDebug(Hit hit,uint view);
 vec3 debugGeometry(Hit hit,ivec2 pixel) {
   uint view=frame.splitLocal.w;
+  if(view>=16u)return hit.t==1e30?vec3(0):reliefDebug(hit,view);
   if(view>=8&&view!=12&&view!=14&&view!=15)return debugUnavailable(pixel); // filled by temporal composition when available
   if(hit.t==1e30)return vec3(0);
   // Shadow terminator offset: red, the lift over its longest allowed
@@ -1138,6 +1248,148 @@ vec3 offsetRay(vec3 p,vec3 n);
 // Where a surface's shadow and light-visibility rays start: lifted off a
 // smooth-shaded triangle (terminatorLift; Hit.lift 0 without it).
 vec3 shadowOrigin(Hit hit) { return offsetRay(hit.p+hit.ng*hit.lift,hit.ng); }
+// SCCR self-shadow (relief.glsl reliefVisibility) of a displaced hit toward
+// direction (unit, world): the light ray marched through the height field
+// down to the displaced texel, in the frame of the hit's own march, rebuilt
+// from its record (surface, triangle, displaced UV). flag: reliefFlag-
+// DirectShadows (light sampling) or reliefFlagIndirectShadows (the first
+// bounce). Coarse (reliefCoarse: light on secondary surfaces, and the first
+// bounce) reads the mip of 1/indirectShadowSteps of the light ray's
+// parallax. 1 for a flat hit.
+// A shell pixel (relief_shell.glsl shellShadowVisibility) marches its prisms
+// where shellMarch (a constant at each call site: the sun and sky only, to
+// bound the code) and full detail ask for it; otherwise it runs the texture
+// self-shadow in its carved triangle's frame. A march that left through the
+// mesh sets reliefExit: the scene's shadow ray then starts at
+// reliefExitOrigin (reliefShadowOrigin), past the uncarved triangles it
+// walked through.
+bool reliefCoarse=false;
+bool reliefExit=false;
+vec3 reliefExitOrigin=vec3(0);
+// spirv-opt inlines every call before it drops branches on constant
+// arguments, so the shell code sits in its own function, called only at the
+// sun and sky sites (reliefShellShadow): elsewhere a shell pixel takes the
+// texture self-shadow in its result triangle's frame (the record's).
+float reliefShadow(Hit hit,vec3 direction,uint flag,bool coarse) {
+  reliefExit=false;
+  if(!displacementCapable||(hit.relief.x|hit.relief.y)==0u||(frame.reliefConfig.x&flag)==0u)return 1;
+  uvec4 record=uvec4(floatBitsToUint(hit.reliefUv),hit.relief);
+  Surface s=surfaces[reliefRecordSurface(record)];
+  if(!reliefSurface(s))return 1;
+  uint first=reliefTriangle(record)*3u;
+  Vertex va=s.vertices.v[s.indices.i[first]],vb=s.vertices.v[s.indices.i[first+1u]],vc=s.vertices.v[s.indices.i[first+2u]];
+  vec3 p0=(s.model*vec4(va.position.xyz,1)).xyz,p1=(s.model*vec4(vb.position.xyz,1)).xyz,p2=(s.model*vec4(vc.position.xyz,1)).xyz;
+  ReliefBase base;
+  if(!reliefBase(p0,p1,p2,va.uv.xy*s.uv.xy+s.uv.zw,vb.uv.xy*s.uv.xy+s.uv.zw,vc.uv.xy*s.uv.xy+s.uv.zw,vec3(1,0,0),vec4(0),
+                 base))
+    return 1;
+  // The march's frame: the triangle's normal on the viewer's side, or with
+  // the interpolated normal at the mesh point (barycentrics by least squares).
+  vec3 triangleNormal=reliefTriangleNormal(base,hit.wo),frameNormal=triangleNormal;
+  if((frame.reliefConfig.x&reliefFlagStableFrame)==0u) {
+    vec3 e1=p1-p0,e2=p2-p0,d=hit.p-p0;
+    float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
+    vec2 bc=abs(det)>1e-20?vec2(d11*d20-d01*d21,d00*d21-d01*d20)/det:vec2(0);
+    mat3 toWorld=transpose(inverse(mat3(s.model)));
+    vec3 smoothNormal=toWorld*(vertexNormal(va)*(1-bc.x-bc.y)+vertexNormal(vb)*bc.x+vertexNormal(vc)*bc.y);
+    if(dot(smoothNormal,smoothNormal)>1e-12)frameNormal=normalize(smoothNormal)*(dot(smoothNormal,triangleNormal)<0?-1.:1.);
+  }
+  vec3 light=inverse(mat3(base.tangent,base.bitangent,frameNormal))*direction;
+  float l=length(light);
+  if(!(l>0))return 1;
+  float visibility=reliefVisibility(s,hit.reliefUv*s.uv.xy+s.uv.zw,light/l,reliefDepthScale(base.uvToWorld),
+                                    coarse?0.:reliefFullShadow);
+  return isnan(visibility)?1:visibility;
+}
+float reliefShadow(Hit hit,vec3 direction) {
+  return reliefShadow(hit,direction,reliefFlagDirectShadows,reliefCoarse);
+}
+// The sun's and sky's: a shell pixel marches its prisms at full detail.
+float reliefShellShadow(Hit hit,vec3 direction,bool coarse) {
+  reliefExit=false;
+  if(!displacementCapable||(hit.relief.x|hit.relief.y)==0u||(frame.reliefConfig.x&reliefFlagDirectShadows)==0u)
+    return 1;
+  uvec4 record=uvec4(floatBitsToUint(hit.reliefUv),hit.relief);
+  if(reliefShellPixel(record)) {
+    Surface s=surfaces[reliefRecordSurface(record)];
+    float visibility;
+    bool hasExit;
+    vec3 exitPosition,exitNormal;
+    if(reliefSurface(s)&&shellShadowVisibility(s,record,direction,true,coarse?0.:reliefFullShadow,visibility,hasExit,
+                                               exitPosition,exitNormal)) {
+      reliefExit=hasExit;
+      if(hasExit)reliefExitOrigin=offsetRay(exitPosition,exitNormal);
+      return visibility;
+    }
+  }
+  return reliefShadow(hit,direction,reliefFlagDirectShadows,coarse);
+}
+// Where the shadow ray toward the direction of the last reliefShadow starts.
+vec3 reliefShadowOrigin(Hit hit) { return reliefExit?reliefExitOrigin:shadowOrigin(hit); }
+// SCCR debug views (16 Cone Ratio, 17 Cone Error, 18 World Depth Scale) of a
+// displaced hit, from its record. Dark red: displacement is off; black: the
+// hit does not displace.
+//   16: the square root of the cone ratio at the displaced texel as grey;
+//       blue, no cone there; red, a field without cones.
+//   17: texels between the displaced UV and the one a 1/256-step linear
+//       march finds, both at full detail (no step LOD): green 0, red 2+.
+//   18: the depth scale the texture density asks for against
+//       referenceWorldUnitsPerUv, before maxWorldUnitDepthScale: green the
+//       reference, red denser tiling (full at 4x), blue stretched (full at
+//       1/4); magenta, unknown density or no reference.
+vec3 reliefDebug(Hit hit,uint view) {
+  // 19-22: the G-buffer drew them as the albedo (gbuffer.frag).
+  if(view>=19u&&view<=22u)return hit.color.rgb;
+  if(!displacementCapable||!reliefOn())return vec3(.35,0,0);
+  uvec4 record=uvec4(floatBitsToUint(hit.reliefUv),hit.relief);
+  if(!reliefRecorded(record))return vec3(0);
+  Surface s=surfaces[reliefRecordSurface(record)];
+  if(!reliefSurface(s)||s.uv.x==0||s.uv.y==0)return vec3(0);
+  uint slot=(s.relief.x&reliefSlotMask)-1u;
+  if(view==16u) {
+    if((s.relief.x&reliefConeBit)==0u||(frame.reliefConfig.x&reliefFlagIgnoreCones)!=0u)return vec3(1,0,0);
+    float cone=textureLod(textures[nonuniformEXT(slot)],hit.reliefUv*s.uv.xy+s.uv.zw,0).g;
+    return cone>0?vec3(cone):vec3(0,0,1);
+  }
+  if(view==23u) {
+    if(!(frame.reliefShell.x>0))return vec3(.3,0,.4);
+    return shellShadowDebugColor(s,record,-frame.lightDirection.xyz);
+  }
+  if(view>18u)return vec3(0);
+  uint first=reliefTriangle(record)*3u;
+  Vertex va=s.vertices.v[s.indices.i[first]],vb=s.vertices.v[s.indices.i[first+1u]],vc=s.vertices.v[s.indices.i[first+2u]];
+  vec3 p0=(s.model*vec4(va.position.xyz,1)).xyz,p1=(s.model*vec4(vb.position.xyz,1)).xyz,p2=(s.model*vec4(vc.position.xyz,1)).xyz;
+  // The mesh point's barycentrics (least squares).
+  vec3 e1=p1-p0,e2=p2-p0,d=hit.p-p0;
+  float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
+  vec2 bc=abs(det)>1e-20?vec2(d11*d20-d01*d21,d00*d21-d01*d20)/det:vec2(0);
+  vec3 w=vec3(1-bc.x-bc.y,bc);
+  if(view==18u) {
+    ReliefBase base;
+    if(frame.reliefDepth.z<=0||
+       !reliefBase(p0,p1,p2,va.uv.xy*s.uv.xy+s.uv.zw,vb.uv.xy*s.uv.xy+s.uv.zw,vc.uv.xy*s.uv.xy+s.uv.zw,w,vec4(0),base))
+      return vec3(1,0,1);
+    float logScale=clamp(log2(frame.reliefDepth.z/base.uvToWorld)*.5,-1.,1.);
+    return vec3(clamp(logScale,0.,1.),1-abs(logScale),clamp(-logScale,0.,1.));
+  }
+  mat3 toWorld=transpose(inverse(mat3(s.model)));
+  vec3 na=vertexNormal(va),nb=vertexNormal(vb),nc=vertexNormal(vc);
+  vec2 meshUv=va.uv.xy*w.x+vb.uv.xy*w.y+vc.uv.xy*w.z,found[2];
+  [[dont_unroll]] for(uint i=0u;i<2u;++i) {
+    reliefLinearReference=i==1u;
+    float offset;
+    if(!reliefDisplace(s,p0,p1,p2,va.uv.xy,vb.uv.xy,vc.uv.xy,normalize(toWorld*na),normalize(toWorld*nb),
+                       normalize(toWorld*nc),toWorld*(na*w.x+nb*w.y+nc*w.z),w,hit.wo,meshUv,vec2(0),vec2(0),
+                       found[i],offset)) {
+      reliefLinearReference=false;
+      return vec3(0);
+    }
+  }
+  reliefLinearReference=false;
+  vec2 size=vec2(textureSize(textures[nonuniformEXT(slot)],0));
+  float error=clamp(length((found[0]-found[1])*s.uv.xy*size)*.5,0.,1.);
+  return vec3(error,1-error,0);
+}
 vec3 offsetRay(vec3 p,vec3 n) {
   float units=frame.visibilityProbe.w>0?frame.visibilityProbe.w:16.0;
   ivec3 step=ivec3(units*n);
@@ -1303,6 +1555,7 @@ bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
   hit.emission=vec3(er,eb.x);hit.self=vec3(eb.y,sg);hit.previousNormal=unpackOctahedral(r4.w);
   hit.blended=false;hit.decal=false;hit.decalMode=0u;hit.tinted=false;hit.identity=0;hit.thick=vec2(0);
   hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.primitive=0u;
+  hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   return true;
 }
 // The pixel's primary surface (raster G-buffer or camera ray, a painted
@@ -1550,7 +1803,10 @@ vec3 sunVisibility(Hit receiver,ivec2 pixel,out float blockerDistance) {
     direction=normalize(center+frame.sun.x*sqrt(u)*(cos(angle)*t+sin(angle)*cross(center,t)));
   }
   if(dot(receiver.n,direction)<=0)return vec3(0);
-  vec3 transmission=vec3(cloudShadow(receiver.p)),origin=shadowOrigin(receiver);
+  // SCCR self-shadow first: the relief may hide the sun before any ray.
+  float relief=reliefShellShadow(receiver,direction,false);
+  if(relief<=.001)return vec3(0);
+  vec3 transmission=vec3(cloudShadow(receiver.p)*relief),origin=reliefShadowOrigin(receiver);
   float distance=0;blockerDistance=65504;
 #ifndef SIGMA_PASS
   // Only SIGMA reads the blocker distance. Without it this is the same
@@ -1602,6 +1858,8 @@ vec3 wavefrontSun=vec3(0),wavefrontSky=vec3(0),wavefrontLocal=vec3(0),wavefrontS
 #endif
 #include "subsurface.glsl"
 vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
+  // SCCR self-shadows: full detail on primaries, coarse elsewhere.
+  bool reliefCoarseBefore=reliefCoarse;reliefCoarse=!primary;
   vec3 toLight=-frame.lightDirection.xyz;
   float cosine=max(0,dot(hit.n,toLight));
   distance=0;
@@ -1647,16 +1905,19 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
       if(frame.skyRadiance.w==0||(primary&&hit.sheetIndex!=0u))continue;
       weight=materialSample(hit,direction,lobeSpecular);
     }
+    float relief=reliefShellShadow(hit,direction,reliefCoarse);
+    weight*=relief;lobeSpecular*=relief;
 #ifdef WAVEFRONT_DEFER_SHADOWS
     if(source==0)wavefrontSun=weight*cloudShadow(hit.p);
     else{wavefrontSky=weight*environmentRadiance(direction);wavefrontSkyDirection=direction;}
     continue;
 #endif
-    vec3 visibility=shadow(shadowOrigin(hit),direction);
+    vec3 visibility=relief>.001?shadow(reliefShadowOrigin(hit),direction):vec3(0);
     if(source==0)visibility*=cloudShadow(hit.p);
     if(source==1)visibility*=environmentRadiance(direction);
     local+=weight*visibility;specular+=lobeSpecular*visibility;
   }
+  reliefCoarse=reliefCoarseBefore;
   return local;
 }
 vec3 direct(Hit hit,bool primary,out vec3 specular) {
@@ -1879,6 +2140,12 @@ PathState pathStart(Hit primary,inout int lobe,inout float probability,bool ligh
   s.direction=firstDirection;s.origin=origin;
   leavingNormal=primary.ng;
   s.throughput=primary.pbr?weight/max(materialFactor(primary),vec3(1e-6)):vec3(1);
+  // The first bounce leaving an SCCR-displaced primary: a coarse self-shadow.
+  {
+    float relief=reliefShadow(primary,firstDirection,reliefFlagIndirectShadows,true);
+    s.throughput*=relief;s.emissiveWeight*=relief;
+    if(relief<=.001)s.dead=true;
+  }
   vec3 result=vec3(0);
   // Explicit environment visibility also evaluates dome lighting at zero
   // diffuse bounces. Continuation misses then contribute only non-dome skies.
@@ -2668,6 +2935,7 @@ bool wavefrontSteps(PathState s) { return s.going&&s.bounce<frame.config.y; }
 // The path's first vertex as its steps use it: its material factor.
 Hit wavefrontPrimary(PathState s) {
   Hit hit;hit.pbr=false;hit.color=vec4(s.factor,1);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);
+  hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   return hit;
 }
 // Planes 6-8: the extra sky rays, IndirectPrimary and the lobe's results.
@@ -2977,7 +3245,7 @@ void wavefrontLocalKernel() {
   hit.pbr=(r4.w&1u)!=0u;hit.blended=(r4.w&4u)!=0u;hit.blendedDraw=hit.blended;hit.sheetIndex=r4.w>>8;
   hit.decal=false;hit.decalMode=0u;hit.tinted=false;hit.cacheable=false;hit.previousPosition=hit.p;
   hit.previousNormal=hit.n;hit.historyValid=false;hit.emission=vec3(0);hit.identity=0;hit.self=vec3(0);
-  hit.thick=vec2(0);hit.sss=vec4(0);hit.surface=-1;
+  hit.thick=vec2(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   emissiveSpecularFromPaths=(r4.w&2u)!=0u;
   pathDebugVertex=true;
   float distance;vec3 specular;
@@ -3458,6 +3726,8 @@ vec3 sheetIndirect(ivec2 pixel,Hit hit,vec3 direction) {
 #ifdef PSR_PASS
 // NRD sample's delta (mirror) test: smooth metal, or smooth and black.
 bool deltaSurface(Hit hit) {
+  // An SCCR-displaced surface is no mirror unless rtx.displacement.enablePSR.
+  if((hit.relief.x|hit.relief.y)!=0u&&(frame.reliefConfig.x&reliefFlagPsr)==0u)return false;
   return hit.pbr&&hit.rm.x<.041&&(hit.rm.y>.941||dot(hit.color.rgb,vec3(.2126,.7152,.0722))<.005);
 }
 // A surface written over this pixel's raster G-buffer entry. kind: as
@@ -3470,6 +3740,7 @@ void storePrimary(ivec2 pixel,Hit hit,float kind) {
   imageStore(primaryPrevious,pixel,vec4(hit.previousPosition,packPreviousW(hit.historyValid,hit.lift,hit.horizon,hit.ng)));
   imageStore(primaryEmission,pixel,vec4(hit.emission,hit.identity>0?hit.identity:-selfShare(hit.color.rgb,hit.self)));
   imageStore(primaryPbr,pixel,vec4(hit.pbr?hit.rm.x:-1,hit.rm.y,encodeGeometricNormal(hit.ng)));
+  imageStore(primaryRelief,pixel,uvec4(floatBitsToUint(hit.reliefUv),hit.relief));
 }
 // Primary surface replacement (dxvk-remix PSR, NRD sample's delta event):
 // a mirror's reflection is deterministic, so the surface it shows replaces
@@ -3593,9 +3864,9 @@ void replaceMirror(ivec2 pixel) {
     vec3 reflected=reflect(-mirror.wo,mirror.n);
     if(dot(reflected,mirror.ng)>0) {
       // The mirror's reflection is a bounce: it shows reflection-only instances
-      traceMask=bounceMask();
+      traceMask=bounceMask();reliefRay=true;reliefMirrorDistance=mirror.t;
       Hit hit=closest(offsetRay(mirror.p,mirror.ng),reflected);
-      traceMask=cameraMask;
+      traceMask=cameraMask;reliefRay=false;reliefMirrorDistance=0;
       if(hit.t<1e30&&!hit.blended&&!deltaSurface(hit)) {
         // A delta lobe reflects exactly the Fresnel term (GGX shadowing -> 1).
         vec3 reflectance=surfaceFresnel(mirror,materialF0(mirror),max(0,dot(mirror.n,mirror.wo)));
@@ -4413,7 +4684,7 @@ void main() {
   bool front=abs(signedCount)==1||(abs(signedCount)>1&&multiSheetFallback);
   vec3 origin,direction;
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
-  Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;
+  Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   uint passed;
   // The layers past the front one are walked only past additive layers in front.
   primaryLayerKeys=abs(signedCount)>1;
@@ -4965,8 +5236,15 @@ void main() {
   // the mirror plane, which moves with the camera like a real surface would.
   Mirror mirror=loadMirror(pixel);
   vec3 guidePosition=primary.p,guidePrevious=primary.previousPosition;
+  // SCCR depth offset: depth and motion at the relief point along the view
+  // ray (never nearer than half the mesh's distance); shading keeps the mesh.
+  if(opaque&&(primary.relief.x|primary.relief.y)!=0u&&primary.t<1e30) {
+    float shift=reliefGuideShift(primary.t,reliefRecordDepthOffset(uvec4(0,0,primary.relief)));
+    guidePosition-=primary.wo*shift;guidePrevious-=primary.wo*shift;
+    z=abs((temporal.view*vec4(guidePosition,1)).z);
+  }
   if(mirror.replaced&&opaque) {
-    guidePosition=mirrorPoint(mirror,primary.p);guidePrevious=mirrorPoint(mirror,primary.previousPosition);
+    guidePosition=mirrorPoint(mirror,guidePosition);guidePrevious=mirrorPoint(mirror,guidePrevious);
     N=mirrorVector(mirror,N);z=abs((temporal.view*vec4(guidePosition,1)).z);
   }
   // A surface on a screen: its guides are the screen's point (the image moves
@@ -4982,8 +5260,8 @@ void main() {
   bool screenChanged=false;
   if(portalView(screen)) {
     if(opaque) {
-      guidePosition=portalVirtualPoint(screen,primary.p);
-      guidePrevious=portalPreviousVirtualPoint(screen,primary.previousPosition);
+      guidePosition=portalVirtualPoint(screen,guidePosition);
+      guidePrevious=portalPreviousVirtualPoint(screen,guidePrevious);
       N=normalize(portalVirtualVector(screen,N));z=abs((temporal.view*vec4(guidePosition,1)).z);
     }
     screenChanged=!portalsKnown(screen);
@@ -5129,7 +5407,7 @@ void main() {
   if(sheetCount>1)return;
 #endif
   if(layeredComposition&&sheetCount<=1)return; // the front composition's
-  Hit primary;primary.p=vec3(0);primary.n=vec3(0);primary.blended=false;primary.pbr=false;primary.thick=vec2(0);primary.sheetIndex=0u;primary.sheetDepth=vec3(0);primary.film=vec4(0);primary.lift=0;primary.horizon=vec3(0);primary.metal=vec4(0);primary.sss=vec4(0);primary.surface=-1;
+  Hit primary;primary.p=vec3(0);primary.n=vec3(0);primary.blended=false;primary.pbr=false;primary.thick=vec2(0);primary.sheetIndex=0u;primary.sheetDepth=vec3(0);primary.film=vec4(0);primary.lift=0;primary.horizon=vec3(0);primary.metal=vec4(0);primary.sss=vec4(0);primary.surface=-1;primary.reliefUv=vec2(0);primary.relief=uvec2(0);
   if(sheetCount!=0
 #ifdef SINGLE_SHEET_PASS
       &&(sheetCount==1||multiSheetFallback)

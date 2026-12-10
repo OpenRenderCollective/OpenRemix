@@ -337,6 +337,12 @@ namespace remix::usd {
                                 ov.sssSingleScatteringAlbedo[2])));
         setAttr(shader, "openremix:subsurface:weight", SdfValueTypeNames->Float, VtValue(ov.sssWeight), true);
       }
+
+      // Height-map displacement (the height map itself stays the material's)
+      if (ov.overrideDisplacement) {
+        setAttr(shader, "inputs:displace_in", SdfValueTypeNames->Float, VtValue(ov.displaceIn));
+        setAttr(shader, "inputs:displace_out", SdfValueTypeNames->Float, VtValue(ov.displaceOut));
+      }
     }
 
     bool readOverrideFromShader(const SdfPrimSpecHandle &shader, scene::MaterialOverride &ov) {
@@ -508,6 +514,11 @@ namespace remix::usd {
       }
 
       // Subsurface Scattering
+      const bool gotDisplaceIn = readAttr(shader, "inputs:displace_in", ov.displaceIn);
+      const bool gotDisplaceOut = readAttr(shader, "inputs:displace_out", ov.displaceOut);
+      if (gotDisplaceIn || gotDisplaceOut)
+        ov.overrideDisplacement = true;
+
       const bool gotSssWeight = readAttr(shader, "openremix:subsurface:weight", ov.sssWeight);
       const bool gotSssProf = readAttr(shader, "inputs:subsurface_diffusion_profile", ov.sssDiffusionProfile);
       const bool gotSssDist = readAttr(shader, "inputs:subsurface_measurement_distance", ov.sssMeasurementDistance);

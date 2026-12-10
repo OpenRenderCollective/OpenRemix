@@ -116,7 +116,8 @@ namespace remix {
                                 !bit(variantNoSubsurface),
                                 bit(variantPrimaryProducer) ? 1u : bit(variantPrimaryConsumer) ? 2u : 0u,
                                 bit(variantLocalQueue),
-                                bit(variantPeelQueue)};
+                                bit(variantPeelQueue),
+                                !bit(variantNoDisplacement)};
     const VkSpecializationMapEntry entries[] = {{1, 0, sizeof(VkBool32)},
                                                 {4, sizeof(VkBool32), sizeof(VkBool32)},
                                                 {7, 2 * sizeof(VkBool32), sizeof(VkBool32)},
@@ -127,8 +128,9 @@ namespace remix {
                                                 {15, 7 * sizeof(VkBool32), sizeof(VkBool32)},
                                                 {16, 8 * sizeof(VkBool32), sizeof(uint32_t)},
                                                 {17, 9 * sizeof(VkBool32), sizeof(VkBool32)},
-                                                {18, 10 * sizeof(VkBool32), sizeof(VkBool32)}};
-    const VkSpecializationInfo specialization{11, entries, sizeof(enabled), enabled};
+                                                {18, 10 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                {19, 11 * sizeof(VkBool32), sizeof(VkBool32)}};
+    const VkSpecializationInfo specialization{12, entries, sizeof(enabled), enabled};
     const VkComputePipelineCreateInfo create{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                              .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                        .stage = VK_SHADER_STAGE_COMPUTE_BIT,

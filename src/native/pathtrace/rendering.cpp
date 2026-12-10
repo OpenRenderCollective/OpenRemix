@@ -172,6 +172,7 @@ namespace remix {
     // Geometry and texture uploads are recorded while the tables are built.
     gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)");
     assembleJobs.clear(); // Only this command buffer's copies feed its jobs.
+    configureShells(options);
     TableViews views{this, command};
     const trace::FrameTables<TableViews>::Inputs tableInputs{prepared,        &statics,
                                                              history,         previousVertices,
@@ -181,6 +182,7 @@ namespace remix {
                                                              &materialTicks,  &temporalTicks,
                                                              rrActive()};
     tables.build(views, tableInputs);
+    publishShells();
     {
       const auto &s = tables.statistics();
       auto &out = staticStatistics;
@@ -216,19 +218,22 @@ namespace remix {
     const bool hasBlendedGeometry = flags.blended;
     decalMaterialsActive = flags.decal;
     subsurfaceActive = flags.subsurface && options.subsurface;
+    const bool displacementActive = flags.displacement && options.displacement.on();
     // Without paint or subsurface scattering in the scene, the lighting
     // stages compile those out (selectLightingPipeline): prewarmed on a change.
     // With software ray queries the full stages stay: a lean variant compiles
     // for as long as the full one there (minutes) and traces no faster.
     if (const uint32_t lean = software ? 0u
                                        : (decalMaterialsActive ? 0u : uint32_t(variantNoPaint)) |
-                                             (subsurfaceActive ? 0u : uint32_t(variantNoSubsurface));
+                                             (subsurfaceActive ? 0u : uint32_t(variantNoSubsurface)) |
+                                             (displacementActive ? 0u : uint32_t(variantNoDisplacement));
         lean != leanLighting) {
       leanLighting = lean;
       prewarmPending = true;
       if (std::getenv("REMIX_LEAN_DIAGNOSTICS"))
-        std::fprintf(stderr, "Lighting variants: paint %s, subsurface %s\n", decalMaterialsActive ? "on" : "off",
-                     subsurfaceActive ? "on" : "off");
+        std::fprintf(stderr, "Lighting variants: paint %s, subsurface %s, displacement %s\n",
+                     decalMaterialsActive ? "on" : "off", subsurfaceActive ? "on" : "off",
+                     displacementActive ? "on" : "off");
     }
     shadowEarlyOutActive = options.shadowEarlyOut;
     // Texture descriptors in first-use order: the static prefix's (resolved
@@ -996,6 +1001,37 @@ namespace remix {
       frame.pathConfig[3] |= 0x8000u; // the camera's medium is a fog body (pathtrace.comp cameraMedium)
     if (options.playerModelShadows)
       frame.pathConfig[3] |= 0x10000u; // reflection-only instances cast shadows (scene.glsl shadowMask)
+    // SCCR displacement (relief.glsl). Off, or without a displaced material
+    // in the scene, every word stays zero. With shell tracing on, layer 1
+    // takes world-unit depth and a zero plane at the top of the field, as the
+    // shell's prisms do.
+    if (const auto &d = options.displacement; displacementActive) {
+      const bool shell = d.shellActive();
+      frame.reliefConfig[0] = 1u | (d.enableDepthOffset ? 2u : 0u) | (d.enableStableFrame ? 4u : 0u) |
+                              (d.enableDirectLighting ? 8u : 0u) | (d.enableIndirectLighting ? 16u : 0u) |
+                              (d.enableIndirectHit ? 32u : 0u) | (d.shell.foldGuard ? 64u : 0u) |
+                              (d.shell.shadows ? 128u : 0u) | (d.enablePSR ? 512u : 0u) |
+                              (d.mode == 1 ? 1024u : 0u);
+      // Shell shadows may take cone steps only when every cone is
+      // conservative (scene::relief::Maps::conservative): coarse cones only,
+      // or generated without a ray walk. Decided from the settings, as the
+      // registry seen here may be a frame copy without the maps.
+      if (shell && (d.coneMap.quality == 1 || d.coneMap.rayStepsPerCandidate == 0))
+        frame.reliefConfig[0] |= 256u;
+      frame.reliefConfig[1] = std::min(d.coneSteps, 255u) | std::min(d.binarySteps, 255u) << 8 |
+                              std::min(d.coneShadowSteps, 255u) << 16 | std::min(d.indirectShadowSteps, 255u) << 24;
+      frame.reliefConfig[2] = std::clamp(d.maxIterations, 1u, 0xffffu) | std::min(d.shell.maxSteps, 0xffffu) << 16;
+      frame.reliefConfig[3] = std::min(d.shell.maxPrisms, 255u) | std::min(d.shell.maxShadowPrisms, 255u) << 8;
+      frame.reliefDepth[0] = d.displacementFactor * d.displacementInFactor;
+      frame.reliefDepth[1] = d.displacementFactor * d.displacementOutFactor;
+      frame.reliefDepth[2] = d.referenceWorldUnitsPerUv;
+      frame.reliefDepth[3] = d.enableWorldUnitDepth || shell ? d.maxWorldUnitDepthScale : 1.f;
+      frame.reliefParams[0] = d.enableStepLod ? d.stepLodScale : 0.f;
+      frame.reliefParams[1] = d.enableCurvatureCorrection ? d.curvatureScale : 0.f;
+      frame.reliefParams[2] = shell ? 1.f : d.zeroPlane;
+      frame.reliefParams[3] = d.indirectShadowFootprintScale;
+      frame.reliefShell[0] = shell ? d.shell.maxDistance : 0.f;
+    }
     append(&frame, sizeof(frame));
     append(&options.localFireflyFilter, sizeof(options.localFireflyFilter));
     append(&options.translucencyDenoiser, sizeof(options.translucencyDenoiser));
@@ -1443,12 +1479,13 @@ namespace remix {
         {VK_NULL_HANDLE, primary[6]->view, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, postProcessing->materialGuide() ? postProcessing->materialGuide() : primary[6]->view,
          VK_IMAGE_LAYOUT_GENERAL},
-        {VK_NULL_HANDLE, viewEffects->view, VK_IMAGE_LAYOUT_GENERAL}};
+        {VK_NULL_HANDLE, viewEffects->view, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, primary[7]->view, VK_IMAGE_LAYOUT_GENERAL}};
     VkWriteDescriptorSetAccelerationStructureKHR structures[2] = {};
     // Software: the first word of each top level (pathtrace.comp).
     VkDescriptorBufferInfo softwareScenes[2] = {};
-    VkWriteDescriptorSet writes[17] = {};
-    for (unsigned i = 0; i < 17; ++i) {
+    VkWriteDescriptorSet writes[18] = {};
+    for (unsigned i = 0; i < 18; ++i) {
       writes[i] = {
           .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1};
       if (i < 2 && software) {
@@ -1472,7 +1509,7 @@ namespace remix {
           writes[i].descriptorCount = PathTracer::textureLimit;
       }
     }
-    vkUpdateDescriptorSets(device, 17, writes, 0, nullptr);
+    vkUpdateDescriptorSets(device, 18, writes, 0, nullptr);
     if (!imagesInitialized) {
       VkImageMemoryBarrier barriers[2] = {};
       for (unsigned i = 0; i < 2; ++i)
@@ -2548,6 +2585,10 @@ namespace remix {
         g.commitMesh(command, g.conversions[g.instanceViews[index].conversion]);
       views[index] = g.instanceViews[index].view;
     }
+    // SCCR shell data of these instances' displaced static surfaces, before
+    // their tables are filled.
+    g.requestShells(instances, views);
+    g.buildShells(command);
   }
 
   bool PathTracer::Gpu::TableViews::findViews(const std::vector<Span> &instances,

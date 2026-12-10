@@ -38,12 +38,15 @@ layout(location=14) flat out vec3 cornerNormal2;
 // the missing halves (1 where this vertex has no q), interpolated.
 layout(location=15) out vec4 woundW;
 layout(location=16) out vec3 woundH;
+// The triangle in the surface's own index order (SCCR displacement, relief.glsl).
+layout(location=17) flat out uint triangleIndex;
 void main() {
   Surface s=surfaces[draw.surfaceIndex];
   uint index=s.indices.i[gl_VertexIndex];
   Vertex v=s.vertices.v[index];
   position=(draw.model*vec4(v.position.xyz,1)).xyz;
   uint triangle=uint(gl_VertexIndex)/3*3;
+  triangleIndex=uint(gl_VertexIndex)/3;
   triangleIdentity=frame.splitLocal.w==3?debugTriangle(s.debugIdentity,triangle/3):0;
   vec3 a=s.vertices.v[s.indices.i[triangle]].position.xyz;
   vec3 b=s.vertices.v[s.indices.i[triangle+1]].position.xyz;

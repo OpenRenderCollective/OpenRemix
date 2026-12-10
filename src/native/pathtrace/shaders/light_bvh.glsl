@@ -286,10 +286,10 @@ uint wavefrontTrainKey=0u,wavefrontTrainLeaf=0u;vec3 wavefrontTrainPhysical=vec3
 // unguided samples' call sites).
 vec3 sampleVisibility(Hit hit,vec3 endpoint,vec3 estimate) {
 #ifdef WAVEFRONT_DEFER_SHADOWS
-  wavefrontLocalEndpoint=endpoint;wavefrontLocalEstimate=estimate;
+  wavefrontLocalEndpoint=endpoint;wavefrontLocalEstimate=estimate*reliefShadow(hit,normalize(endpoint-hit.p));
   return vec3(0);
 #else
-  return localVisibility(shadowOrigin(hit),endpoint);
+  return localVisibility(shadowOrigin(hit),endpoint)*reliefShadow(hit,normalize(endpoint-hit.p));
 #endif
 }
 #include "light_guiding.glsl"
@@ -587,7 +587,7 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
     }
     if(total<=0)continue;
     vec3 estimate=selected.physical*(total/(float(count)*localLuminance(selected.physical)));
-    vec3 visibility=localVisibility(shadowOrigin(hit),selected.endpoint);
+    vec3 visibility=localVisibility(shadowOrigin(hit),selected.endpoint)*reliefShadow(hit,normalize(selected.endpoint-hit.p));
     noteLocalProbe(visibility,estimate);
     vec3 contribution=estimate*visibility,specularContribution=selected.specular*(total/(float(count)*localLuminance(selected.physical)))*visibility;
     clampLighting(hit,contribution,specularContribution,threshold);

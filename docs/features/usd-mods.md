@@ -21,6 +21,14 @@ All of it runs off the Present thread (`usd/mods.cpp` `parse`):
 The Present thread then creates materials and meshes for at most a few milliseconds a frame
 (`Submission::publish`), and the whole set takes effect at once.
 
+## Height maps
+
+An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and
+`inputs:displace_out` (default 0) reach the runtime as RTX Remix reads them, and a capture writes them
+back. A partial override that authors any of the three replaces the game material's height and depths.
+The path tracer displaces such surfaces with SCCR when `rtx.displacement.mode` is on
+([SCCR displacement](sccr-displacement.md)).
+
 ## The cache
 
 A load that takes over two seconds leaves what it made in `openremix/cache/usd/<hash>.bin`, beside

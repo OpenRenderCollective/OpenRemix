@@ -227,7 +227,7 @@ namespace remix {
     };
     namespace ModParts {
       constexpr uint32_t color = 1, roughness = 2, metallic = 4, normal = 8, emission = 16, transmission = 32,
-                         film = 64, alpha = 128, sampling = 256, subsurface = 512, all = ~0u;
+                         film = 64, alpha = 128, sampling = 256, subsurface = 512, displacement = 1024, all = ~0u;
     }
     struct Material {
       uint64_t sourceHash = 0;
@@ -242,6 +242,15 @@ namespace remix {
       float roughness = 1, metallic = 0;
       bool pbr = false, suppressDirectSpecular = false;
       uint32_t normalEncoding = 0;
+      // RTX Remix's height map (remixapi_MaterialInfoOpaqueEXT heightTexture,
+      // a data texture) and its depths below and above the surface, in units
+      // of the world size of one texture repeat (SCCR displacement,
+      // docs/features/sccr-displacement.md). reliefField is what the path
+      // tracer samples: the height in R and, once built, sqrt(cone ratio) in
+      // G (scene/relief_maps.h); reliefCones says G holds cones.
+      std::shared_ptr<Texture> heightTexture, reliefField;
+      bool reliefCones = false;
+      float displaceIn = 0, displaceOut = 0;
       // remixapi_MaterialPbrRemapEXT, per map (roughness, metallic).
       struct Remap {
         uint8_t channel = 0, curve = 0;
@@ -367,6 +376,12 @@ namespace remix {
       // destroyed), so retained instances know to resolve the handle again.
       bool retired = false;
     };
+    // Whether the path tracer displaces surfaces of the material (SCCR): a
+    // relief field and a depth, on an opaque material whose look has no
+    // other UV or blend effect (sprite sheets, gradient maps, portal rims,
+    // solid energy, blend or colour modulation, water normals, transmission).
+    // Other materials ignore their height map.
+    bool displacedMaterial(const Material &m);
     // What a backend's shader decodes for a material beyond its maps.
     struct MaterialDecode {
       // Self-illumination: enabled, and its mask (0 none, 1 albedo alpha,

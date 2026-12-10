@@ -194,5 +194,23 @@ int main() {
   resources.clearHiddenTextures();
   resources.finishFrame();
 
+  // Displacement depths: applied to a material with a height map (clamped to
+  // RTX Remix's 0..65504), ignored on one without.
+  {
+    auto displaced = std::make_shared<remix::scene::Material>();
+    displaced->heightTexture = std::make_shared<remix::scene::Texture>();
+    displaced->displaceIn = 0.05f;
+    MaterialOverride depth;
+    depth.overrideDisplacement = true;
+    depth.displaceIn = 0.2f;
+    depth.displaceOut = -1.f;
+    const auto result = remix::scene::applyMaterialOverride(displaced, depth);
+    require(approx(result->displaceIn, 0.2f) && result->displaceOut == 0.f && approx(displaced->displaceIn, 0.05f),
+            "displacement override must set clamped depths on a copy");
+    auto flat = std::make_shared<remix::scene::Material>();
+    require(remix::scene::applyMaterialOverride(flat, depth)->displaceIn == 0.f,
+            "displacement override must leave a material without a height map flat");
+  }
+
   return 0;
 }

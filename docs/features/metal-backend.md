@@ -184,6 +184,10 @@ rendered frame.
 
 ## Not on Metal
 
+Height-map displacement ([SCCR](sccr-displacement.md)) renders flat: the frame fields and
+surface records are shared, but `tracer.mm` does not bind the G-buffer's relief attachment or set
+specialization constant 19, and no shell data is uploaded.
+
 Split local lighting (torch and emissive families, the split direct pass and the split denoiser
 with its emissive NRD signal) and ReSTIR DI run as on Vulkan; with the MetalFX denoiser, as with
 Ray Reconstruction, the families are not denoised apart.

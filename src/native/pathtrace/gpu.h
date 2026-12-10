@@ -17,6 +17,7 @@
 #include "scene/light_bvh.h"
 #include "scene/light_gather.h"
 #include "scene/opacity.h"
+#include "scene/relief_shell.h"
 #include "scene/static_scene.h"
 #include "scene/up_axis.h"
 #include <algorithm>
@@ -318,10 +319,22 @@ namespace remix::trace::detail {
     // sun glow's noise: the wind's offset in its cells, its cells per world
     // unit (0: the fog's noise).
     float volumeNoise[4] = {}, volumeNoiseOffset[4] = {}, volumeNoiseSun[4] = {};
+    // SCCR displacement (relief.glsl; rendering.cpp fills them, zero: off).
+    // reliefConfig: x flags (relief.glsl reliefFlag*), y cone steps | binary
+    // steps << 8 | shadow cone steps << 16 | indirect shadow steps << 24,
+    // z most iterations | shell steps << 16, w shell prisms | shell shadow
+    // prisms << 8. reliefDepth: in and out factors, reference world units
+    // per UV, largest world-unit depth scale (1: off). reliefParams: step LOD
+    // scale (0 off), curvature scale (0 off), zero plane (negative: the
+    // material's split), indirect shadow footprint scale. reliefShell: the
+    // shell march's hand-off distance (0: no shell march); the rest reserved.
+    uint32_t reliefConfig[4] = {};
+    float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 64);
+                offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 64 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 128);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -555,6 +568,9 @@ namespace remix {
       // A painted wavefront shade kernel that takes its paint from the peel
       // kernel (pathtrace.comp wavefrontPeelQueue).
       variantPeelQueue = 1u << 21,
+      // SCCR displacement compiled out (pathtrace.comp displacementCapable):
+      // no displaced material in the scene, or displacement off.
+      variantNoDisplacement = 1u << 22,
     };
     // The options the lighting pipelines were last configured with
     // (beginFrame): the settings the scene variants are prewarmed for.
@@ -611,7 +627,7 @@ namespace remix {
     bool localFirstHitActive = false;
     bool decalMaterialsActive = false;
     bool subsurfaceActive = false; // a subsurface material in the frame, subsurface scattering on
-    uint32_t leanLighting = 0;     // variantNoPaint | variantNoSubsurface for the frame's scene
+    uint32_t leanLighting = 0;     // variantNoPaint | variantNoSubsurface | variantNoDisplacement for the frame's scene
     bool shadowEarlyOutActive = false; // rtx.native.pathtrace.shadowEarlyOut
     bool localIlluminationActive = false;
     bool localResamplingActive = false;
@@ -729,7 +745,9 @@ namespace remix {
     // The frame's primary draws (the frame tables' static prefix, then the rest).
     size_t primaryCount() const { return tables.primaryCount(); }
     const PrimaryDraw &primaryDraw(size_t i) const { return tables.primary(i); }
-    std::unique_ptr<Image> primary[7];
+    // gbuffer.cpp createPrimary: position, normal, albedo, previous position,
+    // stable depth, emission, PBR, SCCR relief record (primaryRelief).
+    std::unique_ptr<Image> primary[8];
     // Render resolution, written by the primary surface replacement pass: the
     // effects of the view a screen or portal shows at each pixel (chromatic
     // aberration in pixels of a 1920-wide output, saturation, contrast; w 1),
@@ -740,10 +758,10 @@ namespace remix {
     VkRenderPass primaryPass[2] = {};
     VkFramebuffer primaryFramebuffer[2] = {};
     // TraceOptions::lightingScale: the G-buffer at the upscaler's render size
-    // (position, normal, albedo, previous position, emission, PBR; pass 0's
-    // render pass and pipeline), while `extent` and everything traced are
-    // 1/scale of it. Null and zero without.
-    std::unique_ptr<Image> geometry[6];
+    // (position, normal, albedo, previous position, emission, PBR, relief;
+    // pass 0's render pass and pipeline), while `extent` and everything
+    // traced are 1/scale of it. Null and zero without.
+    std::unique_ptr<Image> geometry[7];
     VkFramebuffer geometryFramebuffer = {};
     // The lighting's G-buffer is then the geometry's, one pixel of every
     // scale x scale taken (a nearest blit), where the formats can be blitted;
@@ -1071,6 +1089,12 @@ namespace remix {
       std::array<float, 3> buildLow{}, buildHigh{};
       uint32_t refits = 0;
       bool deform = false, pending = true, update = false;
+      // SCCR shell data (scene/relief_shell.h) of a static geometry, per
+      // surface: sized while shell tracing is on once a displaced draw uses it
+      // (requestShells), an entry of shellCache once built; and each surface's
+      // cache key, worked out once.
+      std::vector<std::shared_ptr<scene::shell::Cache::Entry>> shells;
+      std::vector<scene::shell::Key> shellKeys;
       VkAccelerationStructureBuildSizesInfoKHR sizes = {
           .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     };
@@ -1177,6 +1201,31 @@ namespace remix {
     // Creates the micromap of a conversion's BLAS input (built by buildBottom).
     std::shared_ptr<Micromap> micromap(VkCommandBuffer command, const GeometryScratch &data);
     void commitMesh(VkCommandBuffer command, MeshConversion &conversion);
+    // SCCR shell tracing (geometry.cpp): the cache of built shell data, the
+    // surfaces each queued build is for, and this frame's settings.
+    scene::shell::Cache shellCache;
+    struct ShellSource {
+      std::weak_ptr<scene::Surface> surface;
+      std::vector<std::pair<std::weak_ptr<Geometry>, uint32_t>> targets;
+    };
+    std::unordered_map<scene::shell::Key, ShellSource, scene::shell::KeyHash> shellSources;
+    bool shellActive = false;
+    float shellWeld = 0;
+    uint64_t shellFrame = 0, shellTriangles = 1;
+    uint64_t shellCountedVersion = 0;
+    uint32_t shellPrefixSurfaces = 0, shellPrefixReady = 0;
+    // Once per frame before the tables: settings, and everything dropped when
+    // shell tracing stops or the weld tolerance changes.
+    void configureShells(const TraceOptions &options);
+    // From resolveViews: finds or queues the shell data of every displaced
+    // surface on static geometry, then builds queued meshes within the
+    // frame's triangle budget on the workers and uploads them.
+    void requestShells(const std::vector<scene::TraceFrame::InstanceList::ConstSpan> &instances,
+                       const std::vector<const MeshView *> &views);
+    void buildShells(VkCommandBuffer command);
+    void clearShells();
+    // After the tables: publishes scene::shell::status.
+    void publishShells();
     std::vector<MeshConversion> conversions; // reused storage; see Gpu::prepare
     std::unique_ptr<WorkerPool> workers;
     struct Tlas {
@@ -1220,6 +1269,13 @@ namespace remix {
       bool findViews(const std::vector<Span> &instances, std::vector<const MeshView *> &views);
       std::shared_ptr<const void> owner(const MeshView &view, uint32_t surface) const {
         return view.vertices.at(surface);
+      }
+      // TraceSurface::shell (frame_tables.h shellFields): eligible once
+      // requestShells sized the geometry's shells; the address once built.
+      static uint64_t shellAddress(const MeshView &view, uint32_t surface, bool &eligible) {
+        const auto &shells = view.geometry->shells;
+        eligible = surface < shells.size();
+        return eligible && shells[surface] ? shells[surface]->address : 0;
       }
       [[noreturn]] void tooManyObjects() const { throw VK_ERROR_TOO_MANY_OBJECTS; }
     };

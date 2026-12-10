@@ -105,6 +105,18 @@ int main(int argc, char **argv) {
   t.lightColor[1] = .45f;
   t.lightColor[2] = .67f;
   t.lightIntensity = 7.85f;
+  auto &d = t.displacement;
+  d.mode = 3;
+  d.enableIndirectHit = true;
+  d.displacementFactor = 1.5f;
+  d.coneSteps = 9;
+  d.zeroPlane = .5f;
+  d.enableWorldUnitDepth = true;
+  d.coneMap.quality = 1;
+  d.coneMap.cachePath = "relief cache/cones";
+  d.shell.enable = true;
+  d.shell.maxPrisms = 17;
+  d.shell.weldEpsilon = .001f;
   config::Settings parsed;
   config::UnknownSettings unknown;
   std::vector<std::string> warnings;
@@ -144,6 +156,26 @@ int main(int argc, char **argv) {
                         warnings, error) &&
               parsed == partial,
           "UTF-8 BOM/CRLF file rejected");
+  // RTX Remix's displacement keys: the mode by number or name, and the
+  // quality levels' budgets.
+  require(config::set(parsed, "rtx.displacement.mode", "SCCR") == config::SetResult::Success &&
+              parsed.trace.displacement.mode == 3 &&
+              config::set(parsed, "rtx.displacement.mode", "1") == config::SetResult::Success &&
+              parsed.trace.displacement.mode == 1 &&
+              config::set(parsed, "rtx.displacement.mode", "4") == config::SetResult::Invalid &&
+              config::set(parsed, "rtx.displacement.shell.maxPrisms", "256") == config::SetResult::Invalid,
+          "Displacement settings take RTX Remix's values");
+  {
+    remix::DisplacementOptions o;
+    require(!o.on() && !o.shellActive() && remix::displacementQuality(o) == 0,
+            "Displacement is off by default with the High budgets");
+    remix::applyDisplacementQuality(o, 2);
+    require(remix::displacementQuality(o) == 2 && o.coneSteps == 8 && o.shell.maxDistance == 1000,
+            "The Low level sets its budgets");
+    o.coneSteps = 7;
+    require(remix::displacementQuality(o) == std::size(remix::displacementQualities), "Changed budgets are Custom");
+  }
+  parsed = partial;
   require(config::set(parsed, "rtx.native.vsync", "TrUe") == config::SetResult::Success && parsed.vsync,
           "VSync case-insensitive API semantics changed");
   require(config::set(parsed, "rtx.native.pathtrace.samples", "true") == config::SetResult::Success &&

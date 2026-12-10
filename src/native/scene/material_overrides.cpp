@@ -214,6 +214,12 @@ namespace remix::scene {
       }
     }
 
+    // --- Height-map displacement ---
+    if (ov.overrideDisplacement && m->heightTexture) {
+      m->displaceIn = clampFinite(ov.displaceIn, 0.f, 65504.f, 0.f);
+      m->displaceOut = clampFinite(ov.displaceOut, 0.f, 65504.f, 0.f);
+    }
+
     // Enable PBR shading whenever any PBR / glossy / metallic / optical feature is active.
     const bool pbrTouched = ov.forcePbr || rScale != 1.f || rBias != 0.f || mScale != 1.f || mBias != 0.f ||
                             ov.overrideMetalColor || ov.overridePbrBlur || m->iridescence.strength > 0.f ||

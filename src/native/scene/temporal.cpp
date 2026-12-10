@@ -74,6 +74,11 @@ namespace remix::scene {
       add(m.metallicTexture->fingerprint());
     if (m.normalTexture)
       add(m.normalTexture->fingerprint());
+    if (m.reliefField)
+      add(m.reliefField->fingerprint());
+    add(m.reliefCones);
+    add(m.displaceIn);
+    add(m.displaceOut);
     if (m.emissionTexture)
       add(m.emissionTexture->fingerprint());
     add(m.compare);
