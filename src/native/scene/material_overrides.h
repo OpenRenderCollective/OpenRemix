@@ -101,6 +101,14 @@ namespace remix::scene {
     float sssMeasurementDistance = 1.f;
     float sssSingleScatteringAlbedo[3] = {0.5f, 0.5f, 0.5f};
 
+    // Height-map displacement (docs/features/sccr-displacement.md): the
+    // depths below and above the mesh of a material that has a height map
+    // (RTX Remix's displace_in / displace_out; 0..65504). A material without
+    // one stays flat.
+    bool overrideDisplacement = false;
+    float displaceIn = 0.05f;
+    float displaceOut = 0.f;
+
     bool operator==(const MaterialOverride &) const = default;
     bool isIdentity() const { return *this == MaterialOverride{}; }
   };

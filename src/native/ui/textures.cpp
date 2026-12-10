@@ -276,6 +276,8 @@ namespace {
         maps += "Metal ";
       if (baseMat->emissionTexture)
         maps += "Emissive ";
+      if (baseMat->heightTexture)
+        maps += "Height ";
       if (maps.empty())
         maps = "Albedo only";
       ImGui::TextDisabled("Base (%zu mat): %s | %s | Rough %.2f, Metal %.2f", materialCount,
@@ -692,6 +694,30 @@ namespace {
             changed |= remix::ui::ColorEdit3("Single scatter albedo", ov.sssSingleScatteringAlbedo);
           }
           changed |= remix::ui::SliderFloat("Anisotropy", &ov.sssAnisotropy, -0.9f, 0.9f, "%.2f");
+          ImGui::Unindent();
+        }
+      }
+    }
+
+    // 8. Height-map displacement: only for materials that have a height map.
+    if (!effectiveTranslucent && baseMat && baseMat->heightTexture) {
+      const ImGuiTreeNodeFlags displacementFlags = ov.overrideDisplacement ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+      if (remix::ui::Panel panel{"Height-Map Displacement", displacementFlags}) {
+        if (remix::ui::Checkbox("Override relief depth", &ov.overrideDisplacement)) {
+          changed = true;
+          if (ov.overrideDisplacement) {
+            ov.displaceIn = baseMat->displaceIn;
+            ov.displaceOut = baseMat->displaceOut;
+          }
+        }
+        if (ov.overrideDisplacement) {
+          ImGui::Indent();
+          changed |= remix::ui::DragFloat("Depth below the surface", &ov.displaceIn, 0.005f, 0.f, 65504.f, "%.3f");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How deep the relief goes below the mesh, in texture widths (displace_in).");
+          changed |= remix::ui::DragFloat("Depth above the surface", &ov.displaceOut, 0.005f, 0.f, 65504.f, "%.3f");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far the relief rises above the mesh, in texture widths (displace_out).");
           ImGui::Unindent();
         }
       }
