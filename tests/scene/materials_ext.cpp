@@ -1322,6 +1322,81 @@ namespace {
     for (uint32_t type = 0; type < 11; ++type)
       require(scene::blendTypeFactors(type, false) == plain[type], "Blend type factors match RTX Remix's");
   }
+  // RTX Remix's height map and depths (SCCR displacement): read as data,
+  // depths made positive and finite, and only opaque materials without
+  // other UV effects are displaced.
+  void displacement() {
+    remix::NativeResources r;
+    uint8_t pixel[] = {200, 0, 0, 255};
+    remixapi_TextureInfo texture{};
+    texture.sType = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO;
+    texture.hash = 0xa0;
+    texture.format = REMIXAPI_FORMAT_R8G8B8A8_SRGB;
+    texture.width = texture.height = texture.depth = texture.mipLevels = 1;
+    texture.data = pixel;
+    texture.dataSize = 4;
+    remixapi_TextureHandle th;
+    r.createTexture(texture, th);
+    const auto path = std::filesystem::path("0xa0");
+    remixapi_MaterialInfoOpaqueEXT opaque{};
+    opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
+    opaque.albedoConstant = {1, 1, 1};
+    opaque.opacityConstant = 1;
+    opaque.alphaTestType = 7;
+    opaque.heightTexture = path.c_str();
+    opaque.displaceIn = -.05f;
+    opaque.displaceOut = .02f;
+    remixapi_MaterialInfo info{};
+    info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+    info.pNext = &opaque;
+    info.hash = 0xa1;
+    remixapi_MaterialHandle handle;
+    r.createMaterial(info, handle);
+    auto m = drawn(r, quad(r, 0xa2, handle));
+    require(m->heightTexture && m->reliefField == m->heightTexture && !m->heightTexture->pixels.srgb &&
+                m->displaceIn == .05f && m->displaceOut == .02f && scene::displacedMaterial(*m),
+            "A height map is read as data, with the depth below the surface made positive");
+    const auto fingerprint = scene::TemporalHistory::materialSignature(r.draws().back());
+    opaque.displaceOut = .03f;
+    r.createMaterial(info, handle);
+    r.finishFrame();
+    m = drawn(r, quad(r, 0xa3, handle));
+    require(m->displaceOut == .03f && scene::TemporalHistory::materialSignature(r.draws().back()) != fingerprint,
+            "A changed depth replaces the material");
+    opaque.displaceIn = opaque.displaceOut = 0;
+    info.hash = 0xa4;
+    r.createMaterial(info, handle);
+    m = drawn(r, quad(r, 0xa5, handle));
+    require(!m->heightTexture && !scene::displacedMaterial(*m), "Without a depth, the height map is not loaded");
+    opaque.displaceIn = std::numeric_limits<float>::quiet_NaN();
+    opaque.displaceOut = std::numeric_limits<float>::infinity();
+    info.hash = 0xa6;
+    r.createMaterial(info, handle);
+    m = drawn(r, quad(r, 0xa7, handle));
+    require(m->displaceIn == 0 && m->displaceOut == 0 && !scene::displacedMaterial(*m),
+            "Depths that are not finite displace nothing");
+    opaque.displaceIn = .05f;
+    opaque.displaceOut = 0;
+    opaque.opacityConstant = .5f;
+    info.hash = 0xa8;
+    r.createMaterial(info, handle);
+    m = drawn(r, quad(r, 0xa9, handle));
+    require(m->heightTexture && !scene::displacedMaterial(*m), "A blended material keeps its flat surface");
+    // A partial mod authoring only displacement takes the mod's height.
+    opaque.opacityConstant = 1;
+    info.hash = 0xaa;
+    remixapi_MaterialHandle displacedMod, game;
+    r.createMaterial(info, displacedMod);
+    opaque.displaceIn = 0;
+    opaque.heightTexture = nullptr;
+    info.hash = 0xab;
+    r.createMaterial(info, game);
+    r.addModMaterial(0xab, displacedMod, scene::ModParts::displacement);
+    r.finishFrame();
+    m = drawn(r, quad(r, 0xac, game));
+    require(m->heightTexture && m->displaceIn == .05f && scene::displacedMaterial(*m),
+            "A partial mod authoring displacement brings its height map");
+  }
 } // namespace
 
 int main() {
@@ -1339,6 +1414,7 @@ int main() {
   woundCut();
   subsurface();
   materialBlendType();
+  displacement();
   std::puts("Instance material and dynamic textures passed");
   return 0;
 }

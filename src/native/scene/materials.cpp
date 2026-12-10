@@ -15,6 +15,12 @@
 #include <numeric>
 
 namespace remix::scene {
+  bool displacedMaterial(const Material &m) {
+    return m.reliefField && m.displaceIn + m.displaceOut > 0 && !m.translucent && !m.transmission &&
+           m.rows * m.columns <= 1 && !m.gradient && !m.portalRim && !m.solidEnergy && !m.blendModulation &&
+           !m.colorModulation && m.normalEncoding != 5;
+  }
+
   MaterialDecode materialDecode(const Material &m) {
     MaterialDecode d;
     if (m.selfIllumination) {
@@ -101,6 +107,16 @@ namespace remix {
       material->metallic = opaque->metallicConstant;
       material->roughnessTexture = dataTexturePath(opaque->roughnessTexture);
       material->metallicTexture = dataTexturePath(opaque->metallicTexture);
+      // RTX Remix clamps the depths to 0..65504 (half float); the sign of
+      // displaceIn is ignored. A depth that is not finite displaces nothing.
+      auto depth = [](float v) { return std::isfinite(v) ? std::min(std::fabs(v), 65504.f) : 0.f; };
+      material->displaceIn = depth(opaque->displaceIn);
+      material->displaceOut = depth(opaque->displaceOut);
+      if (material->displaceIn + material->displaceOut > 0)
+        material->heightTexture = dataTexturePath(opaque->heightTexture);
+      // The cone field is derived later (scene/relief_maps.h); until then the
+      // height alone is sampled and every step is linear.
+      material->reliefField = material->heightTexture;
       if (const auto *remap = static_cast<const remixapi_MaterialPbrRemapEXT *>(
               extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_REMAP_EXT))) {
         const remixapi_MaterialPbrChannelEXT *maps[] = {&remap->roughness, &remap->metallic};
@@ -589,6 +605,8 @@ namespace remix {
              a.suppressEmissionLight == b.suppressEmissionLight && a.selfIllumination == b.selfIllumination &&
              a.selfIlluminationScale == b.selfIlluminationScale && a.roughnessTexture == b.roughnessTexture &&
              a.metallicTexture == b.metallicTexture && a.normalTexture == b.normalTexture &&
+             a.heightTexture == b.heightTexture && a.reliefField == b.reliefField && a.reliefCones == b.reliefCones &&
+             a.displaceIn == b.displaceIn && a.displaceOut == b.displaceOut &&
              a.normalEncoding == b.normalEncoding && a.roughness == b.roughness && a.metallic == b.metallic &&
              a.remap[0] == b.remap[0] && a.remap[1] == b.remap[1] && a.scrollLayers == b.scrollLayers &&
              std::equal(a.scroll, a.scroll + 6, b.scroll) && a.refractiveIndex == b.refractiveIndex &&
