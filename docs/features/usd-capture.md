@@ -147,12 +147,13 @@ textures it is missing. Loading a capture or a USD scene
 Textures are named by hash, so a file that already exists is not written again.
 With "Keep BC textures compressed" (the default), BC blocks would leave system
 memory once uploaded. **Memory → Retain texture data for captures**
-(`rtx.native.capture.retainTextureData`, on by default in USD builds) keeps
-them. Textures load with a level, long before a capture is requested, so the
-setting has to be on by then. It costs about the textures' VRAM size in system
-memory, less than the decoded copies kept with compression off. Without it, a
-compressed texture is written from its preview level (at most 64 pixels), and
-the capture says how many were.
+(`rtx.native.capture.retainTextureData`, off by default) keeps them. Textures
+load with a level, long before a capture is requested, so turn the setting on
+and then load the level to capture. It costs about the textures' VRAM size in
+system memory (15 GiB with a large replacement mod), less than the decoded
+copies kept with compression off. Without it, a compressed texture is written
+from its preview level (at most 64 pixels), and the capture says how many
+were.
 
 Normal maps are written the way RTX Remix samples them: unsigned octahedral
 in RG, as `textures/<HASH>_<encoding>_OTH_Normal.dds` with `encoding = 0`. The

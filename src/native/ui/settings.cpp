@@ -1831,7 +1831,8 @@ namespace remix {
         ImGui::SetTooltip(
             "Keep BC texture blocks in system memory after upload so USD captures (Mods tab)\n"
             "can write them. Costs about the textures' VRAM size in system memory.\n"
-            "Applies to textures uploaded afterwards. Off: captures save BC textures as 64-pixel stand-ins.");
+            "Applies to textures uploaded afterwards, so turn it on before loading the level to capture.\n"
+            "Off (the default): captures save BC textures as 64-pixel stand-ins.");
 #endif
       ui::Checkbox("Report VRAM statistics", &settings.vramStatistics);
       if (ImGui::IsItemHovered())

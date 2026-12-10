@@ -97,10 +97,11 @@ namespace remix::config {
     bool compressedTextures = true;
     // USD captures: keep BC texture blocks on the CPU after upload so a
     // capture can write them (scene::retainCompressedUploads). Costs about the
-    // textures' GPU size in memory; applies to textures uploaded afterwards.
-    // On by default: textures load with a level, long before a capture is
-    // asked for. Ignored without USD support.
-    bool captureRetainTextureData = true;
+    // textures' GPU size in memory (15 GiB with a large replacement mod);
+    // applies to textures uploaded afterwards. Off by default, so it has to
+    // be turned on before the level to capture loads. Ignored without USD
+    // support.
+    bool captureRetainTextureData = false;
     // RTX Remix's rtx.zUp: the game's world is Z-up. USD captures declare it
     // and mods are converted to it, unless the host configures its own axis
     // (remixapi_ConfigureUSDModsEXT).
