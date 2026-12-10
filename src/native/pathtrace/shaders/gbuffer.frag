@@ -6,6 +6,7 @@
 #extension GL_EXT_control_flow_attributes : require
 #include "scene.glsl"
 #include "relief.glsl"
+#include "relief_shell.glsl"
 layout(push_constant) uniform Draw {
   mat4 model;
   vec2 jitter;
@@ -61,10 +62,25 @@ float worldDepth() {
   if((draw.stableDepth&6u)==0u)return gl_FragCoord.z;
   return clamp(dot(draw.reverseDepth,vec4(position,1))/(frame.camera*vec4(position,1)).w,0,1);
 }
+#ifndef STABLE_DEPTH
+// A pixel's world size at the hit (per output pixel, as the UV footprint).
+float pixelWorld=0;
+// A shell hit (relief_shell.glsl shellReframe) shades from the result
+// triangle: its face normal and tangent basis (z its interpolated normal).
+bool shellShaded=false;
+vec3 shellFace=vec3(0);
+mat3 shellBasis=mat3(1);
+// For the shell debug views: the march (reason OFF without one) and the
+// hit's barycentrics (x below zero: not displaced).
+ShellResult shellDebug;
+vec3 hitBary=vec3(-1);
+#endif
 #if !defined(STABLE_DEPTH)&&!defined(PREPASS)
 // SCCR displacement on a primary (relief.glsl): moves meshUv to where the
 // view ray meets the relief, and returns the G-buffer record (zero where the
-// surface does not displace here).
+// surface does not displace here). Where the surface has shell data the
+// shell march runs first (layer 2); any outcome but a hit it can shade from
+// falls back to layer 1 at the mesh hit.
 uvec4 displace(Surface s,vec3 direction,inout vec2 meshUv) {
   uint first=triangleIndex*3u;
   vec2 m0=s.vertices.v[s.indices.i[first]].uv.xy;
@@ -75,13 +91,47 @@ uvec4 displace(Surface s,vec3 direction,inout vec2 meshUv) {
   float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
   if(!(abs(det)>1e-20))return uvec4(0);
   vec2 bc=vec2(d11*d20-d01*d21,d00*d21-d01*d20)/det;
+  hitBary=vec3(1-bc.x-bc.y,bc);
+  if(shellSurface(s)) {
+    vec3 face;
+    mat3 basis;
+    float uvScale;
+    if(shellMarch(s,triangleIndex,hitBary,direction,uvGradX*s.uv.xy,uvGradY*s.uv.xy,length(direction),pixelWorld,
+                  shellDebug)&&shellDebug.reason==shellHit&&shellReframe(s,shellDebug,normalize(-direction),face,basis,
+                                                                          uvScale)) {
+      vec2 moved=(shellDebug.uv-s.uv.zw)/s.uv.xy;
+      if(!any(isnan(moved))&&!any(isinf(moved))) {
+        meshUv=moved;
+        uvGradX*=uvScale;
+        uvGradY*=uvScale;
+        shellShaded=true;
+        shellFace=face;
+        shellBasis=basis;
+        // The march's t is the along-ray distance below the mesh hit.
+        float offset=(frame.reliefConfig.x&reliefFlagDepthOffset)!=0u?shellDebug.distance:0.;
+        return reliefPack(moved,shellDebug.triangle,draw.surfaceIndex,true,shellDebug.orientation<0,offset);
+      }
+    }
+  }
   vec2 displaced;
   float offset;
   if(!reliefDisplace(s,corner0,corner1,corner2,m0,m1,m2,cornerNormal0,cornerNormal1,cornerNormal2,authoredNormal,
-                     vec3(1-bc.x-bc.y,bc),normalize(-direction),meshUv,uvGradX,uvGradY,displaced,offset))
+                     hitBary,normalize(-direction),meshUv,uvGradX,uvGradY,displaced,offset))
     return uvec4(0);
   meshUv=displaced;
   return reliefPack(displaced,triangleIndex,draw.surfaceIndex,false,false,offset);
+}
+#endif
+#ifndef STABLE_DEPTH
+// The shell debug views (19 Shell Edges, 20 Shell Steps, 21 Prisms Crossed,
+// 22 Shell Result; relief_shell.glsl): dark red, displacement off; purple,
+// shell tracing off; black, a surface that does not displace.
+vec3 shellDebugView(Surface s,uint view) {
+  if(!reliefOn())return vec3(.35,0,0);
+  if(!(frame.reliefShell.x>0))return vec3(.3,0,.4);
+  if(view!=19u)return shellDebugColor(view,shellDebug);
+  if(hitBary.x<-.5)return vec3(0);
+  return shellDebugEdges(s,triangleIndex,hitBary,corner0,corner1,corner2,2*pixelWorld);
 }
 #endif
 void main() {
@@ -152,6 +202,11 @@ void main() {
   float footprint=draw.geometry.x>0?draw.geometry.x:frame.visibilityProbe.z;
   uvGradX=dFdx(uv)*footprint;
   uvGradY=dFdy(uv)*footprint;
+#ifndef STABLE_DEPTH
+  pixelWorld=max(length(dFdx(position)),length(dFdy(position)))*footprint;
+  shellDebug.reason=shellOff;
+  shellDebug.steps=shellDebug.crossings=0u;
+#endif
 #ifdef STABLE_DEPTH
   // Blended sheets do not occlude raster particles or coplanar feedback.
   if((s.state.w&2)!=0)discard;
@@ -194,18 +249,31 @@ void main() {
   if(blendedAtAlpha(s,albedo.a)&&!additiveSurface(s)&&(s.state.w&32u)==0u)albedo.a=max(albedo.a,1./255);
   vec3 n=normalize(normal);
   if(dot(n,direction)>0)n=-n;
+  // A shell hit's frame (displace); its position stays the mesh hit's.
+  vec3 tangentIn=tangent,bitangentIn=bitangent,authored=authoredNormal;
+  if(shellShaded) {
+    n=shellFace;
+    authored=shellBasis[2];
+    tangentIn=shellBasis[0];
+    bitangentIn=shellBasis[1];
+  }
+  uint view=frame.splitLocal.w;
+  if(view>=19u&&view<=22u) {
+    albedo.rgb=shellDebugView(s,view);
+    self=vec3(0);
+  }
   outPosition=vec4(position,1-worldDepth());
   outRelief=relief;
   // Zero is background, one opaque/cutout, two coverage, three a tinted sheet,
   // four a decal, five a measured sheet; plus 8 on a viewmodel, plus 16
   // for thin film, explicit metal colour or subsurface data requiring retracing.
   // Plus 32 for a replacement screen, energy surface or ray portal.
-  vec3 smoothNormal=shadingNormal(authoredNormal,n,normalize(-direction));
-  vec3 t=tangent-smoothNormal*dot(smoothNormal,tangent);
+  vec3 smoothNormal=shadingNormal(authored,n,normalize(-direction));
+  vec3 t=tangentIn-smoothNormal*dot(smoothNormal,tangentIn);
   if(dot(t,t)<1e-12)t=cross(abs(smoothNormal.z)<.999?vec3(0,0,1):vec3(0,1,0),smoothNormal);
   t=normalize(t);
   vec3 b=cross(smoothNormal,t);
-  if(dot(b,bitangent)<0)b=-b;
+  if(dot(b,bitangentIn)<0)b=-b;
   bool measured=(s.material.x&measuredSheetMaterialFlag)!=0u&&frame.sheetMaterials!=0;
   outNormal=vec4(materialNormal(s,shadedUv,mat3(t,b,smoothNormal),normalize(-direction)),(decalSurface(s)?4:blendedAtAlpha(s,albedo.a)?(measured?5:(s.state.w&32)!=0?3:2):1)+((draw.stableDepth&2u)!=0u?8:0)+((filmed(s)||(s.material.x&256u)!=0u||subsurfaced(s))?16:0)+((s.state.w&0x3c07000u)!=0u?32:0));
   vec2 rm=materialParameters(s,shadedUv,albedo.rgb);
@@ -215,7 +283,7 @@ void main() {
   // ends at their smooth horizon (terminatorLift): barycentrics of the
   // interpolated position, by least squares.
   float lift=0;vec3 horizon=n;
-  if(frame.localProbeParams.w!=0) {
+  if(frame.localProbeParams.w!=0&&!shellShaded) {
     vec3 e1=corner1-corner0,e2=corner2-corner0,d=position-corner0;
     float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
     if(abs(det)>1e-20) {
