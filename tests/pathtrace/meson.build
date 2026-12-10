@@ -96,6 +96,10 @@ if get_option('gpu_tests')
     args : [meson.current_build_dir() / 'debug-view-scenes'], timeout : 300)
   test('PBR local diagnostics preserve zero-bounce lighting', debug_views_test,
     args : [meson.current_build_dir() / 'debug-view-pbr-scenes', 'pbr'], timeout : 300)
+  relief_gpu_test = executable('remix-relief-gpu-test', 'relief.cpp',
+    include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
+  test('SCCR displacement on a quad and a boulder', relief_gpu_test,
+    args : [meson.current_build_dir() / 'relief-scenes'], timeout : 300)
   adaptive_sampling_test = executable('remix-adaptive-sampling-test', 'adaptive_sampling.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
   test('Adaptive light budget continuity and configured floors', adaptive_sampling_test,
