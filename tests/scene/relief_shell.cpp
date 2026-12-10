@@ -489,7 +489,87 @@ namespace {
     }
   }
 
+  // The content cache (Cache): keys follow the content and the weld tolerance; builds are taken in queue order within
+  // the triangle budget (at least one); the memory cap evicts entries only the cache holds, least recently used first,
+  // and defers a build that does not fit; rejected meshes stay out. Eligibility: displaced, static geometry.
+  void testCache() {
+    const Mesh a = makeBox({1, 1, 1}, 1), b = makeBox({1, 1, 1}, 2);
+    Mesh moved = a;
+    moved.positions[0].x += 0.5f;
+    check(keyOf(a, 0) == keyOf(makeBox({1, 1, 1}, 1), 0), "cache: equal content, equal key");
+    check(!(keyOf(a, 0) == keyOf(moved, 0)), "cache: moved positions, new key");
+    check(!(keyOf(a, 0) == keyOf(a, 1e-4f)), "cache: another weld tolerance, new key");
+    check(keyOf(a, 0).triangles == 12 && keyOf(a, 0).vertices == a.positions.size(), "cache: key counts");
+    check(supported(a) && !supported(Mesh{}), "cache: an empty mesh is not supported");
+    Mesh outOfRange = a;
+    outOfRange.indices[0] = uint32_t(a.positions.size());
+    check(!supported(outOfRange), "cache: an index out of range is not supported");
+    check(std::fabs(weldCell(a, 0.5f) - 0.5f * std::sqrt(3.0f)) < 1e-5f && weldCell(a, 0) == 0,
+          "cache: the weld cell is a fraction of the diagonal");
+    check(classify(true, false) == Eligibility::Eligible && classify(true, true) == Eligibility::Dynamic &&
+              classify(false, false) == Eligibility::NotDisplaced,
+          "cache: eligibility");
+
+    const Key ka = keyOf(a, 0), kb = keyOf(b, 0), km = keyOf(moved, 0);
+    const size_t bytesA = bytesFor(ka.triangles, ka.vertices), bytesB = bytesFor(kb.triangles, kb.vertices);
+    check(bytesA == build(a).data.size() * 4 && bytesB == build(b).data.size() * 4, "cache: bytesFor is the size");
+    Cache cache;
+    cache.queue(ka);
+    cache.queue(kb);
+    cache.queue(km);
+    cache.queue(ka); // once per key
+    check(cache.statistics().pending == 3, "cache: three queued");
+    // a has 12 triangles, b 2 x 2 x 2 x 6 = 48: both fit in 60, moved (12 more) does not.
+    check(kb.triangles == 48, "cache: b's triangles");
+    std::vector<Key> taken = cache.take(60, 1);
+    check(taken.size() == 2 && taken[0] == ka && taken[1] == kb, "cache: taken in order within the budget");
+    taken = cache.take(1, 1);
+    check(taken.size() == 1 && taken[0] == km, "cache: at least one per frame");
+    check(cache.statistics().pending == 0, "cache: nothing left");
+
+    std::vector<std::shared_ptr<void>> released;
+    cache.setMaxBytes(bytesA + bytesB);
+    check(cache.reserve(bytesA, released), "cache: room for a");
+    auto entryA = cache.insert(ka, std::make_shared<int>(1), 0x1000, bytesA, 1);
+    check(cache.reserve(bytesB, released), "cache: room for b");
+    auto entryB = cache.insert(kb, std::make_shared<int>(2), 0x2000, bytesB, 2);
+    check(cache.find(ka, 3) == entryA && entryA->lastUse == 3 && entryA->address == 0x1000, "cache: found");
+    // Both held: no room for moved.
+    check(!cache.reserve(bytesA, released) && released.empty(), "cache: entries in use are never evicted");
+    cache.defer(km, 3);
+    check(cache.statistics().overBudget == 1, "cache: deferred over the cap");
+    check(cache.take(1000, 3 + Cache::retryFrames - 1).empty(), "cache: a deferred build waits");
+    // b released by its geometry, a still held: b goes.
+    entryB.reset();
+    check(cache.reserve(bytesA, released) && released.size() == 1, "cache: an unused entry is evicted for room");
+    check(!cache.find(kb, 4) && cache.find(ka, 4), "cache: the unused one went");
+    taken = cache.take(1000, 3 + Cache::retryFrames);
+    check(taken.size() == 1 && taken[0] == km, "cache: retried after its wait");
+    // Least recently used first.
+    released.clear();
+    cache.setMaxBytes(size_t(1) << 30);
+    entryA.reset();
+    auto e1 = cache.insert(kb, std::make_shared<int>(3), 0x3000, bytesB, 10);
+    auto e2 = cache.insert(km, std::make_shared<int>(4), 0x4000, bytesA, 5);
+    e1.reset();
+    e2.reset();
+    cache.setMaxBytes(bytesA + bytesB);
+    // a (last used in frame 4), then moved (5) go; b (10) stays.
+    check(cache.reserve(bytesA, released) && released.size() == 2 && !cache.find(ka, 11) && !cache.find(km, 11) &&
+              cache.find(kb, 11),
+          "cache: the least recently used goes first");
+    cache.reject(km);
+    cache.queue(km);
+    check(cache.unsupported(km) && !cache.queued(km), "cache: a rejected mesh is not queued again");
+    released.clear();
+    cache.clear(released);
+    check(released.size() == 1 && cache.statistics().cached == 0 && cache.statistics().bytes == 0 &&
+              !cache.unsupported(km),
+          "cache: clear releases everything");
+  }
+
   void run() {
+    testCache();
     testCube(true);
     testCube(false);
     testCylinder();

@@ -545,4 +545,183 @@ namespace remix::scene::shell {
     return result;
   }
 
+  float weldCell(const Mesh &mesh, float epsilon) {
+    if (!(epsilon > 0.0f) || mesh.positions.empty()) {
+      return 0.0f;
+    }
+    Float3 low = mesh.positions[0], high = low;
+    for (const Float3 &p : mesh.positions) {
+      low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+      high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+    }
+    const float diagonal = length(high - low);
+    return std::isfinite(diagonal) && diagonal > 0.0f ? epsilon * diagonal : 0.0f;
+  }
+
+  bool supported(const Mesh &mesh) {
+    const uint32_t triangles = mesh.triangleCount();
+    if (triangles == 0 || triangles >= kNeighbourTriangleMask || mesh.positions.empty() ||
+        mesh.positions.size() >= size_t(kNeighbourTriangleMask)) {
+      return false;
+    }
+    const size_t vertices = mesh.positions.size();
+    return std::all_of(mesh.indices.begin(), mesh.indices.end(), [&](uint32_t i) { return i < vertices; });
+  }
+
+  namespace {
+    // 64-bit FNV-1a over 8-byte words, then a final mix: a content key, not a security hash.
+    uint64_t hashWords(const void *data, size_t bytes, uint64_t seed) {
+      const auto *p = static_cast<const unsigned char *>(data);
+      uint64_t h = seed;
+      size_t i = 0;
+      for (; i + 8 <= bytes; i += 8) {
+        uint64_t word;
+        std::memcpy(&word, p + i, 8);
+        h = (h ^ word) * 0x100000001B3ull;
+        h ^= h >> 29;
+      }
+      for (; i < bytes; ++i) {
+        h = (h ^ p[i]) * 0x100000001B3ull;
+      }
+      h ^= h >> 33;
+      h *= 0xFF51AFD7ED558CCDull;
+      h ^= h >> 33;
+      return h;
+    }
+  } // namespace
+
+  size_t KeyHash::operator()(const Key &key) const {
+    uint64_t h = key.positions;
+    h ^= key.indices + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    h ^= ((uint64_t(key.vertices) << 32) | key.triangles) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    h ^= uint64_t(asUint(key.weldEpsilon)) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return size_t(h);
+  }
+
+  Key keyOf(const Mesh &mesh, float weldEpsilon) {
+    Key key;
+    key.positions = hashWords(mesh.positions.data(), mesh.positions.size() * sizeof(Float3), 0xCBF29CE484222325ull);
+    key.indices = hashWords(mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t), 0x84222325CBF29CE4ull);
+    key.vertices = uint32_t(mesh.positions.size());
+    key.triangles = mesh.triangleCount();
+    key.weldEpsilon = weldEpsilon;
+    return key;
+  }
+
+  std::shared_ptr<Cache::Entry> Cache::find(const Key &key, uint64_t frame) {
+    const auto found = m_entries.find(key);
+    if (found == m_entries.end()) {
+      return nullptr;
+    }
+    found->second->lastUse = frame;
+    return found->second;
+  }
+
+  void Cache::queue(const Key &key) {
+    if (m_entries.count(key) || m_unsupported.count(key)) {
+      return;
+    }
+    if (m_pending.try_emplace(key).second) {
+      m_order.push_back(key);
+    }
+  }
+
+  std::vector<Key> Cache::take(uint64_t trianglesPerFrame, uint64_t frame) {
+    std::vector<Key> taken;
+    uint64_t triangles = 0;
+    // Each queued key at most once.
+    for (size_t remaining = m_order.size(); remaining > 0; --remaining) {
+      const Key key = m_order.front();
+      m_order.pop_front();
+      const auto found = m_pending.find(key);
+      if (found == m_pending.end()) {
+        continue;
+      }
+      if (found->second.overBudget && frame < found->second.retryFrame) {
+        m_order.push_back(key);
+        continue;
+      }
+      if (!taken.empty() && triangles + key.triangles > trianglesPerFrame) {
+        m_order.push_front(key);
+        break;
+      }
+      triangles += key.triangles;
+      taken.push_back(key);
+      m_pending.erase(found);
+    }
+    return taken;
+  }
+
+  bool Cache::reserve(size_t bytes, std::vector<std::shared_ptr<void>> &released) {
+    if (m_bytes + bytes <= m_maxBytes) {
+      return true;
+    }
+    std::vector<decltype(m_entries)::iterator> unused;
+    for (auto it = m_entries.begin(); it != m_entries.end(); ++it) {
+      if (it->second.use_count() == 1) {
+        unused.push_back(it);
+      }
+    }
+    std::sort(unused.begin(), unused.end(),
+              [](const auto &a, const auto &b) { return a->second->lastUse < b->second->lastUse; });
+    for (const auto &it : unused) {
+      if (m_bytes + bytes <= m_maxBytes) {
+        break;
+      }
+      m_bytes -= std::min(m_bytes, it->second->bytes);
+      released.push_back(std::move(it->second->payload));
+      m_entries.erase(it);
+    }
+    return m_bytes + bytes <= m_maxBytes;
+  }
+
+  std::shared_ptr<Cache::Entry> Cache::insert(const Key &key, std::shared_ptr<void> payload, uint64_t address,
+                                              size_t bytes, uint64_t frame) {
+    auto entry = std::make_shared<Entry>();
+    entry->payload = std::move(payload);
+    entry->address = address;
+    entry->bytes = bytes;
+    entry->lastUse = frame;
+    auto &slot = m_entries[key];
+    if (slot) {
+      m_bytes -= std::min(m_bytes, slot->bytes);
+    }
+    slot = entry;
+    m_bytes += bytes;
+    m_pending.erase(key);
+    return entry;
+  }
+
+  void Cache::defer(const Key &key, uint64_t frame) {
+    auto [found, inserted] = m_pending.try_emplace(key);
+    found->second.overBudget = true;
+    found->second.retryFrame = frame + retryFrames;
+    if (inserted) {
+      m_order.push_back(key);
+    }
+  }
+
+  void Cache::clear(std::vector<std::shared_ptr<void>> &released) {
+    for (auto &[key, entry] : m_entries) {
+      released.push_back(std::move(entry->payload));
+    }
+    m_entries.clear();
+    m_pending.clear();
+    m_order.clear();
+    m_unsupported.clear();
+    m_bytes = 0;
+  }
+
+  Cache::Statistics Cache::statistics() const {
+    Statistics s;
+    s.cached = uint32_t(m_entries.size());
+    s.pending = uint32_t(m_pending.size());
+    for (const auto &[key, pending] : m_pending) {
+      s.overBudget += pending.overBudget ? 1u : 0u;
+    }
+    s.unsupported = uint32_t(m_unsupported.size());
+    s.bytes = m_bytes;
+    return s;
+  }
+
 } // namespace remix::scene::shell

@@ -19,6 +19,11 @@
 //   std::shared_ptr<const void> owner(const View &view, uint32_t surface);
 //       keeps a vertex buffer alive
 //   [[noreturn]] void tooManyObjects();
+// Optional:
+//   static uint64_t shellAddress(const View &view, uint32_t surface, bool &eligible);
+//       SCCR shell tracing (TraceSurface::shell): whether the surface's geometry
+//       takes shell data, and its address (0 until built). Without it (Metal),
+//       no surface has shell data.
 #include "pathtrace/sharc_policy.h"
 #include "pathtrace/material_optics.h"
 #include "pathtrace/tlas_policy.h"
@@ -1219,6 +1224,7 @@ namespace remix::trace {
         std::copy_n(entry.relief, 4, value.relief);
         value.vertices = view.vertices.at(surface.surfaceIndex)->address;
         value.model = surface.model;
+        shellFields(view, surface.surfaceIndex, value);
         if (wounded) {
           value.textureState[1] = uint32_t(recordIndex);
           const auto vertices = uint32_t(surface.surface->vertices.size());
@@ -1452,7 +1458,25 @@ namespace remix::trace {
         m_temporalPending.push_back(slot);
     }
 
-    // A compacted BLAS moved: the unit's TLAS input follows it.
+    // SCCR shell tracing: a displaced surface (its depths in relief[1..2]) on
+    // a geometry that takes shell data is eligible (relief bit 17) and carries
+    // the data's address once built. layout() keeps both only beside a relief
+    // field slot, as the rebuild path's assign() leaves the depths.
+    static void shellFields(const View &view, uint32_t surface, TraceSurface &value) {
+      value.relief[0] &= ~(1u << 17);
+      value.shell = 0;
+      if constexpr (requires(bool eligible) { Env::shellAddress(view, surface, eligible); }) {
+        bool eligible = false;
+        const uint64_t address = Env::shellAddress(view, surface, eligible);
+        if (eligible && (value.relief[1] | value.relief[2])) {
+          value.relief[0] |= 1u << 17;
+          value.shell = address;
+        }
+      }
+    }
+
+    // A compacted BLAS moved: the unit's TLAS input follows it. Shell data
+    // built since the unit was: its surfaces take the address.
     void readdress(uint32_t slot) {
       const auto &units = m_statics->units();
       if (slot >= m_units.size() || slot >= units.size() || !units[slot].live || !m_units[slot].built ||
@@ -1463,6 +1487,15 @@ namespace remix::trace {
       if (unit.input.geometry != address) {
         unit.input.geometry = address;
         m_layoutDirty = true;
+      }
+      const auto &source = units[slot];
+      for (size_t i = 0; i < unit.surfaces.size() && i < unit.source.size(); ++i) {
+        auto &value = unit.surfaces[i];
+        const uint32_t relief = value.relief[0];
+        const uint64_t shell = value.shell;
+        shellFields(*unit.view, source.surfaces[unit.source[i]].draw.surfaceIndex, value);
+        if (value.relief[0] != relief || value.shell != shell)
+          m_layoutDirty = true;
       }
     }
 
@@ -1609,7 +1642,12 @@ namespace remix::trace {
             std::copy_n(entry.subsurfaceMaps, 4, value.subsurfaceMaps);
             std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
             std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
+            const uint32_t shellBit = value.relief[0] & 1u << 17;
             std::copy_n(entry.relief, 4, value.relief);
+            if (shellBit && (value.relief[0] & 0xffffu))
+              value.relief[0] |= shellBit;
+            else
+              value.shell = 0;
             out[s] = value;
           }
           for (size_t d = 0; d < unit.primary.size(); ++d) {

@@ -172,6 +172,7 @@ namespace remix {
     // Geometry and texture uploads are recorded while the tables are built.
     gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)");
     assembleJobs.clear(); // Only this command buffer's copies feed its jobs.
+    configureShells(options);
     TableViews views{this, command};
     const trace::FrameTables<TableViews>::Inputs tableInputs{prepared,        &statics,
                                                              history,         previousVertices,
@@ -181,6 +182,7 @@ namespace remix {
                                                              &materialTicks,  &temporalTicks,
                                                              rrActive()};
     tables.build(views, tableInputs);
+    publishShells();
     {
       const auto &s = tables.statistics();
       auto &out = staticStatistics;
@@ -1010,6 +1012,12 @@ namespace remix {
                               (d.enableIndirectHit ? 32u : 0u) | (d.shell.foldGuard ? 64u : 0u) |
                               (d.shell.shadows ? 128u : 0u) | (d.enablePSR ? 512u : 0u) |
                               (d.mode == 1 ? 1024u : 0u);
+      // Shell shadows may take cone steps only when every cone is
+      // conservative (scene::relief::Maps::conservative): coarse cones only,
+      // or generated without a ray walk. Decided from the settings, as the
+      // registry seen here may be a frame copy without the maps.
+      if (shell && (d.coneMap.quality == 1 || d.coneMap.rayStepsPerCandidate == 0))
+        frame.reliefConfig[0] |= 256u;
       frame.reliefConfig[1] = std::min(d.coneSteps, 255u) | std::min(d.binarySteps, 255u) << 8 |
                               std::min(d.coneShadowSteps, 255u) << 16 | std::min(d.indirectShadowSteps, 255u) << 24;
       frame.reliefConfig[2] = std::clamp(d.maxIterations, 1u, 0xffffu) | std::min(d.shell.maxSteps, 0xffffu) << 16;
@@ -2577,6 +2585,10 @@ namespace remix {
         g.commitMesh(command, g.conversions[g.instanceViews[index].conversion]);
       views[index] = g.instanceViews[index].view;
     }
+    // SCCR shell data of these instances' displaced static surfaces, before
+    // their tables are filled.
+    g.requestShells(instances, views);
+    g.buildShells(command);
   }
 
   bool PathTracer::Gpu::TableViews::findViews(const std::vector<Span> &instances,

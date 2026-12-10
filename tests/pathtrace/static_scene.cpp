@@ -37,6 +37,7 @@ namespace {
     float diagonal = 1;
     std::array<float, 3> buildLow{}, buildHigh{};
     bool deform = false;
+    std::vector<uint64_t> shells; // SCCR shell data per surface (sized: eligible; 0: not built)
   };
   struct FakeView {
     std::shared_ptr<FakeGeometry> geometry;
@@ -121,6 +122,10 @@ namespace {
     }
     std::shared_ptr<const void> owner(const FakeView &view, uint32_t surface) const {
       return view.vertices.at(surface);
+    }
+    static uint64_t shellAddress(const FakeView &view, uint32_t surface, bool &eligible) {
+      eligible = surface < view.geometry->shells.size();
+      return eligible ? view.geometry->shells[surface] : 0;
     }
     [[noreturn]] void tooManyObjects() const { throw std::runtime_error("too many descriptors"); }
     // A BLAS compaction: the mesh's views move.
@@ -1046,7 +1051,100 @@ void textureMotion() {
   require(!trace::detail::textureMotion(draw, {2, 1, 0, 0}, still), "A still texture moved");
 }
 
+// SCCR shell data (frame_tables.h shellFields): a displaced surface on a
+// geometry that takes shell data is marked (relief bit 17) and carries the
+// address once built; a kept static unit takes both through readdress
+// (Gpu::buildShells calls compacted) and matches the rebuild path. The other
+// surface of the mesh (not displaced) and a mesh without shell data stay
+// unmarked.
+void shellTables() {
+  NativeResources r;
+  camera(r);
+  scene::relief::Settings settings;
+  settings.enabled = true;
+  settings.cones = false;
+  settings.diskCache = false;
+  r.setReliefSettings(settings);
+  const uint8_t height[16] = {0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255, 64, 64, 64, 255};
+  texture(r, 0x70, height, 4);
+  const auto path = std::filesystem::path("0x70");
+  remixapi_MaterialInfoOpaqueEXT opaque{};
+  opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
+  opaque.albedoConstant = {1, 1, 1};
+  opaque.opacityConstant = 1;
+  opaque.alphaTestType = 7;
+  opaque.heightTexture = path.c_str();
+  opaque.displaceIn = .05f;
+  remixapi_MaterialInfo info{};
+  info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+  info.pNext = &opaque;
+  info.hash = 0x71;
+  remixapi_MaterialHandle displaced;
+  r.createMaterial(info, displaced);
+  const auto plain = material(r, 0x73, 1, 0, 0);
+  const auto mesh = twoSurfaces(r, 0x72, displaced, plain);
+  const auto other = twoSurfaces(r, 0x74, displaced, plain, 4);
+  r.createRetained(placed(mesh, 0));
+  r.createRetained(placed(mesh, 2));
+  r.createRetained(placed(other, 0, 3));
+  r.setPersistentStatic(true);
+  Pipeline kept, rebuilt;
+  kept.persistent = true;
+  constexpr uint64_t address = 0x5e110000;
+  // Marks a mesh's views in both pipelines as Gpu::requestShells and
+  // buildShells do, and moves the kept tables on.
+  auto shells = [&](const scene::Mesh *target, std::vector<uint64_t> value) {
+    for (auto *pipeline : {&kept, &rebuilt})
+      for (auto &[key, view] : pipeline->env.views)
+        if (key.first == target) {
+          view->geometry->shells = value;
+          pipeline->tables.compacted(view->geometry.get());
+        }
+  };
+  const scene::Mesh *first = nullptr;
+  uint64_t marked = 0, ready = 0;
+  for (int frame = 0; frame < 8; ++frame) {
+    r.drawRetained(nullptr);
+    if (first && frame == 2)
+      shells(first, {0, 0});
+    if (first && frame == 5)
+      shells(first, {address, 0});
+    kept.prepare(r);
+    r.expandStatic();
+    if (!first)
+      for (const auto &draw : r.draws())
+        if (draw.material.get() && scene::displacedMaterial(*draw.material) && draw.model[12] == 0 &&
+            draw.model[13] == 0) {
+          first = draw.mesh.get();
+          break;
+        }
+    rebuilt.prepare(r);
+    compare(kept, rebuilt, 1000 + frame);
+    require(kept.frame.staticUnits || frame == 0, "Shell test: the static set was not traced from its units");
+    uint64_t frameMarked = 0, frameReady = 0;
+    for (size_t i = 0; i < kept.tables.surfaceCount(); ++i) {
+      const auto &surface = kept.tables.surface(i);
+      if (surface.relief[0] & 1u << 17) {
+        ++frameMarked;
+        require((surface.relief[0] & 0xffffu) != 0, "Shell test: a marked surface has no relief field");
+        frameReady += surface.shell == address;
+      } else
+        require(!surface.shell, "Shell test: an unmarked surface has shell data");
+    }
+    require(frame < 2 || frameMarked == 2, "Shell test: both displaced surfaces of the mesh are marked");
+    require(frame >= 2 || frameMarked == 0, "Shell test: marked before the geometry takes shell data");
+    require(frameReady == (frame >= 5 ? 2u : 0u), "Shell test: the built address reaches the kept tables");
+    marked += frameMarked;
+    ready += frameReady;
+    kept.commit();
+    rebuilt.commit();
+    r.finishFrame();
+  }
+  require(first && marked == 12 && ready == 6, "Shell test: scenario coverage");
+}
+
 int main() {
+  shellTables();
   normalAnimation();
   textureMotion();
   signatures();

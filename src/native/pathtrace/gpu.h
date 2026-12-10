@@ -17,6 +17,7 @@
 #include "scene/light_bvh.h"
 #include "scene/light_gather.h"
 #include "scene/opacity.h"
+#include "scene/relief_shell.h"
 #include "scene/static_scene.h"
 #include "scene/up_axis.h"
 #include <algorithm>
@@ -1088,6 +1089,12 @@ namespace remix {
       std::array<float, 3> buildLow{}, buildHigh{};
       uint32_t refits = 0;
       bool deform = false, pending = true, update = false;
+      // SCCR shell data (scene/relief_shell.h) of a static geometry, per
+      // surface: sized while shell tracing is on once a displaced draw uses it
+      // (requestShells), an entry of shellCache once built; and each surface's
+      // cache key, worked out once.
+      std::vector<std::shared_ptr<scene::shell::Cache::Entry>> shells;
+      std::vector<scene::shell::Key> shellKeys;
       VkAccelerationStructureBuildSizesInfoKHR sizes = {
           .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     };
@@ -1194,6 +1201,31 @@ namespace remix {
     // Creates the micromap of a conversion's BLAS input (built by buildBottom).
     std::shared_ptr<Micromap> micromap(VkCommandBuffer command, const GeometryScratch &data);
     void commitMesh(VkCommandBuffer command, MeshConversion &conversion);
+    // SCCR shell tracing (geometry.cpp): the cache of built shell data, the
+    // surfaces each queued build is for, and this frame's settings.
+    scene::shell::Cache shellCache;
+    struct ShellSource {
+      std::weak_ptr<scene::Surface> surface;
+      std::vector<std::pair<std::weak_ptr<Geometry>, uint32_t>> targets;
+    };
+    std::unordered_map<scene::shell::Key, ShellSource, scene::shell::KeyHash> shellSources;
+    bool shellActive = false;
+    float shellWeld = 0;
+    uint64_t shellFrame = 0, shellTriangles = 1;
+    uint64_t shellCountedVersion = 0;
+    uint32_t shellPrefixSurfaces = 0, shellPrefixReady = 0;
+    // Once per frame before the tables: settings, and everything dropped when
+    // shell tracing stops or the weld tolerance changes.
+    void configureShells(const TraceOptions &options);
+    // From resolveViews: finds or queues the shell data of every displaced
+    // surface on static geometry, then builds queued meshes within the
+    // frame's triangle budget on the workers and uploads them.
+    void requestShells(const std::vector<scene::TraceFrame::InstanceList::ConstSpan> &instances,
+                       const std::vector<const MeshView *> &views);
+    void buildShells(VkCommandBuffer command);
+    void clearShells();
+    // After the tables: publishes scene::shell::status.
+    void publishShells();
     std::vector<MeshConversion> conversions; // reused storage; see Gpu::prepare
     std::unique_ptr<WorkerPool> workers;
     struct Tlas {
@@ -1237,6 +1269,13 @@ namespace remix {
       bool findViews(const std::vector<Span> &instances, std::vector<const MeshView *> &views);
       std::shared_ptr<const void> owner(const MeshView &view, uint32_t surface) const {
         return view.vertices.at(surface);
+      }
+      // TraceSurface::shell (frame_tables.h shellFields): eligible once
+      // requestShells sized the geometry's shells; the address once built.
+      static uint64_t shellAddress(const MeshView &view, uint32_t surface, bool &eligible) {
+        const auto &shells = view.geometry->shells;
+        eligible = surface < shells.size();
+        return eligible && shells[surface] ? shells[surface]->address : 0;
       }
       [[noreturn]] void tooManyObjects() const { throw VK_ERROR_TOO_MANY_OBJECTS; }
     };
