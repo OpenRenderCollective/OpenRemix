@@ -10,6 +10,7 @@
 // Textures, Profiles, Mods) and the sky/weather rows (sky.cpp) live in their own files.
 #include "pathtrace/sparse_policy.h"
 #include "pathtrace/volume_policy.h"
+#include "scene/relief_shell.h"
 #include "ui/tabs.h"
 #include "ui/sky.h"
 #include "ui/widgets.h"
@@ -1559,6 +1560,29 @@ namespace remix {
         ImGui::SetTooltip("The same material is as deep on a large wall as on a small crate: depth follows\n"
                           "how large the texture is drawn, not only the material's value.");
       ui::Checkbox("Relief in reflections and bounced light (slow)", &d.enableIndirectHit);
+      ui::Checkbox("Trace relief silhouettes on static meshes", &d.shell.enable);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Deep relief follows static meshes around their corners and changes their\n"
+                          "outline, so edges show the bumps instead of a flat cut. Uses some memory per\n"
+                          "mesh. Moving and animated meshes keep the simple relief.");
+      if (d.shell.enable) {
+        const auto &shell = scene::shell::status;
+        const uint32_t surfaces = shell.surfaces.load(std::memory_order_relaxed);
+        const uint32_t ready = shell.ready.load(std::memory_order_relaxed);
+        const uint32_t overBudget = shell.overBudget.load(std::memory_order_relaxed);
+        if (d.mode < 2)
+          ImGui::TextDisabled("Relief silhouettes need Cone relief.");
+        else if (!d.shellActive())
+          ImGui::TextDisabled("Relief silhouettes need a reference texture size above 0.");
+        else if (!shell.active.load(std::memory_order_relaxed))
+          ImGui::TextDisabled("Relief silhouettes start with the path tracer.");
+        else if (!surfaces)
+          ImGui::TextDisabled("No displaced static surface in view.");
+        else
+          ImGui::TextDisabled("%u of %u displaced surfaces ready%s, %.1f MB in use.", ready, surfaces,
+                              overBudget ? " (memory limit reached)" : "",
+                              double(shell.bytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0));
+      }
       if (const auto progress = m_raster.reliefMaps().progress(); progress.maps)
         ImGui::TextDisabled("Cone maps: %u of %u finished%s", progress.full, progress.maps,
                             progress.pending ? ", the rest still being made" : "");
@@ -1620,6 +1644,41 @@ namespace remix {
         int cacheMegabytes = int(d.coneMap.cacheMaxMB);
         if (ui::SliderInt("Cone map disk space (MB)", &cacheMegabytes, 0, 16384))
           d.coneMap.cacheMaxMB = uint32_t(cacheMegabytes);
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!d.shell.enable);
+        ImGui::TextDisabled("Relief silhouettes");
+        ui::DragFloat("Relief silhouettes up to (world units)", &d.shell.maxDistance, 10.f, 0.f, 1e9f, "%.0f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Farther away the simple relief is used; it looks the same there.");
+        int shellBudgets[] = {int(d.shell.maxSteps), int(d.shell.maxPrisms), int(d.shell.maxShadowPrisms)};
+        if (ui::SliderInt("Silhouette steps per pixel", &shellBudgets[0], 1, 512))
+          d.shell.maxSteps = uint32_t(shellBudgets[0]);
+        if (ui::SliderInt("Triangles a silhouette ray may cross", &shellBudgets[1], 1, 255))
+          d.shell.maxPrisms = uint32_t(shellBudgets[1]);
+        ui::Checkbox("Prevent folds at sharp corners", &d.shell.foldGuard);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Makes the relief shallower where it would turn inside out at sharp corners.");
+        ui::Checkbox("Silhouette shadows from the sun and sky", &d.shell.shadows);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Shadows follow the relief across triangle edges. Off: each pixel is shadowed\n"
+                            "as if its triangle were flat around it.");
+        ImGui::BeginDisabled(!d.shell.shadows);
+        if (ui::SliderInt("Triangles a shadow ray may cross", &shellBudgets[2], 0, 255))
+          d.shell.maxShadowPrisms = uint32_t(shellBudgets[2]);
+        ImGui::EndDisabled();
+        if (ui::SliderFloat("Join corners closer than", &d.shell.weldEpsilon, 0.f, .1f, "%.4f",
+                            ImGuiSliderFlags_Logarithmic))
+          d.shell.weldEpsilon = std::clamp(d.shell.weldEpsilon, 0.f, .1f);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("A fraction of each mesh's size: corners this close count as one, so the relief\n"
+                            "runs across small gaps. 0: only corners at exactly the same place.");
+        int shellMemory[] = {int(d.shell.maxMB), int(d.shell.buildTrianglesPerFrame)};
+        if (ui::SliderInt("Silhouette memory (MB)", &shellMemory[0], 0, 4096))
+          d.shell.maxMB = uint32_t(shellMemory[0]);
+        if (ui::DragInt("Triangles prepared per frame", &shellMemory[1], 1000.f, 1, 100000000))
+          d.shell.buildTrianglesPerFrame = uint32_t(std::max(shellMemory[1], 1));
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Lower: smoother frames while new meshes are prepared, slower to finish.");
         ImGui::EndDisabled();
       }
       ImGui::EndDisabled();
