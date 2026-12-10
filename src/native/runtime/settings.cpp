@@ -493,6 +493,72 @@ namespace remix::config {
             scalar("rtx.subsurface.diffusionProfileScale", FIELD(trace.subsurfaceProfileScale), .001, 1000));
         result.push_back(
             scalar("rtx.subsurface.surfaceThicknessScale", FIELD(trace.subsurfaceThicknessScale), 0, 1000));
+        // SCCR displacement: RTX Remix's rtx.displacement.* names. The mode
+        // takes RTX Remix's numbers or names.
+        result.push_back({"rtx.displacement.mode",
+                          [](const Settings &s) { return number(s.trace.displacement.mode); },
+                          [](Settings &s, std::string_view text) {
+                            static const std::string_view names[] = {"Off", "RaymarchPOM", "QuadtreePOM", "SCCR"};
+                            for (uint32_t i = 0; i < 4; ++i)
+                              if (text == names[i]) {
+                                s.trace.displacement.mode = i;
+                                return true;
+                              }
+                            unsigned value;
+                            if (!readNumber(text, value) || value > 3)
+                              return false;
+                            s.trace.displacement.mode = value;
+                            return true;
+                          }});
+#define DISPLACEMENT(member, low, high)                                                                      \
+  result.push_back(scalar("rtx.displacement." #member, FIELD(trace.displacement.member), low, high))
+        DISPLACEMENT(enableDirectLighting, 0, 1);
+        DISPLACEMENT(enableIndirectLighting, 0, 1);
+        DISPLACEMENT(enableIndirectHit, 0, 1);
+        DISPLACEMENT(enablePSR, 0, 1);
+        DISPLACEMENT(displacementFactor, 0, 100);
+        DISPLACEMENT(displacementInFactor, 0, 100);
+        DISPLACEMENT(displacementOutFactor, 0, 100);
+        DISPLACEMENT(maxIterations, 1, 1024);
+        DISPLACEMENT(coneSteps, 0, 255);
+        DISPLACEMENT(binarySteps, 0, 32);
+        DISPLACEMENT(coneShadowSteps, 0, 255);
+        DISPLACEMENT(enableStepLod, 0, 1);
+        DISPLACEMENT(stepLodScale, 0, 16);
+        DISPLACEMENT(enableStableFrame, 0, 1);
+        DISPLACEMENT(enableCurvatureCorrection, 0, 1);
+        DISPLACEMENT(curvatureScale, 0, 8);
+        DISPLACEMENT(enableWorldUnitDepth, 0, 1);
+        DISPLACEMENT(referenceWorldUnitsPerUv, 0, 1e7);
+        DISPLACEMENT(zeroPlane, -1, 1);
+        DISPLACEMENT(maxWorldUnitDepthScale, 1, 1024);
+        DISPLACEMENT(indirectShadowSteps, 0, 255);
+        DISPLACEMENT(indirectShadowFootprintScale, 0, 64);
+        DISPLACEMENT(enableDepthOffset, 0, 1);
+        DISPLACEMENT(coneMap.enable, 0, 1);
+        DISPLACEMENT(coneMap.quality, 0, 1);
+        DISPLACEMENT(coneMap.maxResolution, 1, 16384);
+        DISPLACEMENT(coneMap.nearRadius, 1, 32);
+        DISPLACEMENT(coneMap.rayStepsPerCandidate, 0, 64);
+        DISPLACEMENT(coneMap.enableDiskCache, 0, 1);
+        result.push_back({"rtx.displacement.coneMap.cachePath",
+                          [](const Settings &s) { return s.trace.displacement.coneMap.cachePath; },
+                          [](Settings &s, std::string_view text) {
+                            s.trace.displacement.coneMap.cachePath = std::string(text);
+                            return true;
+                          }});
+        DISPLACEMENT(coneMap.cacheMaxMB, 0, 1048576);
+        DISPLACEMENT(shell.enable, 0, 1);
+        DISPLACEMENT(shell.maxDistance, 0, 1e9);
+        DISPLACEMENT(shell.maxPrisms, 1, 255);
+        DISPLACEMENT(shell.maxSteps, 1, 65535);
+        DISPLACEMENT(shell.foldGuard, 0, 1);
+        DISPLACEMENT(shell.shadows, 0, 1);
+        DISPLACEMENT(shell.maxShadowPrisms, 0, 255);
+        DISPLACEMENT(shell.weldEpsilon, 0, .1);
+        DISPLACEMENT(shell.maxMB, 0, 65536);
+        DISPLACEMENT(shell.buildTrianglesPerFrame, 1, 100000000);
+#undef DISPLACEMENT
         TRACE(translucencyDenoiser, 0, 1);
         TRACE(translucencyReuse, 0, 1);
         TRACE(pbrLocalReuse, 0, 1);
