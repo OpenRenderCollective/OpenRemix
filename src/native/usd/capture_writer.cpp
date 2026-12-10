@@ -275,6 +275,11 @@ namespace remix::usd {
         input("metallic_constant", SdfValueTypeNames->Float, VtValue(m.metallic));
         map("reflectionroughness_texture", m.roughnessMap);
         map("metallic_texture", m.metallicMap);
+        if (m.height && textures.count(m.height)) {
+          map("height_texture", m.height);
+          input("displace_in", SdfValueTypeNames->Float, VtValue(m.displaceIn));
+          input("displace_out", SdfValueTypeNames->Float, VtValue(m.displaceOut));
+        }
         // The film: AperturePBR's inputs, and OpenRemix's beyond them as
         // attributes outside the MDL inputs (usd/scene.cpp material_json).
         if (m.film.strength > 0) {

@@ -176,6 +176,11 @@ namespace remix::usd {
         out.roughnessMap = texture(m.roughnessTexture);
         out.metallicMap = texture(m.metallicTexture);
         out.emissive = texture(m.emissionTexture);
+        if (m.heightTexture) {
+          out.height = texture(m.heightTexture);
+          out.displaceIn = m.displaceIn;
+          out.displaceOut = m.displaceOut;
+        }
         out.film = m.iridescence;
         out.film.thicknessTexture.reset();
         out.filmMap = m.iridescence.strength > 0 ? texture(m.iridescence.thicknessTexture) : 0;
