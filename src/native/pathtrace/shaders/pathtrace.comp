@@ -1152,8 +1152,10 @@ Hit rasterPrimary(ivec2 pixel, vec3 origin) {
 }
 // Geometry diagnostics show the first visible sheet. Lighting and temporal
 // guides belong to the opaque receiver behind transparent sheets.
+vec3 reliefDebug(Hit hit,uint view);
 vec3 debugGeometry(Hit hit,ivec2 pixel) {
   uint view=frame.splitLocal.w;
+  if(view>=16u)return hit.t==1e30?vec3(0):reliefDebug(hit,view);
   if(view>=8&&view!=12&&view!=14&&view!=15)return debugUnavailable(pixel); // filled by temporal composition when available
   if(hit.t==1e30)return vec3(0);
   // Shadow terminator offset: red, the lift over its longest allowed
@@ -1226,6 +1228,64 @@ float reliefShadow(Hit hit,vec3 direction,uint flag,bool coarse) {
 }
 float reliefShadow(Hit hit,vec3 direction) {
   return reliefShadow(hit,direction,reliefFlagDirectShadows,reliefCoarse);
+}
+// SCCR debug views (16 Cone Ratio, 17 Cone Error, 18 World Depth Scale) of a
+// displaced hit, from its record. Dark red: displacement is off; black: the
+// hit does not displace.
+//   16: the square root of the cone ratio at the displaced texel as grey;
+//       blue, no cone there; red, a field without cones.
+//   17: texels between the displaced UV and the one a 1/256-step linear
+//       march finds, both at full detail (no step LOD): green 0, red 2+.
+//   18: the depth scale the texture density asks for against
+//       referenceWorldUnitsPerUv, before maxWorldUnitDepthScale: green the
+//       reference, red denser tiling (full at 4x), blue stretched (full at
+//       1/4); magenta, unknown density or no reference.
+vec3 reliefDebug(Hit hit,uint view) {
+  if(!displacementCapable||!reliefOn())return vec3(.35,0,0);
+  uvec4 record=uvec4(floatBitsToUint(hit.reliefUv),hit.relief);
+  if(!reliefRecorded(record))return vec3(0);
+  Surface s=surfaces[reliefRecordSurface(record)];
+  if(!reliefSurface(s)||s.uv.x==0||s.uv.y==0)return vec3(0);
+  uint slot=(s.relief.x&reliefSlotMask)-1u;
+  if(view==16u) {
+    if((s.relief.x&reliefConeBit)==0u||(frame.reliefConfig.x&reliefFlagIgnoreCones)!=0u)return vec3(1,0,0);
+    float cone=textureLod(textures[nonuniformEXT(slot)],hit.reliefUv*s.uv.xy+s.uv.zw,0).g;
+    return cone>0?vec3(cone):vec3(0,0,1);
+  }
+  if(view>18u)return vec3(0);
+  uint first=reliefTriangle(record)*3u;
+  Vertex va=s.vertices.v[s.indices.i[first]],vb=s.vertices.v[s.indices.i[first+1u]],vc=s.vertices.v[s.indices.i[first+2u]];
+  vec3 p0=(s.model*vec4(va.position.xyz,1)).xyz,p1=(s.model*vec4(vb.position.xyz,1)).xyz,p2=(s.model*vec4(vc.position.xyz,1)).xyz;
+  // The mesh point's barycentrics (least squares).
+  vec3 e1=p1-p0,e2=p2-p0,d=hit.p-p0;
+  float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
+  vec2 bc=abs(det)>1e-20?vec2(d11*d20-d01*d21,d00*d21-d01*d20)/det:vec2(0);
+  vec3 w=vec3(1-bc.x-bc.y,bc);
+  if(view==18u) {
+    ReliefBase base;
+    if(frame.reliefDepth.z<=0||
+       !reliefBase(p0,p1,p2,va.uv.xy*s.uv.xy+s.uv.zw,vb.uv.xy*s.uv.xy+s.uv.zw,vc.uv.xy*s.uv.xy+s.uv.zw,w,vec4(0),base))
+      return vec3(1,0,1);
+    float logScale=clamp(log2(frame.reliefDepth.z/base.uvToWorld)*.5,-1.,1.);
+    return vec3(clamp(logScale,0.,1.),1-abs(logScale),clamp(-logScale,0.,1.));
+  }
+  mat3 toWorld=transpose(inverse(mat3(s.model)));
+  vec3 na=vertexNormal(va),nb=vertexNormal(vb),nc=vertexNormal(vc);
+  vec2 meshUv=va.uv.xy*w.x+vb.uv.xy*w.y+vc.uv.xy*w.z,found[2];
+  [[dont_unroll]] for(uint i=0u;i<2u;++i) {
+    reliefLinearReference=i==1u;
+    float offset;
+    if(!reliefDisplace(s,p0,p1,p2,va.uv.xy,vb.uv.xy,vc.uv.xy,normalize(toWorld*na),normalize(toWorld*nb),
+                       normalize(toWorld*nc),toWorld*(na*w.x+nb*w.y+nc*w.z),w,hit.wo,meshUv,vec2(0),vec2(0),
+                       found[i],offset)) {
+      reliefLinearReference=false;
+      return vec3(0);
+    }
+  }
+  reliefLinearReference=false;
+  vec2 size=vec2(textureSize(textures[nonuniformEXT(slot)],0));
+  float error=clamp(length((found[0]-found[1])*s.uv.xy*size)*.5,0.,1.);
+  return vec3(error,1-error,0);
 }
 vec3 offsetRay(vec3 p,vec3 n) {
   float units=frame.visibilityProbe.w>0?frame.visibilityProbe.w:16.0;

@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
     config(key, "0");
   config("bounces", "1");
   config("samples", "1");
-  for (const char *bad : {"12", "-1", "1.5", "garbage"})
+  for (const char *bad : {"19", "-1", "1.5", "garbage"})
     require(api.SetConfigVariable("rtx.native.pathtrace.debugView", bad) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS,
             "Invalid diagnostic accepted");
   uint64_t next = 1;

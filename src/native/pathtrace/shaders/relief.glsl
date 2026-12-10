@@ -362,6 +362,9 @@ float reliefViewFootprint(vec2 gx,vec2 gy,vec2 dirUv) {
   vec2 d=dirUv/l;
   return length(vec2(dot(gx,d),dot(gy,d)));
 }
+// The Cone Error debug view's reference: the view march in linear steps of
+// 1/256 of the depth, without cones or step LOD.
+bool reliefLinearReference=false;
 // The view march: (uv, march depth) of the first crossing.
 vec3 reliefTrace(ReliefRay ray,vec2 uv,vec2 gx,vec2 gy,vec3 viewDir,inout uint iterations) {
   float samples=reliefSamples(viewDir);
@@ -369,15 +372,23 @@ vec3 reliefTrace(ReliefRay ray,vec2 uv,vec2 gx,vec2 gy,vec3 viewDir,inout uint i
   float marchDepth=1-ray.start.z;
   ReliefStepLod lod=reliefStepLod(length(ray.dirUv)*marchDepth,reliefViewFootprint(gx,gy,ray.dirUv),marchDepth,
                                   1/samples);
+  uint coneSteps=reliefConeSteps();
+  if(reliefLinearReference) {
+    lod.skip=false;
+    lod.minStep=1./256;
+    lod.refinePrecision=0;
+    ray.field.cones=false;
+    coneSteps=0u;
+  }
   if(lod.skip) {
     // Less than a fraction of a pixel: the depth at the mesh's UV places it.
     iterations=1u;
     return ray.start+vec3(ray.dirUv,1)*(reliefSample(ray.field,uv).x-ray.start.z);
   }
   bool crossed;
-  return reliefMarch(ray.field,ray.start,ray.dirUv,lod.minStep,reliefConeSteps(),
-                     reliefConeSteps()+uint(ceil(marchDepth/lod.minStep))+1u,reliefBinarySteps(),
-                     lod.refinePrecision,1,crossed,iterations);
+  return reliefMarch(ray.field,ray.start,ray.dirUv,lod.minStep,coneSteps,
+                     coneSteps+uint(ceil(marchDepth/lod.minStep))+1u,reliefBinarySteps(),lod.refinePrecision,1,
+                     crossed,iterations);
 }
 // Depth offset: the along-ray world distance from the mesh point to the
 // relief point at march depth hitDepth (positive below the mesh).
