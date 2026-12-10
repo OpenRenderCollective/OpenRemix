@@ -996,6 +996,31 @@ namespace remix {
       frame.pathConfig[3] |= 0x8000u; // the camera's medium is a fog body (pathtrace.comp cameraMedium)
     if (options.playerModelShadows)
       frame.pathConfig[3] |= 0x10000u; // reflection-only instances cast shadows (scene.glsl shadowMask)
+    // SCCR displacement (relief.glsl). Off, or without a displaced material
+    // in the scene, every word stays zero. With shell tracing on, layer 1
+    // takes world-unit depth and a zero plane at the top of the field, as the
+    // shell's prisms do.
+    if (const auto &d = options.displacement; d.on() && flags.displacement) {
+      const bool shell = d.shellActive();
+      frame.reliefConfig[0] = 1u | (d.enableDepthOffset ? 2u : 0u) | (d.enableStableFrame ? 4u : 0u) |
+                              (d.enableDirectLighting ? 8u : 0u) | (d.enableIndirectLighting ? 16u : 0u) |
+                              (d.enableIndirectHit ? 32u : 0u) | (d.shell.foldGuard ? 64u : 0u) |
+                              (d.shell.shadows ? 128u : 0u) | (d.enablePSR ? 512u : 0u) |
+                              (d.mode == 1 ? 1024u : 0u);
+      frame.reliefConfig[1] = std::min(d.coneSteps, 255u) | std::min(d.binarySteps, 255u) << 8 |
+                              std::min(d.coneShadowSteps, 255u) << 16 | std::min(d.indirectShadowSteps, 255u) << 24;
+      frame.reliefConfig[2] = std::clamp(d.maxIterations, 1u, 0xffffu) | std::min(d.shell.maxSteps, 0xffffu) << 16;
+      frame.reliefConfig[3] = std::min(d.shell.maxPrisms, 255u) | std::min(d.shell.maxShadowPrisms, 255u) << 8;
+      frame.reliefDepth[0] = d.displacementFactor * d.displacementInFactor;
+      frame.reliefDepth[1] = d.displacementFactor * d.displacementOutFactor;
+      frame.reliefDepth[2] = d.referenceWorldUnitsPerUv;
+      frame.reliefDepth[3] = d.enableWorldUnitDepth || shell ? d.maxWorldUnitDepthScale : 1.f;
+      frame.reliefParams[0] = d.enableStepLod ? d.stepLodScale : 0.f;
+      frame.reliefParams[1] = d.enableCurvatureCorrection ? d.curvatureScale : 0.f;
+      frame.reliefParams[2] = shell ? 1.f : d.zeroPlane;
+      frame.reliefParams[3] = d.indirectShadowFootprintScale;
+      frame.reliefShell[0] = shell ? d.shell.maxDistance : 0.f;
+    }
     append(&frame, sizeof(frame));
     append(&options.localFireflyFilter, sizeof(options.localFireflyFilter));
     append(&options.translucencyDenoiser, sizeof(options.translucencyDenoiser));

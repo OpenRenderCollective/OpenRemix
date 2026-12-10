@@ -1070,6 +1070,9 @@ Hit rasterSurface(ivec2 pixel, vec3 origin, bool traceCamera) {
   float identity=imageLoad(primaryEmission,pixel).a;
   hit.identity=max(identity,0);
   hit.self=hit.color.rgb*clamp(-identity,0,1);hit.color.rgb-=hit.self;
+  // SCCR displacement's record (gbuffer.frag displace; zero: flat).
+  uvec4 relief=imageLoad(primaryRelief,pixel);
+  hit.reliefUv=uintBitsToFloat(relief.xy);hit.relief=relief.zw;
   vec4 pbr=imageLoad(primaryPbr,pixel);
   hit.ng=decodeGeometricNormal(pbr.zw);hit.rm=vec2(max(0,pbr.x),pbr.y);hit.pbr=pbr.x>=0;
   unpackPreviousW(previous.w,hit.ng,hit.historyValid,hit.lift,hit.horizon);

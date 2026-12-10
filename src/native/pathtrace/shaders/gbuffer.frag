@@ -5,6 +5,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
 #include "scene.glsl"
+#include "relief.glsl"
 layout(push_constant) uniform Draw {
   mat4 model;
   vec2 jitter;
@@ -32,6 +33,7 @@ layout(location=13) flat in vec3 cornerNormal1;
 layout(location=14) flat in vec3 cornerNormal2;
 layout(location=15) in vec4 woundW;
 layout(location=16) in vec3 woundH;
+layout(location=17) flat in uint triangleIndex;
 // The G-buffer's variants (recordPrimary): SOLID shades surfaces that discard
 // nowhere, PREPASS writes the depth of those that may, TESTED then shades them
 // where that depth is theirs. SOLID and TESTED test depth before they run.
@@ -59,6 +61,53 @@ float worldDepth() {
   if((draw.stableDepth&6u)==0u)return gl_FragCoord.z;
   return clamp(dot(draw.reverseDepth,vec4(position,1))/(frame.camera*vec4(position,1)).w,0,1);
 }
+#if !defined(STABLE_DEPTH)&&!defined(PREPASS)
+// SCCR displacement on a primary (relief.glsl): moves meshUv to where the
+// view ray meets the relief, and returns the G-buffer record (zero where the
+// surface does not displace here).
+uvec4 displace(Surface s,vec3 direction,inout vec2 meshUv) {
+  if(s.uv.x==0||s.uv.y==0)return uvec4(0);
+  uint first=triangleIndex*3u;
+  vec2 t0=s.vertices.v[s.indices.i[first]].uv.xy*s.uv.xy+s.uv.zw;
+  vec2 t1=s.vertices.v[s.indices.i[first+1u]].uv.xy*s.uv.xy+s.uv.zw;
+  vec2 t2=s.vertices.v[s.indices.i[first+2u]].uv.xy*s.uv.xy+s.uv.zw;
+  // Barycentrics of the hit, by least squares.
+  vec3 e1=corner1-corner0,e2=corner2-corner0,d=position-corner0;
+  float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
+  if(!(abs(det)>1e-20))return uvec4(0);
+  vec2 bc=vec2(d11*d20-d01*d21,d00*d21-d01*d20)/det;
+  vec3 bary=vec3(1-bc.x-bc.y,bc);
+  vec3 viewer=normalize(-direction);
+  vec3 triangleNormal=normalize(normal);
+  if(dot(triangleNormal,viewer)<0)triangleNormal=-triangleNormal;
+  // Vertex normals on the triangle normal's side.
+  float side=dot(cornerNormal0+cornerNormal1+cornerNormal2,triangleNormal)<0?-1.:1.;
+  vec4 curvature=reliefEdgeCurvature(corner0,corner1,corner2,cornerNormal0*side,cornerNormal1*side,
+                                     cornerNormal2*side,triangleNormal);
+  ReliefBase base;
+  if(!reliefBase(corner0,corner1,corner2,t0,t1,t2,bary,curvature,base))return uvec4(0);
+  // The parallax frame: the UV tangents with the interpolated normal, or
+  // the triangle's (stable frame: the relief moves rigidly with it).
+  vec3 frameNormal=triangleNormal;
+  if((frame.reliefConfig.x&reliefFlagStableFrame)==0u&&dot(authoredNormal,authoredNormal)>1e-12) {
+    frameNormal=normalize(authoredNormal);
+    if(dot(frameNormal,viewer)<0)frameNormal=-frameNormal;
+  }
+  vec3 viewFrame=inverse(mat3(base.tangent,base.bitangent,frameNormal))*viewer;
+  float frameLength=length(viewFrame);
+  vec3 viewDir=viewFrame/frameLength;
+  vec2 uv0=meshUv*s.uv.xy+s.uv.zw;
+  ReliefRay ray;
+  if(!reliefPrimaryRay(s,base,uv0,viewDir,ray))return uvec4(0);
+  uint iterations=0u;
+  vec3 hit=reliefTrace(ray,uv0,uvGradX*s.uv.xy,uvGradY*s.uv.xy,viewDir,iterations);
+  float offset=(frame.reliefConfig.x&reliefFlagDepthOffset)!=0u?reliefDepthOffset(ray,viewDir,frameLength,hit.z):0;
+  vec2 displaced=(hit.xy-s.uv.zw)/s.uv.xy;
+  if(any(isnan(displaced))||any(isinf(displaced)))return uvec4(0);
+  meshUv=displaced;
+  return reliefPack(displaced,triangleIndex,draw.surfaceIndex,false,false,offset);
+}
+#endif
 void main() {
   // The interpolated position, put back on its triangle's plane (through
   // its first corner). The rasterizer's interpolation leaves it off the plane
@@ -140,8 +189,22 @@ void main() {
   outDepth=1-worldDepth();
 #else
   vec3 emission,self;
+#ifdef PREPASS
+  vec2 shadedUv=uv;
+  uvec4 relief=uvec4(0);
   vec4 albedo=materialSurface(s,uv,color,true,emission,self);
   if(!visibleAlpha(s,albedo.a))discard;
+#else
+  // The material is read where the view ray meets the relief; coverage
+  // (alpha tests and cutouts) stays at the mesh's UV, as the depth prepass
+  // and traced rays see it.
+  vec2 shadedUv=uv;
+  uvec4 relief=reliefSurface(s)?displace(s,direction,shadedUv):uvec4(0);
+  vec4 albedo=materialSurface(s,shadedUv,color,true,emission,self);
+  if(reliefRecorded(relief)&&s.state.y!=7u)
+    albedo.a=materialAlphaOf(s,(alphaOperands(s)&1u)!=0?materialTexel(s,s.textureState.x,uv).a:1,color.a);
+  if(!visibleAlpha(s,albedo.a))discard;
+#endif
 #ifdef PREPASS
   // Depth alone: every discard above is the shading pass's own.
   outPosition=outNormal=outAlbedo=outPrevious=outEmission=outPbr=vec4(0);
@@ -156,7 +219,7 @@ void main() {
   vec3 n=normalize(normal);
   if(dot(n,direction)>0)n=-n;
   outPosition=vec4(position,1-worldDepth());
-  outRelief=uvec4(0);
+  outRelief=relief;
   // Zero is background, one opaque/cutout, two coverage, three a tinted sheet,
   // four a decal, five a measured sheet; plus 8 on a viewmodel, plus 16
   // for thin film, explicit metal colour or subsurface data requiring retracing.
@@ -168,8 +231,8 @@ void main() {
   vec3 b=cross(smoothNormal,t);
   if(dot(b,bitangent)<0)b=-b;
   bool measured=(s.material.x&measuredSheetMaterialFlag)!=0u&&frame.sheetMaterials!=0;
-  outNormal=vec4(materialNormal(s,uv,mat3(t,b,smoothNormal),normalize(-direction)),(decalSurface(s)?4:blendedAtAlpha(s,albedo.a)?(measured?5:(s.state.w&32)!=0?3:2):1)+((draw.stableDepth&2u)!=0u?8:0)+((filmed(s)||(s.material.x&256u)!=0u||subsurfaced(s))?16:0)+((s.state.w&0x3c07000u)!=0u?32:0));
-  vec2 rm=materialParameters(s,uv,albedo.rgb);
+  outNormal=vec4(materialNormal(s,shadedUv,mat3(t,b,smoothNormal),normalize(-direction)),(decalSurface(s)?4:blendedAtAlpha(s,albedo.a)?(measured?5:(s.state.w&32)!=0?3:2):1)+((draw.stableDepth&2u)!=0u?8:0)+((filmed(s)||(s.material.x&256u)!=0u||subsurfaced(s))?16:0)+((s.state.w&0x3c07000u)!=0u?32:0));
+  vec2 rm=materialParameters(s,shadedUv,albedo.rgb);
   outPbr=vec4(s.pbr.z!=0?rm.x:-1,rm.y,encodeGeometricNormal(n));
   outAlbedo=vec4(albedo.rgb+self,albedo.a);
   // Shadow rays leave smooth-shaded triangles lifted, and light sampling
