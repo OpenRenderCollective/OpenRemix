@@ -237,15 +237,23 @@ namespace remix::trace {
   // `noise` (strength, cells per world unit, reach in world units, the fog
   // colour's samples), moves `wind` (world units, kept whole in double) with
   // the wind for `seconds` across the plane of `upAxis`, and gives it in each
-  // noise's cells, wrapped by the 256 cells the noise repeats over (the
-  // shader's floats stay precise): `windCells` the fog's, `sun` the sun
-  // glow's (xyz) with its cells per world unit (w; 0: the fog's noise).
+  // noise's cells, wrapped by 512 (twice the 256 cells the noise repeats
+  // over, for the warp's field at half the noise's frequency; the shader's
+  // floats stay precise): `windCells` the fog's, `sun` the sun glow's (xyz)
+  // with its cells per world unit (w; 0: the fog's noise). `phase` (the
+  // warp field's drift in its cells, kept whole in double) moves with
+  // volumetricRasterNoiseWarpSpeed and is given wrapped by 256 in
+  // windCells[3]. `detail`: the octaves, the warp in the noise's cells and
+  // `pixelAngle`, the radians a pixel spans (for leaving out octaves finer
+  // than the screen shows).
   // False (all zero): no noise.
-  inline bool rasterFogNoise(const TraceOptions &options, uint32_t upAxis, float seconds, double wind[3],
-                             float noise[4], float windCells[4], float sun[4]) {
+  inline bool rasterFogNoise(const TraceOptions &options, uint32_t upAxis, float seconds, float pixelAngle,
+                             double wind[3], double &phase, float noise[4], float windCells[4], float sun[4],
+                             float detail[4]) {
     std::fill_n(noise, 4, 0.f);
     std::fill_n(windCells, 4, 0.f);
     std::fill_n(sun, 4, 0.f);
+    std::fill_n(detail, 4, 0.f);
     const float strength = std::clamp(options.volumetricRasterNoise, 0.f, 1.f);
     if (!(strength > 0) || !(options.sceneScale > 0))
       return false;
@@ -266,11 +274,20 @@ namespace remix::trace {
         wind[i] = 0;
       auto cells = [&](float perUnit) {
         const double c = wind[i] * perUnit;
-        return float(c - 256 * std::floor(c / 256));
+        return float(c - 512 * std::floor(c / 512));
       };
       windCells[i] = cells(noise[1]);
       sun[i] = sun[3] > 0 ? cells(sun[3]) : 0;
     }
+    detail[0] = float(std::clamp(options.volumetricRasterNoiseOctaves, 1u, 6u));
+    detail[1] = std::clamp(options.volumetricRasterNoiseWarp, 0.f, 4.f);
+    detail[2] = std::isfinite(pixelAngle) ? std::max(pixelAngle, 0.f) : 0.f;
+    // The warp's field has cells twice the noise's.
+    phase += double(std::max(options.volumetricRasterNoiseWarpSpeed, 0.f)) / options.sceneScale * noise[1] * .5 *
+             std::clamp(double(seconds), 0., .1);
+    if (!std::isfinite(phase) || std::abs(phase) > 1e12)
+      phase = 0;
+    windCells[3] = float(phase - 256 * std::floor(phase / 256));
     return true;
   }
 

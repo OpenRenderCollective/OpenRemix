@@ -136,14 +136,30 @@ namespace remix {
     std::fill_n(frame.volumeNoise, 4, 0.f);
     std::fill_n(frame.volumeNoiseOffset, 4, 0.f);
     std::fill_n(frame.volumeNoiseSun, 4, 0.f);
+    std::fill_n(frame.volumeNoiseDetail, 4, 0.f);
     auto rasterNoise = [&] {
+      // The radians the centre pixel spans vertically (eye-relative: the
+      // inverse projection's directions at NDC y 0 and one pixel up).
+      const auto &m = frame.inverseCameraRelative;
+      auto at = [&](float y, float out[3]) {
+        const float w = m[7] * y + m[11] * .5f + m[15];
+        for (int r = 0; r < 3; ++r)
+          out[r] = (m[4 + r] * y + m[8 + r] * .5f + m[12 + r]) / w;
+      };
+      float a[3], b[3];
+      at(0, a);
+      at(2.f / float(std::max(frame.target[1], 1u)), b);
+      const float cross[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+      const float pixelAngle = std::atan2(std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]),
+                                          a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
       const auto now = std::chrono::steady_clock::now();
       const float seconds = v.noiseTime == std::chrono::steady_clock::time_point{} || options.accumulate
                                 ? 0.f
                                 : std::chrono::duration<float>(now - v.noiseTime).count();
       v.noiseTime = now;
-      trace::rasterFogNoise(options, uint32_t(frame.upAxis), seconds, v.noiseWind, frame.volumeNoise,
-                            frame.volumeNoiseOffset, frame.volumeNoiseSun);
+      trace::rasterFogNoise(options, uint32_t(frame.upAxis), seconds, pixelAngle, v.noiseWind, v.noiseWarp,
+                            frame.volumeNoise, frame.volumeNoiseOffset, frame.volumeNoiseSun,
+                            frame.volumeNoiseDetail);
       return true;
     };
     // Raster fog: constants (volume_policy.h rasterFog), and for its glow a

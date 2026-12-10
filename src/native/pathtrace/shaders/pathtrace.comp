@@ -3953,32 +3953,74 @@ float rasterFogAmountScaled(float viewDepth,float mean) {
   return 1-exp(-(frame.volumeParams.w==2?k*k:k)*mean);
 }
 // Raster fog's density noise (volume_policy.h rasterFogNoise; frame.volumeNoise
-// x strength, y cells per world unit, z reach, w the fog colour's samples):
+// x strength, y cells per world unit, z reach, w the fog colour's samples;
+// frame.volumeNoiseDetail x octaves, y warp in cells, z radians a pixel):
 // value noise on a lattice of hashed corners, repeating every 256 cells (the
-// wind's offset wraps by that).
-float rasterNoise3(vec3 p) {
+// wind's offset wraps by 512, the warp's phase by 256).
+// One hash a corner: its coordinates (each wrapped by 256) packed into 24
+// bits, the octave's seed above them. (Three nested hashes a corner were
+// most of the fog's cost.)
+float rasterNoiseCorner(uint h) { return float(h>>8)*(1./16777216.); }
+float rasterNoise3(vec3 p,uint seed) {
   vec3 i=floor(p),f=p-i;
   f=f*f*(3-2*f);
-  uvec3 c=uvec3(ivec3(i))&255u;
-  float corner[8];
-  for(uint k=0u;k<8u;++k) {
-    uvec3 at=(c+uvec3(k&1u,(k>>1)&1u,(k>>2)&1u))&255u;
-    corner[k]=float(hash(at.x+hash(at.y+hash(at.z+0x5bd1e995u)))>>8)*(1./16777216.);
-  }
-  return mix(mix(mix(corner[0],corner[1],f.x),mix(corner[2],corner[3],f.x),f.y),
-             mix(mix(corner[4],corner[5],f.x),mix(corner[6],corner[7],f.x),f.y),f.z);
+  uvec3 c=uvec3(ivec3(i))&255u,d=(c+1u)&255u;
+  uint y0=c.y<<8,y1=d.y<<8,z0=(c.z<<16)|seed,z1=(d.z<<16)|seed;
+  return mix(mix(mix(rasterNoiseCorner(hash(c.x|y0|z0)),rasterNoiseCorner(hash(d.x|y0|z0)),f.x),
+                 mix(rasterNoiseCorner(hash(c.x|y1|z0)),rasterNoiseCorner(hash(d.x|y1|z0)),f.x),f.y),
+             mix(mix(rasterNoiseCorner(hash(c.x|y0|z1)),rasterNoiseCorner(hash(d.x|y0|z1)),f.x),
+                 mix(rasterNoiseCorner(hash(c.x|y1|z1)),rasterNoiseCorner(hash(d.x|y1|z1)),f.x),f.y),f.z);
 }
-// How dense the fog is at world point `p`, about 1 on average: three octaves,
-// each finer one blown faster by the wind (whole multiples of the offset, so
-// they too wrap with it), so the fog billows as it drifts. Pulled apart by a
-// smoothstep into thick patches and clear gaps, as much as the strength says.
+// Three channels of value noise from the same eight hashes (ten bits each),
+// in [-1, 1]: the warp's displacement.
+vec3 rasterNoiseCorner3(uint h) { return vec3(h&1023u,(h>>10)&1023u,(h>>20)&1023u)*(2./1023.)-1; }
+vec3 rasterNoise3v(vec3 p) {
+  vec3 i=floor(p),f=p-i;
+  f=f*f*(3-2*f);
+  uvec3 c=uvec3(ivec3(i))&255u,d=(c+1u)&255u;
+  uint y0=c.y<<8,y1=d.y<<8,z0=(c.z<<16)|0xff000000u,z1=(d.z<<16)|0xff000000u;
+  return mix(mix(mix(rasterNoiseCorner3(hash(c.x|y0|z0)),rasterNoiseCorner3(hash(d.x|y0|z0)),f.x),
+                 mix(rasterNoiseCorner3(hash(c.x|y1|z0)),rasterNoiseCorner3(hash(d.x|y1|z0)),f.x),f.y),
+             mix(mix(rasterNoiseCorner3(hash(c.x|y0|z1)),rasterNoiseCorner3(hash(d.x|y0|z1)),f.x),
+                 mix(rasterNoiseCorner3(hash(c.x|y1|z1)),rasterNoiseCorner3(hash(d.x|y1|z1)),f.x),f.y),f.z);
+}
+// How dense the fog is at world point `p`, about 1 on average: up to six
+// octaves (volumeNoiseDetail.x), each half the size and half the weight of
+// the one before, the finer ones blown faster by the wind (whole multiples of
+// its offset, so they too wrap with it), so the fog billows as it drifts.
+// Warped (volumeNoiseDetail.y): a coarser field of displacements, carried by
+// the wind and drifting along the up axis on a clock of its own (the phase,
+// volumeNoiseOffset.w), bends the octaves' lattice, so the fog's shapes
+// curl and change as they go rather than sliding past whole. An octave whose
+// cells are under two pixels across at `p` (volumeNoiseDetail.z) fades to its
+// mean and those after it are not taken: far fog costs a couple of octaves,
+// with the same mean density. Pulled apart by a smoothstep into thick
+// patches and clear gaps, as much as the strength says.
 // `perUnit`: the noise's cells per world unit; `wind`: the wind's offset in
-// those cells (wrapped by the 256 they repeat over).
+// those cells (wrapped by 512).
 float rasterFogNoise(vec3 p,float perUnit,vec3 wind) {
-  vec3 q=p*perUnit;
-  float n=rasterNoise3(q-wind)*.5714
-         +rasterNoise3((q-wind*2)*2+vec3(17.3,5.1,41.7))*.2857
-         +rasterNoise3((q-wind*3)*4+vec3(3.7,29.9,11.3))*.1429;
+  vec3 q=p*perUnit-wind;
+  if(frame.volumeNoiseDetail.y>0) {
+    vec3 at=q*.5;
+    at[uint(frame.upAxis)]+=frame.volumeNoiseOffset.w;
+    q+=rasterNoise3v(at)*frame.volumeNoiseDetail.y;
+  }
+  uint octaves=clamp(uint(frame.volumeNoiseDetail.x),1u,6u);
+  // log2 of the first octave's cells across over two pixels' footprint at p.
+  float footprint=2*frame.volumeNoiseDetail.z*length(p-frame.eye.xyz)*perUnit;
+  float detail=footprint>0?-log2(footprint):64.;
+  float n=0,weight=1,total=0,scale=1;
+  for(uint o=0u;o<octaves;++o) {
+    float shown=clamp(detail-float(o),0,1);
+    // (The first octave is always taken: the fog keeps its large shapes.)
+    if(o>0u&&shown<=0)break;
+    vec3 at=(q-wind*float(min(o,2u)))*scale;
+    n+=weight*(o==0u?rasterNoise3(at,0u):mix(.5,rasterNoise3(at,o<<24),shown));
+    total+=weight;weight*=.5;scale*=2;
+  }
+  // The octaves not taken at their mean.
+  float weights=2*(1-exp2(-float(octaves)));
+  n=(n+.5*(weights-total))/weights;
   return mix(1,2*smoothstep(.25,.75,n),frame.volumeNoise.x);
 }
 float rasterFogDensity(vec3 p) {

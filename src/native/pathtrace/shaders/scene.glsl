@@ -155,8 +155,9 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 volumeShafts[160]; // remixapi_DrawVolumeShaftsEXT, 5 per shaft (volume_policy.h packVolumeShaft)
   uvec4 volumeShaftConfig; // shafts drawn, reserved
   vec4 volumeNoise; // raster fog noise (pathtrace.comp rasterFogDensity): strength (0 off), cells per world unit, reach (world units), fog colour samples
-  vec4 volumeNoiseOffset; // the wind's offset in the noise's cells (wrapped by 256); w reserved
+  vec4 volumeNoiseOffset; // the wind's offset in the noise's cells (wrapped by 512); w the warp's phase in its cells (wrapped by 256)
   vec4 volumeNoiseSun; // the sun glow's noise: the wind's offset in its cells, w its cells per world unit (0: the fog's noise)
+  vec4 volumeNoiseDetail; // octaves, warp (in the noise's cells), radians a pixel spans, reserved
   // SCCR displacement (pathtrace/gpu.h, relief.glsl; zero: off): flags and
   // budgets; depth factors and scales; step LOD, curvature, zero plane,
   // indirect shadow footprint; the shell's hand-off distance.

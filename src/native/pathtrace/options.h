@@ -406,7 +406,14 @@ namespace remix {
     // fog is even: far noise only shimmers); the fog colour takes
     // volumetricRasterNoiseSteps samples of it. The sun's glow takes noise of
     // its own size, volumetricRasterNoiseSunScale meters (0: the fog's).
+    // volumetricRasterNoiseOctaves octaves (1 to 6; those under two pixels
+    // across are left out). volumetricRasterNoiseWarp: how far a coarser
+    // field bends the noise, in its largest cells (0: none), the field
+    // drifting volumetricRasterNoiseWarpSpeed meters a second along the up
+    // axis, so the fog's shapes change as they drift.
     float volumetricRasterNoiseSunScale = 2;
+    uint32_t volumetricRasterNoiseOctaves = 5;
+    float volumetricRasterNoiseWarp = .8f, volumetricRasterNoiseWarpSpeed = .12f;
     float volumetricRasterNoise = 1, volumetricRasterNoiseScale = .8f, volumetricRasterNoiseSpeed = .27f;
     float volumetricRasterNoiseDirection = 139, volumetricRasterNoiseDistance = 7;
     uint32_t volumetricRasterNoiseSteps = 8;
