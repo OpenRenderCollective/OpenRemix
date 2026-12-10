@@ -616,8 +616,10 @@ namespace remix {
       g.micromapLevelLimit = std::min(micromap.maxOpacity4StateSubdivisionLevel, scene::OpacityMicromap::maxLevel);
     }
 #undef LOAD
-    VkDescriptorSetLayoutBinding bindings[17] = {};
-    for (unsigned i = 0; i < 17; ++i) {
+    // 8-14 and 17: the primary images (pathtrace.comp; 17 the SCCR relief
+    // record), 15 the material guide, 16 the view effects.
+    VkDescriptorSetLayoutBinding bindings[18] = {};
+    for (unsigned i = 0; i < 18; ++i) {
       bindings[i] = {.binding = i,
                      .descriptorCount = i == 6 ? textureLimit : 1u,
                      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT |
@@ -632,13 +634,13 @@ namespace remix {
                    : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     }
     VkDescriptorSetLayoutCreateInfo setLayout = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 17, .pBindings = bindings};
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 18, .pBindings = bindings};
     check(pipeline::createDescriptorSetLayout(device, &setLayout, nullptr, &g.setLayout));
     VkDescriptorPoolSize poolSizes[] = {
         {g.software ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 2},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 12},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 13},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, textureLimit}};
     for (auto &size : poolSizes)
       size.descriptorCount *= gpuFrameCount;

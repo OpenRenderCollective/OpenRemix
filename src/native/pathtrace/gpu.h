@@ -318,10 +318,22 @@ namespace remix::trace::detail {
     // sun glow's noise: the wind's offset in its cells, its cells per world
     // unit (0: the fog's noise).
     float volumeNoise[4] = {}, volumeNoiseOffset[4] = {}, volumeNoiseSun[4] = {};
+    // SCCR displacement (relief.glsl; rendering.cpp fills them, zero: off).
+    // reliefConfig: x flags (relief.glsl reliefFlag*), y cone steps | binary
+    // steps << 8 | shadow cone steps << 16 | indirect shadow steps << 24,
+    // z most iterations | shell steps << 16, w shell prisms | shell shadow
+    // prisms << 8. reliefDepth: in and out factors, reference world units
+    // per UV, largest world-unit depth scale (1: off). reliefParams: step LOD
+    // scale (0 off), curvature scale (0 off), zero plane (negative: the
+    // material's split), indirect shadow footprint scale. reliefShell: the
+    // shell march's hand-off distance (0: no shell march); the rest reserved.
+    uint32_t reliefConfig[4] = {};
+    float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 64);
+                offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 64 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 128);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -729,7 +741,9 @@ namespace remix {
     // The frame's primary draws (the frame tables' static prefix, then the rest).
     size_t primaryCount() const { return tables.primaryCount(); }
     const PrimaryDraw &primaryDraw(size_t i) const { return tables.primary(i); }
-    std::unique_ptr<Image> primary[7];
+    // gbuffer.cpp createPrimary: position, normal, albedo, previous position,
+    // stable depth, emission, PBR, SCCR relief record (primaryRelief).
+    std::unique_ptr<Image> primary[8];
     // Render resolution, written by the primary surface replacement pass: the
     // effects of the view a screen or portal shows at each pixel (chromatic
     // aberration in pixels of a 1920-wide output, saturation, contrast; w 1),
@@ -740,10 +754,10 @@ namespace remix {
     VkRenderPass primaryPass[2] = {};
     VkFramebuffer primaryFramebuffer[2] = {};
     // TraceOptions::lightingScale: the G-buffer at the upscaler's render size
-    // (position, normal, albedo, previous position, emission, PBR; pass 0's
-    // render pass and pipeline), while `extent` and everything traced are
-    // 1/scale of it. Null and zero without.
-    std::unique_ptr<Image> geometry[6];
+    // (position, normal, albedo, previous position, emission, PBR, relief;
+    // pass 0's render pass and pipeline), while `extent` and everything
+    // traced are 1/scale of it. Null and zero without.
+    std::unique_ptr<Image> geometry[7];
     VkFramebuffer geometryFramebuffer = {};
     // The lighting's G-buffer is then the geometry's, one pixel of every
     // scale x scale taken (a nearest blit), where the formats can be blitted;

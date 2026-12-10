@@ -80,8 +80,14 @@ namespace remix::trace::detail {
     // pbrSurface:   albedoBias (r, g, b), normalStrength
     float pbrScaleBias[4] = {1.f, 0.f, 1.f, 0.f};
     float pbrSurface[4] = {0.f, 0.f, 0.f, 1.f};
+    // SCCR displacement (reliefFields): the relief field's slot + 1 (bits
+    // 0-15) | cones in G (bit 16) | shell eligible (bit 17), float bits of
+    // displace in and out; the shell data's address (0: none).
+    uint32_t relief[4] = {};
+    uint64_t shell = 0, shellReserved = 0;
   };
-  static_assert(sizeof(TraceSurface) == 400);
+  static_assert(sizeof(TraceSurface) == 432 && offsetof(TraceSurface, relief) == 400 &&
+                offsetof(TraceSurface, shell) == 416);
   // IEEE binary16 bits of v, rounded to nearest (subnormals kept).
   inline uint32_t halfBits(float v) {
     uint32_t bits;
@@ -93,6 +99,17 @@ namespace remix::trace::detail {
     std::memcpy(&bits, &a, 4);
     bits += 0x1000u; // round
     return sign | (((bits >> 23) - 112) << 10) | (bits >> 13 & 0x3ffu);
+  }
+  // SCCR displacement's material fields (TraceSurface::relief) without the
+  // relief field's slot: cones in G (bit 16), then the depths' float bits.
+  // Zero for a material that is not displaced (scene::displacedMaterial).
+  inline void reliefFields(const scene::Material &material, uint32_t relief[4]) {
+    std::fill_n(relief, 4, 0u);
+    if (!scene::displacedMaterial(material))
+      return;
+    relief[0] = material.reliefCones ? 1u << 16 : 0u;
+    std::memcpy(&relief[1], &material.displaceIn, 4);
+    std::memcpy(&relief[2], &material.displaceOut, 4);
   }
   // The material-only fields of a surface. A remapped map's bias takes its
   // constant's place in pbr (unused beside a map) and its scale material[1 +
@@ -394,6 +411,7 @@ namespace remix::trace {
     uint32_t subsurfaceMaps[4] = {};
     float pbrScaleBias[4] = {1.f, 0.f, 1.f, 0.f};
     float pbrSurface[4] = {0.f, 0.f, 0.f, 1.f};
+    uint32_t relief[4] = {}; // TraceSurface::relief
   };
   // One entry of the frame's texture descriptor array, in first-use order:
   // Albedo (sampledMaterial), Map (sampledTexture of *texture) or Emission.
@@ -511,6 +529,7 @@ namespace remix::trace {
       // (moving; sharp ones need both).
       bool sharpReceivers = false, dynamicReceivers = false, dynamicSharpReceivers = false;
       bool subsurface = false; // a material scatters below its surface (scene::Material::subsurface)
+      bool displacement = false; // a material is displaced (scene::displacedMaterial)
       // A blended layer shadow rays meet even with skipBlendedSecondaryRays
       // (blendedShadows): its instance is not wholly blended.
       bool shadowBlended = false;
@@ -519,6 +538,7 @@ namespace remix::trace {
         shadowBlended |= o.shadowBlended;
         decal |= o.decal;
         subsurface |= o.subsurface;
+        displacement |= o.displacement;
         receivers |= o.receivers;
         usesAnimationTime |= o.usesAnimationTime;
         sharpReceivers |= o.sharpReceivers;
@@ -874,6 +894,7 @@ namespace remix::trace {
                             (material.colorModulation &&
                              (material.colorModulation->scroll[0] != 0 || material.colorModulation->scroll[1] != 0));
       f.subsurface = material.subsurface.weight > 0;
+      f.displacement = scene::displacedMaterial(material);
       const float effectiveRoughness =
           std::clamp(material.roughness * material.roughnessScale + material.roughnessBias, 0.f, 1.f);
       const bool rough =
@@ -903,6 +924,7 @@ namespace remix::trace {
       entry.pbrScaleBias[3] = material.metallicBias;
       std::copy_n(material.albedoBias, 3, entry.pbrSurface);
       entry.pbrSurface[3] = material.normalStrength;
+      detail::reliefFields(material, entry.relief);
       return entry;
     }
 
@@ -936,9 +958,10 @@ namespace remix::trace {
       detail::subsurfaceFields(material, value.subsurface, value.subsurfaceColor, value.subsurfaceThin,
                                value.subsurfaceMaps);
       const auto decode = scene::materialDecode(material);
-      // The roughness, metallic and normal maps, the film's thickness map, then
-      // the subsurface maps.
+      // The roughness, metallic and normal maps, the film's thickness map, the
+      // subsurface maps, then a displaced material's relief field.
       const auto &sss = material.subsurface;
+      detail::reliefFields(material, value.relief);
       const std::shared_ptr<scene::Texture> *textures[] = {&material.roughnessTexture,
                                                            &material.metallicTexture,
                                                            &material.normalTexture,
@@ -946,13 +969,16 @@ namespace remix::trace {
                                                            &sss.transmittanceTexture,
                                                            &sss.thicknessTexture,
                                                            sss.diffusionProfile ? &sss.radiusTexture
-                                                                                : &sss.singleScatteringAlbedoTexture};
-      uint32_t filmMap = 0;
-      uint32_t *slotsOut[] = {&value.pbrTextures[0],    &value.pbrTextures[1],    &value.pbrTextures[2],   &filmMap,
-                              &value.subsurfaceMaps[0], &value.subsurfaceMaps[1], &value.subsurfaceMaps[2]};
-      for (unsigned i = 0; i < 7; ++i) {
+                                                                                : &sss.singleScatteringAlbedoTexture,
+                                                           &material.reliefField};
+      uint32_t filmMap = 0, reliefMap = 0;
+      uint32_t *slotsOut[] = {&value.pbrTextures[0],    &value.pbrTextures[1],    &value.pbrTextures[2],
+                              &filmMap,                 &value.subsurfaceMaps[0], &value.subsurfaceMaps[1],
+                              &value.subsurfaceMaps[2], &reliefMap};
+      for (unsigned i = 0; i < 8; ++i) {
         const auto &map = *textures[i];
-        if (!map || (i == 3 && value.film[0] <= 0) || (i > 3 && value.subsurface[3] <= 0))
+        if (!map || (i == 3 && value.film[0] <= 0) || (i > 3 && i < 7 && value.subsurface[3] <= 0) ||
+            (i == 7 && !value.relief[1] && !value.relief[2]))
           continue;
         const MapKey key{map.get(), material.filter, material.wrapU, material.wrapV};
         if (prefixMaps)
@@ -971,6 +997,12 @@ namespace remix::trace {
         *slotsOut[i] = index->second + 1;
       }
       value.filmMaps[3] |= filmMap;
+      // The slot + 1 fits 16 bits (textureLimit is far below); beyond, the
+      // surface is not displaced.
+      if (reliefMap && reliefMap < 0x10000u)
+        value.relief[0] |= reliefMap;
+      else
+        std::fill_n(value.relief, 4, 0u);
       // A gradient map's or portal rim's textures, each through its own
       // sampler (a sampler material's albedo descriptor), in the film's fields.
       auto sampled = [&](const std::shared_ptr<scene::Material> &sampler) {
@@ -1043,8 +1075,10 @@ namespace remix::trace {
       entry.pbrScaleBias[3] = material.metallicBias;
       std::copy_n(material.albedoBias, 3, entry.pbrSurface);
       entry.pbrSurface[3] = material.normalStrength;
+      std::copy_n(value.relief, 4, entry.relief);
       append(entry.pbrScaleBias, sizeof(entry.pbrScaleBias));
       append(entry.pbrSurface, sizeof(entry.pbrSurface));
+      append(entry.relief, sizeof(entry.relief));
       return entry;
     }
 
@@ -1178,6 +1212,7 @@ namespace remix::trace {
         std::copy_n(entry.subsurfaceMaps, 4, value.subsurfaceMaps);
         std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
         std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
+        std::copy_n(entry.relief, 4, value.relief);
         value.vertices = view.vertices.at(surface.surfaceIndex)->address;
         if (wounded) {
           value.textureState[1] = uint32_t(recordIndex);
@@ -1569,6 +1604,7 @@ namespace remix::trace {
             std::copy_n(entry.subsurfaceMaps, 4, value.subsurfaceMaps);
             std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
             std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
+            std::copy_n(entry.relief, 4, value.relief);
             out[s] = value;
           }
           for (size_t d = 0; d < unit.primary.size(); ++d) {

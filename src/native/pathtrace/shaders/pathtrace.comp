@@ -89,6 +89,9 @@ layout(set=0,binding=15,rgba16f) uniform image2D meterMaterial;
 // pixels of a 1920-wide output, y saturation, z contrast, w 1 (0 elsewhere).
 // Written by the primary surface replacement pass.
 layout(set=0,binding=16,rgba16f) uniform image2D viewEffects;
+// SCCR displacement's primary record (relief.glsl reliefPack; all zero: not
+// displaced): the displaced UV, triangle, surface and depth offset.
+layout(set=0,binding=17,rgba32ui) PRIMARY_ACCESS uniform uimage2D primaryRelief;
 
 // Per-dispatch switches, pushed with the pipeline (Gpu::bindTrace). They were
 // specialization constants: as variants each cost a 20-45 s compile, while
@@ -252,7 +255,7 @@ bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
 }
 // color: what the surface reflects. self: the part of its colour that emits
 // instead (remixapi_MaterialInfoSelfIlluminationEXT), set with the emission.
-struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; };
+struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; vec2 reliefUv; uvec2 relief; };
 // An additively blended layer (scene.glsl additiveHit): zero coverage, its
 // emission added whole and everything behind it passed. A coverage layer
 // never has zero coverage (visibleAlpha; the G-buffer keeps at least 1/255).
@@ -619,7 +622,7 @@ Intersection nearest(vec3 origin,vec3 direction,float maximum,float minimum) {
 Hit missedHit(vec3 direction,float maximum) {
   Hit hit; hit.t=maximum; hit.p=vec3(0);hit.n=vec3(0);hit.color=vec4(0);hit.blended=false;hit.blendedDraw=false;hit.decal=false;hit.decalMode=0u;hit.cacheable=false;hit.previousPosition=vec3(0);hit.previousNormal=vec3(0);hit.historyValid=false;
   hit.sheetIndex=0u;hit.sheetDepth=vec3(0);
-  hit.emission=vec3(0);hit.self=vec3(0);hit.tinted=false;hit.thick=vec2(0);hit.film=vec4(0);hit.sss=vec4(0);hit.surface=-1;
+  hit.emission=vec3(0);hit.self=vec3(0);hit.tinted=false;hit.thick=vec2(0);hit.film=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   hit.identity=0;hit.ng=vec3(0);hit.wo=-direction;hit.rm=vec2(1,0);hit.pbr=false;hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);
   return hit;
 }
@@ -1050,7 +1053,7 @@ Hit rasterSurface(ivec2 pixel, vec3 origin, bool traceCamera) {
   // which the G-buffer does not hold: film.x -1 has its ray traced again
   // (gbuffer.frag); plus 32: a screen camera's surface (the PSR pass
   // replaces it; replaceMirror).
-  Hit hit;hit.film=vec4(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;
+  Hit hit;hit.film=vec4(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   if(normal.w>=32)normal.w-=32;
   if(normal.w>=16){normal.w-=16;hit.film.x=-1;}
   if(normal.w>=8){normal.w-=8;viewModelPath=true;}
@@ -1303,6 +1306,7 @@ bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
   hit.emission=vec3(er,eb.x);hit.self=vec3(eb.y,sg);hit.previousNormal=unpackOctahedral(r4.w);
   hit.blended=false;hit.decal=false;hit.decalMode=0u;hit.tinted=false;hit.identity=0;hit.thick=vec2(0);
   hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.primitive=0u;
+  hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   return true;
 }
 // The pixel's primary surface (raster G-buffer or camera ray, a painted
@@ -2668,6 +2672,7 @@ bool wavefrontSteps(PathState s) { return s.going&&s.bounce<frame.config.y; }
 // The path's first vertex as its steps use it: its material factor.
 Hit wavefrontPrimary(PathState s) {
   Hit hit;hit.pbr=false;hit.color=vec4(s.factor,1);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);
+  hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   return hit;
 }
 // Planes 6-8: the extra sky rays, IndirectPrimary and the lobe's results.
@@ -2977,7 +2982,7 @@ void wavefrontLocalKernel() {
   hit.pbr=(r4.w&1u)!=0u;hit.blended=(r4.w&4u)!=0u;hit.blendedDraw=hit.blended;hit.sheetIndex=r4.w>>8;
   hit.decal=false;hit.decalMode=0u;hit.tinted=false;hit.cacheable=false;hit.previousPosition=hit.p;
   hit.previousNormal=hit.n;hit.historyValid=false;hit.emission=vec3(0);hit.identity=0;hit.self=vec3(0);
-  hit.thick=vec2(0);hit.sss=vec4(0);hit.surface=-1;
+  hit.thick=vec2(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   emissiveSpecularFromPaths=(r4.w&2u)!=0u;
   pathDebugVertex=true;
   float distance;vec3 specular;
@@ -3470,6 +3475,7 @@ void storePrimary(ivec2 pixel,Hit hit,float kind) {
   imageStore(primaryPrevious,pixel,vec4(hit.previousPosition,packPreviousW(hit.historyValid,hit.lift,hit.horizon,hit.ng)));
   imageStore(primaryEmission,pixel,vec4(hit.emission,hit.identity>0?hit.identity:-selfShare(hit.color.rgb,hit.self)));
   imageStore(primaryPbr,pixel,vec4(hit.pbr?hit.rm.x:-1,hit.rm.y,encodeGeometricNormal(hit.ng)));
+  imageStore(primaryRelief,pixel,uvec4(floatBitsToUint(hit.reliefUv),hit.relief));
 }
 // Primary surface replacement (dxvk-remix PSR, NRD sample's delta event):
 // a mirror's reflection is deterministic, so the surface it shows replaces
@@ -4413,7 +4419,7 @@ void main() {
   bool front=abs(signedCount)==1||(abs(signedCount)>1&&multiSheetFallback);
   vec3 origin,direction;
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
-  Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;
+  Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   uint passed;
   // The layers past the front one are walked only past additive layers in front.
   primaryLayerKeys=abs(signedCount)>1;
@@ -5129,7 +5135,7 @@ void main() {
   if(sheetCount>1)return;
 #endif
   if(layeredComposition&&sheetCount<=1)return; // the front composition's
-  Hit primary;primary.p=vec3(0);primary.n=vec3(0);primary.blended=false;primary.pbr=false;primary.thick=vec2(0);primary.sheetIndex=0u;primary.sheetDepth=vec3(0);primary.film=vec4(0);primary.lift=0;primary.horizon=vec3(0);primary.metal=vec4(0);primary.sss=vec4(0);primary.surface=-1;
+  Hit primary;primary.p=vec3(0);primary.n=vec3(0);primary.blended=false;primary.pbr=false;primary.thick=vec2(0);primary.sheetIndex=0u;primary.sheetDepth=vec3(0);primary.film=vec4(0);primary.lift=0;primary.horizon=vec3(0);primary.metal=vec4(0);primary.sss=vec4(0);primary.surface=-1;primary.reliefUv=vec2(0);primary.relief=uvec2(0);
   if(sheetCount!=0
 #ifdef SINGLE_SHEET_PASS
       &&(sheetCount==1||multiSheetFallback)

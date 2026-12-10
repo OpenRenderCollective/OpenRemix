@@ -1443,12 +1443,13 @@ namespace remix {
         {VK_NULL_HANDLE, primary[6]->view, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, postProcessing->materialGuide() ? postProcessing->materialGuide() : primary[6]->view,
          VK_IMAGE_LAYOUT_GENERAL},
-        {VK_NULL_HANDLE, viewEffects->view, VK_IMAGE_LAYOUT_GENERAL}};
+        {VK_NULL_HANDLE, viewEffects->view, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, primary[7]->view, VK_IMAGE_LAYOUT_GENERAL}};
     VkWriteDescriptorSetAccelerationStructureKHR structures[2] = {};
     // Software: the first word of each top level (pathtrace.comp).
     VkDescriptorBufferInfo softwareScenes[2] = {};
-    VkWriteDescriptorSet writes[17] = {};
-    for (unsigned i = 0; i < 17; ++i) {
+    VkWriteDescriptorSet writes[18] = {};
+    for (unsigned i = 0; i < 18; ++i) {
       writes[i] = {
           .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1};
       if (i < 2 && software) {
@@ -1472,7 +1473,7 @@ namespace remix {
           writes[i].descriptorCount = PathTracer::textureLimit;
       }
     }
-    vkUpdateDescriptorSets(device, 17, writes, 0, nullptr);
+    vkUpdateDescriptorSets(device, 18, writes, 0, nullptr);
     if (!imagesInitialized) {
       VkImageMemoryBarrier barriers[2] = {};
       for (unsigned i = 0; i < 2; ++i)

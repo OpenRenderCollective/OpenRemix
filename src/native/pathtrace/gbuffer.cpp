@@ -4,6 +4,11 @@
 
 namespace remix {
   using namespace trace::detail;
+  namespace {
+    // Pass 0's colour attachments: every primary image but the stable depth
+    // (primary[4], pass 1's), in order.
+    constexpr unsigned primaryColors = 7;
+  } // namespace
 
   void PathTracer::Gpu::destroyPrimary() {
     for (unsigned i = 0; i < 2; ++i) {
@@ -38,11 +43,13 @@ namespace remix {
   void PathTracer::Gpu::createPrimary(VkFormat depthFormat, VkImageView depthView) {
     // Position and previous position retain float32 precision. Normal/flags and
     // linear albedo use smaller attachments to limit G-buffer bandwidth.
+    // The relief record (SCCR displacement, relief.glsl reliefPack) is
+    // integer: the displaced UV's float bits, triangle, surface, depth offset.
     const VkFormat formats[] = {VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
                                 VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32G32B32A32_SFLOAT,
                                 VK_FORMAT_R32_SFLOAT,          VK_FORMAT_R16G16B16A16_SFLOAT,
-                                VK_FORMAT_R16G16B16A16_SFLOAT};
-    for (unsigned i = 0; i < 7; ++i)
+                                VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_UINT};
+    for (unsigned i = 0; i < 8; ++i)
       primary[i] = image(true, formats[i], i == 4 ? displayExtent : extent);
     viewEffects = image(true, VK_FORMAT_R16G16B16A16_SFLOAT, extent);
     VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PrimaryPush)};
@@ -57,10 +64,10 @@ namespace remix {
       if (!preparedRasterPrimary && (!pass || !upscaler))
         continue;
       const VkExtent2D size = pass ? displayExtent : extent;
-      const unsigned colors = pass ? 1 : 6;
-      VkAttachmentDescription attachments[7] = {};
-      VkAttachmentReference references[6] = {};
-      VkImageView views[7] = {};
+      const unsigned colors = pass ? 1 : primaryColors;
+      VkAttachmentDescription attachments[primaryColors + 1] = {};
+      VkAttachmentReference references[primaryColors] = {};
+      VkImageView views[primaryColors + 1] = {};
       for (unsigned i = 0; i < colors; ++i) {
         const unsigned target = pass ? 4 : i >= 4 ? i + 1 : i;
         attachments[i] = {.format = formats[target],
@@ -125,7 +132,7 @@ namespace remix {
       check(vkCreateFramebuffer(device, &fb, nullptr, &primaryFramebuffer[pass]));
       if (!pass && geometryExtent.width) {
         // The same attachments at the geometry's size (TraceOptions::lightingScale).
-        for (unsigned i = 0; i < 6; ++i) {
+        for (unsigned i = 0; i < primaryColors; ++i) {
           geometry[i] = image(true, formats[i >= 4 ? i + 1 : i], geometryExtent);
           views[i] = geometry[i]->view;
         }
@@ -133,7 +140,7 @@ namespace remix {
         fb.height = geometryExtent.height;
         check(vkCreateFramebuffer(device, &fb, nullptr, &geometryFramebuffer));
         geometryPick = true;
-        for (unsigned i = 0; i < 6; ++i) {
+        for (unsigned i = 0; i < primaryColors; ++i) {
           VkFormatProperties properties{};
           vkGetPhysicalDeviceFormatProperties(physical, formats[i >= 4 ? i + 1 : i], &properties);
           constexpr VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
@@ -175,7 +182,7 @@ namespace remix {
             .depthWriteEnable = VK_TRUE,
             .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
             .maxDepthBounds = 1};
-        VkPipelineColorBlendAttachmentState blend[6] = {};
+        VkPipelineColorBlendAttachmentState blend[primaryColors] = {};
         for (unsigned i = 0; i < colors; ++i)
           blend[i].colorWriteMask =
               VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -262,18 +269,18 @@ namespace remix {
       // Ray-primary tracing still writes previous-position and metering guides.
       // Keep every descriptor valid, including write access from first use.
       if (!primaryInitialized) {
-        VkImageMemoryBarrier transitions[8] = {};
-        for (unsigned i = 0; i < 8; ++i)
+        VkImageMemoryBarrier transitions[9] = {};
+        for (unsigned i = 0; i < 9; ++i)
           transitions[i] = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                             .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                             .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
                             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
                             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                            .image = i < 7 ? primary[i]->handle : viewEffects->handle,
+                            .image = i < 8 ? primary[i]->handle : viewEffects->handle,
                             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
-                             nullptr, 0, nullptr, 8, transitions);
+                             nullptr, 0, nullptr, 9, transitions);
         primaryInitialized = true;
       }
       if (!upscaler)
@@ -295,7 +302,7 @@ namespace remix {
       if (step == 0 && picked)
         continue;
       const VkExtent2D size = pass ? displayExtent : geometryPass ? geometryExtent : extent;
-      const unsigned colors = pass ? 1 : 6;
+      const unsigned colors = pass ? 1 : primaryColors;
       // Pass 1 rasterizes the opaque draws again at output resolution for the
       // compositor's stable depth.
       gpu::GpuScope scope(command,
@@ -304,7 +311,7 @@ namespace remix {
                                          : "Primary G-buffer (raster)",
                           size);
       const auto framebuffer = geometryPass ? geometryFramebuffer : primaryFramebuffer[pass];
-      VkClearValue clear[7] = {};
+      VkClearValue clear[primaryColors + 1] = {};
       if (pass)
         clear[0].color.float32[0] = 1;
       // Reverse depth keeps floating-point precision at distant close layers.
@@ -543,8 +550,8 @@ namespace remix {
         // with the lighting's jitter the geometry's (rendering.cpp), the point
         // it samples to within half a geometry pixel.
         gpu::GpuScope pickScope(command, "Lighting G-buffer (from the geometry's)", extent);
-        VkImageMemoryBarrier barriers[12] = {};
-        for (unsigned i = 0; i < 6; ++i) {
+        VkImageMemoryBarrier barriers[2 * primaryColors] = {};
+        for (unsigned i = 0; i < primaryColors; ++i) {
           barriers[i] = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                          .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                          .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
@@ -554,16 +561,17 @@ namespace remix {
                          .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                          .image = geometry[i]->handle,
                          .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-          barriers[6 + i] = barriers[i];
-          barriers[6 + i].srcAccessMask = 0;
-          barriers[6 + i].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-          barriers[6 + i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-          barriers[6 + i].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-          barriers[6 + i].image = primary[i >= 4 ? i + 1 : i]->handle;
+          auto &write = barriers[primaryColors + i];
+          write = barriers[i];
+          write.srcAccessMask = 0;
+          write.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          write.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+          write.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          write.image = primary[i >= 4 ? i + 1 : i]->handle;
         }
         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
-                             0, nullptr, 12, barriers);
-        for (unsigned i = 0; i < 6; ++i) {
+                             0, nullptr, 2 * primaryColors, barriers);
+        for (unsigned i = 0; i < primaryColors; ++i) {
           const VkImageBlit region{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                    .srcOffsets = {{0, 0, 0},
                                                   {int32_t(geometryExtent.width), int32_t(geometryExtent.height), 1}},
@@ -572,15 +580,15 @@ namespace remix {
           vkCmdBlitImage(command, geometry[i]->handle, VK_IMAGE_LAYOUT_GENERAL, primary[i >= 4 ? i + 1 : i]->handle,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
         }
-        for (unsigned i = 0; i < 6; ++i) {
-          barriers[i] = barriers[6 + i];
+        for (unsigned i = 0; i < primaryColors; ++i) {
+          barriers[i] = barriers[primaryColors + i];
           barriers[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
           barriers[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
           barriers[i].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
           barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
         }
         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr,
-                             0, nullptr, 6, barriers);
+                             0, nullptr, primaryColors, barriers);
       }
     }
     primaryInitialized = true;

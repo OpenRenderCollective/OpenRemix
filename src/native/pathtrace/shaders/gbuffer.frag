@@ -47,6 +47,8 @@ layout(location=2) out vec4 outAlbedo;
 layout(location=3) out vec4 outPrevious;
 layout(location=4) out vec4 outEmission;
 layout(location=5) out vec4 outPbr;
+// SCCR displacement's record (relief.glsl reliefPack; zero: not displaced).
+layout(location=6) out uvec4 outRelief;
 #endif
 // The fragment's reverse depth as the world camera maps it (gl_FragCoord.z,
 // except for a view model, whose depth test runs on its own scale; nearer than
@@ -143,6 +145,7 @@ void main() {
 #ifdef PREPASS
   // Depth alone: every discard above is the shading pass's own.
   outPosition=outNormal=outAlbedo=outPrevious=outEmission=outPbr=vec4(0);
+  outRelief=uvec4(0);
   return;
 #endif
   // An additive layer: zero coverage and its emission (scene.glsl additiveHit).
@@ -153,6 +156,7 @@ void main() {
   vec3 n=normalize(normal);
   if(dot(n,direction)>0)n=-n;
   outPosition=vec4(position,1-worldDepth());
+  outRelief=uvec4(0);
   // Zero is background, one opaque/cutout, two coverage, three a tinted sheet,
   // four a decal, five a measured sheet; plus 8 on a viewmodel, plus 16
   // for thin film, explicit metal colour or subsurface data requiring retracing.
