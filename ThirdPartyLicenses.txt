@@ -91,6 +91,12 @@ MIT license; full notice: src/native/pathtrace/shaders/LICENSE-eon.txt.
 Source: https://github.com/portsmouth/EON-diffuse (paper Listings 1–4).
 Packages include EON.txt.
 
+SCCR displacement (cone maps, relief march, self-shadows and shell data)
+Copyright (c) 2026 sparkles/kim2091 (Remix Plus)
+MIT license; full notice: src/native/scene/LICENSE-sccr.txt.
+Source: Remix Plus (RemixProjGroup/dxvk-remix) at commit 8086a7a1528.
+Packages include SCCR.txt.
+
 NVIDIA DLSS SDK 310.9.1 (optional native Vulkan SR and Ray Reconstruction)
 Copyright NVIDIA Corporation and affiliates; NVIDIA SDK license.
 License: third_party/dlss/LICENSE.txt; provenance: third_party/dlss/README.remix.md.

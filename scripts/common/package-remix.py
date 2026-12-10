@@ -33,6 +33,7 @@ for header in sorted((root / 'public/include/remix').glob('*.h')):
 shutil.copy2(root / 'third_party/imgui/LICENSE.txt', licenses / 'ImGui.txt')
 shutil.copy2(root / 'third_party/image/LICENSES.txt', licenses / 'ImageDecoders.txt')
 shutil.copy2(root / 'src/native/pathtrace/shaders/LICENSE-eon.txt', licenses / 'EON.txt')
+shutil.copy2(root / 'src/native/scene/LICENSE-sccr.txt', licenses / 'SCCR.txt')
 shutil.copy2(root / 'src/native/forward/shaders/SBOX-LICENSE.txt', licenses / 'sbox-SSR.txt')
 shutil.copy2(root / 'third_party/libdeflate-gdeflate/COPYING', licenses / 'libdeflate.txt')
 for source, name in [('LICENSE.txt','NRD.txt'), ('External/MathLib/LICENSE.txt','MathLib.txt'),
