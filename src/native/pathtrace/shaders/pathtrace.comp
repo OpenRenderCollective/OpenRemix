@@ -1185,6 +1185,48 @@ vec3 offsetRay(vec3 p,vec3 n);
 // Where a surface's shadow and light-visibility rays start: lifted off a
 // smooth-shaded triangle (terminatorLift; Hit.lift 0 without it).
 vec3 shadowOrigin(Hit hit) { return offsetRay(hit.p+hit.ng*hit.lift,hit.ng); }
+// SCCR self-shadow (relief.glsl reliefVisibility) of a displaced hit toward
+// direction (unit, world): the light ray marched through the height field
+// down to the displaced texel, in the frame of the hit's own march, rebuilt
+// from its record (surface, triangle, displaced UV). flag: reliefFlag-
+// DirectShadows (light sampling) or reliefFlagIndirectShadows (the first
+// bounce). Coarse (reliefCoarse: light on secondary surfaces, and the first
+// bounce) reads the mip of 1/indirectShadowSteps of the light ray's
+// parallax. 1 for a flat hit.
+bool reliefCoarse=false;
+float reliefShadow(Hit hit,vec3 direction,uint flag,bool coarse) {
+  if(!displacementCapable||(hit.relief.x|hit.relief.y)==0u||(frame.reliefConfig.x&flag)==0u)return 1;
+  uvec4 record=uvec4(floatBitsToUint(hit.reliefUv),hit.relief);
+  Surface s=surfaces[reliefRecordSurface(record)];
+  if(!reliefSurface(s))return 1;
+  uint first=reliefTriangle(record)*3u;
+  Vertex va=s.vertices.v[s.indices.i[first]],vb=s.vertices.v[s.indices.i[first+1u]],vc=s.vertices.v[s.indices.i[first+2u]];
+  vec3 p0=(s.model*vec4(va.position.xyz,1)).xyz,p1=(s.model*vec4(vb.position.xyz,1)).xyz,p2=(s.model*vec4(vc.position.xyz,1)).xyz;
+  ReliefBase base;
+  if(!reliefBase(p0,p1,p2,va.uv.xy*s.uv.xy+s.uv.zw,vb.uv.xy*s.uv.xy+s.uv.zw,vc.uv.xy*s.uv.xy+s.uv.zw,vec3(1,0,0),vec4(0),
+                 base))
+    return 1;
+  // The march's frame: the triangle's normal on the viewer's side, or with
+  // the interpolated normal at the mesh point (barycentrics by least squares).
+  vec3 triangleNormal=reliefTriangleNormal(base,hit.wo),frameNormal=triangleNormal;
+  if((frame.reliefConfig.x&reliefFlagStableFrame)==0u) {
+    vec3 e1=p1-p0,e2=p2-p0,d=hit.p-p0;
+    float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
+    vec2 bc=abs(det)>1e-20?vec2(d11*d20-d01*d21,d00*d21-d01*d20)/det:vec2(0);
+    mat3 toWorld=transpose(inverse(mat3(s.model)));
+    vec3 smoothNormal=toWorld*(vertexNormal(va)*(1-bc.x-bc.y)+vertexNormal(vb)*bc.x+vertexNormal(vc)*bc.y);
+    if(dot(smoothNormal,smoothNormal)>1e-12)frameNormal=normalize(smoothNormal)*(dot(smoothNormal,triangleNormal)<0?-1.:1.);
+  }
+  vec3 light=inverse(mat3(base.tangent,base.bitangent,frameNormal))*direction;
+  float l=length(light);
+  if(!(l>0))return 1;
+  float visibility=reliefVisibility(s,hit.reliefUv*s.uv.xy+s.uv.zw,light/l,reliefDepthScale(base.uvToWorld),
+                                    coarse?0.:reliefFullShadow);
+  return isnan(visibility)?1:visibility;
+}
+float reliefShadow(Hit hit,vec3 direction) {
+  return reliefShadow(hit,direction,reliefFlagDirectShadows,reliefCoarse);
+}
 vec3 offsetRay(vec3 p,vec3 n) {
   float units=frame.visibilityProbe.w>0?frame.visibilityProbe.w:16.0;
   ivec3 step=ivec3(units*n);
@@ -1598,7 +1640,10 @@ vec3 sunVisibility(Hit receiver,ivec2 pixel,out float blockerDistance) {
     direction=normalize(center+frame.sun.x*sqrt(u)*(cos(angle)*t+sin(angle)*cross(center,t)));
   }
   if(dot(receiver.n,direction)<=0)return vec3(0);
-  vec3 transmission=vec3(cloudShadow(receiver.p)),origin=shadowOrigin(receiver);
+  // SCCR self-shadow first: the relief may hide the sun before any ray.
+  float relief=reliefShadow(receiver,direction,reliefFlagDirectShadows,false);
+  if(relief<=.001)return vec3(0);
+  vec3 transmission=vec3(cloudShadow(receiver.p)*relief),origin=shadowOrigin(receiver);
   float distance=0;blockerDistance=65504;
 #ifndef SIGMA_PASS
   // Only SIGMA reads the blocker distance. Without it this is the same
@@ -1650,6 +1695,8 @@ vec3 wavefrontSun=vec3(0),wavefrontSky=vec3(0),wavefrontLocal=vec3(0),wavefrontS
 #endif
 #include "subsurface.glsl"
 vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
+  // SCCR self-shadows: full detail on primaries, coarse elsewhere.
+  bool reliefCoarseBefore=reliefCoarse;reliefCoarse=!primary;
   vec3 toLight=-frame.lightDirection.xyz;
   float cosine=max(0,dot(hit.n,toLight));
   distance=0;
@@ -1695,16 +1742,19 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
       if(frame.skyRadiance.w==0||(primary&&hit.sheetIndex!=0u))continue;
       weight=materialSample(hit,direction,lobeSpecular);
     }
+    float relief=reliefShadow(hit,direction);
+    weight*=relief;lobeSpecular*=relief;
 #ifdef WAVEFRONT_DEFER_SHADOWS
     if(source==0)wavefrontSun=weight*cloudShadow(hit.p);
     else{wavefrontSky=weight*environmentRadiance(direction);wavefrontSkyDirection=direction;}
     continue;
 #endif
-    vec3 visibility=shadow(shadowOrigin(hit),direction);
+    vec3 visibility=relief>.001?shadow(shadowOrigin(hit),direction):vec3(0);
     if(source==0)visibility*=cloudShadow(hit.p);
     if(source==1)visibility*=environmentRadiance(direction);
     local+=weight*visibility;specular+=lobeSpecular*visibility;
   }
+  reliefCoarse=reliefCoarseBefore;
   return local;
 }
 vec3 direct(Hit hit,bool primary,out vec3 specular) {
@@ -1927,6 +1977,12 @@ PathState pathStart(Hit primary,inout int lobe,inout float probability,bool ligh
   s.direction=firstDirection;s.origin=origin;
   leavingNormal=primary.ng;
   s.throughput=primary.pbr?weight/max(materialFactor(primary),vec3(1e-6)):vec3(1);
+  // The first bounce leaving an SCCR-displaced primary: a coarse self-shadow.
+  {
+    float relief=reliefShadow(primary,firstDirection,reliefFlagIndirectShadows,true);
+    s.throughput*=relief;s.emissiveWeight*=relief;
+    if(relief<=.001)s.dead=true;
+  }
   vec3 result=vec3(0);
   // Explicit environment visibility also evaluates dome lighting at zero
   // diffuse bounces. Continuation misses then contribute only non-dome skies.

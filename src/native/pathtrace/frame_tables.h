@@ -85,9 +85,13 @@ namespace remix::trace::detail {
     // displace in and out; the shell data's address (0: none).
     uint32_t relief[4] = {};
     uint64_t shell = 0, shellReserved = 0;
+    // The draw's object-to-world transform this frame: SCCR self-shadows and
+    // shell marches rebuild a displaced pixel's triangle from its G-buffer
+    // record (surface, triangle) in world space.
+    scene::Matrix model{};
   };
-  static_assert(sizeof(TraceSurface) == 432 && offsetof(TraceSurface, relief) == 400 &&
-                offsetof(TraceSurface, shell) == 416);
+  static_assert(sizeof(TraceSurface) == 496 && offsetof(TraceSurface, relief) == 400 &&
+                offsetof(TraceSurface, shell) == 416 && offsetof(TraceSurface, model) == 432);
   // IEEE binary16 bits of v, rounded to nearest (subnormals kept).
   inline uint32_t halfBits(float v) {
     uint32_t bits;
@@ -1214,6 +1218,7 @@ namespace remix::trace {
         std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
         std::copy_n(entry.relief, 4, value.relief);
         value.vertices = view.vertices.at(surface.surfaceIndex)->address;
+        value.model = surface.model;
         if (wounded) {
           value.textureState[1] = uint32_t(recordIndex);
           const auto vertices = uint32_t(surface.surface->vertices.size());

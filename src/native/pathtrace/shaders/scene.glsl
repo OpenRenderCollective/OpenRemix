@@ -55,6 +55,8 @@ struct Surface {
   // shell: the mesh's shell data (relief_shell.glsl; 0: none).
   uvec4 relief;
   uint64_t shell, shellReserved;
+  // The draw's object-to-world transform this frame (frame_tables.h).
+  mat4 model;
 };
 // Shading reads the AS index order directly. Only debug identity needs the
 // original triangle mapping; motion still addresses the original vertex array.
