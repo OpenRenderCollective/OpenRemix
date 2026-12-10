@@ -1348,7 +1348,12 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
     // A sheet seen through ray portals (replaceScreen keeps the first): the
     // layers behind it lie along the line it is seen on, from the camera
     // carried through the portals.
-    if(hit.blended&&hit.t<1e30&&portalView(loadScreen(pixel))){screenSheets=true;direction=-hit.wo;}
+    // Its re-query starts on that line too, just in front of it: from the
+    // camera it would meet the portal itself and take its material.
+    if(hit.blended&&hit.t<1e30&&portalView(loadScreen(pixel))) {
+      screenSheets=true;direction=-hit.wo;
+      traceDirection=direction;traceOrigin=hit.p+hit.wo*max(1e-2,hit.t*1e-4);
+    }
 #endif
   }
   // At most: the primary (and its re-query), then per layer a body query and the layer's ray.
