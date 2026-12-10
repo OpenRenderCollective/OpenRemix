@@ -35,6 +35,8 @@ namespace {
     std::vector<FakeGroup> groups;
     uint64_t fingerprint = 0, revision = 1;
     float diagonal = 1;
+    std::array<float, 3> buildLow{}, buildHigh{};
+    bool deform = false;
   };
   struct FakeView {
     std::shared_ptr<FakeGeometry> geometry;

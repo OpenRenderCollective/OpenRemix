@@ -73,7 +73,8 @@ _Static_assert(sizeof(remixapi_HostPassAttributeEXT) == 16, "Host pass attribute
 _Static_assert(sizeof(remixapi_HostPassEXT) == 272, "Host pass ABI");
 _Static_assert(sizeof(remixapi_HostPassListEXT) == 32, "Host pass list ABI");
 _Static_assert(sizeof(remixapi_HostPassListFlagsEXT) == 32, "Host pass list flags ABI");
-_Static_assert(sizeof(remixapi_HostPassStatisticsEXT) == 80, "Host pass statistics ABI");
+_Static_assert(sizeof(remixapi_HostPassStatisticsEXT) == 88, "Host pass statistics ABI");
+_Static_assert(offsetof(remixapi_HostPassStatisticsEXT, passFlags) == 80, "Host pass statistics pass flags");
 _Static_assert(offsetof(remixapi_HostPassStatisticsEXT, always) == 72, "Host pass statistics version 1 size");
 _Static_assert(sizeof(remixapi_InstanceInfoWireframeEXT) == 24, "Wireframe instance ABI");
 _Static_assert(sizeof(remixapi_MaterialBakeBoundaryEXT) == 24, "Smooth bake boundary ABI");
