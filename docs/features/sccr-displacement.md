@@ -1,0 +1,283 @@
+# Height-map displacement (SCCR)
+
+Materials with a height map can show real depth in the path tracer: bricks,
+cobbles and bark stand out of their surface, hide each other and cast small
+shadows. The method is SCCR (Silhouette Curvature-Corrected Cone Relief),
+adapted from Remix Plus at commit 8086a7a1528 (MIT; see
+`src/native/scene/LICENSE-sccr.txt`). It has two layers:
+
+| Layer | What it does |
+|---|---|
+| 1. Cone relief | A parallax march in the height map's texture space with relaxed cone stepping, a correction for the mesh's curvature and optional depth in world units. Every displaced surface. |
+| 2. Shell tracing | A march in object space through prisms between a static mesh and an inner copy of it, across triangles. It stops the relief from sliding at large depths. Rasterized primaries and mirror (PSR) images only. Off by default. |
+
+Outlines are not carved: a silhouette keeps the mesh's own outline.
+
+**Displacement is off by default** (`rtx.displacement.mode = 0`) until it has
+been checked on GPUs. Turn it on with **Height-map displacement** in the
+Materials tab (shell tracing: **Trace relief silhouettes on static meshes**), or `rtx.displacement.mode = SCCR`.
+
+## Where it runs
+
+| Backend / ray | Displacement |
+|---|---|
+| Path tracer, rasterized primaries (the default) | Layers 1 and 2, in `gbuffer.frag`, before the material is sampled, so albedo, normal, roughness and emission all come from the displaced texel. |
+| Path tracer, traced primaries (Primary visibility: ray traced; re-queried film and decal pixels; layers behind translucent sheets) | Layer 1 only. |
+| Path tracer, a PSR mirror's image | Layers 1 and 2 (`surfaceHit` in the PSR stage). |
+| Path tracer, bounce hits | Flat, unless `rtx.displacement.enableIndirectHit` (slow). |
+| Forward+, the raster fallback | Flat. The height map is ignored. |
+| Metal | Flat. The shared tables and settings build there, but the G-buffer attachment and the specialization constant are not wired in `metal/tracer.mm`, and shell data is not uploaded. Not verified on a Mac. |
+
+Cutouts (alpha-tested displaced materials) keep the mesh's UV for coverage, in
+the prepass, the stable-depth pass and ray any-hit tests: the cutout's outline
+does not move with the relief.
+
+## Material inputs
+
+The RTX Remix inputs, on `AperturePBR_Opacity` in USD or on
+`remixapi_MaterialInfoOpaqueEXT`:
+
+| USD input | Meaning | Default |
+|---|---|---|
+| `height_texture` | the height map (white high, black low) | none |
+| `displace_in` | depth below the mesh, in texture widths (the sign is ignored) | 0.05 |
+| `displace_out` | height above the mesh, in texture widths | 0 |
+
+Both depths are clamped to 0..65504 as in RTX Remix. A material displaces when
+it has a height map, a depth above 0, is opaque, and is none of: a sprite
+sheet, gradient-mapped, a portal rim, blended or colour-modulated, water, or
+transmissive. The live material editor (Textures tab) can change both depths of
+a material that has a height map; the override is saved with the others.
+
+## Layer 1: cone relief
+
+### Depth
+
+The material depth is `H = (|displace_in| + displace_out) · displacementFactor`
+(with the in and out factors), in units of the world size of one texture
+repeat. With `L` the triangle's world units per UV (the larger of `|dP/du|` and
+`|dP/dv|`), the relief's world depth is:
+
+| Setting | UV offset at full depth | World depth |
+|---|---|---|
+| default | `v.xy / v.z · H` | `H · L` |
+| `rtx.displacement.enableWorldUnitDepth` | `v.xy / v.z · H · clamp(R / L, 1/M, M)` | `H · L · clamp(R / L, 1/M, M)` |
+| shell tracing | prisms of depth `D` | `D = H · R` |
+
+`v` is the view direction in the parallax frame, `R` is
+`rtx.displacement.referenceWorldUnitsPerUv` (256) and `M` is
+`rtx.displacement.maxWorldUnitDepthScale` (4). `tests/relief_depth_mapping.py`
+checks the table. The march runs in the coordinates the material samples
+(`uv · scale + offset` of its texture transform) and converts the result back
+to mesh UV.
+
+### Cone maps
+
+Built on the CPU in `scene/relief_maps.{h,cpp}` (not by GPU compute as in
+Remix Plus), so Vulkan, software ray query and Metal share one implementation
+that unit tests cover.
+
+- The field is a derived texture: R the height on every mip, G the square root
+  of the relaxed cone ratio at mip 0 (rounded down, so it stays conservative),
+  G = 0 "take a linear step". 8-bit sources give RGBA8; float sources RGBA32F.
+- At material creation a map of 64 × 64 or less gets its full cones at once.
+  A larger one gets coarse cones (one conservative cone per 8 × 8 cell) at once
+  and its full cones from a background job; the materials using it are then
+  replaced, as a re-created material would be.
+- The generator (`scene/relief_cones.{h,cpp}`): a relaxed near field (radius 2
+  texels, 4 ray steps per candidate) and beyond it a stackless branch-and-bound
+  over a max-height pyramid.
+- Results are cached on disk in `<REMIX_CONFIG_DIR or ./openremix>/cache/relief_cones`
+  (`rtx.displacement.coneMap.cachePath` overrides it), keyed by the source's
+  hash, size, levels and generator parameters, and trimmed to
+  `rtx.displacement.coneMap.cacheMaxMB` oldest first.
+- No cones (the field is the height alone, linear steps) for maps over
+  `rtx.displacement.coneMap.maxResolution`, dynamic textures, and BC maps whose
+  pixels were already released after upload. BC maps are decoded to 8 bits.
+
+### The march
+
+```
+dirUv   = −v.xy / v.z · H · depthScale
+start   = (uv − dirUv · meshDepth, 0)
+// first coneSteps (16) steps:
+advance = max(c · gap / (|dirUv| + c), minStep)
+// then linear steps of 1/N, N = mix(maxIterations, maxIterations / 4, |v.z|)
+// refinement: binarySteps − 1 bisections, one false-position step, then a secant
+```
+
+- **Step LOD:** no step is shorter than one pixel footprint along `dirUv`; the
+  march is skipped under 0.25 footprint (`rtx.displacement.enableStepLod`,
+  `stepLodScale`).
+- **Curvature correction:** the relief lies on a half-strength Phong patch per
+  triangle (Boubekeur and Alexa 2008). Its height and slope fold into the ray as
+  `τ = βt + α` (β clamped to [0.5, 2]); its quadratic term offsets the field and
+  narrows the cones to `c′ = c / (1 + c·|∇|)`. The patch moves the relief by at
+  most half its depth.
+- **Depth offset** (`rtx.displacement.enableDepthOffset`, on): the depth and
+  motion guides the denoisers and upscalers read are moved to the relief point
+  (`max(t + offset, t / 2)` along the view ray). Shading and shadow rays keep the
+  mesh point.
+- **Self-shadows** are marched top-down from where the light ray enters the
+  field, softened by `saturate(1.5 − (texelDepth − hit) / minStep)`. Direct
+  light on primaries uses full detail; light on bounce surfaces and the first
+  bounce leaving a displaced primary use a coarse march of
+  `indirectShadowSteps` at a footprint mip.
+
+The G-buffer gains one RGBA32UI attachment (`primaryRelief`, set 0 binding 17)
+holding the displaced UV, the triangle, the surface and the depth offset, from
+which the shadow and debug code rebuild the march's frame.
+
+Mode 1 (RTX Remix's RaymarchPOM number) runs the same march with the cones
+ignored, to compare against. Mode 2 (QuadtreePOM) is SCCR. RTX Remix's stock
+RaymarchPOM and QuadtreePOM are not ported.
+
+## Layer 2: shell tracing
+
+At larger depths a texture-space march slides across the surface as the camera
+moves: it reads UVs that belong to neighbouring triangles, facing other ways or
+across UV seams. Shell tracing marches through the volume between each triangle
+and an inner offset copy of it instead, so the relief stays put on the mesh.
+
+### Shell data
+
+Built on the CPU (`scene/relief_shell.{h,cpp}`) for static meshes drawn with a
+displaced material, on the worker pool during mesh conversion, at most
+`rtx.displacement.shell.buildTrianglesPerFrame` triangles a frame. Skinned and
+animated meshes keep layer 1. The data is cached by mesh content and weld
+setting, capped by `rtx.displacement.shell.maxMB` (least recently used out;
+over the cap, a mesh is retried after 60 frames), and read by the shaders
+through its device address (`Surface.shell`). Layout version 3, unchanged from
+Remix Plus:
+
+| Range | Content |
+|---|---|
+| 4 dwords | header: triangle count T, vertex count V, flags (version in bits 0-7, weld mode in bits 8-11, problem flags from bit 16), depth-limit scale |
+| 3T words | neighbour per edge: triangle in bits 0-29, its edge slot in bits 30-31; boundary kinds `0xFFFFFFFF` open, `0x3FFFFFFF` non-manifold, `0x7FFFFFFF` flipped winding, `0xBFFFFFFF` degenerate direction |
+| 2V words | word 0 the welded direction (octahedral 16 + 16-bit snorm); word 1 the fold guard's two depth limits (half floats) and flags |
+| V words | the welded id: the lowest vertex index at that position |
+
+- **Welding:** equal positions, or a grid of `rtx.displacement.shell.weldEpsilon`
+  (**Corner join** in the panel). Directions are angle-weighted sums of face
+  normals, summed in fixed point so the order does not matter.
+- **Fold guard:** per corner, the depth at which the prism would have lost 75 %
+  of its volume, so thin parts and sharp corners do not fold the inner shell
+  through itself.
+
+### The march
+
+Prisms are `X(b, h) = Σ bᵢ · (pᵢ − h · sᵢ)`, with `sᵢ` the welded direction
+scaled to `D` and capped by the fold limit; h = 0 is the mesh, h = 1 the inner
+triangle.
+
+- Each step inverts the prism map with a Newton solve (at most 3 iterations,
+  warm-started); the step is the smallest of a cone step, half the shortest
+  edge and the prism exit.
+- Leaving a prism through a side moves into the welded neighbour. Budgets:
+  `shell.maxPrisms` (32) prisms, `shell.maxSteps` (128) steps.
+- On a hit, the pixel takes the hit triangle's UV, normal and tangent frame, and
+  its UV gradients are scaled by the two triangles' density ratio. The record
+  marks it as a shell pixel; the depth offset is the march distance.
+- Any other outcome (leaving the shell, a boundary, a budget, a failed solve, a
+  hit triangle more than 60° off the entry triangle) falls back to layer 1 at
+  the original hit. So does everything beyond `shell.maxDistance` and where `D`
+  covers less than a pixel.
+- While shell tracing runs, layer 1 uses world-unit depth with the mesh at the
+  top of the relief, so the two layers agree at the hand-off.
+
+### Shell self-shadows
+
+Sun and sky light march outward from the relief point through the same prisms,
+at most `shell.maxShadowPrisms` (4), in linear steps (cone steps only when every
+cone in use is conservative). An exit or a budget limit counts as lit. The
+scene's shadow ray then starts at the shell exit, lifted along that triangle's
+normal. Local lights, the first bounce and coarse queries use the texture
+self-shadow in the frame of the triangle the relief point lies in.
+
+## Settings
+
+The RTX Remix names (`rtx.displacement.*`), as the subsurface settings keep
+theirs. The panel's **Quality** combo sets the march budgets together:
+
+| Quality | Shell steps | Shell prisms | Shadow prisms | Cone steps | Refinement steps | Shadow cone steps | Bounce shadow steps | Hand-off (× reference) | Step LOD scale |
+|---|---|---|---|---|---|---|---|---|---|
+| High (defaults) | 128 | 32 | 4 | 16 | 5 | 8 | 2 | 7.8125 (2000 at 256) | 1.0 |
+| Medium | 96 | 24 | 3 | 12 | 4 | 6 | 1 | 5.859 | 0.75 |
+| Low | 64 | 16 | 2 | 8 | 3 | 4 | 1 | 3.906 | 0.5 |
+
+OpenRemix has no global graphics preset, so the levels are set from the panel
+only.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `mode` | 0 off, 1 the plain march (comparison), 2 or 3 (`SCCR`) cone relief | 0 |
+| `enableDirectLighting`, `enableIndirectLighting` | self-shadows from direct light; coarse ones from bounced light | on, on |
+| `enableIndirectHit` | bounce hits march too | off |
+| `enablePSR` | a displaced surface may be a PSR mirror (reflecting without its relief) | off |
+| `displacementFactor`, `displacementInFactor`, `displacementOutFactor` | multiply every depth | 1 |
+| `maxIterations`, `coneSteps`, `binarySteps`, `coneShadowSteps`, `indirectShadowSteps` | march budgets | 64, 16, 5, 8, 2 |
+| `enableStepLod`, `stepLodScale` | footprint step LOD | on, 1 |
+| `enableStableFrame` | the flat triangle's frame instead of the smooth normal | off |
+| `enableCurvatureCorrection`, `curvatureScale` | the Phong-patch correction | on, 1 |
+| `enableWorldUnitDepth`, `referenceWorldUnitsPerUv`, `maxWorldUnitDepthScale` | world-unit depth | off, 256, 4 |
+| `zeroPlane` | where the mesh sits in the relief, 0 top to 1 bottom; below 0 the material's own split | −1 |
+| `indirectShadowFootprintScale` | footprint of coarse shadows | 1 |
+| `enableDepthOffset` | relief depth in the depth and motion guides | on |
+| `coneMap.enable`, `coneMap.quality` | cone maps; quality 1 coarse cones only | on, 0 |
+| `coneMap.maxResolution`, `coneMap.nearRadius`, `coneMap.rayStepsPerCandidate` | generator limits | 4096, 2, 4 |
+| `coneMap.enableDiskCache`, `coneMap.cachePath`, `coneMap.cacheMaxMB` | the disk cache | on, (config folder), 1024 |
+| `shell.enable` | shell tracing (needs mode SCCR and a reference size above 0) | off |
+| `shell.maxDistance`, `shell.maxSteps`, `shell.maxPrisms` | hand-off distance and march budgets | 2000, 128, 32 |
+| `shell.foldGuard`, `shell.shadows`, `shell.maxShadowPrisms` | fold guard; shell shadows and their budget | on, on, 4 |
+| `shell.weldEpsilon`, `shell.maxMB`, `shell.buildTrianglesPerFrame` | welding grid; memory cap; build rate | 0, 128, 500000 |
+
+RTX Remix's `generateTexelsPerFrame`, `bakeTexelsPerFrame` and `bakeNow` have
+no equivalent: cones are made by worker jobs. `enableNEECache` and
+`enableReSTIRGI` are not ported.
+
+## Debug views
+
+`rtx.native.pathtrace.debugView`:
+
+| View | Name | Shows |
+|---|---|---|
+| 16 | Displacement cone ratio | `sqrt(cone ratio)` at the displaced texel as grey; blue no cone there; red a field without cones |
+| 17 | Displacement cone error | texels between the displaced UV and a 1/256-step linear march, both at full detail: green 0, red 2+ |
+| 18 | Displacement depth scale | texture density against the reference: green equal, red denser (full at 4×), blue stretched (full at 1/4), magenta unknown |
+| 19 | Relief silhouette edges | how the shell's triangles join: edges and boundary kinds |
+| 20 | Relief silhouette steps | shell march work per pixel, green (little) to red (the whole budget) |
+| 21 | Relief silhouette triangles crossed | prisms the shell march crossed, up to the budget |
+| 22 | Relief silhouette result | how the shell march ended: green met the relief, red an open edge, yellow left through the surface, magenta out of budget |
+| 23 | Relief silhouette shadow steps | the sun's shell shadow march per pixel |
+
+Black means the pixel does not displace (or, in view 23, is not a shell pixel),
+dark red that displacement is off, and in views 19-23 purple that shell tracing
+is off. Views 19-22 come from the G-buffer, so with traced primaries they show
+the plain albedo. The diagnostics panel's help text gives every colour.
+
+## Differences from Remix Plus
+
+- Cone maps and shell data are built on the CPU (worker jobs and the mesh
+  conversion), not by GPU compute passes.
+- The stock RaymarchPOM and QuadtreePOM modes are not ported; mode 1 is the
+  SCCR march without cones, for comparison.
+- Traced primaries get layer 1 only; cutouts keep the mesh UV.
+- The shell shadow march runs for the sun and sky only.
+- With deferred wavefront shadows the scene shadow ray keeps its usual origin
+  instead of the shell exit.
+- Forward+ and Metal render displaced materials flat.
+
+## Status
+
+Built and unit-tested on the CPU (cone kernel, cache, march twin, shell data and
+shell march twin, depth mapping). The shaders compile but have not yet been run
+on a GPU; `tests/pathtrace/relief.cpp` (GPU tests) is the fixture for that. Cost
+in OpenRemix has not been measured.
+
+## Sources
+
+- `src/native/scene/relief_cones.{h,cpp}`, `relief_maps.{h,cpp}`, `relief_shell.{h,cpp}`
+- `src/native/pathtrace/shaders/relief.glsl`, `relief_shell.glsl`
+- Tests: `tests/scene/relief_cones.cpp`, `relief_maps.cpp`, `relief_shell.cpp`;
+  `tests/pathtrace/relief_march.cpp`, `relief_shell_march.cpp`;
+  `tests/relief_depth_mapping.py`
