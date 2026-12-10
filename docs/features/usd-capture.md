@@ -146,8 +146,9 @@ textures it is missing. Loading a capture or a USD scene
 
 Textures are named by hash, so a file that already exists is not written again.
 With "Keep BC textures compressed" (the default), BC blocks would leave system
-memory once uploaded. **Memory → Retain texture data for captures**
-(`rtx.native.capture.retainTextureData`, off by default) keeps them. Textures
+memory once uploaded. **Memory → Retain texture data for captures**, also
+**Mods → Scene capture → Full-size textures in captures**
+(`rtx.native.capture.retainTextureData`, off by default), keeps them. Textures
 load with a level, long before a capture is requested, so turn the setting on
 and then load the level to capture. It costs about the textures' VRAM size in
 system memory (15 GiB with a large replacement mod), less than the decoded

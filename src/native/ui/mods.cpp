@@ -80,6 +80,14 @@ namespace remix::ui {
 #if REMIX_HAS_USD
     if (ui::Panel panel{"Scene capture", ImGuiTreeNodeFlags_DefaultOpen}) {
       drawCapture(ui);
+      // The Memory section's setting, here where its absence shows.
+      ui::Checkbox("Full-size textures in captures", &settings.captureRetainTextureData);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Keep BC texture blocks in system memory after upload so captures can write them\n"
+                          "(Memory: Retain texture data for captures). Off, the default: captures save BC\n"
+                          "textures as 64-pixel stand-ins. Costs about the textures' VRAM size in system\n"
+                          "memory, and applies to textures uploaded afterwards: turn it on, then load the\n"
+                          "level to capture.");
       ui::Checkbox("Scene Z-up", &settings.zUp);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The game's world is Z-up (Quake and Source engines, Xash3D), as RTX Remix's rtx.zUp.\n"
