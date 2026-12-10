@@ -194,8 +194,8 @@ namespace remix::scene::relief {
     return params;
   }
 
-  float coneRatio(const std::vector<DepthField> &pyramid, const GenerationParams &params, int x, int y,
-                  uint64_t *reads, int visits) {
+  float coneRatio(const std::vector<DepthField> &pyramid, const GenerationParams &params, int x, int y, uint64_t *reads,
+                  int visits) {
     const DepthField &field = pyramid[0];
     const float texelU = 1.f / float(field.width), texelV = 1.f / float(field.height);
     const float depthP = field.at(x, y);
@@ -223,8 +223,8 @@ namespace remix::scene::relief {
     if (!coarseCones(field.width, field.height))
       return {};
     const uint32_t widthLog2 = log2Floor(field.width);
-    return coarseRatios(field, std::max(coarseMinShift,
-                                        widthLog2 > coarseMaxCellsLog2 ? widthLog2 - coarseMaxCellsLog2 : 0u));
+    return coarseRatios(field,
+                        std::max(coarseMinShift, widthLog2 > coarseMaxCellsLog2 ? widthLog2 - coarseMaxCellsLog2 : 0u));
   }
 
   std::vector<float> coarseRatios(const DepthField &field, uint32_t shift) {

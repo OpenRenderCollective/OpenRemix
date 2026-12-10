@@ -146,9 +146,9 @@ namespace {
         }
         // A map part way through generation: about a third of its 8x8 tiles.
         const bool generated = ((x / 8) * 7 + (y / 8) * 3) % 3 == 0;
-        require(!above(generated ? readBack(relief::coneRatio(pyramid, conservativeParams, x, y)) : stored,
-                       conservative),
-                "a partly generated conservative map is conservative");
+        require(
+            !above(generated ? readBack(relief::coneRatio(pyramid, conservativeParams, x, y)) : stored, conservative),
+            "a partly generated conservative map is conservative");
         if (relaxed) {
           const float reference = bruteForceRatio(field, x, y);
           require(!above(conservative, reference) && !above(ratio, reference),
@@ -174,15 +174,11 @@ int main() {
     std::function<float(int, int, int, int)> heightAt;
   };
   const std::vector<Shape> shapes = {
-      {"plateau",
-       [](int x, int y, int w, int h) {
-         return x >= w / 4 && x < 3 * w / 4 && y >= h / 4 && y < 3 * h / 4 ? 1.f : 0.f;
-       }},
+      {"plateau", [](int x, int y, int w,
+                     int h) { return x >= w / 4 && x < 3 * w / 4 && y >= h / 4 && y < 3 * h / 4 ? 1.f : 0.f; }},
       {"steps", [](int x, int, int w, int) { return float((x * 4) / w) / 3; }},
-      {"sine",
-       [](int x, int y, int w, int h) {
-         return .5f + .5f * std::sin(2 * pi * 2 * x / w) * std::sin(2 * pi * 3 * y / h);
-       }},
+      {"sine", [](int x, int y, int w,
+                  int h) { return .5f + .5f * std::sin(2 * pi * 2 * x / w) * std::sin(2 * pi * 3 * y / h); }},
       {"spikes", [&](int x, int y, int, int) { return spikes[size_t(y) * 64 + x]; }},
       {"noise", [&](int x, int y, int, int) { return noise[size_t(y) * 64 + x]; }},
   };
@@ -195,7 +191,8 @@ int main() {
   };
   // Square powers of two (the pyramid search) with and without a near field
   // and walk; other maps (the window bound).
-  const Config configs[] = {{32, 32, 8, 8}, {32, 32, 2, 4}, {32, 32, 2, 8}, {32, 32, 8, 0}, {24, 24, 4, 8}, {32, 16, 4, 8}};
+  const Config configs[] = {{32, 32, 8, 8}, {32, 32, 2, 4}, {32, 32, 2, 8},
+                            {32, 32, 8, 0}, {24, 24, 4, 8}, {32, 16, 4, 8}};
   for (const auto &c : configs)
     for (const auto &shape : shapes)
       checkField(shape.name, field(shape, c.width, c.height), c.radius, c.raySteps);

@@ -7,6 +7,7 @@
 #include "scene/retained.h"
 #include "scene/temporal.h"
 #include "scene/material_overrides.h"
+#include "scene/relief_maps.h"
 #include "scene/types.h"
 
 #include <array>
@@ -179,6 +180,20 @@ namespace remix {
     // Atomic so the API layer can choose the preparation path before locking.
     void setKeepCompressedTextures(bool value) { m_keepCompressed.store(value, std::memory_order_relaxed); }
     bool keepCompressedTextures() const { return m_keepCompressed.load(std::memory_order_relaxed); }
+    // SCCR displacement (rtx.displacement.*): which field each displaced
+    // material samples (scene/relief_maps.h). A change, or cones finished by
+    // serviceRelief() (once per frame), re-creates the materials using the
+    // fields that changed, as a repeated remixapi_CreateMaterial would.
+    void setReliefSettings(const scene::relief::Settings &settings) {
+      if (m_relief.configure(settings))
+        refreshRelief();
+    }
+    void serviceRelief() {
+      if (m_relief.collect())
+        refreshRelief();
+    }
+    const scene::relief::Maps &reliefMaps() const { return m_relief; }
+    scene::relief::Maps &reliefMaps() { return m_relief; }
     // Honour remixapi_MeshInfoDeformEXT ("Refresh mesh geometry in
     // place"). Off: the struct is ignored and a repeated CreateMesh replaces the
     // mesh as before.
@@ -443,6 +458,8 @@ namespace remix {
     std::shared_ptr<scene::Material> m_default, m_domeMaterial, m_cookieMaterial;
     std::shared_ptr<const scene::VisibilityPartition> m_visibilityPartition;
     std::unordered_map<uint64_t, std::shared_ptr<scene::Material>> m_materials, m_modMaterials;
+    scene::relief::Maps m_relief;
+    void refreshRelief();
     using MaterialReflections = std::unordered_map<uint64_t, scene::ReflectionBinding>;
     std::shared_ptr<const MaterialReflections> m_materialReflections;
     void setMaterialReflection(uint64_t material, scene::ReflectionBinding binding);

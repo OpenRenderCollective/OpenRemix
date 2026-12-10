@@ -114,9 +114,11 @@ namespace remix {
       material->displaceOut = depth(opaque->displaceOut);
       if (material->displaceIn + material->displaceOut > 0)
         material->heightTexture = dataTexturePath(opaque->heightTexture);
-      // The cone field is derived later (scene/relief_maps.h); until then the
-      // height alone is sampled and every step is linear.
-      material->reliefField = material->heightTexture;
+      // What the backends sample: a derived height + cone field, or nothing
+      // while displacement is off (scene/relief_maps.h).
+      const auto field = m_relief.field(material->heightTexture);
+      material->reliefField = field.texture;
+      material->reliefCones = field.cones;
       if (const auto *remap = static_cast<const remixapi_MaterialPbrRemapEXT *>(
               extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_REMAP_EXT))) {
         const remixapi_MaterialPbrChannelEXT *maps[] = {&remap->roughness, &remap->metallic};
@@ -648,6 +650,33 @@ namespace remix {
     }
     setMaterialReflection(info.hash, reflection);
     handle = reinterpret_cast<remixapi_MaterialHandle>(uintptr_t(info.hash));
+  }
+
+  void NativeResources::refreshRelief() {
+    std::unordered_map<const Material *, std::shared_ptr<Material>> replaced;
+    for (auto &[hash, material] : m_materials) {
+      if (!material->heightTexture)
+        continue;
+      const auto field = m_relief.field(material->heightTexture);
+      if (field.texture == material->reliefField && field.cones == material->reliefCones)
+        continue;
+      auto fresh = std::make_shared<Material>(*material);
+      fresh->reliefField = field.texture;
+      fresh->reliefCones = field.cones;
+      if (m_concurrentConsumer)
+        fresh->emissionCache.clear();
+      material->retired = true;
+      replaced[material.get()] = fresh;
+      material = std::move(fresh);
+    }
+    if (replaced.empty())
+      return;
+    for (auto &[hash, material] : m_modMaterials)
+      if (auto it = replaced.find(material.get()); it != replaced.end())
+        material = it->second;
+    ++m_retireGeneration;
+    ++m_resourceGeneration;
+    ++m_modGeneration;
   }
 
   void NativeResources::destroyMaterial(remixapi_MaterialHandle handle) {

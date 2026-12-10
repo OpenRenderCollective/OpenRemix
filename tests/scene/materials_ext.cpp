@@ -1352,8 +1352,14 @@ namespace {
     info.hash = 0xa1;
     remixapi_MaterialHandle handle;
     r.createMaterial(info, handle);
+    require(!drawn(r, quad(r, 0xb0, handle))->reliefField, "Without rtx.displacement.mode there is no field");
+    scene::relief::Settings relief;
+    relief.enabled = true;
+    relief.diskCache = false;
+    r.setReliefSettings(relief);
+    r.finishFrame();
     auto m = drawn(r, quad(r, 0xa2, handle));
-    require(m->heightTexture && m->reliefField == m->heightTexture && !m->heightTexture->pixels.srgb &&
+    require(m->heightTexture && m->reliefField && m->reliefCones && !m->heightTexture->pixels.srgb &&
                 m->displaceIn == .05f && m->displaceOut == .02f && scene::displacedMaterial(*m),
             "A height map is read as data, with the depth below the surface made positive");
     const auto fingerprint = scene::TemporalHistory::materialSignature(r.draws().back());
