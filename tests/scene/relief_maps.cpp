@@ -39,28 +39,105 @@ namespace {
       count += it->path().extension() == ".cone";
     return count;
   }
+  // A BC5 field's level as the GPU decodes it: R and G per texel, 0..255.
+  struct Decoded {
+    uint32_t width = 0, height = 0;
+    std::vector<float> r, g;
+  };
+  void decodeChannel(const uint8_t *block, float values[16]) {
+    float palette[8] = {float(block[0]), float(block[1])};
+    if (block[0] > block[1]) {
+      for (int i = 1; i < 7; ++i)
+        palette[1 + i] = (float(7 - i) * palette[0] + float(i) * palette[1]) / 7;
+    } else {
+      for (int i = 1; i < 5; ++i)
+        palette[1 + i] = (float(5 - i) * palette[0] + float(i) * palette[1]) / 5;
+      palette[6] = 0;
+      palette[7] = 255;
+    }
+    uint64_t codes = 0;
+    for (int i = 0; i < 6; ++i)
+      codes |= uint64_t(block[2 + i]) << (8 * i);
+    for (int i = 0; i < 16; ++i)
+      values[i] = palette[(codes >> (3 * i)) & 7];
+  }
+  std::vector<Decoded> decode(const scene::Texture &field) {
+    std::vector<Decoded> levels;
+    const auto &c = *field.pixels.compressed;
+    size_t offset = 0;
+    for (uint32_t level = 0, w = field.pixels.width, h = field.pixels.height; level < c.levels; ++level) {
+      Decoded d{w, h, std::vector<float>(size_t(w) * h), std::vector<float>(size_t(w) * h)};
+      for (uint32_t by = 0; by < (h + 3) / 4; ++by)
+        for (uint32_t bx = 0; bx < (w + 3) / 4; ++bx, offset += 16) {
+          float r[16], g[16];
+          decodeChannel(c.upload.data() + offset, r);
+          decodeChannel(c.upload.data() + offset + 8, g);
+          for (uint32_t y = 0; y < 4 && by * 4 + y < h; ++y)
+            for (uint32_t x = 0; x < 4 && bx * 4 + x < w; ++x) {
+              d.r[size_t(by * 4 + y) * w + bx * 4 + x] = r[y * 4 + x];
+              d.g[size_t(by * 4 + y) * w + bx * 4 + x] = g[y * 4 + x];
+            }
+        }
+      levels.push_back(std::move(d));
+      w = std::max(1u, w / 2);
+      h = std::max(1u, h / 2);
+    }
+    return levels;
+  }
+  // The greatest and least of a 4x4 block's values, for the error an encoded
+  // block may have: its eight values are a seventh of that range apart.
+  float blockRange(const std::vector<float> &values, uint32_t width, uint32_t height, uint32_t x, uint32_t y) {
+    float low = 255, high = 0;
+    for (uint32_t by = y / 4 * 4; by < std::min(height, y / 4 * 4 + 4); ++by)
+      for (uint32_t bx = x / 4 * 4; bx < std::min(width, x / 4 * 4 + 4); ++bx) {
+        low = std::min(low, values[size_t(by) * width + bx]);
+        high = std::max(high, values[size_t(by) * width + bx]);
+      }
+    return high - low;
+  }
+  // A field of an 8-bit source is BC5: R the source's height on every level,
+  // to the nearest of its block's values, G zero under level 0.
   bool sameHeights(const scene::Texture &field, const scene::Texture &source) {
-    if (field.pixels.mips.size() != source.pixels.mips.size() || field.pixels.srgb)
+    if (!field.pixels.compressed || field.pixels.compressed->block != 5 || field.pixels.srgb ||
+        field.pixels.compressed->levels != source.pixels.mips.size())
       return false;
-    for (size_t level = 0; level < source.pixels.mips.size(); ++level)
-      for (size_t i = 0; i < source.pixels.mips[level].size(); i += 4)
-        if (field.pixels.mips[level][i] != source.pixels.mips[level][i] || field.pixels.mips[level][i + 3] != 255 ||
-            (level && field.pixels.mips[level][i + 1]))
-          return false;
+    const auto levels = decode(field);
+    for (size_t level = 0; level < levels.size(); ++level) {
+      const auto &d = levels[level];
+      std::vector<float> heights(d.r.size());
+      for (size_t i = 0; i < heights.size(); ++i)
+        heights[i] = source.pixels.mips[level][4 * i];
+      for (uint32_t y = 0; y < d.height; ++y)
+        for (uint32_t x = 0; x < d.width; ++x) {
+          const size_t i = size_t(y) * d.width + x;
+          if (std::abs(d.r[i] - heights[i]) > blockRange(heights, d.width, d.height, x, y) / 14 + .51f ||
+              (level && d.g[i] != 0))
+            return false;
+        }
+    }
     return true;
   }
-  // The stored cones (G at level 0) are those of the CPU kernel.
+  // The stored cones (G at level 0) are those of the CPU kernel for the
+  // heights as the field decodes, each the greatest of its block's values
+  // that is not above the kernel's: never wider, and narrower by less than a
+  // step of its block.
   bool fullCones(const scene::Texture &field, const relief::Settings &s) {
-    const auto &p = field.pixels;
-    relief::DepthField depths{p.width, p.height, {}};
-    for (size_t i = 0; i < size_t(p.width) * p.height; ++i)
-      depths.depth.push_back(1 - p.mips[0][4 * i] / 255.f);
-    const auto params = relief::generationParams(p.width, p.height, s.nearRadius, s.raySteps);
+    const auto level = decode(field)[0];
+    relief::DepthField depths{level.width, level.height, {}};
+    for (const float r : level.r)
+      depths.depth.push_back(1 - r / 255.f);
+    const auto params = relief::generationParams(level.width, level.height, s.nearRadius, s.raySteps);
     const auto pyramid = relief::maxPyramid(depths, params.farLevels);
-    for (uint32_t y = 0; y < p.height; ++y)
-      for (uint32_t x = 0; x < p.width; ++x) {
-        const float stored = relief::storedCone(relief::coneRatio(pyramid, params, int(x), int(y)));
-        if (std::lround(stored * 255) != p.mips[0][(size_t(y) * p.width + x) * 4 + 1])
+    std::vector<float> kernel(level.g.size());
+    for (uint32_t y = 0; y < level.height; ++y)
+      for (uint32_t x = 0; x < level.width; ++x)
+        kernel[size_t(y) * level.width + x] =
+            float(std::lround(relief::storedCone(relief::coneRatio(pyramid, params, int(x), int(y))) * 255));
+    for (uint32_t y = 0; y < level.height; ++y)
+      for (uint32_t x = 0; x < level.width; ++x) {
+        const size_t i = size_t(y) * level.width + x;
+        if (level.g[i] > kernel[i] + 1e-3f ||
+            level.g[i] < kernel[i] - blockRange(kernel, level.width, level.height, x, y) / 7 - 1e-3f)
           return false;
       }
     return true;
@@ -84,8 +161,9 @@ namespace {
       require(progress.maps == 1 && progress.coarse == 1 && progress.pending == 1,
               "A map larger than a tile starts with coarse cones and queues the full ones");
       bool anyCone = false;
-      for (size_t i = 0; i < 128 * 128; ++i)
-        anyCone |= first.texture->pixels.mips[0][4 * i + 1] != 0;
+      const auto coarseLevels = decode(*first.texture);
+      for (const float g : coarseLevels[0].g)
+        anyCone |= g != 0;
       require(anyCone, "Coarse cones are there at once");
       maps.wait();
       require(maps.collect(), "Finished cones are published");
@@ -138,8 +216,8 @@ namespace {
       quiet.diskCache = false;
       quiet.cacheDirectory = cache / "unused";
       maps.configure(quiet);
-      auto small = heightMap(32, 0x52);
-      auto field = maps.field(small);
+      auto tile = heightMap(32, 0x52); // (`small` is a macro of the Windows headers)
+      auto field = maps.field(tile);
       require(field.cones && maps.progress().full == 1 && fullCones(*field.texture, quiet),
               "A map of one tile gets its full cones at once");
       maps.field(heightMap(128, 0x53));
@@ -147,6 +225,29 @@ namespace {
       maps.collect();
       require(!std::filesystem::exists(quiet.cacheDirectory), "Without the disk cache nothing is written");
       require(!maps.collect() && maps.progress().maps == 1, "A map whose source is gone is dropped");
+    }
+    {
+      // A map over immediateTexels: nothing of it is made by the caller.
+      relief::Maps maps;
+      auto quiet = settings;
+      quiet.diskCache = false;
+      quiet.coarseOnly = true;
+      maps.configure(quiet);
+      auto large = heightMap(1024, 0x54);
+      auto first = maps.field(large);
+      require(first.texture == large && !first.cones && maps.progress().pending == 1,
+              "A large map is sampled as it is while its field is made");
+      maps.wait();
+      require(maps.collect(), "Its field is published when made");
+      auto field = maps.field(large);
+      require(field.texture != large && field.cones && sameHeights(*field.texture, *large) &&
+                  maps.progress().coarse == 1 && maps.progress().pending == 0,
+              "A large map's field comes from the background thread");
+      bool anyCone = false;
+      const auto levels = decode(*field.texture);
+      for (const float g : levels[0].g)
+        anyCone |= g != 0;
+      require(anyCone, "with its cones");
     }
     // Trimming keeps the newest files under the limit.
     relief::trimCache(cache, 0);

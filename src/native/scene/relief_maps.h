@@ -35,15 +35,23 @@ namespace remix::scene::relief {
   void trimCache(const std::filesystem::path &directory, uint64_t maxBytes);
 
   // The fields of the height maps of displaced materials, by source texture.
-  // A field is an RGBA texture: R is the height (every mip, from the source),
-  // G at mip 0 the square root of the relaxed cone ratio (UV per unit of
-  // depth), rounded down to the texture's precision (scene/relief_cones.h);
-  // G = 0 means "no cone, take a linear step". 8-bit sources give an RGBA8
-  // field, float sources an RGBA32F one with cones in steps of 1/65535.
+  // A field is a texture whose R is the height (every mip, from the source)
+  // and whose G at mip 0 is the square root of the relaxed cone ratio (UV per
+  // unit of depth), rounded down to the texture's precision
+  // (scene/relief_cones.h); G = 0 means "no cone, take a linear step". Float
+  // sources give an RGBA32F field with cones in steps of 1/65535. Every other
+  // source gives a BC5 field, a quarter of RGBA8 on the GPU and released on
+  // the CPU once uploaded like any block-compressed texture: the heights of a
+  // BC4 or BC5 source are its own blocks, any other's are encoded as BC4, and
+  // the cones are made from the heights as the blocks decode. A cone takes the
+  // greatest of its block's eight values that is not above it.
   //
-  // A map gets, at once: its cones from the disk cache; or, for one 64x64
-  // tile or less, its full cones; or coarse cones (square power-of-two maps);
-  // or none. Full cones are then made by a background thread, published by
+  // A map of up to immediateTexels gets, at once: its cones from the disk
+  // cache; or, for one 64x64 tile or less, its full cones; or coarse cones
+  // (square power-of-two maps); or none. A larger one is sampled as it is,
+  // without cones, until the background thread has made the same for it: a
+  // 4096x4096 map takes a third of a second, and a level has a hundred.
+  // Full cones are then made by the background thread, published by
   // collect() as a new texture (materials using the old one are re-created,
   // NativeResources::refreshRelief) and written to the disk cache. Maps wider
   // or taller than maxResolution, dynamic textures, block-compressed textures
@@ -82,7 +90,10 @@ namespace remix::scene::relief {
 
     // Bumped when the cone kernel changes what it computes: part of the disk
     // cache key.
-    static constexpr uint32_t kernelVersion = 1;
+    static constexpr uint32_t kernelVersion = 2;
+    // A map of more texels gets its field from the background thread (see
+    // the class comment): the thread that asks for it is the game's frame.
+    static constexpr size_t immediateTexels = 512 * 512;
 
   private:
     struct Job;

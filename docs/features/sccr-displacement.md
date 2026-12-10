@@ -79,7 +79,11 @@ that unit tests cover.
 
 - The field is a derived texture: R the height on every mip, G the square root
   of the relaxed cone ratio at mip 0 (rounded down, so it stays conservative),
-  G = 0 "take a linear step". 8-bit sources give RGBA8; float sources RGBA32F.
+  G = 0 "take a linear step". Float sources give RGBA32F. Every other source gives BC5
+  (a 4096 × 4096 field takes 21 MiB of video memory where RGBA8 took 85, and its CPU copy is
+  released once uploaded): a BC4 or BC5 source keeps its own height blocks, any other's heights
+  are encoded as BC4, and the cones are made from the heights as the blocks decode. A cone takes
+  the greatest of its block's eight values that is not above it, so some cones are narrower.
 - At material creation a map of 64 × 64 or less gets its full cones at once.
   A larger one gets coarse cones (one conservative cone per 8 × 8 cell) at once
   and its full cones from a background job; the materials using it are then
