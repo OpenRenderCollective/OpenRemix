@@ -1527,6 +1527,103 @@ namespace remix {
       options.subsurfaceThicknessScale = std::clamp(options.subsurfaceThicknessScale, 0.f, 1000.f);
       ImGui::EndDisabled();
     }
+    if (ui::Panel panel{"Height-map displacement", ImGuiTreeNodeFlags_DefaultOpen}) {
+      auto &d = options.displacement;
+      // RTX Remix's mode numbers: 0 off, 1 the plain march, 2 and 3 SCCR.
+      int mode = d.mode == 0 ? 0 : d.mode == 1 ? 1 : 2;
+      if (ui::Combo("Displacement", &mode, "Off\0Simple march (for comparison)\0Cone relief\0"))
+        d.mode = mode == 2 ? 3u : uint32_t(mode);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Materials with a height map show real depth: bricks, cobbles and bark stand out\n"
+                          "of their surface, hide each other and cast small shadows. The simple march\n"
+                          "ignores cone maps and curvature, to compare against. Off: surfaces stay flat.");
+      ImGui::BeginDisabled(!d.on());
+      int quality = int(displacementQuality(d));
+      constexpr int qualityCount = int(std::size(displacementQualities));
+      if (ui::Combo("Quality", &quality,
+                    quality == qualityCount ? "High\0Medium\0Low\0Custom\0" : "High\0Medium\0Low\0") &&
+          quality < qualityCount)
+        applyDisplacementQuality(d, uint32_t(quality));
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How many steps the relief may take per pixel. Lower is faster and softer at\n"
+                          "steep angles. Custom: the step counts below were changed by hand.");
+      ui::SliderFloat("Depth", &d.displacementFactor, 0.f, 4.f, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Multiplies every material's relief depth (1: as authored).");
+      ui::Checkbox("Shadows in the relief", &d.enableDirectLighting);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Bumps shade the surface behind them from the sun and lights.");
+      ui::Checkbox("Soft shadows in the relief from bounced light", &d.enableIndirectLighting);
+      ui::Checkbox("Depth matches the texture's size", &d.enableWorldUnitDepth);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The same material is as deep on a large wall as on a small crate: depth follows\n"
+                          "how large the texture is drawn, not only the material's value.");
+      ui::Checkbox("Relief in reflections and bounced light (slow)", &d.enableIndirectHit);
+      if (const auto progress = m_raster.reliefMaps().progress(); progress.maps)
+        ImGui::TextDisabled("Cone maps: %u of %u finished%s", progress.full, progress.maps,
+                            progress.pending ? ", the rest still being made" : "");
+      if (ui::Panel advanced{"Advanced displacement settings"}) {
+        int steps[] = {int(d.coneSteps), int(d.binarySteps), int(d.coneShadowSteps), int(d.indirectShadowSteps),
+                       int(d.maxIterations)};
+        if (ui::SliderInt("Cone steps", &steps[0], 0, 64))
+          d.coneSteps = uint32_t(steps[0]);
+        if (ui::SliderInt("Refinement steps", &steps[1], 0, 16))
+          d.binarySteps = uint32_t(steps[1]);
+        if (ui::SliderInt("Shadow cone steps", &steps[2], 0, 64))
+          d.coneShadowSteps = uint32_t(steps[2]);
+        if (ui::SliderInt("Bounced-light shadow steps", &steps[3], 0, 16))
+          d.indirectShadowSteps = uint32_t(steps[3]);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("0: bounced-light shadows at full detail (slow).");
+        if (ui::SliderInt("Most steps per pixel", &steps[4], 1, 256))
+          d.maxIterations = uint32_t(steps[4]);
+        ui::Checkbox("Fewer steps where the relief is small on screen", &d.enableStepLod);
+        ImGui::BeginDisabled(!d.enableStepLod);
+        ui::SliderFloat("Detail scale", &d.stepLodScale, 0.f, 4.f, "%.2f");
+        ImGui::EndDisabled();
+        ui::Checkbox("Follow the curve of smooth meshes", &d.enableCurvatureCorrection);
+        ImGui::BeginDisabled(!d.enableCurvatureCorrection);
+        ui::SliderFloat("Curve strength", &d.curvatureScale, 0.f, 4.f, "%.2f");
+        ImGui::EndDisabled();
+        ui::Checkbox("Fixed relief direction per triangle", &d.enableStableFrame);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Uses each triangle's flat facing instead of its smooth normals: steadier\n"
+                            "on coarse meshes, with visible seams between triangles.");
+        ui::Checkbox("Relief depth in the depth and motion buffers", &d.enableDepthOffset);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Denoisers and upscalers see the relief's own depth instead of the flat mesh's.");
+        ui::SliderFloat("Surface level", &d.zeroPlane, -1.f, 1.f, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Where the mesh sits in the relief: 0 at the top, 1 at the bottom.\n"
+                            "Below 0: each material's own split between depth in and out.");
+        ImGui::BeginDisabled(!d.enableWorldUnitDepth);
+        ui::DragFloat("Reference texture size (world units)", &d.referenceWorldUnitsPerUv, 1.f, 0.f, 1e7f, "%.0f");
+        ui::SliderFloat("Largest depth change", &d.maxWorldUnitDepthScale, 1.f, 64.f, "%.1f");
+        ImGui::EndDisabled();
+        ui::SliderFloat("Depth below the surface", &d.displacementInFactor, 0.f, 4.f, "%.2f");
+        ui::SliderFloat("Depth above the surface", &d.displacementOutFactor, 0.f, 4.f, "%.2f");
+        ui::Checkbox("Mirror reflections on displaced surfaces", &d.enablePSR);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Displaced mirrors reflect without their relief. Off: they are lit as rough.");
+        ui::Checkbox("Cone maps", &d.coneMap.enable);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Made once per height map in the background; they let the relief take\n"
+                            "long steps. Off: slower relief, same image.");
+        ImGui::BeginDisabled(!d.coneMap.enable);
+        bool rough = d.coneMap.quality == 1;
+        if (ui::Checkbox("Rough cone maps only", &rough))
+          d.coneMap.quality = rough ? 1u : 0u;
+        int resolution = int(d.coneMap.maxResolution);
+        if (ui::SliderInt("Largest height map for cone maps", &resolution, 256, 16384))
+          d.coneMap.maxResolution = uint32_t(resolution);
+        ui::Checkbox("Keep cone maps on disk", &d.coneMap.enableDiskCache);
+        int cacheMegabytes = int(d.coneMap.cacheMaxMB);
+        if (ui::SliderInt("Cone map disk space (MB)", &cacheMegabytes, 0, 16384))
+          d.coneMap.cacheMaxMB = uint32_t(cacheMegabytes);
+        ImGui::EndDisabled();
+      }
+      ImGui::EndDisabled();
+    }
     if (ui::Panel panel{"Iridescence and caustics", ImGuiTreeNodeFlags_DefaultOpen}) {
       ui::Checkbox("Iridescence", &options.iridescence);
       if (ImGui::IsItemHovered())
