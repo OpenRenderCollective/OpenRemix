@@ -80,3 +80,6 @@ test('SCCR cone maps against brute-force cones', relief_cones_test, timeout : 12
 relief_maps_test = executable('remix-relief-maps-test', 'relief_maps.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR fields, background cones and their disk cache', relief_maps_test, timeout : 120)
+relief_shell_test = executable('remix-relief-shell-test', 'relief_shell.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('SCCR shell data: neighbours, welded directions and fold limits', relief_shell_test, timeout : 120)
