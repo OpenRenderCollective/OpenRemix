@@ -43,6 +43,7 @@ layout(local_size_x=8, local_size_y=8) in;
 #endif
 #include "scene.glsl"
 #include "iridescence.glsl"
+#include "relief.glsl"
 #include "debug.glsl"
 #if defined(SHARC_QUERY) || defined(SHARC_UPDATE_PASS)
 #include "sharc.glsl"
@@ -114,6 +115,9 @@ layout(push_constant) uniform Features { layout(offset=28) uint bits; } features
 // (the separate indirect pass 272 -> 176 bytes; RTX 5080, 6% of a frame).
 layout(constant_id=14) const bool paintCapable=true;
 layout(constant_id=15) const bool subsurfaceCapable=true;
+// SCCR displacement is a variant as well (variantNoDisplacement: scenes
+// without a displaced material, or displacement off).
+layout(constant_id=19) const bool displacementCapable=true;
 #define enableDecals (paintCapable&&(features.bits&1u)!=0u)
 #define enableRussianRoulette ((features.bits&2u)!=0u)
 #define enablePbrReuse ((features.bits&4u)!=0u)
@@ -226,6 +230,13 @@ vec4 albedo(Surface s, uint triangle, vec2 bary, bool emissive, out vec3 emissio
   Vertex a = s.vertices.v[s.indices.i[base]], b = s.vertices.v[s.indices.i[base+1]], c = s.vertices.v[s.indices.i[base+2]];
   vec3 w = vec3(1-bary.x-bary.y, bary);
   return materialSurface(s, a.uv.xy*w.x + b.uv.xy*w.y + c.uv.xy*w.z, a.color*w.x + b.color*w.y + c.color*w.z, emissive, emission, self);
+}
+// albedo at a given mesh UV (an SCCR-displaced hit's).
+vec4 albedoAt(Surface s, uint triangle, vec2 bary, vec2 uv, bool emissive, out vec3 emission, out vec3 self) {
+  uint base = triangle * 3;
+  Vertex a = s.vertices.v[s.indices.i[base]], b = s.vertices.v[s.indices.i[base+1]], c = s.vertices.v[s.indices.i[base+2]];
+  vec3 w = vec3(1-bary.x-bary.y, bary);
+  return materialSurface(s, uv, a.color*w.x + b.color*w.y + c.color*w.z, emissive, emission, self);
 }
 vec4 albedo(Surface s, uint triangle, vec2 bary) {
   woundTerm = 0;
@@ -537,6 +548,30 @@ void surfaceSubsurface(Surface s,vec2 uv,inout Hit hit) {
   float g=s.subsurfaceColor.w,phase=(1-g*g)/(4*3.14159265*pow(max(1+g*g-2*g*cosine,1e-4),1.5));
   hit.sss=vec4(max(3.14159265*single*enters*enters*tau/(cosine*cosine)*phase*exp(-tau/cosine),vec3(1e-6)),-s.subsurface.w);
 }
+// Rays whose displaced hits march (SCCR layer 1, relief.glsl): camera rays
+// (cameraHit) and a PSR mirror's reflection; bounce hits only with
+// rtx.displacement.enableIndirectHit. Traced hits take no shell march.
+bool reliefRay=false;
+// The displaced mesh UV of a traced hit (s with its trace indices, tri its
+// first index) and its record; false where it stays flat. uvGradX/Y hold its
+// footprint (hitFootprint).
+bool reliefTraced(Surface s,uint surface,uint tri,vec3 w,mat4x3 model,vec3 direction,out vec2 uv,out uvec4 record) {
+  record=uvec4(0);
+  Vertex va=s.vertices.v[s.indices.i[tri]],vb=s.vertices.v[s.indices.i[tri+1]],vc=s.vertices.v[s.indices.i[tri+2]];
+  uv=va.uv.xy*w.x+vb.uv.xy*w.y+vc.uv.xy*w.z;
+  if(!displacementCapable||!reliefSurface(s)||
+     !(reliefRay||(frame.reliefConfig.x&reliefFlagIndirectHits)!=0u))return false;
+  mat3 toWorld=transpose(inverse(mat3(model)));
+  vec3 na=vertexNormal(va),nb=vertexNormal(vb),nc=vertexNormal(vc);
+  vec2 displaced;float offset;
+  if(!reliefDisplace(s,model*vec4(va.position.xyz,1),model*vec4(vb.position.xyz,1),model*vec4(vc.position.xyz,1),
+                     va.uv.xy,vb.uv.xy,vc.uv.xy,normalize(toWorld*na),normalize(toWorld*nb),normalize(toWorld*nc),
+                     toWorld*(na*w.x+nb*w.y+nc*w.z),w,-direction,uv,uvGradX,uvGradY,displaced,offset))
+    return false;
+  uv=displaced;
+  record=reliefPack(displaced,originalTriangle(s,tri/3),surface,false,false,offset);
+  return true;
+}
 void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   profileRay(5);
   hit.t=x.t;
@@ -559,11 +594,17 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
                  s.vertices.v[s.indices.i[tri+1]].uv.xy-ua,s.vertices.v[s.indices.i[tri+2]].uv.xy-ua);
   }
   woundTerm=x.wound;
-  hit.color=albedo(s,tri/3,bary,motion||pathEmission,hit.emission,hit.self);
+  vec3 w=vec3(1-bary.x-bary.y,bary);
+  vec2 uv;uvec4 record;
+  if(reliefTraced(s,x.surface,tri,w,model,direction,uv,record)) {
+    hit.color=albedoAt(s,tri/3,bary,uv,motion||pathEmission,hit.emission,hit.self);
+    hit.reliefUv=uv;hit.relief=record.zw;
+  } else {
+    hit.color=albedo(s,tri/3,bary,motion||pathEmission,hit.emission,hit.self);
+    hit.reliefUv=vec2(0);hit.relief=uvec2(0);
+  }
   hit.lift=0;
   hit.identity=motion&&frame.splitLocal.w==3?debugTriangle(s.debugIdentity,originalTriangle(s,tri/3)):0;
-  vec3 w=vec3(1-bary.x-bary.y,bary);
-  vec2 uv=s.vertices.v[s.indices.i[tri]].uv.xy*w.x+s.vertices.v[s.indices.i[tri+1]].uv.xy*w.y+s.vertices.v[s.indices.i[tri+2]].uv.xy*w.z;
   {
     hit.ng=hit.n;hit.horizon=hit.ng;hit.wo=-direction;hit.rm=materialParameters(s,uv,hit.color.rgb);hit.pbr=s.pbr.z!=0;hit.metal=materialMetal(s);
     vec2 ua=s.vertices.v[s.indices.i[tri]].uv.xy;
@@ -851,7 +892,7 @@ Hit closest(vec3 origin,vec3 direction) { return closest(origin,direction,1e30,t
 // backdrop alone (a third pass), and what it finds, or the sky, is the hit.
 // (One closest() in a loop: it is inlined wherever cameraHit is.)
 Hit cameraHit(vec3 origin,vec3 direction) {
-  cameraCut=pixelCut;cameraRay=frame.cameraCull.x!=0u&&!screenSheets;passOriginPaint=false;
+  cameraCut=pixelCut;cameraRay=frame.cameraCull.x!=0u&&!screenSheets;passOriginPaint=false;reliefRay=true;
   Hit hit;backdropPortal=1e30;
   for(uint pass=(frame.pathConfig.w&0x100u)!=0u&&!screenSheets?0u:1u;pass<3u;++pass) {
     if(pass==2u) {
@@ -863,7 +904,7 @@ Hit cameraHit(vec3 origin,vec3 direction) {
     if(pass==0u&&hit.t<1e30){viewModelPath=true;break;}
   }
   backdropQuery=false;
-  traceMask=cameraMask;cameraCut=0u;cameraRay=false;passOriginPaint=true;return hit;
+  traceMask=cameraMask;cameraCut=0u;cameraRay=false;passOriginPaint=true;reliefRay=false;return hit;
 }
 // How far from a layer met at hit.t lies what is at its distance: a few
 // float steps of its position (a raster layer's distance, from its G-buffer
@@ -3466,6 +3507,8 @@ vec3 sheetIndirect(ivec2 pixel,Hit hit,vec3 direction) {
 #ifdef PSR_PASS
 // NRD sample's delta (mirror) test: smooth metal, or smooth and black.
 bool deltaSurface(Hit hit) {
+  // An SCCR-displaced surface is no mirror unless rtx.displacement.enablePSR.
+  if((hit.relief.x|hit.relief.y)!=0u&&(frame.reliefConfig.x&reliefFlagPsr)==0u)return false;
   return hit.pbr&&hit.rm.x<.041&&(hit.rm.y>.941||dot(hit.color.rgb,vec3(.2126,.7152,.0722))<.005);
 }
 // A surface written over this pixel's raster G-buffer entry. kind: as
@@ -3602,9 +3645,9 @@ void replaceMirror(ivec2 pixel) {
     vec3 reflected=reflect(-mirror.wo,mirror.n);
     if(dot(reflected,mirror.ng)>0) {
       // The mirror's reflection is a bounce: it shows reflection-only instances
-      traceMask=bounceMask();
+      traceMask=bounceMask();reliefRay=true;
       Hit hit=closest(offsetRay(mirror.p,mirror.ng),reflected);
-      traceMask=cameraMask;
+      traceMask=cameraMask;reliefRay=false;
       if(hit.t<1e30&&!hit.blended&&!deltaSurface(hit)) {
         // A delta lobe reflects exactly the Fresnel term (GGX shadowing -> 1).
         vec3 reflectance=surfaceFresnel(mirror,materialF0(mirror),max(0,dot(mirror.n,mirror.wo)));

@@ -216,19 +216,22 @@ namespace remix {
     const bool hasBlendedGeometry = flags.blended;
     decalMaterialsActive = flags.decal;
     subsurfaceActive = flags.subsurface && options.subsurface;
+    const bool displacementActive = flags.displacement && options.displacement.on();
     // Without paint or subsurface scattering in the scene, the lighting
     // stages compile those out (selectLightingPipeline): prewarmed on a change.
     // With software ray queries the full stages stay: a lean variant compiles
     // for as long as the full one there (minutes) and traces no faster.
     if (const uint32_t lean = software ? 0u
                                        : (decalMaterialsActive ? 0u : uint32_t(variantNoPaint)) |
-                                             (subsurfaceActive ? 0u : uint32_t(variantNoSubsurface));
+                                             (subsurfaceActive ? 0u : uint32_t(variantNoSubsurface)) |
+                                             (displacementActive ? 0u : uint32_t(variantNoDisplacement));
         lean != leanLighting) {
       leanLighting = lean;
       prewarmPending = true;
       if (std::getenv("REMIX_LEAN_DIAGNOSTICS"))
-        std::fprintf(stderr, "Lighting variants: paint %s, subsurface %s\n", decalMaterialsActive ? "on" : "off",
-                     subsurfaceActive ? "on" : "off");
+        std::fprintf(stderr, "Lighting variants: paint %s, subsurface %s, displacement %s\n",
+                     decalMaterialsActive ? "on" : "off", subsurfaceActive ? "on" : "off",
+                     displacementActive ? "on" : "off");
     }
     shadowEarlyOutActive = options.shadowEarlyOut;
     // Texture descriptors in first-use order: the static prefix's (resolved
@@ -1000,7 +1003,7 @@ namespace remix {
     // in the scene, every word stays zero. With shell tracing on, layer 1
     // takes world-unit depth and a zero plane at the top of the field, as the
     // shell's prisms do.
-    if (const auto &d = options.displacement; d.on() && flags.displacement) {
+    if (const auto &d = options.displacement; displacementActive) {
       const bool shell = d.shellActive();
       frame.reliefConfig[0] = 1u | (d.enableDepthOffset ? 2u : 0u) | (d.enableStableFrame ? 4u : 0u) |
                               (d.enableDirectLighting ? 8u : 0u) | (d.enableIndirectLighting ? 16u : 0u) |

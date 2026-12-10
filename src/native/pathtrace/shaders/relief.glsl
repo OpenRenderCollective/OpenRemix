@@ -390,6 +390,52 @@ float reliefDepthOffset(ReliefRay ray,vec3 viewDir,float viewDirFrameLength,floa
   return isnan(offset)||isinf(offset)?0:offset;
 }
 
+// The view march of a hit (layer 1): where the ray toward the hit from
+// `viewer` (unit, toward the eye) meets the relief. p0..p2 are the
+// triangle's world corners, m0..m2 their mesh UVs, n0..n2 their world vertex
+// normals (any side; not finite: no curvature correction), smoothNormal the
+// interpolated normal (zero: the triangle's), bary the hit's barycentrics,
+// meshUv its mesh UV and gx, gy the footprint in mesh UV. Returns false where
+// the surface does not displace; otherwise the displaced mesh UV and the
+// depth offset (zero with that option off).
+bool reliefDisplace(Surface s,vec3 p0,vec3 p1,vec3 p2,vec2 m0,vec2 m1,vec2 m2,vec3 n0,vec3 n1,vec3 n2,vec3 smoothNormal,
+                    vec3 bary,vec3 viewer,vec2 meshUv,vec2 gx,vec2 gy,out vec2 displaced,out float depthOffset) {
+  displaced=meshUv;
+  depthOffset=0;
+  if(s.uv.x==0||s.uv.y==0)return false;
+  vec3 triangleNormal=cross(p1-p0,p2-p0);
+  float area=length(triangleNormal);
+  if(!(area>0))return false;
+  triangleNormal/=area;
+  if(dot(triangleNormal,viewer)<0)triangleNormal=-triangleNormal;
+  // Vertex normals on the triangle normal's side.
+  float side=dot(n0+n1+n2,triangleNormal)<0?-1.:1.;
+  vec4 curvature=reliefEdgeCurvature(p0,p1,p2,n0*side,n1*side,n2*side,triangleNormal);
+  ReliefBase base;
+  if(!reliefBase(p0,p1,p2,m0*s.uv.xy+s.uv.zw,m1*s.uv.xy+s.uv.zw,m2*s.uv.xy+s.uv.zw,bary,curvature,base))return false;
+  // The parallax frame: the UV tangents with the interpolated normal, or
+  // the triangle's (stable frame: the relief moves rigidly with it).
+  vec3 frameNormal=triangleNormal;
+  if((frame.reliefConfig.x&reliefFlagStableFrame)==0u&&dot(smoothNormal,smoothNormal)>1e-12) {
+    frameNormal=normalize(smoothNormal);
+    if(dot(frameNormal,viewer)<0)frameNormal=-frameNormal;
+  }
+  vec3 viewFrame=inverse(mat3(base.tangent,base.bitangent,frameNormal))*viewer;
+  float frameLength=length(viewFrame);
+  if(!(frameLength>0))return false;
+  vec3 viewDir=viewFrame/frameLength;
+  vec2 uv=meshUv*s.uv.xy+s.uv.zw;
+  ReliefRay ray;
+  if(!reliefPrimaryRay(s,base,uv,viewDir,ray))return false;
+  uint iterations=0u;
+  vec3 hit=reliefTrace(ray,uv,gx*s.uv.xy,gy*s.uv.xy,viewDir,iterations);
+  vec2 moved=(hit.xy-s.uv.zw)/s.uv.xy;
+  if(any(isnan(moved))||any(isinf(moved)))return false;
+  displaced=moved;
+  if((frame.reliefConfig.x&reliefFlagDepthOffset)!=0u)depthOffset=reliefDepthOffset(ray,viewDir,frameLength,hit.z);
+  return true;
+}
+
 // Self-shadow toward rayDirection (unit, in the parallax frame) of the texel
 // at uv (sampled UV). depthScale is the primary march's world-unit depth
 // scale. footprintUv >= 0 asks for a coarse indirect-light query (that

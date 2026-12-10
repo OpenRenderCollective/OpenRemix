@@ -567,6 +567,9 @@ namespace remix {
       // A painted wavefront shade kernel that takes its paint from the peel
       // kernel (pathtrace.comp wavefrontPeelQueue).
       variantPeelQueue = 1u << 21,
+      // SCCR displacement compiled out (pathtrace.comp displacementCapable):
+      // no displaced material in the scene, or displacement off.
+      variantNoDisplacement = 1u << 22,
     };
     // The options the lighting pipelines were last configured with
     // (beginFrame): the settings the scene variants are prewarmed for.
@@ -623,7 +626,7 @@ namespace remix {
     bool localFirstHitActive = false;
     bool decalMaterialsActive = false;
     bool subsurfaceActive = false; // a subsurface material in the frame, subsurface scattering on
-    uint32_t leanLighting = 0;     // variantNoPaint | variantNoSubsurface for the frame's scene
+    uint32_t leanLighting = 0;     // variantNoPaint | variantNoSubsurface | variantNoDisplacement for the frame's scene
     bool shadowEarlyOutActive = false; // rtx.native.pathtrace.shadowEarlyOut
     bool localIlluminationActive = false;
     bool localResamplingActive = false;

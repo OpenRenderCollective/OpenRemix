@@ -66,44 +66,20 @@ float worldDepth() {
 // view ray meets the relief, and returns the G-buffer record (zero where the
 // surface does not displace here).
 uvec4 displace(Surface s,vec3 direction,inout vec2 meshUv) {
-  if(s.uv.x==0||s.uv.y==0)return uvec4(0);
   uint first=triangleIndex*3u;
-  vec2 t0=s.vertices.v[s.indices.i[first]].uv.xy*s.uv.xy+s.uv.zw;
-  vec2 t1=s.vertices.v[s.indices.i[first+1u]].uv.xy*s.uv.xy+s.uv.zw;
-  vec2 t2=s.vertices.v[s.indices.i[first+2u]].uv.xy*s.uv.xy+s.uv.zw;
+  vec2 m0=s.vertices.v[s.indices.i[first]].uv.xy;
+  vec2 m1=s.vertices.v[s.indices.i[first+1u]].uv.xy;
+  vec2 m2=s.vertices.v[s.indices.i[first+2u]].uv.xy;
   // Barycentrics of the hit, by least squares.
   vec3 e1=corner1-corner0,e2=corner2-corner0,d=position-corner0;
   float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
   if(!(abs(det)>1e-20))return uvec4(0);
   vec2 bc=vec2(d11*d20-d01*d21,d00*d21-d01*d20)/det;
-  vec3 bary=vec3(1-bc.x-bc.y,bc);
-  vec3 viewer=normalize(-direction);
-  vec3 triangleNormal=normalize(normal);
-  if(dot(triangleNormal,viewer)<0)triangleNormal=-triangleNormal;
-  // Vertex normals on the triangle normal's side.
-  float side=dot(cornerNormal0+cornerNormal1+cornerNormal2,triangleNormal)<0?-1.:1.;
-  vec4 curvature=reliefEdgeCurvature(corner0,corner1,corner2,cornerNormal0*side,cornerNormal1*side,
-                                     cornerNormal2*side,triangleNormal);
-  ReliefBase base;
-  if(!reliefBase(corner0,corner1,corner2,t0,t1,t2,bary,curvature,base))return uvec4(0);
-  // The parallax frame: the UV tangents with the interpolated normal, or
-  // the triangle's (stable frame: the relief moves rigidly with it).
-  vec3 frameNormal=triangleNormal;
-  if((frame.reliefConfig.x&reliefFlagStableFrame)==0u&&dot(authoredNormal,authoredNormal)>1e-12) {
-    frameNormal=normalize(authoredNormal);
-    if(dot(frameNormal,viewer)<0)frameNormal=-frameNormal;
-  }
-  vec3 viewFrame=inverse(mat3(base.tangent,base.bitangent,frameNormal))*viewer;
-  float frameLength=length(viewFrame);
-  vec3 viewDir=viewFrame/frameLength;
-  vec2 uv0=meshUv*s.uv.xy+s.uv.zw;
-  ReliefRay ray;
-  if(!reliefPrimaryRay(s,base,uv0,viewDir,ray))return uvec4(0);
-  uint iterations=0u;
-  vec3 hit=reliefTrace(ray,uv0,uvGradX*s.uv.xy,uvGradY*s.uv.xy,viewDir,iterations);
-  float offset=(frame.reliefConfig.x&reliefFlagDepthOffset)!=0u?reliefDepthOffset(ray,viewDir,frameLength,hit.z):0;
-  vec2 displaced=(hit.xy-s.uv.zw)/s.uv.xy;
-  if(any(isnan(displaced))||any(isinf(displaced)))return uvec4(0);
+  vec2 displaced;
+  float offset;
+  if(!reliefDisplace(s,corner0,corner1,corner2,m0,m1,m2,cornerNormal0,cornerNormal1,cornerNormal2,authoredNormal,
+                     vec3(1-bc.x-bc.y,bc),normalize(-direction),meshUv,uvGradX,uvGradY,displaced,offset))
+    return uvec4(0);
   meshUv=displaced;
   return reliefPack(displaced,triangleIndex,draw.surfaceIndex,false,false,offset);
 }
