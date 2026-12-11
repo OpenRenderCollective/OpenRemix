@@ -134,11 +134,11 @@ int main() {
     require(noise[0] == .5f && approximately(noise[1], 1 / 16.f) && approximately(noise[2], 200) && noise[3] == 16,
             "Noise fields: strength, cells per unit, reach in units, capped samples");
     require(sun[3] == 0, "The sun's glow takes the fog's noise by default");
-    require(detail[0] == 5 && approximately(detail[1], .8f) && approximately(detail[2], .001f),
+    require(detail[0] == 5 && approximately(detail[1], 2) && approximately(detail[2], .001f),
             "Detail fields: octaves, warp, the pixel's angle");
-    // The warp's field (cells twice the noise's, 32 units) drifts 0.12 m/s:
-    // 0.012 units in 0.05 s, 0.012 / 32 of its cells.
-    require(approximately(float(phase), .012f / 32) && approximately(windCells[3], .012f / 32),
+    // The warp's field (cells twice the noise's, 32 units) drifts 0.34 m/s:
+    // 0.034 units in 0.05 s, 0.034 / 32 of its cells.
+    require(approximately(float(phase), .034f / 32) && approximately(windCells[3], .034f / 32),
             "The warp drifts in its own cells");
     // 2 m/s for 0.05 s at 0.5 m a unit: 0.2 units, at 90 degrees across z up
     // (from x towards y): 0.2 / 16 cells.

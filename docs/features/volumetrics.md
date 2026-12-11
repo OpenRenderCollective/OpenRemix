@@ -42,8 +42,8 @@ nothing until there is a medium.
 | `volumetricRasterNoiseDistance` | 7 | Raster fog noise: meters along a camera ray the noise reaches (1-2000); past that the fog is even, as far noise would only shimmer. |
 | `volumetricRasterNoiseSteps` | 8 | Raster fog noise: samples the fog colour takes of it along a camera ray (1-16), spaced closer near the camera. |
 | `volumetricRasterNoiseOctaves` | 5 | Raster fog noise: octaves (1-6), each half the size and weight of the one before. An octave under two pixels across where it is sampled fades to its mean and the finer ones are skipped, so far fog costs one or two octaves and keeps the same mean density. |
-| `volumetricRasterNoiseWarp` | 0.8 | Raster fog noise: turbulence, how far a coarser field of displacements bends the noise, in its largest patches (0-4; 0: off). The field rides the wind and drifts on its own, so the fog's shapes curl and change rather than sliding past whole. |
-| `volumetricRasterNoiseWarpSpeed` | 0.12 | Raster fog noise: meters a second the turbulence's field drifts along the up axis (0-100), apart from the wind. Held while accumulating. |
+| `volumetricRasterNoiseWarp` | 2 | Raster fog noise: turbulence, how far a coarser field of displacements bends the noise, in its largest patches (0-4; 0: off). The field rides the wind and drifts on its own, so the fog's shapes curl and change rather than sliding past whole. |
+| `volumetricRasterNoiseWarpSpeed` | 0.34 | Raster fog noise: meters a second the turbulence's field drifts along the up axis (0-100), apart from the wind. Held while accumulating. |
 
 The game's fog is what `remixapi_SetFogState` last gave: exponential fog's
 density is the extinction; squared-exponential and linear fog get the

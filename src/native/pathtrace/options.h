@@ -413,7 +413,7 @@ namespace remix {
     // axis, so the fog's shapes change as they drift.
     float volumetricRasterNoiseSunScale = 2;
     uint32_t volumetricRasterNoiseOctaves = 5;
-    float volumetricRasterNoiseWarp = .8f, volumetricRasterNoiseWarpSpeed = .12f;
+    float volumetricRasterNoiseWarp = 2, volumetricRasterNoiseWarpSpeed = .34f;
     float volumetricRasterNoise = 1, volumetricRasterNoiseScale = .8f, volumetricRasterNoiseSpeed = .27f;
     float volumetricRasterNoiseDirection = 139, volumetricRasterNoiseDistance = 7;
     uint32_t volumetricRasterNoiseSteps = 8;
