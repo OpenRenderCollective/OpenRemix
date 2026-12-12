@@ -691,7 +691,7 @@ void lightWalkPairFrom(LightNodes nodes,vec3 p,vec3 n,float ua,float ub,
                        inout uint indexA,inout float pdfA,inout uint indexB,inout float pdfB) {
   bool activeA=true,activeB=ub>=0,table=visibilityTableApplies(nodes,p,n);
   uvec2 rootChildren=nodes.data[0].links.xy;
-  for(;;) {
+  for(uint guard=0;guard<64u;++guard) {
     uvec4 linksA=nodes.data[indexA].links,linksB=nodes.data[indexB].links;
     activeA=activeA&&linksA.w>1;activeB=activeB&&linksB.w>1;
     if(!activeA&&!activeB)break;
@@ -756,16 +756,21 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
     uint guideState=hash(guideSeed+sampleIndex);
     walked+=guideMix>0&&lightRandom(guideState)<guideMix?0u:1u;
   }
+  // The walked samples come first and the guided ones after them (their
+  // order is no part of the estimate): a warp's threads then walk their
+  // pairs in the same turns, and the guided leaf's base PDF is found once,
+  // here, by the threads that need it together. In the samples' own order
+  // each thread walked and found it in turns of its own, and the warp ran
+  // both in most turns (primary local lights 4.6 ms, 2.0 without guiding).
+  if(walked<adaptiveSamples)preferredPdf=lightBasePdf(nodes,hit,preferred);
   for(uint sampleIndex=0;sampleIndex<adaptiveSamples;++sampleIndex) {
-    uint guideState=hash(guideSeed+sampleIndex);
-    bool guided=guideMix>0&&lightRandom(guideState)<guideMix;
+    bool guided=sampleIndex>=walked;
     uint index=0;float selectionPdf=1,u=0;
     if(!guided) {
       uint strataState=hash(walkSeed+stratum*0x9e3779b9u);
       u=min((float(stratum++)+lightRandom(strataState))/float(walked),.99999994);
     }
     if(guided) {
-      if(preferredPdf<0)preferredPdf=lightBasePdf(nodes,hit,preferred);
       index=preferred;selectionPdf=preferredPdf;
     }
     else if(pool!=regirNone) {

@@ -82,15 +82,21 @@ float lightGuideProposal(LightNodes nodes,Hit hit,uint state,out uint preferred,
 float lightBasePdf(LightNodes nodes,Hit hit,uint preferred) {
   // Descend toward the cached leaf by leaf rank (lightRank); no emitter path
   // or parent buffer is needed to evaluate its base PDF.
-  uint index=0;float pdf=1;
-  while(nodes.data[index].links.w>1) {
-    uvec4 links=nodes.data[index].links;
-    float a=nodeWeight(nodes,links.x,hit.p,hit.n),b=nodeWeight(nodes,links.y,hit.p,hit.n);
+  // The walk's weights (lightWalkPairFrom), a level one round of loads: the
+  // children's records bring their links, and so the next level's.
+  bool table=visibilityTableApplies(nodes,hit.p,hit.n);
+  uint index=0,rank=lightRank(nodes,preferred);float pdf=1;
+  uvec4 links=nodes.data[0].links;
+  for(uint guard=0;guard<64u&&links.w>1;++guard) {
+    LightNode x=nodes.data[links.x],y=nodes.data[links.y];
+    float a=lightNodeVisibility(nodes,links.x,table)*lightWeight(x,hit.p,hit.n);
+    float b=lightNodeVisibility(nodes,links.y,table)*lightWeight(y,hit.p,hit.n);
     if(a==0&&b==0)return 0;
     float split=lightSplit(a,b);
-    bool right=lightRank(nodes,preferred)>=lightRank(nodes,links.y);
+    bool right=rank>=(y.links.w==1?y.links.x:y.links.z);
     pdf*=right?1-split:split;
     index=right?links.y:links.x;
+    links=right?y.links:x.links;
   }
   return index==preferred?pdf:0;
 }
