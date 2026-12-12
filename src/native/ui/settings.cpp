@@ -1182,7 +1182,23 @@ namespace remix {
           ui::SliderFloat("Noise size (m)", &options.volumetricRasterNoiseScale, .5f, 200.f, "%.1f",
                           ImGuiSliderFlags_Logarithmic);
           if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Meters across the largest patches; two finer octaves ride on them.");
+            ImGui::SetTooltip("Meters across the largest patches; the finer octaves ride on them.");
+          int noiseOctaves = int(options.volumetricRasterNoiseOctaves);
+          if (ui::SliderInt("Noise detail (octaves)", &noiseOctaves, 1, 6))
+            options.volumetricRasterNoiseOctaves = uint32_t(noiseOctaves);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Octaves of noise, each half the size of the one before. Octaves finer than\n"
+                              "two pixels are skipped, so far fog costs little more than one or two.");
+          ui::SliderFloat("Turbulence", &options.volumetricRasterNoiseWarp, 0.f, 4.f, "%.2f");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far a coarser field bends the noise, in its largest patches: the fog's\n"
+                              "shapes curl and churn instead of sliding past whole. 0: off.");
+          if (options.volumetricRasterNoiseWarp > 0) {
+            ui::SliderFloat("Turbulence speed (m/s)", &options.volumetricRasterNoiseWarpSpeed, 0.f, 5.f, "%.2f",
+                            ImGuiSliderFlags_Logarithmic);
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("How fast the turbulence changes, apart from the wind. Held while accumulating.");
+          }
           ui::SliderFloat("Sun noise size (m)", &options.volumetricRasterNoiseSunScale, 0.f, 200.f, "%.1f",
                           ImGuiSliderFlags_Logarithmic);
           if (ImGui::IsItemHovered())

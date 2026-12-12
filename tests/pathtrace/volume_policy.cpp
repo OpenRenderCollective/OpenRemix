@@ -119,10 +119,10 @@ int main() {
     noiseOptions.volumetricRasterNoise = 0;
     noiseOptions.volumetricRasterNoiseSunScale = 0;
     noiseOptions.sceneScale = .5f;
-    float noise[4] = {1, 1, 1, 1}, windCells[4] = {1, 1, 1, 1}, sun[4] = {1, 1, 1, 1};
-    double wind[3] = {};
-    require(!rasterFogNoise(noiseOptions, 2, .05f, wind, noise, windCells, sun) && noise[0] == 0 && noise[3] == 0 &&
-                windCells[0] == 0 && sun[3] == 0,
+    float noise[4] = {1, 1, 1, 1}, windCells[4] = {1, 1, 1, 1}, sun[4] = {1, 1, 1, 1}, detail[4] = {1, 1, 1, 1};
+    double wind[3] = {}, phase = 0;
+    require(!rasterFogNoise(noiseOptions, 2, .05f, .001f, wind, phase, noise, windCells, sun, detail) && noise[0] == 0 && noise[3] == 0 &&
+                windCells[0] == 0 && sun[3] == 0 && detail[0] == 0,
             "No noise with no strength");
     noiseOptions.volumetricRasterNoise = .5f;
     noiseOptions.volumetricRasterNoiseScale = 8;
@@ -130,28 +130,38 @@ int main() {
     noiseOptions.volumetricRasterNoiseDirection = 90;
     noiseOptions.volumetricRasterNoiseDistance = 100;
     noiseOptions.volumetricRasterNoiseSteps = 40;
-    require(rasterFogNoise(noiseOptions, 2, .05f, wind, noise, windCells, sun), "Noise with a strength");
+    require(rasterFogNoise(noiseOptions, 2, .05f, .001f, wind, phase, noise, windCells, sun, detail), "Noise with a strength");
     require(noise[0] == .5f && approximately(noise[1], 1 / 16.f) && approximately(noise[2], 200) && noise[3] == 16,
             "Noise fields: strength, cells per unit, reach in units, capped samples");
     require(sun[3] == 0, "The sun's glow takes the fog's noise by default");
+    require(detail[0] == 5 && approximately(detail[1], 2) && approximately(detail[2], .001f),
+            "Detail fields: octaves, warp, the pixel's angle");
+    // The warp's field (cells twice the noise's, 32 units) drifts 0.34 m/s:
+    // 0.034 units in 0.05 s, 0.034 / 32 of its cells.
+    require(approximately(float(phase), .034f / 32) && approximately(windCells[3], .034f / 32),
+            "The warp drifts in its own cells");
     // 2 m/s for 0.05 s at 0.5 m a unit: 0.2 units, at 90 degrees across z up
     // (from x towards y): 0.2 / 16 cells.
     require(std::abs(wind[0]) < 1e-9 && approximately(float(wind[1]), .2f) && wind[2] == 0,
             "The wind blows across the up axis");
     require(approximately(windCells[1], .2f / 16), "The wind in the noise's cells");
-    rasterFogNoise(noiseOptions, 2, 10, wind, noise, windCells, sun);
+    rasterFogNoise(noiseOptions, 2, 10, .001f, wind, phase, noise, windCells, sun, detail);
     require(approximately(float(wind[1]), .6f), "A long frame moves the wind at most 0.1 s");
     // The sun's own size: its cells per unit and the wind in them.
     noiseOptions.volumetricRasterNoiseSunScale = 2;
-    rasterFogNoise(noiseOptions, 2, 0, wind, noise, windCells, sun);
+    rasterFogNoise(noiseOptions, 2, 0, .001f, wind, phase, noise, windCells, sun, detail);
     require(approximately(sun[3], .25f) && approximately(sun[1], .6f * .25f), "The sun's noise has its own size");
-    // Far along, each noise's wind stays within the 256 cells it repeats over.
+    // Far along, each noise's wind stays within twice the 256 cells it
+    // repeats over (the warp's field is at half its frequency), the warp's
+    // phase within 256.
     wind[1] = 1e6;
-    rasterFogNoise(noiseOptions, 2, 0, wind, noise, windCells, sun);
-    require(windCells[1] >= 0 && windCells[1] < 256 && sun[1] >= 0 && sun[1] < 256,
+    phase = 256. * 4000 + .25;
+    rasterFogNoise(noiseOptions, 2, 0, .001f, wind, phase, noise, windCells, sun, detail);
+    require(windCells[1] >= 0 && windCells[1] < 512 && sun[1] >= 0 && sun[1] < 512 && windCells[3] >= 0 &&
+                windCells[3] < 256,
             "The wind wraps in each noise's cells");
-    require(approximately(sun[1], float(std::fmod(1e6 * .25, 256.))) &&
-                approximately(windCells[1], float(std::fmod(1e6 / 16, 256.))),
+    require(approximately(sun[1], float(std::fmod(1e6 * .25, 512.))) &&
+                approximately(windCells[1], float(std::fmod(1e6 / 16, 512.))) && approximately(windCells[3], .25f),
             "Wrapping changes nothing within a noise");
   }
   return 0;

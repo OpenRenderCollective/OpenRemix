@@ -427,6 +427,9 @@ namespace remix::config {
         TRACE(volumetricRasterNoiseDirection, 0, 360);
         TRACE(volumetricRasterNoiseDistance, 1, 2000);
         TRACE(volumetricRasterNoiseSteps, 1, 16);
+        TRACE(volumetricRasterNoiseOctaves, 1, 6);
+        TRACE(volumetricRasterNoiseWarp, 0, 4);
+        TRACE(volumetricRasterNoiseWarpSpeed, 0, 100);
         TRACE(volumetricRasterSunSize, 64, 2048);
         TRACE(volumetricRasterSunSteps, 1, 64);
         TRACE(volumetricRasterSunExtent, 1, 10000);

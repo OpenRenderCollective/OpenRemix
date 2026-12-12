@@ -315,10 +315,11 @@ namespace remix::trace::detail {
     uint32_t volumeShaftConfig[4] = {};
     // Raster fog's density noise (volume.cpp, pathtrace.comp rasterFogDensity):
     // strength (0: none), cells per world unit, reach (world units), the fog
-    // colour's samples; the wind's offset in the noise's cells (wrapped); the
-    // sun glow's noise: the wind's offset in its cells, its cells per world
-    // unit (0: the fog's noise).
-    float volumeNoise[4] = {}, volumeNoiseOffset[4] = {}, volumeNoiseSun[4] = {};
+    // colour's samples; the wind's offset in the noise's cells (wrapped), the
+    // warp's phase; the sun glow's noise: the wind's offset in its cells, its
+    // cells per world unit (0: the fog's noise); octaves, warp (cells),
+    // radians a pixel spans.
+    float volumeNoise[4] = {}, volumeNoiseOffset[4] = {}, volumeNoiseSun[4] = {}, volumeNoiseDetail[4] = {};
     // SCCR displacement (relief.glsl; rendering.cpp fills them, zero: off).
     // reliefConfig: x flags (relief.glsl reliefFlag*), y cone steps | binary
     // steps << 8 | shadow cone steps << 16 | indirect shadow steps << 24,
@@ -333,8 +334,8 @@ namespace remix::trace::detail {
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
-                offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 64 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 128);
+                offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 144);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -1030,8 +1031,9 @@ namespace remix {
       std::vector<trace::RasterGlowCluster> glowClusters;
       uint64_t glowClustersInstance = 0, glowClustersGeneration = ~0ull;
       // Raster fog noise (trace::rasterFogNoise): the wind's offset so far
-      // (world units) and when it last moved.
-      double noiseWind[3] = {};
+      // (world units), the warp field's drift (its cells) and when they last
+      // moved.
+      double noiseWind[3] = {}, noiseWarp = 0;
       std::chrono::steady_clock::time_point noiseTime{};
     } volume;
     // litOverlays: the frame draws LIT sprite overlays, which the cells light
