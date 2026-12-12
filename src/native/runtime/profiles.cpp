@@ -172,7 +172,7 @@ namespace remix::config {
         } else if (key == "panel.tab") {
           int tab = 0;
           const auto end = value.data() + value.size();
-          if (std::from_chars(value.data(), end, tab).ptr == end && tab >= 0 && tab <= 10)
+          if (std::from_chars(value.data(), end, tab).ptr == end && tab >= 0 && tab <= 11)
             m_panel.tab = tab;
         } else if (key == "panel.tabs")
           tabLayout = value;

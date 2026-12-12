@@ -163,6 +163,7 @@ namespace remix {
     if (!hash || surfaces.empty())
       throw invalid;
     auto mesh = std::make_shared<Mesh>();
+    mesh->hash = hash;
     mesh->surfaces = std::move(surfaces);
     if (auto previous = m_meshes.find(hash); previous != m_meshes.end()) {
       previous->second->retired = true;
@@ -191,6 +192,7 @@ namespace remix {
       throw invalid;
     const bool spriteVertices = sprites && sprites->enabled;
     auto mesh = std::make_shared<Mesh>();
+    mesh->hash = info.hash;
     mesh->motionCorrespondence = motion && motion->enabled;
     uint64_t bytes = 0;
     for (uint32_t i = 0; i < info.surfaces_count; ++i) {
@@ -287,6 +289,7 @@ namespace remix {
         finite(u.texcoords, size_t(u.vertexCount) * 2);
     }
     auto mesh = std::make_shared<Mesh>();
+    mesh->hash = old.hash;
     mesh->surfaces = old.surfaces; // Unchanged surfaces are shared: they are immutable.
     // Same topology by construction: the lineage continues, as MeshInfoDeformEXT's would.
     if (m_refreshGeometry) {

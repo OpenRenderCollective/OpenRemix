@@ -7,11 +7,12 @@
 #endif
 // Every settings tab of the panel, in tab order (ui::Tab). Each tab is one function;
 // each setting is one widget row inside a ui::Panel. The tool tabs (Diagnostics,
-// Textures, Profiles, Mods) and the sky/weather rows (sky.cpp) live in their own files.
+// Textures, Models, Profiles, Mods) and the sky/weather rows (sky.cpp) live in their own files.
 #include "pathtrace/sparse_policy.h"
 #include "pathtrace/volume_policy.h"
 #include "scene/relief_shell.h"
 #include "ui/tabs.h"
+#include "ui/models.h"
 #include "ui/sky.h"
 #include "ui/widgets.h"
 #include <algorithm>
@@ -48,6 +49,9 @@ namespace remix {
       break;
     case ui::Tab::Textures:
       drawTexturesTab(settings);
+      break;
+    case ui::Tab::Models:
+      ui::drawModels(m_profileUi.models, m_raster.meshes());
       break;
     case ui::Tab::Capture:
       drawCaptureTab(settings);

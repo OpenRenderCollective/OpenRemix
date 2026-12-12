@@ -186,6 +186,16 @@ int main() {
               approx(hits[1].distance, 4.9f, 0.05f),
           "second pick hit should be back quad 0x101");
 
+  // A second model sharing A's texture is a distinct model pick, but not another texture hit.
+  const auto meshC = quad(resources, 0xFEDCBA9876543210ull, matA);
+  auto instC = instance(meshC);
+  instC.transform.matrix[2][3] = -8.f;
+  resources.drawInstance(instC);
+  const auto models = resources.pickSurfacesAt(0.f, 0.f, remix::scene::PickTarget::Mesh);
+  require(models.size() == 3 && models[0].meshHash == 0x302 && models[1].meshHash == 0x301 &&
+              models[2].meshHash == 0xFEDCBA9876543210ull && models[2].textureHash == 0x101,
+          "model picks must preserve full mesh hashes and distinguish shared textures");
+
   // Hidden texture should be skipped by picking
   resources.setTextureHidden(0x202, true);
   const auto hitsAfterHide = resources.pickSurfacesAt(0.f, 0.f);

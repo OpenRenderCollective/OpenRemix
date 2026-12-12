@@ -174,8 +174,9 @@ namespace remix {
     std::shared_ptr<const scene::Material> findMaterialForTexture(uint64_t textureHash,
                                                                   size_t *matchCount = nullptr) const;
     // CPU raycast against the current frame's world draws and retained instances
-    // at Vulkan NDC ([-1, 1], Y down). Returns distinct texture hits nearest first.
-    std::vector<scene::PickedSurface> pickSurfacesAt(float ndcX, float ndcY) const;
+    // at Vulkan NDC ([-1, 1], Y down). Returns distinct texture or mesh hits nearest first.
+    std::vector<scene::PickedSurface> pickSurfacesAt(float ndcX, float ndcY,
+                                                     scene::PickTarget target = scene::PickTarget::Texture) const;
     // "Keep BC textures compressed": applies to textures created afterwards.
     // Atomic so the API layer can choose the preparation path before locking.
     void setKeepCompressedTextures(bool value) { m_keepCompressed.store(value, std::memory_order_relaxed); }
@@ -422,6 +423,8 @@ namespace remix {
       remixapi_Float3D cookieUp{0, 0, 1};
       float cookieFov = 0;
     };
+    // Borrowed under the API mutex, like textures(). Never retain iterators across frames.
+    const auto &meshes() const { return m_meshes; }
     // USD capture (usd/capture.cpp): what a handle's hash resolves to now
     // (null: none), the host's own view (not the free camera's), and whether
     // a texture is the white one materials without an albedo map get.
