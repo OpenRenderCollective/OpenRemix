@@ -1,3 +1,4 @@
+#include <set>
 #include "scene/images.h"
 #include "scene/bake_material.h"
 #include "scene/resources.h"
@@ -545,6 +546,27 @@ namespace remix {
     // the key its host named for it (sourceHash: a captured material's hash,
     // or remixapi_MaterialInfoReplacementHashEXT), alternate host keys, or its
     // albedo texture's hash, in that order.
+    // Dev aid (OPENREMIX_MODS_TRACE=1): every material looked up while a mod
+    // has materials is appended once to mods_trace.txt, with the keys tried
+    // and the one a mod replaced it by (0: none).
+    auto traceMaterial = [&](const Material &original, uint64_t ownKey, uint64_t matched) {
+      static const bool trace = [] {
+        const char *v = std::getenv("OPENREMIX_MODS_TRACE");
+        return v && v[0] == '1';
+      }();
+      if (!trace || m_modMaterials.empty())
+        return;
+      static std::set<std::pair<uint64_t, uint64_t>> seen;
+      if (!seen.insert({ownKey ? ownKey : original.sourceHash, matched}).second)
+        return;
+      if (FILE *f = std::fopen("mods_trace.txt", "a")) {
+        std::fprintf(f, "material own=%016llX source=%016llX texture=%016llX alternates=%d replaced=%016llX\n",
+                     static_cast<unsigned long long>(ownKey), static_cast<unsigned long long>(original.sourceHash),
+                     static_cast<unsigned long long>(original.texture ? original.texture->getHash() : 0),
+                     int(original.replacementKeys.size()), static_cast<unsigned long long>(matched));
+        std::fclose(f);
+      }
+    };
     auto modMaterial = [&](const std::shared_ptr<Material> &original, uint64_t ownKey) -> std::shared_ptr<Material> {
       const auto &alternates = original->replacementKeys;
       for (size_t index = 0; index < alternates.size() + 3; ++index) {
@@ -561,6 +583,7 @@ namespace remix {
           continue;
         if (auto replacement = m_modMaterials.find(modKey); replacement != m_modMaterials.end()) {
           const auto &mod = replacement->second;
+          traceMaterial(*original, ownKey, modKey);
           // A partial override (an `over` of a captured material) changes
           // only what it authors: the game's own values (PBR constants,
           // glass, alpha state) stay for the rest.
@@ -687,6 +710,7 @@ namespace remix {
           return entry.merged;
         }
       }
+      traceMaterial(*original, ownKey, 0);
       return original;
     };
     bool complete = true;
@@ -772,6 +796,7 @@ namespace remix {
           draw.reflectionMaterial = d.materialOverride;
         }
         draw.material = applyUserMaterialOverride(draw.material);
+        draw.material = instanceColored(draw.material, d.emissiveColor, d.transmittanceColor);
         // A scene instance replays these records without coming back here.
         if (draw.material && draw.material->streamUse)
           *draw.material->streamUse = std::max<uint8_t>(*draw.material->streamUse, resolved ? 2 : 1);
@@ -987,6 +1012,22 @@ namespace remix::scene {
     }
     if (extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_CAMERA_ONLY_EXT))
       d.cameraOnly = true;
+    if (const auto *emissive = static_cast<const remixapi_InstanceInfoEmissiveColorEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_EMISSIVE_COLOR_EXT))) {
+      const float values[] = {emissive->color.x, emissive->color.y, emissive->color.z};
+      finite(values, 3);
+      if (values[0] < 0 || values[1] < 0 || values[2] < 0)
+        throw invalid;
+      std::copy_n(values, 3, d.emissiveColor.begin());
+    }
+    if (const auto *glass = static_cast<const remixapi_InstanceInfoTransmittanceColorEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_TRANSMITTANCE_COLOR_EXT))) {
+      const float values[] = {glass->color.x, glass->color.y, glass->color.z};
+      finite(values, 3);
+      if (values[0] < 0 || values[1] < 0 || values[2] < 0)
+        throw invalid;
+      std::copy_n(values, 3, d.transmittanceColor.begin());
+    }
     if (const auto *backdrop = static_cast<const remixapi_InstanceInfoBackdropEXT *>(
             extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BACKDROP_EXT))) {
       if (backdrop->role < REMIXAPI_INSTANCE_BACKDROP_GEOMETRY_EXT ||

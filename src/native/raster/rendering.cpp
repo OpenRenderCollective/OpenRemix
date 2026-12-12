@@ -295,6 +295,27 @@ namespace remix {
         out.push.mvp = multiply(m_cameras[REMIXAPI_CAMERA_TYPE_WORLD], draw.model);
         out.camera = REMIXAPI_CAMERA_TYPE_WORLD;
       }
+      out.viewModelDepth = tracing && !forward && draw.viewModel && !draw.ui;
+      if (out.viewModelDepth)
+        for (int column = 0; column < 4; ++column)
+          out.push.mvp[column * 4 + 2] *= .5f;
+      // A world overlay drawn without the depth test (a muzzle flash's
+      // $ignorez sprites, a lamp's halo) is still under the view model, which
+      // a game draws after it: tested at the far end of the view model's half
+      // of the stable depth, which every surface of the world is beyond.
+      Draw under;
+      const Draw *state = &draw;
+      out.underViewModel = tracing && !forward && !silhouette && !draw.ui && !draw.viewModel && !draw.depth &&
+                           out.camera == REMIXAPI_CAMERA_TYPE_WORLD;
+      if (out.underViewModel) {
+        under = draw;
+        under.depth = under.depthWriteOverride = true;
+        under.depthWrite = false;
+        under.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL;
+        state = &under;
+        for (int column = 0; column < 4; ++column)
+          out.push.mvp[column * 4 + 2] = .5f * out.push.mvp[column * 4 + 3];
+      }
       if (cullEnabled && !silhouette && !draw.ui && !draw.spriteFlags && !draw.surface->bonesPerVertex &&
           outsideView(draw, g.mesh(draw.surface, command), out.push.mvp)) {
         ++m_profile.culledDraws;
@@ -310,7 +331,7 @@ namespace remix {
                             !draw.ui && g.infected.layout && g.infected.vertex && g.infected.fragment &&
                             !g.infected.failed;
       try {
-        out.pipeline = silhouette ? silhouette->pipelines[tested] : g.pipeline(draw, slot >= 0, sprite, infected);
+        out.pipeline = silhouette ? silhouette->pipelines[tested] : g.pipeline(*state, slot >= 0, sprite, infected);
       } catch (VkResult result) {
         // With the path tracer no draw's variant is waited for
         // (preparePipelines): the draw is left out until it has compiled.
@@ -325,7 +346,7 @@ namespace remix {
         if (!cut)
           return;
         slot = -1;
-        out.pipeline = g.pipeline(draw, false);
+        out.pipeline = g.pipeline(*state, false);
       }
       const size_t meshesBefore = g.meshes.size(), materialsBefore = g.materials.size();
       auto &mesh = g.mesh(draw.surface, command);
@@ -822,8 +843,15 @@ namespace remix {
       // Another eye: its own camera times the draw's model, exactly as its
       // Forward+ world is drawn. A clip-space correction through the first
       // eye's inverse loses depth precision, and decals z-fight their walls.
-      if (m_clipCorrected && draw.camera >= 0 && draw.camera < 2)
+      if (m_clipCorrected && draw.camera >= 0 && draw.camera < 2) {
         push.mvp = multiply(m_cameras[draw.camera], draw.model);
+        if (draw.viewModelDepth)
+          for (int column = 0; column < 4; ++column)
+            push.mvp[column * 4 + 2] *= .5f;
+        if (draw.underViewModel)
+          for (int column = 0; column < 4; ++column)
+            push.mvp[column * 4 + 2] = .5f * push.mvp[column * 4 + 3];
+      }
       if (draw.sprite) {
         std::copy_n(draw.spriteParameters, 4, push.factor);
         if (!soft)

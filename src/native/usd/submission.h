@@ -144,6 +144,9 @@ namespace remix::usd {
     bool applyMods_;
     std::vector<uint64_t> instance_hashes_;
     std::vector<uint32_t> instance_bones_; // bones an instance's skinned mesh needs
+    // An instance whose mesh binds no material: replacing a host draw, it is
+    // shaded with that draw's material (see draw).
+    std::vector<bool> instance_unbound_;
     Json snapshot_;
     std::map<std::string, remixapi_MaterialHandle> materials_;
     std::map<std::string, Json> material_defs_;

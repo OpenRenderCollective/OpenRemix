@@ -658,4 +658,28 @@ namespace remix::scene {
                                                        light.corners[i][2] - light.position[2]));
     return light;
   }
+  std::array<float, 3> textureMeanColor(const Texture &texture) {
+    std::array<float, 3> mean{};
+    if (texture.dynamic)
+      return mean;
+    const auto &p = texture.pixels;
+    const auto *compressed = p.compressed.get();
+    const size_t texels =
+        size_t(compressed ? compressed->previewWidth : p.width) * (compressed ? compressed->previewHeight : p.height);
+    const uint8_t *bytes = compressed       ? (compressed->preview.empty() ? nullptr : compressed->preview.data())
+                           : p.mips.empty() ? nullptr
+                                            : p.mips[0].data();
+    const float *floats = compressed ? (compressed->hdrPreview.empty() ? nullptr : compressed->hdrPreview.data())
+                                     : (p.hdrMips.empty() ? nullptr : p.hdrMips[0].data());
+    if (!texels || (!bytes && !floats))
+      return mean;
+    const auto &linear = linearChannels[p.srgb];
+    double sum[3] = {};
+    for (size_t i = 0; i < texels; ++i)
+      for (unsigned c = 0; c < 3; ++c)
+        sum[c] += floats ? floats[i * 4 + c] : linear[bytes[i * 4 + c]];
+    for (unsigned c = 0; c < 3; ++c)
+      mean[c] = float(sum[c] / double(texels));
+    return mean;
+  }
 } // namespace remix::scene

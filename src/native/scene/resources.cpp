@@ -1,4 +1,5 @@
 #include "scene/resources.h"
+#include "scene/emission.h"
 #include "scene/images.h"
 #include "scene/validation.h"
 #include <remix/remix_native_ext.h>
@@ -52,6 +53,7 @@ namespace remix {
     m_materialOverrides.clear();
     m_overrideRevisions.clear();
     m_overrideMerged.clear();
+    m_instanceColored.clear();
     m_meshes.clear();
     m_surfaceContent.clear();
     m_textures.clear();
@@ -209,6 +211,74 @@ namespace remix {
     entry.revision = rev;
     entry.merged = scene::applyMaterialOverride(base, *found);
     return entry.merged;
+  }
+
+  std::shared_ptr<scene::Material> NativeResources::instanceColored(const std::shared_ptr<scene::Material> &base,
+                                                                    const std::array<float, 3> &emissive,
+                                                                    const std::array<float, 3> &transmittance) {
+    if (!base)
+      return base;
+    const float brightness = std::max({base->emission[0], base->emission[1], base->emission[2]});
+    const float emissivePeak = brightness > 0 ? std::max({emissive[0], emissive[1], emissive[2]}) : 0;
+    const float value = std::max({base->tint[0], base->tint[1], base->tint[2]});
+    const float glassPeak =
+        base->transmission && value > 0 ? std::max({transmittance[0], transmittance[1], transmittance[2]}) : 0;
+    if (!(emissivePeak > 0) && !(glassPeak > 0))
+      return base;
+    // The colours' ratios in 64 steps: one changing over time makes a bounded
+    // number of materials.
+    uint64_t steps = 0;
+    float e[3] = {}, g[3] = {};
+    for (unsigned c = 0; c < 3; ++c) {
+      const auto eStep = emissivePeak > 0 ? uint64_t(std::lround(emissive[c] / emissivePeak * 63)) : 0;
+      const auto gStep = glassPeak > 0 ? uint64_t(std::lround(transmittance[c] / glassPeak * 63)) : 0;
+      e[c] = float(eStep) / 63;
+      g[c] = float(gStep) / 63;
+      steps |= (eStep | gStep << 18) << (6 * c);
+    }
+    steps |= uint64_t(emissivePeak > 0) << 36 | uint64_t(glassPeak > 0) << 37;
+    const uint64_t cacheKey = (uint64_t(reinterpret_cast<uintptr_t>(base.get())) * 0x9e3779b97f4a7c15ull) ^ steps;
+    if (auto found = m_instanceColored.find(cacheKey);
+        found != m_instanceColored.end() && found->second.base.lock() == base)
+      return found->second.colored;
+    if (m_instanceColored.size() >= 1024) {
+      std::erase_if(m_instanceColored, [](const auto &entry) { return entry.second.base.expired(); });
+      if (m_instanceColored.size() >= 1024)
+        m_instanceColored.clear();
+    }
+    // What a texture multiplies a colour by, as a hue: taken out of the
+    // colour, so that a texture painted in the authored colour shows the one
+    // asked for.
+    auto hueOf = [](const std::shared_ptr<scene::Texture> &texture) {
+      std::array<float, 3> hue{1, 1, 1};
+      if (texture) {
+        const auto mean = scene::textureMeanColor(*texture);
+        if (const float most = std::max({mean[0], mean[1], mean[2]}); most > 0)
+          for (unsigned c = 0; c < 3; ++c)
+            hue[c] = std::max(mean[c] / most, .125f);
+      }
+      return hue;
+    };
+    auto colored = std::make_shared<scene::Material>(*base);
+    if (emissivePeak > 0) {
+      const auto hue = hueOf(base->selfIllumination ? nullptr : base->emissionTexture);
+      for (unsigned c = 0; c < 3; ++c)
+        colored->emission[c] = brightness * e[c] / hue[c];
+      colored->emissionCache.clear();
+    }
+    if (glassPeak > 0) {
+      // The authored colour's saturation, with the texture's part in it.
+      const auto hue = hueOf(base->texture);
+      float authored[3];
+      for (unsigned c = 0; c < 3; ++c)
+        authored[c] = base->tint[c] * hue[c];
+      const float most = std::max({authored[0], authored[1], authored[2]});
+      const float saturation = most > 0 ? 1 - std::min({authored[0], authored[1], authored[2]}) / most : 0;
+      for (unsigned c = 0; c < 3; ++c)
+        colored->tint[c] = value * (1 - saturation * (1 - g[c])) / hue[c];
+    }
+    m_instanceColored[cacheKey] = {base, colored};
+    return colored;
   }
 
   std::shared_ptr<const scene::Material> NativeResources::findMaterialForTexture(uint64_t textureHash,

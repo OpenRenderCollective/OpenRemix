@@ -52,6 +52,10 @@ namespace remix::scene {
     uint8_t cameraCull = 0;
     // remixapi_InstanceInfoCameraOnlyEXT: no ray but the camera's meets it.
     bool cameraOnly = false;
+    // remixapi_InstanceInfoEmissiveColorEXT (all zero: none).
+    std::array<float, 3> emissiveColor{};
+    // remixapi_InstanceInfoTransmittanceColorEXT (all zero: none).
+    std::array<float, 3> transmittanceColor{};
     // remixapi_InstanceInfoBackdropEXT role (0: none).
     uint8_t backdrop = 0;
     // remixapi_InstanceInfoRasterOrderEXT (0: sorted by depth).

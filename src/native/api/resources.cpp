@@ -94,7 +94,12 @@ namespace remix::api {
           remix::scene::extension(info->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MASK_EXT));
       const bool halo = remix::scene::extension(info->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_HALO_EXT) != nullptr ||
                         (mask && mask->role != REMIXAPI_INSTANCE_MASK_CUT_EXT);
-      if (!halo && remix::usd::modInstance(raster, *info, replacement ? replacement->meshHash : 0))
+      const auto *alternates = static_cast<const remixapi_InstanceReplacementKeysEXT *>(
+          remix::scene::extension(info->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_REPLACEMENT_KEYS_EXT));
+      if (alternates && (alternates->count > 8 || (alternates->count && !alternates->keys)))
+        throw REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      if (!halo && remix::usd::modInstance(raster, *info, replacement ? replacement->meshHash : 0,
+                                           alternates ? alternates->keys : nullptr, alternates ? alternates->count : 0))
         return;
 #endif
       raster.drawInstance(*info);

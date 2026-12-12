@@ -217,7 +217,13 @@ void main() {
     float texel=(alphaOperands(s)&1u)!=0?materialTexel(s,s.textureState.x,uv).a:1;
     if(!visibleAlpha(s,materialAlphaOf(s,texel,color.a)))discard;
   }
-  outDepth=1-worldDepth();
+  // A view model in the nearer half of the range, ordered within itself: a
+  // game draws it over everything its world camera drew, its sprites among
+  // them (a muzzle flash, drawn with the world's and before the weapon), so
+  // the world's raster overlays do not show over it, wherever they are. An
+  // overlay of the view model itself takes the same half (the raster
+  // renderer's viewModelDepth) and is tested against its surfaces.
+  outDepth=(draw.stableDepth&2u)!=0u?.5*(1-worldDepth()):1-worldDepth();
 #else
   vec3 emission,self;
 #ifdef PREPASS

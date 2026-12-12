@@ -7,11 +7,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <future>
 #include <optional>
+#include <set>
 #include <utility>
 
 namespace remix::usd {
@@ -720,12 +722,36 @@ namespace remix::usd {
       launch(true);
     }
   }
-  bool modInstance(NativeResources &resources, const remixapi_InstanceInfo &info, uint64_t originalHash) {
+  bool modInstance(NativeResources &resources, const remixapi_InstanceInfo &info, uint64_t originalHash,
+                   const uint64_t *alternates, uint32_t alternateCount) {
     auto it = state.active.meshes.find(originalHash ? originalHash : uint64_t(reinterpret_cast<uintptr_t>(info.mesh)));
+    // remixapi_InstanceReplacementKeysEXT: the host's other keys for the draw.
+    for (uint32_t i = 0; it == state.active.meshes.end() && i < alternateCount; ++i)
+      if (alternates[i])
+        it = state.active.meshes.find(alternates[i]);
     if (it == state.active.meshes.end())
       return false;
     auto &[index, entry] = it->second;
     const auto &root = entry["path"].get_ref<const std::string &>();
+    // Dev aid (OPENREMIX_MODS_TRACE=1): every mesh key a mod replaces is
+    // appended once to mods_trace.txt in the working directory, with whether
+    // its replacement was ready and what the entry holds.
+    static const bool trace = [] {
+      const char *v = std::getenv("OPENREMIX_MODS_TRACE");
+      return v && v[0] == '1';
+    }();
+    if (trace) {
+      static std::set<uint64_t> seen;
+      if (seen.insert(it->first).second)
+        if (FILE *f = std::fopen("mods_trace.txt", "a")) {
+          const auto &p = state.active.mods[index].parts;
+          std::fprintf(f, "%016llX %s ready=%d meshes=%d keepOriginal=%d preserve=%d %s\n",
+                       static_cast<unsigned long long>(it->first), it->first == originalHash ? "primary" : "alternate",
+                       int(state.submissions[index]->ready(root)), int(p.meshes), int(p.keepOriginal),
+                       int(entry.value("preserve", false)), root.c_str());
+          std::fclose(f);
+        }
+    }
     // A replacement that could not be made leaves the game's mesh.
     if (!state.submissions[index]->ready(root))
       return false;

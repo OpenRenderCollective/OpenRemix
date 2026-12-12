@@ -16,6 +16,9 @@ namespace remix::scene {
     float scale = 1;
   };
   EmissionCoverage emissionCoverage(const Draw &draw);
+  // The mean linear colour of a texture's texels (a compressed texture's
+  // preview level); zero when it keeps none to read, or is dynamic.
+  std::array<float, 3> textureMeanColor(const Texture &texture);
   SphereLight triangleEmitter(const Draw &draw, uint32_t triangle, const std::array<float, 3> &radiance);
   // Excludes texture contents and sprite frame: only animation may be smoothed.
   uint64_t emissionHistoryKey(const Draw &draw, uint32_t triangle);

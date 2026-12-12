@@ -429,6 +429,13 @@ namespace remix {
       const auto found = m_meshes.find(hash);
       return found == m_meshes.end() ? nullptr : found->second;
     }
+    // The material a mesh's first surface was created with (null: none, or
+    // not a live mesh).
+    remixapi_MaterialHandle meshMaterial(remixapi_MeshHandle mesh) const {
+      const auto found = m_meshes.find(uint64_t(reinterpret_cast<uintptr_t>(mesh)));
+      return found == m_meshes.end() || found->second->surfaces.empty() ? nullptr
+                                                                         : found->second->surfaces[0]->material;
+    }
     std::shared_ptr<const scene::Material> findMaterial(uint64_t hash) const {
       const auto found = m_materials.find(hash);
       return found == m_materials.end() ? nullptr : found->second;
@@ -485,6 +492,17 @@ namespace remix {
     };
     std::unordered_map<uintptr_t, OverrideMerged> m_overrideMerged;
     std::shared_ptr<scene::Material> applyUserMaterialOverride(const std::shared_ptr<scene::Material> &base);
+    // remixapi_InstanceInfoEmissiveColorEXT, TransmittanceColorEXT: the
+    // material in those colours (base itself where neither applies: no colour
+    // given, nothing emitted, not transmissive), kept per material and colours.
+    struct InstanceColored {
+      std::weak_ptr<scene::Material> base;
+      std::shared_ptr<scene::Material> colored;
+    };
+    std::unordered_map<uint64_t, InstanceColored> m_instanceColored;
+    std::shared_ptr<scene::Material> instanceColored(const std::shared_ptr<scene::Material> &base,
+                                                     const std::array<float, 3> &emissive,
+                                                     const std::array<float, 3> &transmittance);
     // Weak content entries share immutable payloads, never mesh lifetimes.
     std::shared_ptr<scene::Surface> shareSurface(std::shared_ptr<scene::Surface> surface);
     std::unordered_map<uint64_t, std::weak_ptr<scene::Surface>> m_surfaceContent;

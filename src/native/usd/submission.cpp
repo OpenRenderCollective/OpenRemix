@@ -403,6 +403,8 @@ namespace remix::usd {
         instances_.push_back(instance);
         instance_hashes_.push_back(0);
         instance_bones_.push_back(mesh.bones);
+        instance_unbound_.push_back(std::all_of(part.materials.begin(), part.materials.end(),
+                                                [](const std::string &id) { return id == "default"; }));
         blend_states_.push_back(blend_state(mesh.alphaState));
         instance_origins_.emplace_back(mesh.id, instance.transform);
       }
@@ -665,6 +667,21 @@ namespace remix::usd {
         continue;
       auto instance = instances_[i];
       instance.pNext = &blend_states_[i];
+      // A replacement mesh that binds no material keeps the material of the
+      // draw it replaces, as in dxvk-remix: the mod then replaces that one by
+      // its hash (mat_<hash>), which is how Half-Life 2 RTX textures many of
+      // its props. With the default material instead they were drawn grey.
+      remixapi_InstanceInfoMaterialEXT inherited{};
+      if (parent && instance_unbound_[i]) {
+        const auto *given = static_cast<const remixapi_InstanceInfoMaterialEXT *>(
+            scene::extension(parent->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_EXT));
+        inherited.material = given && given->material ? given->material : resources_.meshMaterial(parent->mesh);
+        if (inherited.material) {
+          inherited.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_EXT;
+          inherited.pNext = instance.pNext;
+          instance.pNext = &inherited;
+        }
+      }
       // Skinned by the bones of the draw it replaces (dxvk-remix: the replaced
       // draw's skinning state). Bones past those the draw names stay at
       // identity, as D3D9's world matrices start, which a draw without bones
@@ -719,6 +736,24 @@ namespace remix::usd {
         culling.pNext = instance.pNext;
         instance.pNext = &culling;
       }
+      // remixapi_InstanceInfoEmissiveColorEXT: the colour the draw it replaces
+      // was given, for the replacement's own materials.
+      remixapi_InstanceInfoEmissiveColorEXT emissive{};
+      if (parent)
+        if (const auto *given = static_cast<const remixapi_InstanceInfoEmissiveColorEXT *>(
+                scene::extension(parent->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_EMISSIVE_COLOR_EXT))) {
+          emissive = *given;
+          emissive.pNext = instance.pNext;
+          instance.pNext = &emissive;
+        }
+      remixapi_InstanceInfoTransmittanceColorEXT glass{};
+      if (parent)
+        if (const auto *given = static_cast<const remixapi_InstanceInfoTransmittanceColorEXT *>(
+                scene::extension(parent->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_TRANSMITTANCE_COLOR_EXT))) {
+          glass = *given;
+          glass.pNext = instance.pNext;
+          instance.pNext = &glass;
+        }
       remixapi_InstanceIdentityEXT identity{};
       identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
       identity.pNext = instance.pNext;
@@ -1144,6 +1179,10 @@ namespace remix::usd {
       for (const auto &joint : surface.value("joint_indices", Json::array()))
         bones = std::max(bones, joint.get<uint32_t>() + 1);
     instance_bones_.push_back(bones);
+    bool unbound = true;
+    for (const auto &surface : data.at("surfaces"))
+      unbound &= surface.value("material", std::string()) == "default";
+    instance_unbound_.push_back(unbound);
     blend_states_.push_back(blend_state(data.value("alpha_state", Json::object())));
     instance_origins_.emplace_back(data.at("id").get<std::string>(), instance.transform);
   }

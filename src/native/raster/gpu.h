@@ -273,6 +273,10 @@ namespace remix {
       uint32_t firstIndex, count;
       int32_t baseVertex;
       int layer;
+      // A traced view model's overlay: its depth in the nearer half of the
+      // range, where the traced frame's depth has the view model
+      // (pathtrace/shaders/gbuffer.frag).
+      bool viewModelDepth = false, underViewModel = false;
       // A masked overlay (raster/mask.cpp): the group's coverage, bound as set 1
       // of mask.layout, and the pixels the draw is confined to.
       VkDescriptorSet coverage;

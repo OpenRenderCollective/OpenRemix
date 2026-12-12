@@ -502,6 +502,58 @@ typedef struct remixapi_InstanceInfoReplacementHashEXT {
   uint64_t meshHash;
 } remixapi_InstanceInfoReplacementHashEXT;
 
+// Optional InstanceInfo pNext. Alternate USD mesh replacement keys, tried in
+// order when no mod replaces the draw by InstanceInfoReplacementHashEXT's key
+// (or, without one, by its mesh handle): e.g. the same geometry keyed with
+// another texture hash, for mods captured under different hash settings.
+// At most 8 entries; zero keys are ignored. A null array is valid only when
+// count is zero.
+#define REMIXAPI_STRUCT_TYPE_INSTANCE_REPLACEMENT_KEYS_EXT ((remixapi_StructType)0x7fff107D)
+typedef struct remixapi_InstanceReplacementKeysEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  uint32_t count;
+  const uint64_t *keys;
+} remixapi_InstanceReplacementKeysEXT;
+
+// Optional InstanceInfo pNext. The colour of the light this instance's
+// materials emit, in place of the colour they were made with and at their own
+// brightness: the mesh's materials, an InstanceInfoMaterialEXT override, and
+// the materials of a USD mod's replacement meshes drawn in the instance's
+// place. For a host whose game chooses that colour while it runs (a player's
+// weapon colour) where a mod's asset has one authored.
+// Linear RGB; only the ratios of its components count. A material's
+// brightness is the largest component of emissiveIntensity x
+// emissiveColorConstant; with an emissive texture (and without
+// MaterialInfoSelfIlluminationEXT), the texture's mean colour is taken out of
+// what it emits, so that a texture painted in the authored colour glows in
+// this one (its texels of another hue keep their difference from the mean).
+// A material that emits nothing stays dark. All components zero: as without
+// the struct. Invalid: a component that is negative or not finite.
+#define REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_EMISSIVE_COLOR_EXT ((remixapi_StructType)0x7fff107E)
+typedef struct remixapi_InstanceInfoEmissiveColorEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Float3D color;
+} remixapi_InstanceInfoEmissiveColorEXT;
+
+// Optional InstanceInfo pNext. The colour of the instance's transmissive
+// materials (those InstanceInfoEmissiveColorEXT lists, where they are
+// remixapi_MaterialInfoTranslucentEXT): the hue of the light that passes
+// through them, in place of the hue of their transmittance colour, which
+// keeps its saturation and its largest component. Glass authored pale yellow
+// then is as pale a red. Linear RGB; only the ratios of its components
+// count. With a transmittance texture, the texture's mean colour counts as
+// part of the authored colour, as an emissive texture's does. All components
+// zero: as without the struct. Invalid: a component that is negative or not
+// finite.
+#define REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_TRANSMITTANCE_COLOR_EXT ((remixapi_StructType)0x7fff107F)
+typedef struct remixapi_InstanceInfoTransmittanceColorEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Float3D color;
+} remixapi_InstanceInfoTransmittanceColorEXT;
+
 // Optional MaterialInfo pNext (after its Opaque/Translucent struct). The hash
 // a USD mod keys this material's replacement by (mat_<hash>) when it is not
 // the material's own hash, e.g. for a translation layer whose material stands
