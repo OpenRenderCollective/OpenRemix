@@ -111,6 +111,8 @@ namespace remix::config {
     // Honour remixapi_MeshInfoDeformEXT: a deformed mesh keeps its update
     // lineage, so the tracer refits its BLAS instead of rebuilding.
     bool refreshGeometry = true;
+    // Blended draws of cutout textures are drawn alpha-tested (NativeResources::buildDraws).
+    bool blendedCutouts = true;
     // Trace retained static instances from the path tracer's own copy of
     // them, updated only where they change, instead of rebuilding their
     // frame tables every frame. Output-identical.

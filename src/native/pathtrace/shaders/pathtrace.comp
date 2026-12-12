@@ -465,7 +465,17 @@ void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, ino
   profileRay(0);
   uvGradX=uvGradY=vec2(0); // candidates test coverage at the finest mip
   float wound=0,woundT=-1;
-  rayQueryInitializeEXT(query, scene, traceFlags()|((cameraCut!=0u||cameraRay||backdropQuery)&&(frame.target.z&8u)==0u?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsNoneEXT), traceMask, origin, cameraRay?minimum:max(minimum,contactGap(x.t)), direction, x.t);
+  // A cut or a backdrop query visits every candidate. A camera ray in a frame
+  // with camera culling first takes the opaque shortcut: only when the
+  // surface it commits to that way is one the camera skips (cameraCulled) is
+  // the query repeated over every candidate. The nearest surface it may meet
+  // is the same either way, and nearly always the first query's.
+  // (Not a query its loop narrows for every candidate: layerOnly, originPaint.)
+  bool again=cameraRay&&cameraCut==0u&&!backdropQuery&&!layerOnly&&originPaint<=0&&(frame.target.z&8u)==0u;
+  bool every=(cameraCut!=0u||cameraRay||backdropQuery)&&!again&&(frame.target.z&8u)==0u;
+  float confirmedT=-1;
+  for(;;) {
+  rayQueryInitializeEXT(query, scene, traceFlags()|(every?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsNoneEXT), traceMask, origin, cameraRay?minimum:max(minimum,contactGap(x.t)), direction, x.t);
   while (rayQueryProceedEXT(query)) {
     if (rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
     profileRay(1);
@@ -495,9 +505,18 @@ void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, ino
     profileAlpha(s,0);
     if (acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false))) {
       rayQueryConfirmIntersectionEXT(query);
+      confirmedT=rayQueryGetIntersectionTEXT(query,false);
       if(s.textureState.y!=0u){woundT=rayQueryGetIntersectionTEXT(query,false);wound=candidateWound;}
     }
     else profileRay(3);
+  }
+  if(!again||rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)break;
+  again=false;
+  // A commit the candidate loop confirmed has passed cameraCulled already.
+  if(rayQueryGetIntersectionTEXT(query,true)==confirmedT)break;
+  if(!cameraCulled(surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,true)+rayQueryGetIntersectionGeometryIndexEXT(query,true)].state.w,
+                   rayQueryGetIntersectionFrontFaceEXT(query,true),origin,direction,rayQueryGetIntersectionTEXT(query,true)))break;
+  every=true;wound=0;woundT=-1;
   }
   if (rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT) return;
   x.t=rayQueryGetIntersectionTEXT(query,true);

@@ -65,6 +65,7 @@ namespace remix {
     scene::retainCompressedUploads = kCaptures && m_profiles.current().captureRetainTextureData;
     scene::sceneUpAxis = m_profiles.current().zUp ? 2 : 1;
     m_raster.setRefreshGeometry(m_profiles.current().refreshGeometry);
+    m_raster.setBlendedCutouts(m_profiles.current().blendedCutouts);
     // The host's next submission already sees it (else from the next frame).
     m_hostPasses.setEnabled(m_profiles.current().hostPasses);
     return REMIXAPI_ERROR_CODE_SUCCESS;
@@ -97,6 +98,7 @@ namespace remix {
     scene::retainCompressedUploads = kCaptures && m_profiles.current().captureRetainTextureData;
     scene::sceneUpAxis = m_profiles.current().zUp ? 2 : 1;
     m_raster.setRefreshGeometry(m_profiles.current().refreshGeometry);
+    m_raster.setBlendedCutouts(m_profiles.current().blendedCutouts);
     m_hostPasses.setEnabled(m_profiles.current().hostPasses);
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
@@ -173,6 +175,7 @@ namespace remix {
     scene::retainCompressedUploads = kCaptures && settings.captureRetainTextureData;
     scene::sceneUpAxis = settings.zUp ? 2 : 1;
     m_raster.setRefreshGeometry(settings.refreshGeometry);
+    m_raster.setBlendedCutouts(settings.blendedCutouts);
     m_raster.syncHiddenTextures(settings.hideTextures);
     syncMaterialEditorOverrides();
     // Read by the frame's recording (the render thread with asynchronous presentation).

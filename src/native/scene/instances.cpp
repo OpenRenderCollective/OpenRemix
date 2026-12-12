@@ -840,6 +840,23 @@ namespace remix {
           draw.compare = d.alphaCompare;
           draw.reference = d.alphaReference;
         }
+        // "rtx.native.scene.blendedCutouts": a plainly alpha-blended layer
+        // whose texture is a cutout (Texture::cutout: foliage, fences) is
+        // drawn alpha-tested at half coverage instead, as the opaque surface
+        // with holes it depicts: it shadows, takes opacity micromaps and is
+        // no sheet for rays to walk through. Its own alpha test stays where
+        // it asks for more coverage than that.
+        if (m_blendedCutouts && !draw.ui && !draw.decal && draw.blendedCoverage() && draw.blend.op == 0 &&
+            draw.blend.src == 6 && draw.blend.dst == 7 && draw.material->tint[3] >= .99f &&
+            draw.material->texture && draw.material->texture->cutout()) {
+          const uint32_t compare = draw.alphaOverride ? draw.compare : draw.material->compare;
+          const float reference = draw.alphaOverride ? draw.reference : draw.material->reference;
+          const bool tested = (compare == 4 || compare == 6) && reference >= .5f; // GREATER, GREATER_OR_EQUAL
+          draw.blend.enabled = false;
+          draw.alphaOverride = true;
+          draw.compare = tested ? compare : 6;
+          draw.reference = tested ? reference : .5f;
+        }
         draw.reflectionOnly = (d.categoryFlags & (REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_MODEL |
                                                   REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_BODY)) != 0;
         if (d.categoryFlags & REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL) {

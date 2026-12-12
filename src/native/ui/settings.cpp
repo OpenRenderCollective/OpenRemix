@@ -1889,6 +1889,14 @@ namespace remix {
                           "(face morphs, particles) keeps its identity, so the path tracer refits the\n"
                           "existing BLAS and motion vectors follow the surface. Off: the refresh replaces\n"
                           "the mesh (full BLAS build). Applies to refreshes after the change.");
+      ui::Checkbox("Blended cutouts are alpha-tested", &settings.blendedCutouts);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A blended surface whose texture is a cutout (alpha nearly all nothing or all:\n"
+                          "leaves, fences, grates) is drawn alpha-tested at half coverage, as an opaque\n"
+                          "surface with holes. It then casts shadows, uses opacity micromaps and is no\n"
+                          "translucent layer, which is far cheaper where many overlap. Glass, smoke and\n"
+                          "other soft textures stay blended. Applies to instances submitted after the\n"
+                          "change (retained scene instances: after the next map load).");
       ui::Checkbox("Persistent static scene", &settings.persistentStatic);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Static scene instances (DrawSceneInstancesEXT) stay in the path tracer's own\n"

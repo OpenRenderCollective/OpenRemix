@@ -123,6 +123,13 @@ namespace remix {
       uint64_t hash = 0;
       mutable uint64_t contentHash = 0;
       uint64_t fingerprint() const;
+      // Whether mip 0's alpha is a cutout's: texels that cover fully and, of
+      // those that cover at all, few in between (leaves, fences, grates drawn
+      // with blending; glass and smoke are not). Found once, from the texels
+      // CPU consumers keep (NativeResources::buildDraws, blendedCutouts).
+      // 0: not yet found, 1: no, 2: yes.
+      mutable uint8_t cutoutAlpha = 0;
+      bool cutout() const;
       uint64_t getHash() const {
         if (hash)
           return hash;

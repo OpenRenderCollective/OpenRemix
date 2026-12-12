@@ -14,6 +14,63 @@ namespace remix {
   using namespace scene::detail;
 
   namespace scene {
+    bool Texture::cutout() const {
+      if (cutoutAlpha)
+        return cutoutAlpha == 2;
+      // (Blocks past the image edge count whole: a rounding of the shares.)
+      // Alpha at most `low` shows nothing, at least `high` covers; between
+      // them a texel is a soft edge or a translucent body.
+      constexpr uint32_t low = 8, high = 247;
+      uint64_t covering = 0, between = 0;
+      const size_t texels = size_t(pixels.width) * pixels.height;
+      bool known = false;
+      if (dynamic || !texels) {
+      } else if (const auto &c = pixels.compressed) {
+        const uint32_t wide = (pixels.width + 3) / 4, tall = (pixels.height + 3) / 4;
+        if (c->transparent.empty()) {
+          // Every texel is opaque.
+          known = true;
+          covering = texels;
+        } else if (c->alphaBlocks.size() == size_t(wide) * tall && c->alphaLevels.size() == c->alphaBlocks.size()) {
+          known = true;
+          for (size_t block = 0; block < c->alphaBlocks.size(); ++block) {
+            const auto range = c->alphaBlocks[block];
+            if (range[1] <= low)
+              continue;
+            if (range[0] >= high) {
+              covering += 16;
+              continue;
+            }
+            // A mixed block: its texels by their two-bit level, taken as
+            // covering or showing nothing only where the block's range
+            // reaches that far (even glass is neither).
+            for (uint32_t texel = 0; texel < 16; ++texel) {
+              const uint32_t level = (c->alphaLevels[block] >> (2 * texel)) & 3u;
+              if (level == 3 && range[1] >= high)
+                ++covering;
+              else if (!(level == 0 && range[0] <= low))
+                ++between;
+            }
+          }
+        }
+      } else if (!pixels.mips.empty() && pixels.mips[0].size() == texels * 4) {
+        known = true;
+        const uint8_t *alpha = pixels.mips[0].data() + 3;
+        for (size_t i = 0; i < texels; ++i) {
+          const uint32_t a = alpha[i * 4];
+          covering += a >= high;
+          between += a > low && a < high;
+        }
+      }
+      // At least a hundredth of the texture covers and as much shows nothing
+      // (a texture without holes says nothing of its draw's coverage: glass
+      // whose translucency is the draw's own), and of what shows at all no
+      // more than a fifth is in between.
+      const uint64_t nothing = texels - std::min<uint64_t>(texels, covering + between);
+      const bool yes = known && covering * 100 >= texels && nothing * 100 >= texels && between * 4 <= covering;
+      cutoutAlpha = yes ? 2 : 1;
+      return yes;
+    }
     uint64_t Texture::fingerprint() const {
       if (!contentHash) {
         uint64_t hash = 1469598103934665603ull;

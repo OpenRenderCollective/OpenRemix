@@ -198,6 +198,8 @@ namespace remix {
     // place"). Off: the struct is ignored and a repeated CreateMesh replaces the
     // mesh as before.
     void setRefreshGeometry(bool value) { m_refreshGeometry = value; }
+    // "rtx.native.scene.blendedCutouts" (buildDraws).
+    void setBlendedCutouts(bool value) { m_blendedCutouts = value; }
     bool refreshGeometry() const { return m_refreshGeometry; }
     void setupCamera(const remixapi_CameraInfo &info);
     void applyFreeCamera(const scene::FreeCameraState &freeCam);
@@ -461,6 +463,7 @@ namespace remix {
     void storeTexture(uint64_t hash, scene::Pixels &&pixels, remixapi_TextureHandle &handle);
     std::atomic<bool> m_keepCompressed{false};
     bool m_refreshGeometry = false;
+    bool m_blendedCutouts = true;
     std::shared_ptr<scene::Texture> m_white;
     std::shared_ptr<scene::Material> m_default, m_domeMaterial, m_cookieMaterial;
     std::shared_ptr<const scene::VisibilityPartition> m_visibilityPartition;
