@@ -32,6 +32,9 @@ namespace remix::postfx {
     // the whole kernel (centred, scaled by size). Empty: procedural.
     std::string kernelPath;
     bool kernelIsAperture = true;
+    // The sky (where the camera ray missed) neither spreads nor loses light,
+    // except the sun's disc; with the renderer's SkyMask (the NUMOS sky).
+    bool skyMask = false;
   };
 
   // Renderer-neutral inputs to the shared exposure/bloom/display preparation.
@@ -93,6 +96,7 @@ namespace remix::postfx {
       c.steps = source.convolutionSteps;
       c.kernelPath = source.convolutionKernelPath;
       c.kernelIsAperture = source.convolutionKernelIsAperture;
+      c.skyMask = source.convolutionSkyMask;
     }
     return result;
   }

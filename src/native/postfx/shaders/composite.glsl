@@ -3,9 +3,11 @@ layout(set=1,binding=1) uniform sampler2D bloomImage;
 // values: exposure, bloom blend, automatic exposure, contrast; lens: x the
 // chromatic aberration (fraction of the width at its left and right edges);
 // glare: the convolution bloom's blend, the display's UV scale on its image,
-// threshold; glareSource: knee, limit (postfx/convolution.h).
+// threshold; glareSource: knee, limit, z > 0: its sky mask applies
+// (postfx/convolution.h).
 layout(set=1,binding=2,std140) uniform PostSettings { vec4 values; vec4 lens; vec4 glare; vec4 glareSource; } postSettings;
 layout(set=1,binding=3) uniform sampler2D convolutionImage;
+layout(set=1,binding=4) uniform sampler2D convolutionMask; // 0 on masked sky, which keeps its light
 #include "glare.glsl"
 // Lens chromatic aberration: where the red and blue channels of the pixel at
 // `pixel` (of an image `size` pixels) are read, displaced outward and inward
@@ -22,8 +24,9 @@ vec3 postColor(vec3 color, vec2 uv) {
   // the kernel brings back what spread onto it from everywhere.
   if(postSettings.glare.x>0) {
     vec3 spread=textureLod(convolutionImage,uv*postSettings.glare.yz,0).rgb;
-    color+=postSettings.glare.x*(spread-glareSource(color,postSettings.glare.w,postSettings.glareSource.x,
-                                                    postSettings.glareSource.y));
+    float spreads=postSettings.glareSource.z>0 ? textureLod(convolutionMask,uv,0).x : 1.;
+    color+=postSettings.glare.x*(spread-spreads*glareSource(color,postSettings.glare.w,postSettings.glareSource.x,
+                                                            postSettings.glareSource.y));
   }
   float automatic=postSettings.values.z>0 ? postState.exposureState.x : 1;
   color*=postSettings.values.x*automatic;

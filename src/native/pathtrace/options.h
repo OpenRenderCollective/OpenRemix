@@ -148,6 +148,8 @@ namespace remix {
     uint32_t convolutionSteps = 32;
     std::string convolutionKernelPath; // empty: the procedural aperture
     bool convolutionKernelIsAperture = true;
+    // The NUMOS sky stays out of the glare, except its sun's disc.
+    bool convolutionSkyMask = false;
     // Motion blur (postfx/motion_blur.h; docs/features/motion-blur.md): the
     // finished frame drawn out along its motion vectors, before exposure and
     // bloom. Shutter: the exposure as a fraction of the frame's interval (0.5:

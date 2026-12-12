@@ -26,6 +26,7 @@ neither can be on. Path tracing backend, Vulkan only.
 | `convolutionDispersion` | 0 to 8 | 1 | Each wavelength's pattern scaled by (wavelength / 550 nm)^dispersion: 1 physical, 0 white. |
 | `convolutionSteps` | 1 to 256 | 32 | Wavelengths summed between 380 and 780 nm. |
 | `convolutionKernelPath` | path | empty | A PNG, JPEG, TGA, BMP or Radiance HDR image (at most 4096 pixels square, relative to the game's working directory). Empty: the procedural aperture. |
+| `convolutionSkyMask` | 0, 1 | 0 | The NUMOS sky neither spreads nor loses light, apart from its sun's disc. |
 | `convolutionKernelIsAperture` | 0, 1 | 1 | The image is the aperture's transmission (its brightness, linear), diffracted and dispersed; 0: the image is the finished kernel (sRGB-encoded if 8-bit), centred and scaled by `convolutionSize`. |
 
 The developer panel has them on the Post-Process tab, under "Convolution
@@ -41,6 +42,18 @@ threshold the result is `mix(colour, convolved, blend)`, as the pyramid bloom
 mixes. Most of an aperture's light stays in the pattern's core; the rays and
 rings carry a small part, so they show around the brightest sources, as in a
 photograph. `convolutionContrast` below 1 moves more into them.
+
+## Sky mask
+
+With `convolutionSkyMask`, a pass at the frame's size marks the sky: pixels
+whose camera ray missed (the denoiser's opaque depth from 1e9, the NUMOS
+composite's own test) and whose view direction lies outside the sun's disc
+(its angular diameter, with a margin for its soft edge and the upscaler's
+spread). Marked pixels add nothing to the glare, and the composite leaves
+them their light. The path tracer supplies it (`postfx::SkyMask`) only while
+NUMOS draws the sky: the sky enabled, the denoiser on (the NUMOS composite
+needs it) and the game's sky not over it. The sun is NUMOS's brightest light,
+which at night is the moon.
 
 ## How it runs
 

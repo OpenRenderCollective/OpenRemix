@@ -1829,6 +1829,10 @@ namespace remix {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Each pixel's spreading light is capped at this luminance (0: no cap), so a single\n"
                             "firefly does not flash as a whole starburst.");
+        ui::Checkbox("Mask NUMOS sky", &options.convolutionSkyMask);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The NUMOS sky neither glares nor gives up light; only its sun's disc does. Needs the\n"
+                            "NUMOS sky and the denoiser (where the sky is drawn).");
         ui::SliderFloat("Pattern size", &options.convolutionSize, .1f, 8, "%.2f", ImGuiSliderFlags_Logarithmic);
         ui::SliderFloat("Pattern contrast", &options.convolutionContrast, .1f, 2, "%.2f");
         if (ImGui::IsItemHovered())

@@ -360,6 +360,7 @@ namespace remix::config {
         TRACE(convolutionDispersion, 0, 8);
         TRACE(convolutionSteps, 1, 256);
         TRACE(convolutionKernelIsAperture, 0, 1);
+        TRACE(convolutionSkyMask, 0, 1);
         result.push_back({"rtx.native.pathtrace.convolutionKernelPath",
                           [](const Settings &s) { return s.trace.convolutionKernelPath; },
                           [](Settings &s, std::string_view text) {

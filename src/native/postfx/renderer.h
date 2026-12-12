@@ -1,4 +1,5 @@
 #pragma once
+#include "postfx/convolution.h"
 #include "postfx/options.h"
 #include "scene/temporal.h"
 #include "upscale/renderer.h"
@@ -20,6 +21,9 @@ namespace remix::postfx {
     // Optional resolved linear material color for raster scene metering. Supplying
     // this selects the same material-normalized policy as the path tracer.
     VkDescriptorImageInfo material{};
+    // Optional: the sky the convolution bloom's sky mask leaves out
+    // (ConvolutionOptions::skyMask). The path tracer's, with the NUMOS sky.
+    SkyMask sky;
   };
   struct Statistics {
     float exposure = 1, target = 1, limit = 0, milliseconds = 0;

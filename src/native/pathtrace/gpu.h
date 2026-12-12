@@ -810,6 +810,11 @@ namespace remix {
     // sky settings change).
     std::string skyUnavailable, skyReason, skyFailure;
     bool skyReady = false, skyApplied = false, skyActive = false;
+    // The convolution bloom's sky mask (postfx::SkyMask): whether the last
+    // traced frame's sky is NUMOS's (its composite drew it, with the sun's
+    // disc), and that frame's camera rays (Frame::inverseCameraRelative).
+    bool skyComposited = false;
+    scene::Matrix skyMaskCamera{};
     VkFramebuffer skyFramebuffer{};
     uint32_t queueFamily{};
     std::unique_ptr<denoise::Renderer> denoiser;

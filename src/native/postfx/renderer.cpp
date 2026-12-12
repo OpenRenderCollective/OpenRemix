@@ -140,9 +140,10 @@ namespace remix::postfx {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo info{
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 4, .pBindings = bindings};
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = bindings};
     VkDescriptorSetLayout result{};
     check(pipeline::createDescriptorSetLayout(device, &info, nullptr, &result));
     return result;
@@ -335,7 +336,7 @@ namespace remix::postfx {
     g.timestampPeriod = properties.limits.timestampPeriod;
     uint32_t sets = 2 + g.down.size() + g.up.size();
     for (auto &f : g.frames) {
-      VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * 4 + 1},
+      VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * 4 + 2},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sets},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets * 2},
                                       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, sets + 1}};
@@ -586,11 +587,13 @@ namespace remix::postfx {
     if (convolution) {
       if (!g.convolution)
         g.convolution = std::make_unique<Convolution>(g.physical, g.device);
-      convolution = g.convolution->record(command, g.slot, hdr.view, inputs.colorLayout, g.display, glare, changed);
+      convolution =
+          g.convolution->record(command, g.slot, hdr.view, inputs.colorLayout, g.display, glare, changed, inputs.sky);
     }
+    const VkImageView skyMask = convolution ? g.convolution->mask() : VK_NULL_HANDLE;
     // values; lens: x the chromatic aberration; glare: blend, the display's UV
-    // scale on the convolution's grid, threshold; glareSource: knee, limit
-    // (composite.glsl).
+    // scale on the convolution's grid, threshold; glareSource: knee, limit,
+    // whether the sky mask applies (composite.glsl).
     const float values[] = {bypass ? 1.f : options.exposure,
                             bloom ? options.bloomIntensity : 0.f,
                             float(!bypass && options.autoExposure),
@@ -605,7 +608,7 @@ namespace remix::postfx {
                             std::max(glare.threshold, 0.f),
                             std::clamp(glare.knee, 0.f, 1.f),
                             std::max(glare.limit, 0.f),
-                            0.f,
+                            skyMask ? 1.f : 0.f,
                             0.f};
     static_assert(sizeof(values) == uniformBytes);
     std::memcpy(f.uniform->mapped, values, sizeof(values));
@@ -613,9 +616,10 @@ namespace remix::postfx {
     VkDescriptorImageInfo im{g.edge, bloomView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo spread{g.edge, convolution ? g.convolution->output() : g.dummy->view,
                                  VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo masked{g.edge, skyMask ? skyMask : g.dummy->view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo buffers[] = {{s.exposure->handle, 0, 16}, {f.uniform->handle, 0, uniformBytes}};
-    VkWriteDescriptorSet writes[4]{};
-    for (uint32_t i = 0; i < 4; ++i) {
+    VkWriteDescriptorSet writes[5]{};
+    for (uint32_t i = 0; i < 5; ++i) {
       writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                    .dstSet = f.composite,
                    .dstBinding = i,
@@ -623,12 +627,12 @@ namespace remix::postfx {
                    .descriptorType = i == 0   ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
                                      : i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                               : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
-      if (i == 1 || i == 3)
-        writes[i].pImageInfo = i == 1 ? &im : &spread;
+      if (i == 1 || i >= 3)
+        writes[i].pImageInfo = i == 1 ? &im : i == 3 ? &spread : &masked;
       else
         writes[i].pBufferInfo = &buffers[i == 0 ? 0 : 1];
     }
-    vkUpdateDescriptorSets(g.device, 4, writes, 0, nullptr);
+    vkUpdateDescriptorSets(g.device, 5, writes, 0, nullptr);
     barrier(command);
     VkBufferCopy copy{0, 0, 16};
     vkCmdCopyBuffer(command, s.exposure->handle, f.readback->handle, 1, &copy);

@@ -65,7 +65,7 @@ SEGMENTED = False
 INLINED_STAGES = {('forward', 'prepassedFrag'), ('forward', 'prepassedSsrFrag'), ('forward', 'inlinePrepassedFrag'), ('forward', 'inlinePrepassedFragCube')}
 # Convolution bloom's passes, in CONV_PASS order (postfx/shaders/convolution.comp).
 CONVOLUTION_STAGES = ('convAperture', 'convFft', 'convPattern', 'convDisperse', 'convSplit', 'convPrefilter',
-                      'convMultiply')
+                      'convMultiply', 'convMask')
 BACKENDS = {
     'styled_lighting': ('forward::styled_lighting', 'vulkan1.1', ('compose',)),
     'probe_batch_test': ('forward::test::probe_batch_input', 'vulkan1.1', ('query',)),

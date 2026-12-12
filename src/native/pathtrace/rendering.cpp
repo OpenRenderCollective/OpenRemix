@@ -716,6 +716,7 @@ namespace remix {
         toEye[12 + c] = -frame.eye[c];
       frame.inverseCameraRelative = scene::multiply(toEye, frame.inverseCamera);
     }
+    skyMaskCamera = frame.inverseCameraRelative;
     auto light = resources.light();
     // The NUMOS sky's sun and sky come from its previous frame: its work for
     // this one is recorded once the camera's jitter is known.
@@ -2186,6 +2187,8 @@ namespace remix {
     if (denoiser)
       denoiser->record(command);
 #if REMIX_HAS_NUMOS
+    // Over: the game's sky stays in place of NUMOS's.
+    skyComposited = skyActive && denoiser && skySettings.gameSky != config::SkySettings::GameSky::Over;
     if (skyActive && denoiser)
       guardSky([&] {
         gpu::GpuScope scope(command, "NUMOS composite", extent);
@@ -2652,10 +2655,23 @@ namespace remix {
                             .samples = options.motionBlurSamples,
                             .maskedOnly = options.motionBlurViewModelOnly});
     }
+    // The convolution bloom's sky mask: the NUMOS sky, where the camera ray
+    // missed (the denoiser's opaque depth, as the NUMOS composite tests it),
+    // apart from the sun's disc.
+    postfx::MeterInputs postInputs;
+    if (options.convolutionBloom && options.convolutionSkyMask && g.skyComposited && g.denoiser && !g.debugView) {
+      auto &sky = postInputs.sky;
+      sky.depth = g.denoiser->image(denoise::OpaqueDepth).view;
+      sky.guides = g.extent;
+      std::copy_n(g.skyMaskCamera.data(), 16, sky.inverseCamera);
+      for (int i = 0; i < 3; ++i)
+        sky.sun[i] = -g.pendingSun[i]; // pendingSun: the direction the sunlight travels
+      sky.sunDiameter = g.pendingSun[6];
+    }
     g.postProcessing->record(command, hdr, postfx::settings(options), resources.temporalEpoch(), g.rendered,
                              (g.postProcessing == g.postFallback.get() && !g.retainPostExposure) || options.debugView ||
                                  options.shadowDebug || options.sharcDebug || options.validation,
-                             -1, g.stats.sceneGeneration);
+                             -1, g.stats.sceneGeneration, postInputs);
 
     const bool neuralUpliftActive = options.neuralUplift && g.tonemapPass && g.tonemapTarget;
     if (neuralUpliftActive) {

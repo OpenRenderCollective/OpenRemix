@@ -144,9 +144,31 @@ namespace remix::postfx {
       float patternPerKernel{}, aperture{}, unused[2]{};
     };
     static_assert(sizeof(Push) == 96);
-    enum Flag : uint32_t { Vertical = 1, Inverse = 2, OnB = 4, Resolve = 8, ApertureImage = 16, KernelImage = 32 };
-    enum Pass : uint32_t { Aperture, Fft, Pattern, Disperse, Split, Prefilter, Multiply, PassCount };
-    constexpr uint32_t bindingCount = 8;
+    // Mirrored by shaders/convolution.comp's Sky.
+    struct SkyUniform {
+      float inverseCamera[16];
+      float sun[4];
+      uint32_t guides[4];
+    };
+    static_assert(sizeof(SkyUniform) == 96);
+    enum Flag : uint32_t {
+      Vertical = 1,
+      Inverse = 2,
+      OnB = 4,
+      Resolve = 8,
+      ApertureImage = 16,
+      KernelImage = 32,
+      Masked = 64
+    };
+    enum Pass : uint32_t { Aperture, Fft, Pattern, Disperse, Split, Prefilter, Multiply, Mask, PassCount };
+    // 0-4 storage images, 5-7 samplers, 8 the mask (storage), 9 the sky's
+    // depth (sampler), 10 the sky's uniform.
+    constexpr uint32_t bindingCount = 11;
+    VkDescriptorType bindingType(uint32_t binding) {
+      return binding < 5 || binding == 8 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+             : binding == 10             ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                         : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    }
     // The grid's images, and the sets that name them.
     struct Targets {
       VkDevice device{};
@@ -174,6 +196,8 @@ namespace remix::postfx {
       VkImageView frame{};
       uint32_t width = 0, height = 0;
       float threshold = 0, knee = 0, limit = 0;
+      bool masked = false;
+      float sun[4]{};
       bool operator==(const FrameKey &) const = default;
     };
     // Resources a replacement left, until the frames that recorded them are done.
@@ -194,7 +218,14 @@ namespace remix::postfx {
     VkSampler edge{}, border{};
     std::unique_ptr<Targets> targets;
     std::unique_ptr<Image> dummy, source;
+    // The sky mask at the frame's size, and a 1 x 1 stand-in while it is off.
+    std::unique_ptr<Image> mask, dummyMask;
+    bool masked = false;
     std::unique_ptr<Staging> upload; // the source's pixels, until recorded
+    // The sky mask's uniform, one per submission slot (host-visible).
+    VkBuffer skyBuffers[gpuFrameCount]{};
+    VkDeviceMemory skyMemory{};
+    SkyUniform *skyMapped{};
     std::vector<Retired> retired;
     std::string loadedPath, failure;
     bool loadedAperture = true, failed = false, dummyReady = false;
@@ -214,6 +245,11 @@ namespace remix::postfx {
         pipeline::destroySampler(device, edge, nullptr);
       if (border)
         pipeline::destroySampler(device, border, nullptr);
+      for (auto buffer : skyBuffers)
+        if (buffer)
+          vkDestroyBuffer(device, buffer, nullptr);
+      if (skyMemory)
+        vkFreeMemory(device, skyMemory, nullptr);
     }
     void retire(std::unique_ptr<Targets> t, std::unique_ptr<Image> im, std::unique_ptr<Staging> s) {
       if (t || im || s)
@@ -244,8 +280,7 @@ namespace remix::postfx {
       check(pipeline::createSampler(device, &sampler, nullptr, &border));
       VkDescriptorSetLayoutBinding bindings[bindingCount]{};
       for (uint32_t i = 0; i < bindingCount; ++i)
-        bindings[i] = {i, i < 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                       VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        bindings[i] = {i, bindingType(i), 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
       VkDescriptorSetLayoutCreateInfo set{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .bindingCount = bindingCount,
                                           .pBindings = bindings};
@@ -258,17 +293,44 @@ namespace remix::postfx {
                                       .pPushConstantRanges = &push};
       check(pipeline::createPipelineLayout(device, &info, nullptr, &layout));
       dummy = image(physical, device, {1, 1}, VK_FORMAT_R16G16B16A16_SFLOAT);
+      dummyMask = image(physical, device, {1, 1}, VK_FORMAT_R32_SFLOAT);
+      // The sky uniforms share one host-visible allocation.
+      VkBufferCreateInfo bufferInfo{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                    .size = sizeof(SkyUniform),
+                                    .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT};
+      for (auto &buffer : skyBuffers)
+        check(vkCreateBuffer(device, &bufferInfo, nullptr, &buffer));
+      VkMemoryRequirements requirements;
+      vkGetBufferMemoryRequirements(device, skyBuffers[0], &requirements);
+      const VkDeviceSize stride =
+          (requirements.size + requirements.alignment - 1) / requirements.alignment * requirements.alignment;
+      VkMemoryAllocateInfo allocation{
+          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+          .allocationSize = stride * gpuFrameCount,
+          .memoryTypeIndex = memoryType(physical, requirements.memoryTypeBits,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+      check(vkAllocateMemory(device, &allocation, nullptr, &skyMemory));
+      for (uint32_t i = 0; i < gpuFrameCount; ++i)
+        check(vkBindBufferMemory(device, skyBuffers[i], skyMemory, stride * i));
+      void *mapped{};
+      check(vkMapMemory(device, skyMemory, 0, VK_WHOLE_SIZE, 0, &mapped));
+      skyMapped = static_cast<SkyUniform *>(mapped);
+      skyStride = stride;
+    }
+    VkDeviceSize skyStride = 0;
+    SkyUniform &skyUniform(uint32_t slot) {
+      return *reinterpret_cast<SkyUniform *>(reinterpret_cast<char *>(skyMapped) + skyStride * slot);
     }
     // False while a pipeline is still compiling: the next frame asks again.
     bool createPipelines() {
-      const uint32_t *code[] = {convApertureShader, convFftShader,       convPatternShader, convDisperseShader,
-                                convSplitShader,    convPrefilterShader, convMultiplyShader};
+      const uint32_t *code[] = {convApertureShader, convFftShader,       convPatternShader,  convDisperseShader,
+                                convSplitShader,    convPrefilterShader, convMultiplyShader, convMaskShader};
       const size_t bytes[] = {sizeof(convApertureShader), sizeof(convFftShader),   sizeof(convPatternShader),
                               sizeof(convDisperseShader), sizeof(convSplitShader), sizeof(convPrefilterShader),
-                              sizeof(convMultiplyShader)};
-      const char *names[] = {"convolution bloom aperture", "convolution bloom FFT",   "convolution bloom pattern",
-                             "convolution bloom disperse", "convolution bloom split", "convolution bloom prefilter",
-                             "convolution bloom multiply"};
+                              sizeof(convMultiplyShader), sizeof(convMaskShader)};
+      const char *names[] = {"convolution bloom aperture", "convolution bloom FFT",     "convolution bloom pattern",
+                             "convolution bloom disperse", "convolution bloom split",   "convolution bloom prefilter",
+                             "convolution bloom multiply", "convolution bloom sky mask"};
       bool ready = true;
       for (uint32_t i = 0; i < PassCount; ++i) {
         if (pipelines[i])
@@ -308,11 +370,12 @@ namespace remix::postfx {
       next->k1 = image(physical, device, {n, n}, VK_FORMAT_R32G32B32A32_SFLOAT);
       next->k2 = image(physical, device, {n, n}, VK_FORMAT_R32G32B32A32_SFLOAT);
       next->result = image(physical, device, {n, n}, VK_FORMAT_R16G16B16A16_SFLOAT);
-      VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, gpuFrameCount * 5},
-                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, gpuFrameCount * 3}};
+      VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, gpuFrameCount * 6},
+                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, gpuFrameCount * 4},
+                                      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, gpuFrameCount}};
       VkDescriptorPoolCreateInfo pool{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                                       .maxSets = gpuFrameCount,
-                                      .poolSizeCount = 2,
+                                      .poolSizeCount = 3,
                                       .pPoolSizes = sizes};
       check(vkCreateDescriptorPool(device, &pool, nullptr, &next->pool));
       for (auto &set : next->sets) {
@@ -376,15 +439,16 @@ namespace remix::postfx {
 
   VkImageView Convolution::output() const { return m_gpu->targets ? m_gpu->targets->result->view : VK_NULL_HANDLE; }
   VkImage Convolution::outputImage() const { return m_gpu->targets ? m_gpu->targets->result->handle : VK_NULL_HANDLE; }
+  VkImageView Convolution::mask() const { return m_gpu->masked && m_gpu->mask ? m_gpu->mask->view : VK_NULL_HANDLE; }
   float Convolution::uvScale(int axis) const { return m_gpu->scale[axis & 1]; }
   uint64_t Convolution::memoryBytes() const {
     const auto &g = *m_gpu;
-    return (g.targets ? g.targets->bytes() : 0) + (g.source ? g.source->bytes : 0);
+    return (g.targets ? g.targets->bytes() : 0) + (g.source ? g.source->bytes : 0) + (g.mask ? g.mask->bytes : 0);
   }
   const std::string &Convolution::failure() const { return m_gpu->failure; }
 
   bool Convolution::record(VkCommandBuffer command, uint32_t slot, VkImageView frame, VkImageLayout layout,
-                           VkExtent2D display, const ConvolutionOptions &options, bool changed) {
+                           VkExtent2D display, const ConvolutionOptions &options, bool changed, const SkyMask &sky) {
     auto &g = *m_gpu;
     for (auto &old : g.retired)
       ++old.frames;
@@ -399,6 +463,12 @@ namespace remix::postfx {
       if (!g.targets || g.targets->n != n)
         g.createTargets(n);
       g.loadSource(options.kernelPath, options.kernelIsAperture);
+      g.masked = options.skyMask && sky.depth && sky.guides.width && sky.guides.height;
+      if (g.masked && (!g.mask || g.mask->size.width != display.width || g.mask->size.height != display.height)) {
+        g.retire(nullptr, std::move(g.mask), nullptr);
+        g.mask = image(g.physical, g.device, display, VK_FORMAT_R32_SFLOAT);
+        toGeneral(command, g.mask->handle);
+      }
     } catch (VkResult) {
       g.failed = true;
       return false;
@@ -411,9 +481,11 @@ namespace remix::postfx {
     }
     if (!g.dummyReady) {
       toGeneral(command, g.dummy->handle);
+      toGeneral(command, g.dummyMask->handle);
       const VkClearColorValue black{};
       const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
       vkCmdClearColorImage(command, g.dummy->handle, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &range);
+      vkCmdClearColorImage(command, g.dummyMask->handle, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &range);
       g.dummyReady = true;
     }
     if (g.upload) {
@@ -442,17 +514,39 @@ namespace remix::postfx {
         {VK_NULL_HANDLE, t.result->view, VK_IMAGE_LAYOUT_GENERAL},
         {g.edge, frame, layout},
         {g.border, t.b->view, VK_IMAGE_LAYOUT_GENERAL},
-        {g.border, g.source ? g.source->view : g.dummy->view, VK_IMAGE_LAYOUT_GENERAL}};
+        {g.border, g.source ? g.source->view : g.dummy->view, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, g.masked ? g.mask->view : g.dummyMask->view, VK_IMAGE_LAYOUT_GENERAL},
+        {g.edge, g.masked ? sky.depth : g.dummy->view, VK_IMAGE_LAYOUT_GENERAL},
+        {}};
+    const VkDescriptorBufferInfo skyInfo{g.skyBuffers[slot], 0, sizeof(SkyUniform)};
     VkWriteDescriptorSet writes[bindingCount]{};
-    for (uint32_t i = 0; i < bindingCount; ++i)
+    for (uint32_t i = 0; i < bindingCount; ++i) {
       writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                    .dstSet = set,
                    .dstBinding = i,
                    .descriptorCount = 1,
-                   .descriptorType =
-                       i < 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                   .pImageInfo = &images[i]};
+                   .descriptorType = bindingType(i)};
+      if (bindingType(i) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+        writes[i].pBufferInfo = &skyInfo;
+      else
+        writes[i].pImageInfo = &images[i];
+    }
     vkUpdateDescriptorSets(g.device, bindingCount, writes, 0, nullptr);
+    // The sky mask keeps the sun's disc, and a margin for its soft edge and
+    // the upscaler's spread of it.
+    auto &uniform = g.skyUniform(slot);
+    float sunCosine = 2;
+    if (g.masked) {
+      std::memcpy(uniform.inverseCamera, sky.inverseCamera, sizeof(uniform.inverseCamera));
+      const float length = std::sqrt(sky.sun[0] * sky.sun[0] + sky.sun[1] * sky.sun[1] + sky.sun[2] * sky.sun[2]);
+      const float radius = (.75f * std::max(sky.sunDiameter, 0.f) + .05f) * 3.14159265f / 180;
+      sunCosine = length > 0 ? std::cos(std::min(radius, 3.14159265f)) : 2.f;
+      for (int i = 0; i < 3; ++i)
+        uniform.sun[i] = length > 0 ? sky.sun[i] / length : 0.f;
+      uniform.sun[3] = sunCosine;
+      uniform.guides[0] = sky.guides.width;
+      uniform.guides[1] = sky.guides.height;
+    }
 
     constexpr float degrees = 3.14159265f / 180;
     const float size = std::clamp(options.size, .05f, 16.f);
@@ -510,11 +604,23 @@ namespace remix::postfx {
       g.kernelValid = true;
       g.frameValid = false;
     }
-    const FrameKey key{frame, display.width, display.height, push.threshold, push.knee, push.limit};
+    const FrameKey key{
+        frame,
+        display.width,
+        display.height,
+        push.threshold,
+        push.knee,
+        push.limit,
+        g.masked,
+        {g.masked ? uniform.sun[0] : 0.f, g.masked ? uniform.sun[1] : 0.f, g.masked ? uniform.sun[2] : 0.f, sunCosine}};
     if (changed || !g.frameValid || !(g.frame == key)) {
       gpu::GpuScope scope(command, "Convolution bloom", n, n);
       const uint32_t groups = (n + 7) / 8;
       push.flags = 0;
+      if (g.masked) {
+        g.dispatch(command, Mask, set, push, (display.width + 7) / 8, (display.height + 7) / 8);
+        push.flags = Masked;
+      }
       g.dispatch(command, Prefilter, set, push, groups, groups);
       g.transform(command, set, push, 0);
       g.dispatch(command, Multiply, set, push, groups, groups);

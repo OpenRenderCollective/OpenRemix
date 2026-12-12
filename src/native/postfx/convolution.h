@@ -5,6 +5,17 @@
 #include <vulkan/vulkan.h>
 
 namespace remix::postfx {
+  // What ConvolutionOptions::skyMask leaves out: the frame's sky (where the
+  // camera ray missed) outside the sun's disc. From the renderer that drew it.
+  struct SkyMask {
+    VkImageView depth{}; // linear view depth, from 1e9 where the camera ray missed; null: no mask
+    VkExtent2D guides{}; // depth's size (the frame's, or the render size under an upscaler)
+    // The camera-relative inverse view-projection (column-major): NDC to
+    // points relative to the eye.
+    float inverseCamera[16]{};
+    float sun[3]{};        // toward the sun
+    float sunDiameter = 0; // degrees
+  };
   // Convolution bloom (shaders/convolution.comp): the linear HDR frame
   // convolved, by FFT, with the diffraction pattern of a camera aperture
   // (glare, starbursts, their spectral fringes), alongside the pyramid bloom.
@@ -19,11 +30,14 @@ namespace remix::postfx {
     // while the pipelines compile, or after a failure: output() is not
     // ready then.
     bool record(VkCommandBuffer command, uint32_t slot, VkImageView frame, VkImageLayout layout, VkExtent2D display,
-                const ConvolutionOptions &options, bool changed);
+                const ConvolutionOptions &options, bool changed, const SkyMask &sky = {});
     // The spread frame: RGBA16F, n x n, general layout; the display at its
     // origin. Null until a record succeeded.
     VkImageView output() const;
     VkImage outputImage() const;
+    // The sky mask at the frame's size (R32F: 1 spreads, 0 masked), when the
+    // last record applied one; null otherwise.
+    VkImageView mask() const;
     // The display's extent on output(), its UV scale (composite.glsl).
     float uvScale(int axis) const;
     uint64_t memoryBytes() const;

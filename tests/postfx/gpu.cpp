@@ -271,11 +271,11 @@ void convolutionTests(Fixture &f) {
   ConvolutionOptions options;
   options.dust = .2f;
   options.vanes = 3; // an odd count: the pattern is still point-symmetric
-  auto run = [&](const std::vector<std::array<float, 4>> &pixels) {
+  auto run = [&](const std::vector<std::array<float, 4>> &pixels, const SkyMask &sky = {}) {
     frame.upload(pixels);
     for (unsigned attempt = 0;; ++attempt) {
       f.begin();
-      const bool ready = c.record(f.cmd, 0, frame.view, VK_IMAGE_LAYOUT_GENERAL, size, options, true);
+      const bool ready = c.record(f.cmd, 0, frame.view, VK_IMAGE_LAYOUT_GENERAL, size, options, true, sky);
       f.end();
       if (ready)
         break;
@@ -346,6 +346,49 @@ void convolutionTests(Fixture &f) {
   std::printf("Convolution bloom: kernel peak %.2f of 1000, flat centre %.4f %.4f %.4f, linearity error %.4f, "
               "memory %llu bytes\n",
               peak, centre[0], centre[1], centre[2], worst, (unsigned long long)c.memoryBytes());
+
+  // The sky mask: the left half is sky (the camera ray missed), the right
+  // half geometry. Of three impulses, the one on the sun's disc and the one on
+  // geometry spread; the one on the rest of the sky does not.
+  {
+    Texture depth(f, size);
+    std::vector<std::array<float, 4>> depths(size.width * size.height);
+    for (uint32_t y = 0; y < size.height; ++y)
+      for (uint32_t x = 0; x < size.width; ++x)
+        depths[y * size.width + x] = {x < size.width / 2 ? 1e10f : 5.f, 0, 0, 1};
+    depth.upload(depths);
+    SkyMask sky{.depth = depth.view, .guides = size, .sunDiameter = 2};
+    // NDC (x, y) looks along (x, y, 1): (x, y, 0, 1) and (x, y, 1, 1) map to
+    // (x, y, 1) / 1 and / 0 (pathtrace.comp's camera rays use z 0 and .99999).
+    const float camera[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 1};
+    std::memcpy(sky.inverseCamera, camera, sizeof(camera));
+    const float sunX = (64.5f / size.width) * 2 - 1, sunY = (40.5f / size.height) * 2 - 1;
+    sky.sun[0] = sunX;
+    sky.sun[1] = sunY;
+    sky.sun[2] = 1;
+    std::fill(pixels.begin(), pixels.end(), std::array<float, 4>{0, 0, 0, 1});
+    pixels[40 * size.width + 64] = {1000, 1000, 1000, 1};  // the sun
+    pixels[100 * size.width + 32] = {1000, 1000, 1000, 1}; // sky
+    pixels[100 * size.width + 200] = {1000, 1000, 1000, 1}; // geometry
+    options.skyMask = true;
+    const auto maskedImage = run(pixels, sky);
+    require(c.mask() != VK_NULL_HANDLE, "Convolution bloom's sky mask was not applied");
+    double energy = 0;
+    for (const auto &v : maskedImage)
+      energy += v[1];
+    const float sun = at(maskedImage, 64, 40)[1], skyPixel = at(maskedImage, 32, 100)[1],
+                geometry = at(maskedImage, 200, 100)[1];
+    require(std::abs(energy / 2000 - 1) < .02, "Convolution bloom's sky mask spread the wrong light");
+    require(std::abs(sun / peak - 1) < .05 && std::abs(geometry / peak - 1) < .05 && skyPixel < .05f * peak,
+            "Convolution bloom's sky mask did not keep the sun and geometry and leave the sky out");
+    // Off again: all three spread.
+    options.skyMask = false;
+    const auto unmasked = run(pixels, sky);
+    require(c.mask() == VK_NULL_HANDLE && at(unmasked, 32, 100)[1] > .9f * peak,
+            "Convolution bloom's sky mask stayed on");
+    std::printf("Convolution bloom sky mask: sun %.2f, sky %.4f, geometry %.2f of peak %.2f\n", sun, skyPixel,
+                geometry, peak);
+  }
 
   // A kernel image: a single centred pixel spreads nothing.
   const std::string path = "convolution-test-kernel.hdr";

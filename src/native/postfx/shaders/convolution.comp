@@ -15,6 +15,8 @@
 //   4 split      the three channels' spectra apart, each divided by its sum so
 //                the kernel moves light without adding any, into k1 and k2
 // Each frame:
+//   7 mask       with the sky mask: 0 on the frame's sky (the camera ray missed)
+//                outside the sun's disc, else 1, at the frame's size
 //   5 prefilter  the frame's spreading part (glare.glsl) averaged onto the grid
 //                (at its origin, black padding past it), packed into a
 //   1 fft        forward
@@ -38,6 +40,13 @@ layout(binding = 4, rgba16f) uniform image2D result;
 layout(binding = 5) uniform sampler2D frame;
 layout(binding = 6) uniform sampler2D pattern; // b: the diffraction pattern (border black)
 layout(binding = 7) uniform sampler2D source;  // the aperture or kernel image (border black)
+layout(binding = 8, r32f) uniform image2D mask;  // 1: spreads, 0: masked sky (the frame's size)
+layout(binding = 9) uniform sampler2D skyDepth;  // linear view depth, from 1e9 where the camera ray missed
+layout(binding = 10, std140) uniform Sky {
+  mat4 inverseCamera; // camera-relative inverse view-projection: NDC to eye-relative points
+  vec4 sun;           // xyz: toward the sun, w: the cosine of the kept angle around it
+  uvec4 guides;       // xy: skyDepth's size
+} sky;
 // Mirrored by convolution.cpp's Push.
 layout(push_constant) uniform Settings {
   uint n, logN, flags, steps;
@@ -49,7 +58,7 @@ layout(push_constant) uniform Settings {
   float patternPerKernel; // pattern texels per kernel texel at the reference wavelength
   float aperture;         // the aperture's diameter in grid texels
 } settings;
-const uint Vertical = 1, Inverse = 2, OnB = 4, Resolve = 8, ApertureImage = 16, KernelImage = 32;
+const uint Vertical = 1, Inverse = 2, OnB = 4, Resolve = 8, ApertureImage = 16, KernelImage = 32, Masked = 64;
 const float pi = 3.14159265358979;
 
 #include "glare.glsl"
@@ -151,6 +160,22 @@ float transmission(vec2 p) {
 void main() {
   const ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
   const uint n = settings.n;
+#if CONV_PASS == 7
+  if (any(greaterThanEqual(texel, ivec2(settings.display))))
+    return;
+  const vec2 uv = (vec2(texel) + .5) / settings.display;
+  const ivec2 guide = min(ivec2(uv * vec2(sky.guides.xy)), ivec2(sky.guides.xy) - 1);
+  float spreads = 1;
+  if (texelFetch(skyDepth, guide, 0).x >= 1e9) {
+    // The pixel's view direction (pathtrace.comp's camera rays).
+    const vec2 ndc = uv * 2 - 1;
+    const vec4 near = sky.inverseCamera * vec4(ndc, 0, 1), far = sky.inverseCamera * vec4(ndc, .99999, 1);
+    const vec3 direction = normalize(far.xyz / far.w - near.xyz / near.w);
+    spreads = dot(direction, sky.sun.xyz) >= sky.sun.w ? 1 : 0;
+  }
+  imageStore(mask, texel, vec4(spreads));
+  return;
+#endif
   if (any(greaterThanEqual(texel, ivec2(n))))
     return;
 #if CONV_PASS == 0
@@ -211,7 +236,10 @@ void main() {
     for (int j = 0; j < taps.y; ++j)
       for (int i = 0; i < taps.x; ++i) {
         const vec2 at = (vec2(texel) + (vec2(i, j) + .5) / vec2(taps)) / settings.region;
-        color += glareSource(textureLod(frame, at, 0).rgb, settings.threshold, settings.knee, settings.limit);
+        float weight = 1;
+        if (has(Masked))
+          weight = imageLoad(mask, min(ivec2(at * settings.display), ivec2(settings.display) - 1)).x;
+        color += weight * glareSource(textureLod(frame, at, 0).rgb, settings.threshold, settings.knee, settings.limit);
       }
     color /= float(taps.x * taps.y);
   }
