@@ -15,7 +15,9 @@
 #include "ui/sky.h"
 #include "ui/widgets.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdio>
 #include <imgui.h>
 #include <iterator>
 #include <string>
@@ -1802,6 +1804,84 @@ namespace remix {
       ui::Checkbox("Bloom", &options.bloom);
       ui::SliderFloat("Bloom blend", &options.bloomIntensity, 0, 1, "%.2f");
       ui::SliderFloat("Bloom spread", &options.bloomRadius, 0, 1, "%.2f");
+    }
+    if (ui::Panel panel{"Convolution bloom"}) {
+      const auto post = uiPost();
+      if (!post.convolutionBloom)
+        ImGui::TextDisabled("%s", "Convolution bloom is not available on this backend.");
+      ui::Checkbox("Convolution bloom", &options.convolutionBloom);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Glare from a camera aperture's diffraction pattern (starbursts, rings and their\n"
+                          "spectral fringes), convolved over the whole frame by FFT. Independent of the bloom\n"
+                          "above: the two stack.");
+      if (options.convolutionBloom) {
+        ui::SliderFloat("Glare blend", &options.convolutionBlend, 0, 1, "%.3f", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The fraction of each pixel's light that spreads through the pattern. The pattern\n"
+                            "is normalized: light moves into the glare, none is added.");
+        ui::SliderFloat("Threshold", &options.convolutionThreshold, 0, 64, "%.2f", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Luminance (before exposure) below which nothing spreads. 0: all light spreads,\n"
+                            "as through a real lens.");
+        if (options.convolutionThreshold > 0)
+          ui::SliderFloat("Threshold knee", &options.convolutionKnee, 0, 1, "%.2f");
+        ui::SliderFloat("Luminance cap", &options.convolutionLimit, 0, 10000, "%.0f", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Each pixel's spreading light is capped at this luminance (0: no cap), so a single\n"
+                            "firefly does not flash as a whole starburst.");
+        ui::SliderFloat("Pattern size", &options.convolutionSize, .1f, 8, "%.2f", ImGuiSliderFlags_Logarithmic);
+        ui::SliderFloat("Pattern contrast", &options.convolutionContrast, .1f, 2, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The exponent on the pattern's falloff from its core: below 1, brighter rays and rings.");
+        int quality = int(options.convolutionQuality);
+        if (ui::Combo("Grid", &quality, "512 (faster)\0" "1024 (sharper)\0"))
+          options.convolutionQuality = uint32_t(quality);
+        std::array<char, 512> path{};
+        std::snprintf(path.data(), path.size(), "%s", options.convolutionKernelPath.c_str());
+        if (ui::InputText("Image (optional)", path.data(), path.size(), ImGuiInputTextFlags_EnterReturnsTrue))
+          options.convolutionKernelPath = path.data();
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("A PNG, JPEG, TGA, BMP or Radiance HDR file, applied on Enter. Empty: the\n"
+                            "procedural aperture below.");
+        if (!options.convolutionKernelPath.empty()) {
+          ui::Checkbox("Image is the aperture", &options.convolutionKernelIsAperture);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("On: the image's brightness is the aperture's transmission, diffracted and dispersed.\n"
+                              "Off: the image is the finished glare kernel, centred.");
+        }
+        if (!post.convolutionFailure.empty())
+          ImGui::TextWrapped("%s", post.convolutionFailure.c_str());
+        const bool procedural = options.convolutionKernelPath.empty();
+        if (procedural) {
+          ImGui::SeparatorText("Aperture");
+          int blades = int(options.convolutionBlades);
+          if (ui::SliderInt("Blades", &blades, 0, 16, blades < 3 ? "circle" : "%d"))
+            options.convolutionBlades = uint32_t(std::clamp(blades, 0, 16));
+          if (options.convolutionBlades >= 3)
+            ui::SliderFloat("Blade roundness", &options.convolutionRoundness, 0, 1, "%.2f");
+          ui::SliderFloat("Rotation", &options.convolutionRotation, -180, 180, "%.0f deg");
+          int vanes = int(options.convolutionVanes);
+          if (ui::SliderInt("Vanes", &vanes, 0, 8))
+            options.convolutionVanes = uint32_t(std::clamp(vanes, 0, 8));
+          if (options.convolutionVanes)
+            ui::SliderFloat("Vane width", &options.convolutionVaneWidth, 0, .2f, "%.3f");
+          ui::SliderFloat("Dust", &options.convolutionDust, 0, 1, "%.2f");
+          if (options.convolutionDust > 0) {
+            int seed = int(options.convolutionSeed);
+            if (ui::SliderInt("Dust seed", &seed, 0, 999))
+              options.convolutionSeed = uint32_t(std::max(seed, 0));
+          }
+        }
+        if (procedural || options.convolutionKernelIsAperture) {
+          ImGui::SeparatorText("Dispersion");
+          ui::SliderFloat("Dispersion", &options.convolutionDispersion, 0, 4, "%.2f");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How much each wavelength's pattern scales with it: 1 physical, 0 none (white).");
+          int steps = int(options.convolutionSteps);
+          if (ui::SliderInt("Wavelengths", &steps, 1, 128))
+            options.convolutionSteps = uint32_t(std::clamp(steps, 1, 128));
+        }
+      }
     }
     if (ui::Panel panel{"Contrast"}) {
       ui::Checkbox("Contrast before tonemapping", &options.contrast);

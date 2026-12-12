@@ -316,6 +316,7 @@ kernel void extractRoughness(texture2d<float, access::read> normalRoughness [[te
     g.postSet.begin(slot);
     g.postSet.buffer(0, exposure);
     g.postSet.texture(1, bloom, bloomSampler);
+    g.postSet.texture(3, bloom, bloomSampler); // the convolution bloom's: never read (blend 0)
     g.postSet.buffer(2, postSettings);
     [encoder setViewport:{0, 0, double(g.stats.displayWidth), double(g.stats.displayHeight), 0, 1}];
     [encoder setCullMode:MTLCullModeNone];

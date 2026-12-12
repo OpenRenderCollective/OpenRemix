@@ -342,6 +342,30 @@ namespace remix::config {
         TRACE(backdrop, 0, 1);
         TRACE(chromaticAberration, 0, 1);
         TRACE(chromaticAberrationAmount, 0, .02);
+        TRACE(convolutionBloom, 0, 1);
+        TRACE(convolutionBlend, 0, 1);
+        TRACE(convolutionThreshold, 0, 1e4);
+        TRACE(convolutionKnee, 0, 1);
+        TRACE(convolutionLimit, 0, 1e6);
+        TRACE(convolutionSize, .05, 16);
+        TRACE(convolutionContrast, .05, 4);
+        TRACE(convolutionQuality, 0, 1);
+        TRACE(convolutionBlades, 0, 32);
+        TRACE(convolutionRoundness, 0, 1);
+        TRACE(convolutionRotation, -360, 360);
+        TRACE(convolutionVanes, 0, 16);
+        TRACE(convolutionVaneWidth, 0, 1);
+        TRACE(convolutionDust, 0, 1);
+        TRACE(convolutionSeed, 0, 16777215);
+        TRACE(convolutionDispersion, 0, 8);
+        TRACE(convolutionSteps, 1, 256);
+        TRACE(convolutionKernelIsAperture, 0, 1);
+        result.push_back({"rtx.native.pathtrace.convolutionKernelPath",
+                          [](const Settings &s) { return s.trace.convolutionKernelPath; },
+                          [](Settings &s, std::string_view text) {
+                            s.trace.convolutionKernelPath = std::string(text);
+                            return true;
+                          }});
         TRACE(motionBlur, 0, 1);
         TRACE(motionBlurShutter, 0, 1);
         TRACE(motionBlurSamples, 3, 64);

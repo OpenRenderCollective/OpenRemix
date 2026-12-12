@@ -3,6 +3,7 @@
 #include "scene/temporal.h"
 #include "upscale/renderer.h"
 #include <memory>
+#include <string>
 
 namespace remix::postfx {
   class State;
@@ -24,6 +25,7 @@ namespace remix::postfx {
     float exposure = 1, target = 1, limit = 0, milliseconds = 0;
     uint64_t memoryBytes = 0, meterFrames = 0, bloomFrames = 0;
     bool adapting = false;
+    std::string convolutionFailure; // Convolution::failure
   };
   // Shared by both compositors. The device cache owns the immutable layout.
   VkDescriptorSetLayout compositeLayout(VkDevice device);
