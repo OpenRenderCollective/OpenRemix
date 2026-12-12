@@ -1,3 +1,4 @@
+#include <mutex>
 #include <set>
 #include "scene/images.h"
 #include "scene/bake_material.h"
@@ -856,6 +857,34 @@ namespace remix {
           draw.alphaOverride = true;
           draw.compare = tested ? compare : 6;
           draw.reference = tested ? reference : .5f;
+        } else if (auto *trace = m_blendedCutouts && draw.blend.enabled ? scene::cutoutTrace() : nullptr) {
+          const auto &m = *draw.material;
+          const uint64_t texture = m.texture ? m.texture->getHash() : 0;
+          const bool cutout = m.texture && m.texture->cutout();
+          const uint32_t reasons =
+              uint32_t(draw.ui) | uint32_t(draw.decal) << 1 | uint32_t(bool(draw.wound)) << 2 | uint32_t(draw.ignoreAlpha) << 3 |
+              uint32_t(m.translucent) << 4 | uint32_t(m.transmission) << 5 | uint32_t(bool(m.blendModulation)) << 6 |
+              uint32_t(bool(m.gradient)) << 7 | uint32_t(bool(m.portalRim)) << 8 | uint32_t(draw.blend.op != 0) << 9 |
+              uint32_t(draw.blend.src != 6) << 10 | uint32_t(draw.blend.dst != 7) << 11 |
+              uint32_t(!(m.tint[3] >= .99f)) << 12 | uint32_t(!m.texture) << 13 | uint32_t(!cutout) << 14;
+          static std::mutex lock;
+          static std::set<std::pair<uint64_t, uint32_t>> seen;
+          std::lock_guard guard(lock);
+          if (seen.size() < 4096 && seen.emplace(texture, reasons).second) {
+            std::fprintf(trace,
+                         "blended draw kept, texture %016llx:%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s | blend %u/%u op %u, tint alpha "
+                         "%.3f\n",
+                         static_cast<unsigned long long>(texture), draw.ui ? " ui" : "", draw.decal ? " decal" : "",
+                         draw.wound ? " wound" : "", draw.ignoreAlpha ? " ignoreAlpha" : "",
+                         m.translucent ? " translucent material" : "", m.transmission ? " transmission" : "",
+                         m.blendModulation ? " blend modulation" : "", m.gradient ? " gradient map" : "",
+                         m.portalRim ? " portal rim" : "", draw.blend.op != 0 ? " blend op" : "",
+                         draw.blend.src != 6 ? " source factor" : "", draw.blend.dst != 7 ? " destination factor" : "",
+                         !(m.tint[3] >= .99f) ? " tint alpha" : "", !m.texture ? " no texture" : "",
+                         m.texture && !cutout ? " texture is no cutout" : "", draw.blend.src, draw.blend.dst,
+                         draw.blend.op, m.tint[3]);
+            std::fflush(trace);
+          }
         }
         draw.reflectionOnly = (d.categoryFlags & (REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_MODEL |
                                                   REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_BODY)) != 0;

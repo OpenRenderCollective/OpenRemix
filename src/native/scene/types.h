@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -124,7 +125,7 @@ namespace remix {
       mutable uint64_t contentHash = 0;
       uint64_t fingerprint() const;
       // Whether mip 0's alpha is a cutout's: texels that cover fully and, of
-      // those that cover at all, few in between (leaves, fences, grates drawn
+      // those that show at all, few in soft areas (leaves, fences, grates drawn
       // with blending; glass and smoke are not). Found once, from the texels
       // CPU consumers keep (NativeResources::buildDraws, blendedCutouts).
       // 0: not yet found, 1: no, 2: yes.
@@ -138,6 +139,10 @@ namespace remix {
         return fingerprint();
       }
     };
+    // REMIX_CUTOUT_TRACE=<file>: each texture's cutout statistics as they are
+    // found, and why a blended draw stays blended (once per texture and
+    // reason). Null when not asked for.
+    std::FILE *cutoutTrace();
     struct Vertex {
       float position[3];
       float uv[2];
