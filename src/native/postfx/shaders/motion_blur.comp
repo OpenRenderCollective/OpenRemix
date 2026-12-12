@@ -1,0 +1,166 @@
+#version 450
+// Motion blur (postfx/motion_blur.cpp): a reconstruction filter over the
+// finished linear HDR frame, along the frame's own motion vectors.
+// The filter follows vort_MotionBlur_Cheap.fxh of vort_Shaders (MIT,
+// Copyright (c) 2023 vortigern11; ThirdPartyLicenses.txt), itself after McGuire
+// et al. 2012, "A Reconstruction Filter for Plausible Motion Blur", Guertin et
+// al. 2014, "A Fast and Stable Feature-Aware Motion Blur Filter" and Jimenez
+// 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare".
+// Passes (BLUR_PASS):
+//   0 info        per guide pixel: the half blur vector in display pixels
+//                 (limited to maxLength; none under a pixel of motion) and
+//                 the view depth, both of the nearest surface in its 3x3
+//                 (a moving edge keeps its blur where the upscaled colour
+//                 spreads over the guides' neighbouring pixels)
+//   1 tile        per tile of `tile` display pixels: its longest vector
+//   2 neighbour   per tile: the longest of the 5x5 around it; a tile off the
+//                 axes counts only where its vector points along the line to
+//                 this one
+//   3 gather      per display pixel: taps along the neighbourhood's vector and
+//                 the pixel's own, weighted as background or foreground
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D color;
+layout(binding=1) uniform sampler2D guideMotion; // xy: pixels to the previous frame's position, w > 0: valid
+layout(binding=2) uniform sampler2D guideDepth;  // view depth
+layout(binding=3) uniform sampler2D guideMask;   // a: 1 on a view model
+layout(binding=4) uniform sampler2D info;
+layout(binding=5) uniform sampler2D tiles;
+layout(binding=6) uniform sampler2D neighbours;
+#if BLUR_PASS==0
+layout(binding=7,rgba32f) writeonly uniform image2D target;
+#elif BLUR_PASS==3
+#ifdef WIDE_COLOR
+layout(binding=7,rgba32f) writeonly uniform image2D target;
+#else
+layout(binding=7,rgba16f) writeonly uniform image2D target;
+#endif
+#else
+layout(binding=7,rg16f) writeonly uniform image2D target;
+#endif
+layout(push_constant) uniform Settings {
+  ivec2 display,guides,tileCount;
+  int tile;
+  uint frame;
+  float shutter,maxLength;
+  int maxSamples;
+  uint flags; // 1: view models only
+} settings;
+
+ivec2 guideAt(vec2 uv) { return clamp(ivec2(uv*vec2(settings.guides)),ivec2(0),settings.guides-1); }
+// xy: half vector, z: depth.
+vec3 infoAt(vec2 uv) { return texelFetch(info,guideAt(uv),0).xyz; }
+float ign(vec2 pixel,uint frame) {
+  return fract(52.9829189*fract(dot(pixel+5.588238*float(frame%63u),vec2(.06711056,.00583715))));
+}
+
+void main() {
+  ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+#if BLUR_PASS==0
+  if(any(greaterThanEqual(p,settings.guides)))return;
+  ivec2 nearest=p;float z=texelFetch(guideDepth,p,0).x;
+  for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
+    ivec2 q=clamp(p+ivec2(x,y),ivec2(0),settings.guides-1);
+    float qz=texelFetch(guideDepth,q,0).x;
+    if(qz<z){z=qz;nearest=q;}
+  }
+  vec4 motion=texelFetch(guideMotion,nearest,0);
+  vec2 v=motion.w>0?motion.xy*(vec2(settings.display)/vec2(settings.guides))*settings.shutter:vec2(0);
+  if((settings.flags&1u)!=0u&&texelFetch(guideMask,nearest,0).a<.5)v=vec2(0);
+  float len=length(v);
+  // Half, for the taps go both ways; nothing under a pixel of motion.
+  v=len>=1&&len<1e6?v*(min(len*.5,settings.maxLength)/len):vec2(0);
+  imageStore(target,p,vec4(v,z,0));
+#elif BLUR_PASS==1
+  if(any(greaterThanEqual(p,settings.tileCount)))return;
+  vec2 toGuides=vec2(settings.guides)/vec2(settings.display);
+  ivec2 low=clamp(ivec2(floor(vec2(p*settings.tile)*toGuides)),ivec2(0),settings.guides-1);
+  ivec2 high=clamp(ivec2(ceil(vec2((p+1)*settings.tile)*toGuides)),low+1,settings.guides);
+  vec3 longest=vec3(0);
+  for(int y=low.y;y<high.y;++y)for(int x=low.x;x<high.x;++x) {
+    vec2 v=texelFetch(info,ivec2(x,y),0).xy;float square=dot(v,v);
+    if(square>longest.z)longest=vec3(v,square);
+  }
+  imageStore(target,p,vec4(longest.xy,0,0));
+#elif BLUR_PASS==2
+  if(any(greaterThanEqual(p,settings.tileCount)))return;
+  vec3 longest=vec3(0);
+  for(int y=-2;y<=2;++y)for(int x=-2;x<=2;++x) {
+    ivec2 q=p+ivec2(x,y);
+    if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,settings.tileCount)))continue;
+    vec2 v=texelFetch(tiles,q,0).xy;float square=dot(v,v);
+    if(!(square>longest.z))continue;
+    if(x!=0&&y!=0) {
+      // Within 45 degrees of the line to this tile, either way along it.
+      vec2 offset=vec2(x,y);
+      if(abs(dot(offset,v))<.7071*sqrt(dot(offset,offset)*square))continue;
+    }
+    longest=vec3(v,square);
+  }
+  imageStore(target,p,vec4(longest.xy,0,0));
+#else
+  if(any(greaterThanEqual(p,settings.display)))return;
+  vec2 texel=1/vec2(settings.display),uv=(vec2(p)+.5)*texel;
+  vec4 centre=texelFetch(color,p,0);
+  // The neighbourhood's vector, its tile's border moved by up to an eighth
+  // of a tile along one axis (borders dissolve; not diagonally).
+  float tileNoise=(ign(vec2(p)+vec2(19,47),settings.frame)-.5)*.25*float(settings.tile);
+  vec2 tileOffset=((p.x+p.y)&1)!=0?vec2(tileNoise,0):vec2(0,tileNoise);
+  ivec2 t=clamp(ivec2((vec2(p)+.5+tileOffset)/float(settings.tile)),ivec2(0),settings.tileCount-1);
+  vec2 longest=texelFetch(neighbours,t,0).xy;float longestLength=length(longest);
+  if(longestLength<1){imageStore(target,p,centre);return;}
+  vec3 own=infoAt(uv);float ownLength=length(own.xy),ownZ=own.z;
+  vec2 longestDirection=longest/longestLength,ownDirection=ownLength<1?vec2(0):own.xy/ownLength;
+  int taps=clamp(int(ceil(longestLength*.5)),3,max(3,settings.maxSamples));
+  // Odd: the neighbourhood's vector gets one tap more than the pixel's own.
+  if((taps&1)==0)++taps;
+  // xy: direction, z: length, w: how parallel to the pixel's own direction.
+  vec4 along=vec4(longestDirection,longestLength,ownLength<1?1.:abs(dot(ownDirection,longestDirection)));
+  // (A pixel that does not move spends every tap on the neighbourhood's.)
+  vec4 alongOwn=ownLength<1?along:vec4(ownDirection,ownLength,1);
+  // Opposite on the two sides: no gap at the centre.
+  vec2 noise=(ign(vec2(p),settings.frame)-.5)*vec2(1,-1);
+  float perTap=1/float(taps),stepsPerPixel=float(taps)/longestLength;
+  vec4 background=vec4(0),foreground=vec4(0);
+  for(int i=0;i<taps;++i) {
+    vec4 m=(i&1)==0?along:alongOwn;
+    vec2 at=float(i)+.5+noise;
+    vec2 stride=perTap*m.xy*m.z*texel;
+    vec2 uv0=uv-at.x*stride,uv1=uv+at.y*stride;
+    vec3 info0=infoAt(uv0),info1=infoAt(uv1);
+    float length0=length(info0.xy),length1=length(info1.xy);
+#ifdef WIDE_COLOR
+    vec3 color0=texelFetch(color,clamp(ivec2(uv0*vec2(settings.display)),ivec2(0),settings.display-1),0).rgb;
+    vec3 color1=texelFetch(color,clamp(ivec2(uv1*vec2(settings.display)),ivec2(0),settings.display-1),0).rgb;
+#else
+    vec3 color0=textureLod(color,uv0,0).rgb,color1=textureLod(color,uv1,0).rgb;
+#endif
+    // x: as background (the tap lies behind, the pixel smears over it),
+    // y: as foreground (the tap lies in front and smears over the pixel).
+    // Depth: a soft step over a tenth of the nearer depth.
+    vec2 depth0=clamp(.5+vec2(1,-1)*(info0.z-ownZ)*10/max(min(info0.z,ownZ),1e-3),0,1);
+    vec2 depth1=clamp(.5+vec2(1,-1)*(info1.z-ownZ)*10/max(min(info1.z,ownZ),1e-3),0,1);
+    // Reach: whether the pixel's own blur, or the tap's, spans the distance.
+    vec2 spread0=clamp(vec2(ownLength,length0)*stepsPerPixel-max(0,at.x-1),0,1);
+    vec2 spread1=clamp(vec2(ownLength,length1)*stepsPerPixel-max(0,at.y-1),0,1);
+    // And whether it moves along the line the taps lie on.
+    vec2 direction0=vec2(m.w,length0<1?0.:abs(dot(info0.xy/length0,m.xy)));
+    vec2 direction1=vec2(m.w,length1<1?0.:abs(dot(info1.xy/length1,m.xy)));
+    vec2 weight0=depth0*spread0*direction0,weight1=depth1*spread1*direction1;
+    // A tap hidden behind a moving foreground takes its opposite's weights:
+    // the background behind the edge comes from the other side.
+    bvec2 mirror=bvec2(info0.z>info1.z,length1>length0);
+    weight0=all(mirror)?weight1:weight0;
+    weight1=any(mirror)?weight1:weight0;
+    background+=vec4(color0,1)*weight0.x+vec4(color1,1)*weight1.x;
+    foreground+=vec4(color0,1)*weight0.y+vec4(color1,1)*weight1.y;
+  }
+  // By the taps taken, not by their weights: what they leave uncovered is
+  // filled with the background's mean and the pixel itself.
+  float total=float(taps)*2+1;
+  background+=vec4(centre.rgb,1)*clamp(.05*float(taps)/max(.5,ownLength),0,1);
+  vec3 fill=background.rgb/background.a;
+  vec4 sum=(background+foreground)/total;
+  sum.rgb+=clamp(1-sum.a,0,1)*fill;
+  imageStore(target,p,vec4(sum.rgb,centre.a));
+#endif
+}

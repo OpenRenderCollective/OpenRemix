@@ -2630,6 +2630,28 @@ namespace remix {
     g.prepare(command, resources, options, scene);
     ScopedMilliseconds post{g.breakdown.postMilliseconds};
     const auto hdr = g.upscaler && !g.debugView ? g.upscaler->output() : upscale::Input{g.world->handle, g.world->view};
+    // Motion blur, into the frame itself, so exposure, bloom and the composite
+    // read it blurred. Of a frame just traced (one shown again is blurred
+    // already), with the denoiser's motion vectors; not of a diagnostic view.
+    if (options.motionBlur && g.rendered && g.denoiser && !g.debugView && !options.debugView && !options.shadowDebug &&
+        !options.sharcDebug && !options.validation) {
+      if (!g.motionBlur)
+        g.motionBlur = std::make_unique<postfx::MotionBlur>(g.physical, g.device);
+      const bool upscaled = bool(g.upscaler);
+      g.motionBlur->record(command, g.frameIndex,
+                           {.color = hdr,
+                            .format = upscaled ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
+                            .display = upscaled ? g.displayExtent : g.extent,
+                            .motion = g.denoiser->image(denoise::Motion),
+                            .depth = g.denoiser->image(denoise::Depth),
+                            // (pathtrace.comp: a = 1 where the camera's line of sight met a view model.)
+                            .mask = g.denoiser->image(denoise::PbrSpecularFactor),
+                            .guides = g.extent,
+                            .frame = g.motionBlurFrame++},
+                           {.shutter = options.motionBlurShutter,
+                            .samples = options.motionBlurSamples,
+                            .maskedOnly = options.motionBlurViewModelOnly});
+    }
     g.postProcessing->record(command, hdr, postfx::settings(options), resources.temporalEpoch(), g.rendered,
                              (g.postProcessing == g.postFallback.get() && !g.retainPostExposure) || options.debugView ||
                                  options.shadowDebug || options.sharcDebug || options.validation,

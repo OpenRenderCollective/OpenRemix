@@ -85,7 +85,8 @@ BACKENDS = {
     'forward_test': ('forward::test', 'vulkan1.2', ('comp', 'probes', 'water', 'coarseTransfer')),
     'forward': ('forward', 'vulkan1.1', ('vert', 'lightmapVert', 'frag', 'prepassedFrag', 'inlineFrag', 'inlinePrepassedFrag', 'viewModelFrag', 'viewModelEarlyFrag', 'cluster', 'clusterCovered', 'shadowVert', 'shadowFrag', 'opaqueDepthFrag', 'localShadowVert', 'localShadowFrag', 'depthBatchVert', 'depthBatchFrag', 'compositeVert', 'compositeFrag', 'compositeSingle', 'ssrFrag', 'prepassedSsrFrag', 'ssrResolve', 'ssrResolveSingle', 'ssrReduce', 'ssrTrace', 'ssrFilter', 'ssrFilterSingle', 'opaqueCull', 'opaqueTiles', 'opaqueTilesSingle')),
     # Shared with the raster fallback, which supports Vulkan 1.1 devices.
-    'postfx': ('postfx', 'vulkan1.1', ('meter', 'resolve', 'down', 'up')),
+    'postfx': ('postfx', 'vulkan1.1', ('meter', 'resolve', 'down', 'up',
+                                       'blurInfo', 'blurTile', 'blurNeighbour', 'blurGather', 'blurGatherWide')),
     'upscale': ('upscale', 'vulkan1.2', ('comp', 'vert', 'frag', 'hdr10', 'hdrUi', 'hostEdgeMask', 'hostEdge', 'xrEye', 'lighting')),
     'raster': ('raster', 'vulkan1.1', ('vert', 'frag', 'haloMask', 'haloVert', 'haloBlur', 'haloComposite', 'maskWithin', 'maskOverlay', 'spriteVert', 'spriteFrag', 'skyComposite', 'infectedVert', 'infectedFrag')),
     'pathtrace': ('trace', 'vulkan1.2', ('vert', 'frag', 'comp', 'temporal', 'transparency', 'temporalTransparency', 'frontGuides', 'psr', 'regirPresample', 'volumeUpdate', 'orcaSparse', 'sharcOrcaSparse', 'singleTransparency', 'singleTemporalTransparency', 'sharcSingleTransparency', 'sharcSingleTemporalTransparency', 'confidence', 'gbufferVert', 'gbufferFrag', 'depthFrag', 'portalFrag', 'solidFrag', 'prepassFrag', 'testedFrag', 'sharcUpdate', 'sharcResolve', 'sharcQuery', 'sharcTransparency', 'sharcTemporal', 'sharcTemporalTransparency', 'sharcConfidence', 'sigmaTemporal', 'sharcSigmaTemporal', 'localTemporal', 'localSigmaTemporal', 'sharcLocalTemporal', 'sharcLocalSigmaTemporal', 'splitLocalTemporal', 'splitLocalSigmaTemporal', 'sharcSplitLocalTemporal', 'sharcSplitLocalSigmaTemporal', 'splitLocalDirect', 'splitRestirInitial', 'splitRestirSpatial', 'indirectTemporal', 'sharcIndirectTemporal', 'vertexAssemble', 'vertexSkin', 'vertexWound', 'sparseCompact', 'sparseArgs', 'sheetTiles', 'plainComposition', 'plainCompositionTemporal', 'indirect', 'sharcIndirect', 'sheetLighting', 'sheetLightingTemporal', 'sharcSheetLighting', 'sharcSheetLightingTemporal', 'wavefrontStartTemporal', 'wavefrontTraceTemporal', 'wavefrontShadeTemporal', 'wavefrontFinishTemporal', 'sharcWavefrontStartTemporal', 'sharcWavefrontTraceTemporal', 'sharcWavefrontShadeTemporal', 'sharcWavefrontFinishTemporal', 'wavefrontTailTemporal', 'sharcWavefrontTailTemporal', 'wavefrontArgs', 'wavefrontShadowTemporal', 'sharcWavefrontShadowTemporal', 'wavefrontShadeDeferTemporal', 'sharcWavefrontShadeDeferTemporal', 'wavefrontSkyTemporal', 'sharcWavefrontSkyTemporal', 'wavefrontShadePlainTemporal', 'sharcWavefrontShadePlainTemporal', 'wavefrontShadeDeferPlainTemporal', 'sharcWavefrontShadeDeferPlainTemporal', 'wavefrontLightsTemporal', 'wavefrontPeelTemporal', 'cameraFog', 'frontComposition', 'frontCompositionTemporal', 'sharcXrEye')),
@@ -336,7 +337,13 @@ def defines_for(backend, stage, stages):
         if stage == 'ssrFilterSingle': defines += ['-DSINGLE_SAMPLE=1']
         if stage.startswith('opaqueTiles'): defines = ['-DREDUCE_DEPTH=1']
         if stage == 'opaqueTilesSingle': defines += ['-DSINGLE_SAMPLE=1']
-    if backend == 'postfx':
+    if backend == 'postfx' and stage.startswith('blur'):
+        # Motion blur (postfx/motion_blur.cpp): one source, a pass per stage;
+        # the gather once more for a 32-bit float frame (no upscaler).
+        source = directory / 'motion_blur.comp'
+        defines += ['-DBLUR_PASS=' + str(min(('blurInfo', 'blurTile', 'blurNeighbour', 'blurGather', 'blurGatherWide').index(stage), 3))]
+        if stage == 'blurGatherWide': defines += ['-DWIDE_COLOR=1']
+    elif backend == 'postfx':
         source = directory / 'postfx.comp'
         defines += ['-DPOST_PASS=' + str(stages.index(stage))]
     if stage in ('gbufferVert', 'gbufferFrag', 'depthFrag', 'portalFrag', 'solidFrag', 'prepassFrag', 'testedFrag'):

@@ -117,6 +117,7 @@ namespace remix::ui {
     float milliseconds = 0;
     uint64_t memoryBytes = 0;
     float activeExposure = 1; // exposure applied to the frame
+    bool motionBlur = false;  // the backend has the motion blur pass
     std::string failure;
   };
 

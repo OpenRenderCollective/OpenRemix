@@ -4,6 +4,7 @@
 #include "pathtrace/options.h"
 #include "runtime/settings.h"
 #include "runtime/sky_control.h"
+#include "postfx/motion_blur.h"
 #include "postfx/renderer.h"
 #include "raster/renderer.h"
 #include "scene/display.h"

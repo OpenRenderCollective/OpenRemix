@@ -145,6 +145,7 @@ namespace remix {
     result.memoryBytes = post.memoryBytes;
     result.activeExposure = m_postOptions.exposure * (m_postOptions.autoExposure ? post.exposure : 1.f);
     result.failure = m_postFailure;
+    result.motionBlur = true;
     return result;
   }
 

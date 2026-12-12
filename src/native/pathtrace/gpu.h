@@ -728,6 +728,9 @@ namespace remix {
     std::unique_ptr<Image> world, transmission, sky;
     std::unique_ptr<postfx::Renderer> postFallback;
     postfx::Renderer *postProcessing = nullptr;
+    // TraceOptions::motionBlur: made by the first frame that asks for it.
+    std::unique_ptr<postfx::MotionBlur> motionBlur;
+    uint32_t motionBlurFrame = 0;
     bool retainPostExposure = false;
     VkDescriptorSetLayout postSetLayout{};
     using PrimaryDraw = trace::PrimaryDraw;

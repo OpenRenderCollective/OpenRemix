@@ -132,6 +132,16 @@ namespace remix {
     // displacement at the image's left and right edges, a fraction of its width.
     bool chromaticAberration = false;
     float chromaticAberrationAmount = .002f;
+    // Motion blur (postfx/motion_blur.h; docs/features/motion-blur.md): the
+    // finished frame drawn out along its motion vectors, before exposure and
+    // bloom. Shutter: the exposure as a fraction of the frame's interval (0.5:
+    // a 180 degree shutter). Samples: taps to each side at most. ViewModelOnly:
+    // only view models blur (a weapon's swing and recoil), by their motion on
+    // screen; the world stays sharp however the camera turns.
+    bool motionBlur = false;
+    float motionBlurShutter = .5f;
+    uint32_t motionBlurSamples = 12;
+    bool motionBlurViewModelOnly = false;
     uint32_t fsrQuality = 3;
     // Lighting below the geometry's resolution: the G-buffer is rasterized at
     // the render resolution as well, the frame is traced and denoised at

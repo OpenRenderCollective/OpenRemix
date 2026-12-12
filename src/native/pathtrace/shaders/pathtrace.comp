@@ -5099,6 +5099,9 @@ void main() {
     }
   } else
     primary=primarySurface(pixel,origin,direction,true,sheetCount,true,diagnostic);
+  // The camera's line of sight met a view model first (motion blur's mask:
+  // pbrSpecularFactor's alpha, below).
+  bool primaryViewModel=viewModelPath;
   if(primaryProducer) {
     // The consumer's pixel: its local light where the opaque pass takes it.
     vec3 local=vec3(0),localSpecular=vec3(0);float localDistance=0,emissiveDistance=0;
@@ -5317,7 +5320,7 @@ void main() {
   imageStore(guideNormal,pixel,NRD_FrontEnd_PackNormalAndRoughness(N,opaque&&primary.pbr?primary.rm.x:1,opaque&&primary.pbr?(primary.rm.y>.5?1:0):2));
   imageStore(guideAlbedo,pixel,opaque?vec4(primary.pbr?diffuseFactor:materialFactor(primary),primary.pbr?2:1):vec4(0));
   if(!separateIndirect&&(!opaque||sparseLaunch==2u))clearIndirect(pixel,0); // traceIndirect wrote the others
-  imageStore(pbrSpecularFactor,pixel,vec4(specularFactor,0));
+  imageStore(pbrSpecularFactor,pixel,vec4(specularFactor,primaryViewModel?1:0));
 #ifdef SIGMA_PASS
   imageStore(shadowPenumbra,pixel,vec4(SIGMA_FrontEnd_PackPenumbra(blockerDistance,frame.sun.x)));
   imageStore(shadowInput,pixel,SIGMA_FrontEnd_PackTranslucency(blockerDistance,sunTransmittance));

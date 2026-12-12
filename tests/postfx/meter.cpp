@@ -113,6 +113,21 @@ int main() {
   require(config::set(parsed, "rtx.native.pathtrace.autoExposure", "false") == config::SetResult::Success &&
               config::set(parsed, "rtx.native.pathtrace.bloom", "false") == config::SetResult::Success,
           "Boolean aliases");
+  // Motion blur (postfx/motion_blur.h): off unless asked for.
+  require(!defaults.trace.motionBlur && !defaults.trace.motionBlurViewModelOnly &&
+              defaults.trace.motionBlurShutter == .5f && defaults.trace.motionBlurSamples == 12,
+          "Motion blur defaults");
+  require(config::set(parsed, "rtx.native.pathtrace.motionBlur", "true") == config::SetResult::Success &&
+              config::set(parsed, "rtx.native.pathtrace.motionBlurViewModelOnly", "1") == config::SetResult::Success &&
+              config::set(parsed, "rtx.native.pathtrace.motionBlurShutter", "1") == config::SetResult::Success &&
+              config::set(parsed, "rtx.native.pathtrace.motionBlurSamples", "64") == config::SetResult::Success &&
+              parsed.trace.motionBlur && parsed.trace.motionBlurViewModelOnly && parsed.trace.motionBlurShutter == 1 &&
+              parsed.trace.motionBlurSamples == 64,
+          "Motion blur keys");
+  require(config::set(parsed, "rtx.native.pathtrace.motionBlurShutter", "1.5") == config::SetResult::Invalid &&
+              config::set(parsed, "rtx.native.pathtrace.motionBlurShutter", "nan") == config::SetResult::Invalid &&
+              config::set(parsed, "rtx.native.pathtrace.motionBlurSamples", "2") == config::SetResult::Invalid,
+          "Motion blur range");
   config::Settings roundtrip;
   require(config::parse(config::serialize(parsed), roundtrip, unknown, warnings, error) && parsed == roundtrip,
           "Post-processing profile roundtrip");

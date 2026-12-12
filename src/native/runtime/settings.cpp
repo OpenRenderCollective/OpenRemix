@@ -342,6 +342,10 @@ namespace remix::config {
         TRACE(backdrop, 0, 1);
         TRACE(chromaticAberration, 0, 1);
         TRACE(chromaticAberrationAmount, 0, .02);
+        TRACE(motionBlur, 0, 1);
+        TRACE(motionBlurShutter, 0, 1);
+        TRACE(motionBlurSamples, 3, 64);
+        TRACE(motionBlurViewModelOnly, 0, 1);
         TRACE(localLights, 0, 1);
         TRACE(torchLights, 0, 1);
         TRACE(emissiveLights, 0, 1);

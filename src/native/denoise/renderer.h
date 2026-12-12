@@ -44,7 +44,7 @@ namespace remix::denoise {
     PbrSpecularInput = EmissiveImageCount,
     PbrDiffuseOutput,
     PbrSpecularOutput,
-    PbrSpecularFactor,
+    PbrSpecularFactor, // a: 1 where the camera's line of sight met a view model (postfx/motion_blur.h)
     RrDiffuse,
     RrSpecular,
     RrNormal,

@@ -1812,6 +1812,29 @@ namespace remix {
       if (options.chromaticAberration)
         ui::SliderFloat("Amount at the edges", &options.chromaticAberrationAmount, 0.f, .02f, "%.4f");
     }
+    if (ui::Panel panel{"Motion blur"}) {
+      if (!uiPost().motionBlur)
+        ImGui::TextDisabled("%s", "Motion blur is not available on this backend.");
+      ui::Checkbox("Motion blur", &options.motionBlur);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("What moves across the screen is drawn out along its motion since the previous frame,\n"
+                          "as over a camera's exposure. Needs the temporal denoiser (its motion vectors).");
+      if (options.motionBlur) {
+        ui::SliderFloat("Shutter", &options.motionBlurShutter, 0.f, 1.f, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The exposure as a fraction of the frame's interval: 0.5 is a film camera's\n"
+                            "180 degree shutter, 1 joins each frame's blur to the next.");
+        int samples = int(options.motionBlurSamples);
+        if (ui::SliderInt("Samples", &samples, 3, 64))
+          options.motionBlurSamples = uint32_t(std::clamp(samples, 3, 64));
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Taps to each side of a pixel at most: more for a smoother long blur, at its cost.");
+        ui::Checkbox("View models only", &options.motionBlurViewModelOnly);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Only the view model blurs (a weapon's swing, reload and recoil), by its own motion on\n"
+                            "screen: the world stays sharp however the camera turns.");
+      }
+    }
   }
 
   // Memory and GPU cost: the same image either way.
