@@ -1860,6 +1860,10 @@ vec3 sunVisibility(Hit receiver,ivec2 pixel,out float blockerDistance) {
 #endif
 #include "pbr_reuse.glsl"
 bool skipSheetLocal=false; // set around direct() for PBR sheets (see sheetLocalLights)
+// Set around direct() for a front sheet whose path is added to its light:
+// the path's sky rays (pathStart) are the sheet's sky light already, and
+// direct()'s own sky ray on top of them counted a dome's sky twice in water.
+bool skyFromPath=false;
 #if defined(WAVEFRONT_DEFER_SHADOWS) && WAVEFRONT_PASS==3
 // The local light queue (wavefrontLocalQueue): set once the vertex's local
 // sample was left to the local kernel.
@@ -1903,7 +1907,7 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
 #endif
     {
     regirLookup=!primary;
-    local=materialFactor(hit)*localLighting(hit,rng,primary?frame.localConfig.y:1u,distance,false,specular,primary?frame.firefly.x:0);
+    local=materialFactor(hit)*localLighting(hit,rng,primary?max(1u,(frame.pathConfig.z>>24)&31u):1u,distance,false,specular,primary?frame.firefly.x:0);
     regirLookup=true;
     specular*=materialFactor(hit);
 #ifdef WAVEFRONT_DEFER_SHADOWS
@@ -1921,7 +1925,7 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
       vec3 sun=cosine*frame.lightRadiance.rgb;
       weight=(diffuse*terminatorSoften(hit,toLight)+lobeSpecular)*sun;lobeSpecular*=sun;
     } else {
-      if(frame.skyRadiance.w==0||(primary&&hit.sheetIndex!=0u))continue;
+      if(frame.skyRadiance.w==0||(primary&&hit.sheetIndex!=0u)||skyFromPath)continue;
       weight=materialSample(hit,direction,lobeSpecular);
     }
     float relief=reliefShellShadow(hit,direction,reliefCoarse);
@@ -4551,6 +4555,39 @@ void opaqueLocal(Hit lit,bool sssMoved,vec3 sssTint,float sssSpecular,out vec3 l
 #ifdef XR_EYE_PASS
 layout(buffer_reference,std430,buffer_reference_align=16) buffer XrEyeTexels { uvec4 data[]; };
 #endif
+// Sheet path roulette (rtx.native.pathtrace.sheetPathRoulette, pathConfig.z
+// bit 29): the chance that a front sheet's path is traced this frame, by how
+// much of its light the pixel shows: its reflection (Fresnel) and, as far as
+// the sheet covers what is behind it, its diffuse share. Water seen from
+// above shows a fiftieth of what its path finds, yet traced it at every
+// pixel. A kept path counts 1 / chance (sheet lighting), so the mean is the
+// same. From the pixel's own records alone: the start kernel and the sheet
+// lighting pass find the same chance and draw.
+float sheetPathChance(Hit hit,ivec2 pixel) {
+  if((frame.pathConfig.z&0x20000000u)==0u||!hit.pbr||hit.sheetIndex!=0u)return 1;
+  const vec3 luma=vec3(.2126,.7152,.0722);
+  float grazing=pow(1-clamp(abs(dot(hit.n,hit.wo)),0,1),5);
+  vec3 f0=materialF0(hit);
+  float reflected=dot(f0+(1-f0)*grazing,luma),alpha=1;
+  // A body's coverage, as the composition finds it (thickSheet), where an
+  // earlier pass left the body's record.
+  vec2 body;int surface;float behind;
+  if(hit.tinted&&loadSheetBody(pixel,body,surface,behind)&&body.x>=1&&body.y!=0) {
+    float f=(body.x-1)/(body.x+1);f*=f;f+=(1-f)*grazing;
+    vec3 passed=vec3(0);
+    if(behind<1e30) {
+      if(body.y<0){vec4 tint=bodyTint(body,surface);passed=clamp((-body.y-behind)/max(-body.y-tint.w,1e-6),0,1)*tint.rgb;}
+      else passed=bodyTransmittance(hit.color.rgb,behind,body.y);
+    }
+    alpha=clamp(1-(1-f)*dot(passed,luma),0,1);
+  }
+  return clamp(4*(reflected+alpha*dot(materialDiffuseAlbedo(hit),luma)),.125,1);
+}
+bool sheetPathKept(ivec2 pixel,float chance) {
+  if(chance>=1)return true;
+  uint draw=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x73687272u));
+  return float(draw>>8)*(1./16777216.)<chance;
+}
 // Whether the sheet round starts the path of this pixel's front sheet (the
 // raster G-buffer's surface): one sheet, as the G-buffer holds it, whose one
 // path the sheet lighting pass would trace. The others stay that pass's.
@@ -4810,15 +4847,27 @@ void main() {
     // queries, Quadro T1000, water over the screen at 285x160: this pass
     // 5.7 -> 4.8 ms; direct() called from here is 0.3 ms of it).
     const uint bounces=traces==0u?0u:frame.config.y;
-    emissiveSpecularFromPaths=bounces>0u;
-    light=direct(hit,true,specular,distance);
-    emissiveSpecularFromPaths=false;
     // The sheet round traced its path (packSheetPath): none here.
     const SheetTransport queued=SheetResults(frame.sheetResults).pixels[index];
-    if(sheetRound&&traces==1u&&!patchTrace&&sheetPathQueued(queued)) {
+    // (Sheet path roulette: a kept path counts 1 / chance; a pixel whose
+    // path the start left out traces none here either.)
+    float pathScale=1;bool useQueued=false;
+    if(sheetRound&&traces==1u&&!patchTrace) {
+      const float chance=sheetPathChance(hit,pixel);
+      pathScale=1/chance;
+      if(sheetPathQueued(queued))useQueued=true;
+      else if(!sheetPathKept(pixel,chance))traces=0u;
+    }
+    emissiveSpecularFromPaths=bounces>0u;
+    // (Also where the roulette left the path out: the kept ones carry its share.)
+    skyFromPath=bounces>0u&&!patchTrace;
+    light=direct(hit,true,specular,distance);
+    skyFromPath=false;
+    emissiveSpecularFromPaths=false;
+    if(useQueued) {
       vec3 s;float t;
       const vec3 r=unpackSheet(queued,s,t);
-      light+=materialFactor(hit)*r;specular+=materialFactor(hit)*s;distance=nearestDistance(distance,t);
+      light+=materialFactor(hit)*r*pathScale;specular+=materialFactor(hit)*s*pathScale;distance=nearestDistance(distance,t);
       traces=0u;
     }
     for(uint i=0;i<traces;++i) {
@@ -4829,7 +4878,7 @@ void main() {
       if(!path.dead)pathSteps(hit,path,bounces,bounces,unusedLight,unusedSpecular,unusedDistance);
       vec3 r=pathFinish(hit,path,early,extraSky,extraSkySpecular,probability,s);
       if(patchTrace)traced=vec4(r,path.pathDistance);
-      else{light+=materialFactor(hit)*r/float(traces);specular+=materialFactor(hit)*s/float(traces);distance=nearestDistance(distance,path.pathDistance);}
+      else{light+=materialFactor(hit)*r*pathScale/float(traces);specular+=materialFactor(hit)*s*pathScale/float(traces);distance=nearestDistance(distance,path.pathDistance);}
     }
     skipSheetLocal=false;
   }
@@ -4915,6 +4964,7 @@ void main() {
     primary=rasterSurface(pixel,origin,false);
     startSkipped=!sheetPathEligible(pixel,primary);
     primary.wo=-direction;
+    startSkipped=startSkipped||!sheetPathKept(pixel,sheetPathChance(primary,pixel));
   } else if(primaryRole!=0u) {
     primary=rasterSurface(pixel,origin,false);
     loadBehind(pixel,primary,passed); // (behind its sheets: no longer one)

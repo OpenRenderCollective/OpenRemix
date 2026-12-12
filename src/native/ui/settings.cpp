@@ -910,6 +910,12 @@ namespace remix {
       int samples = int(options.localSamples);
       if (ui::SliderInt("Local light samples", &samples, 1, 16))
         options.localSamples = uint32_t(samples);
+      int sheetSamples = int(std::min(options.sheetLocalSamples, options.localSamples));
+      if (ui::SliderInt("Local light samples on translucent layers", &sheetSamples, 1, int(options.localSamples)))
+        options.sheetLocalSamples = uint32_t(sheetSamples);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Local light samples at glass and water surfaces, at most the samples above.\n"
+                          "The surface behind a layer takes its own, so fewer keep glass and water cheap.");
       ui::SliderFloat("Local light strength", &options.localIntensity, 0.f, 4.f);
       ui::SliderFloat("Light reach (0 = unlimited)", &options.localRange, 0.f, 64.f, "%.1f");
       ui::Checkbox("Soft sphere lights", &options.softSphereLights);
@@ -1500,6 +1506,11 @@ namespace remix {
                           "On: every layer traces its own lighting paths.");
       ImGui::BeginDisabled(options.translucentIndirect);
       ui::Checkbox("Local lights on glossy translucent layers", &options.sheetLocalLights);
+      ui::Checkbox("Fewer paths for faint translucent reflections", &options.sheetPathRoulette);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A glass or water surface's reflection path is traced only as often as the pixel\n"
+                          "shows its light, and then counts that much more: the same brightness with fewer\n"
+                          "rays, and more noise in faint reflections.");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Samples torches and other local lights at water and glossy glass surfaces.\n"
                           "Off: sun and sky only there; reflections still show locally lit surroundings.");

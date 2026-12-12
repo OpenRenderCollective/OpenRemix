@@ -459,6 +459,8 @@ namespace remix::config {
         TRACE(indirectHistoryFrames, 0, 63);
         TRACE(skySamples, 1, 16);
         TRACE(sheetSkySamples, 1, 16);
+        TRACE(sheetLocalSamples, 1, 16);
+        TRACE(sheetPathRoulette, 0, 1);
         TRACE(skyGuiding, 0, 1);
         TRACE(skyGuideCellSize, .05, 100);
         TRACE(skyGuideShare, 0, .95);

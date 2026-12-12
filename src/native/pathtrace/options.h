@@ -331,7 +331,7 @@ namespace remix {
     // and the composition of the other tiles is a stage without the sheets'
     // code. The same image; off, every pass launches over the screen.
     bool sheetTiles = true;
-    // Sheet resolve: with the translucency denoiser and raster primary
+    // Sheet resolve: with raster primary
     // visibility, the front guides pass walks each pixel's sheets once and
     // leaves the surface behind them (80 bytes a lighting pixel), so the
     // split primary's and the wavefront start's lean launches light it. Off:
@@ -497,6 +497,16 @@ namespace remix {
     // Sky rays at a translucent layer's surface (glass, water), at most
     // skySamples: each lit layer casts them on top of the surface behind it.
     uint32_t sheetSkySamples = 2;
+    // Local light samples at a translucent layer's own surface (glass, water),
+    // at most localSamples: the surface behind it takes localSamples of its
+    // own, and a layer's share of them is mostly its dim reflection.
+    uint32_t sheetLocalSamples = 1;
+    // Sheet path roulette: a front translucent layer's path is traced with
+    // the chance that the pixel shows its light (the layer's reflectance and
+    // coverage, at least an eighth) and then counts that much more. Water
+    // from above reflects a fiftieth of what its path finds. Off: every
+    // layer pixel traces its path every frame.
+    bool sheetPathRoulette = true;
     // Sky guiding: each world cell (skyGuideCellSize meters over sceneScale)
     // learns which directions its sky rays found the sky in, and the extra
     // sky rays (skySamples above 1) sample those directions with share

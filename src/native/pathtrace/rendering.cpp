@@ -975,7 +975,9 @@ namespace remix {
     frame.pathConfig[2] = (options.translucentIndirect ? 1u : 0u) | (options.sheetLocalLights ? 2u : 0u) |
                           (options.layerReuse ? 4u : 0u) | (options.shortSheetPaths ? 8u : 0u) |
                           std::clamp(options.skySamples, 1u, 16u) << 8 |
-                          std::clamp(std::min(options.sheetSkySamples, options.skySamples), 1u, 16u) << 16;
+                          std::clamp(std::min(options.sheetSkySamples, options.skySamples), 1u, 16u) << 16 |
+                          std::clamp(std::min(options.sheetLocalSamples, options.localSamples), 1u, 16u) << 24 |
+                          (options.sheetPathRoulette ? 1u << 29 : 0u);
     // Bits 0-7: the instance mask of shadow, light-visibility and bounce rays
     // (view models, reflection-only bodies and ray portal openings never;
     // blended layers unless skipBlendedSecondaryRays is off). Bit 8: a traced view model is in the frame (camera rays
@@ -1391,7 +1393,9 @@ namespace remix {
       // the front sheets' records (pathtrace.comp SheetBodies) and, with the
       // sheet resolve, the surfaces behind them (SheetBehinds, 80 bytes a
       // pixel), which the front guides pass leaves.
-      const bool sheetResolve = options.sheetResolve && temporalFrame.translucency[0] && options.rasterPrimary &&
+      // (Its records need none of the translucency denoiser's images: the
+      // front guides pass leaves them with that denoiser off as well.)
+      const bool sheetResolve = options.sheetResolve && denoiser && hasBlendedGeometry && options.rasterPrimary &&
                                 !debugView;
       frame.sparseConfig[2] = sheetResolve;
       const VkDeviceSize bytes = VkDeviceSize(extent.width) * extent.height * (sheetResolve ? 128 : 48);
@@ -1666,7 +1670,7 @@ namespace remix {
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
-    if (denoiser && temporalFrame.translucency[0]) {
+    if (denoiser && (temporalFrame.translucency[0] || frame.sparseConfig[2])) {
       gpu::GpuScope scope(command, "Translucency front guides", extent);
       bindTrace(command, frontGuidesCompute, temporalLayout, defaultFeatures);
       vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
