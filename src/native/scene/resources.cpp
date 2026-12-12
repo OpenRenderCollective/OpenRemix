@@ -240,7 +240,8 @@ namespace remix {
     return best;
   }
 
-  std::vector<scene::PickedSurface> NativeResources::pickSurfacesAt(float ndcX, float ndcY) const {
+  std::vector<scene::PickedSurface> NativeResources::pickSurfacesAt(float ndcX, float ndcY,
+                                                                    scene::PickTarget target) const {
     if (!m_cameraValid[REMIXAPI_CAMERA_TYPE_WORLD] || !std::isfinite(ndcX) || !std::isfinite(ndcY))
       return {};
 
@@ -341,14 +342,16 @@ namespace remix {
         texHash = draw.material->texture->getHash();
       if (!texHash)
         texHash = draw.material->sourceHash;
-      if (!texHash)
+      const uint64_t meshHash = draw.mesh ? draw.mesh->hash : 0;
+      const uint64_t key = target == scene::PickTarget::Mesh ? meshHash : texHash;
+      if (!key)
         return;
 
       const auto &surf = *draw.surface;
       if (surf.indices.size() < 3 || surf.vertices.empty())
         return;
 
-      auto existing = bestByHash.find(texHash);
+      auto existing = bestByHash.find(key);
       float bestT = existing != bestByHash.end() ? existing->second.distance : 1e30f;
 
       const auto &m = draw.model;
@@ -418,6 +421,7 @@ namespace remix {
 
       if (hitAny) {
         scene::PickedSurface pick;
+        pick.meshHash = meshHash;
         pick.textureHash = texHash;
         pick.materialHash = draw.reflectionMaterial;
         pick.distance = bestT;
@@ -440,7 +444,7 @@ namespace remix {
         }
         pick.translucent = draw.material->translucent || draw.material->transmission || draw.blend.enabled;
         pick.decal = draw.decal;
-        bestByHash[texHash] = pick;
+        bestByHash[key] = pick;
       }
     };
 

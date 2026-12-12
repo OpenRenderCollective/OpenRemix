@@ -14,4 +14,5 @@ ui_sources = files(
   'widgets.cpp',
   'integration.cpp',
   'textures.cpp',
+  'models.cpp',
 )

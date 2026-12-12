@@ -442,6 +442,7 @@ namespace remix {
     // not changed.
     inline std::atomic<uint64_t> meshReleases{0};
     struct Mesh {
+      uint64_t hash = 0; // Registry key, also available on published draws.
       std::shared_ptr<const MeshUpdateStream> updateStream;
       bool motionCorrespondence = false;
       std::vector<std::shared_ptr<Surface>> surfaces;
