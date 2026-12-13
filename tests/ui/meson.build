@@ -18,3 +18,6 @@ slider_ui_test = executable('remix-slider-ui-test', 'sliders.cpp',
   include_directories : [remix_public_include, native_include], dependencies : [imgui_dep, filesystem_dep],
   cpp_args : cpp.get_supported_arguments('-Wno-unused-parameter'))
 test('Panel sliders follow a drag', slider_ui_test, args : ['@CONFIG_DIR@'])
+model_ui_test = executable('remix-model-ui-test', 'models.cpp', '../../src/native/ui/models.cpp',
+  include_directories : [remix_public_include, native_include], dependencies : imgui_dep)
+test('Model browser, geometry counts and mesh lifetime', model_ui_test)

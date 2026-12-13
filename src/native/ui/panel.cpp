@@ -94,7 +94,9 @@ namespace remix::ui {
       }
     }
     const bool hasPlugin = remixapi_imgui_HasDrawCallback() != 0;
-    const int tabCount = int(hasPlugin ? Tab::Plugin : Tab::Profiles) + 1;
+    constexpr Tab order[] = {Tab::Plugin,   Tab::Display,     Tab::Lighting,    Tab::Materials,
+                             Tab::Sky,      Tab::PostProcess, Tab::Performance, Tab::Diagnostics,
+                             Tab::Textures, Tab::Models,      Tab::Capture,     Tab::Profiles};
     // The plugin's tab: named by the plugin (the game's name), and the first of the bar.
     char pluginTab[80] = "Plugin";
     if (hasPlugin) {
@@ -103,10 +105,10 @@ namespace remix::ui {
       std::snprintf(pluginTab, sizeof(pluginTab), "%s###Plugin tab", title);
     }
     const char *tabs[] = {"Display",     "Lighting", "Materials", "Sky & weather", "Post-Process", "Performance",
-                          "Diagnostics", "Textures", "Capture",   "Profiles",      pluginTab};
+                          "Diagnostics", "Textures", "Capture",   "Profiles",      pluginTab, "Models"};
     const float footerHeight = ImGui::GetFrameHeightWithSpacing() * 2 + ImGui::GetStyle().ItemSpacing.y * 2;
     auto draft = profiles.current();
-    if (panel.tab >= tabCount)
+    if (panel.tab > int(Tab::Models) || (!hasPlugin && panel.tab == int(Tab::Plugin)))
       panel.tab = 0;
     const int restoreTab = panel.tab;
     // A tab's scrolling contents; the panels' backdrops (ui::Panel) reach into its padding.
@@ -157,9 +159,10 @@ namespace remix::ui {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Close developer panel (%s)", profileUi.menuShortcut.c_str());
       }
-      for (int at = 0; at < tabCount; ++at) {
-        // (panel.tab counts in ui::Tab's order, where the plugin's is last.)
-        const int i = !hasPlugin ? at : at == 0 ? int(Tab::Plugin) : at - 1;
+      for (Tab tab : order) {
+        if (tab == Tab::Plugin && !hasPlugin)
+          continue;
+        const int i = int(tab);
         const auto flags =
             profileUi.restoreTab && i == restoreTab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
         if (ImGui::BeginTabItem(tabs[i], nullptr, flags)) {

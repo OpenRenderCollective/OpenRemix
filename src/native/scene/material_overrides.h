@@ -120,7 +120,9 @@ namespace remix::scene {
                                                   const MaterialOverride &ov);
 
   // Result of a viewport surface pick against the current scene.
+  enum class PickTarget { Texture, Mesh };
   struct PickedSurface {
+    uint64_t meshHash = 0;
     uint64_t textureHash = 0;
     uint64_t materialHash = 0;
     float distance = 0.f;

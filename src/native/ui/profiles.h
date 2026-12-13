@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/profiles.h"
+#include "ui/models.h"
 
 namespace remix::ui {
   enum class ProfileAction { None, Load, New, Revert };
@@ -16,6 +17,7 @@ namespace remix::ui {
   };
   struct ProfileUi {
     ProfileActions actions;
+    ModelViewer models;
     std::string selected;
     char name[256]{};
     bool nameDialog = false, duplicate = false, focusName = false;
@@ -45,10 +47,8 @@ namespace remix::ui {
   void drawProfileFooter(config::Profiles &profiles, ProfileUi &ui);
   void drawMods(ProfileUi &ui, config::Settings &settings);
   void drawProfileDialogs(config::Profiles &profiles, ProfileUi &ui);
-  // The panel's tabs, as config::PanelState::tab counts them: the order they are shown in, but
-  // for Plugin (a plugin's own, where one draws: remixapi_imgui_RegisterDrawCallback), which is
-  // shown first. drawPanel draws Profiles and Plugin itself and the others through
-  // DrawSettingsTab; the tabs up to Capture edit the profile's settings.
+  // Stable config::PanelState::tab IDs. The bar shows Plugin first when present
+  // and Models after Textures. The tabs through Capture edit profile settings.
   enum class Tab {
     Display,
     Lighting,
@@ -60,7 +60,8 @@ namespace remix::ui {
     Textures,
     Capture,
     Profiles,
-    Plugin
+    Plugin,
+    Models
   };
   using DrawSettingsTab = void (*)(void *, int, config::Settings &);
   bool drawPanel(config::Profiles &profiles, ProfileUi &ui, void *user, DrawSettingsTab drawTab);

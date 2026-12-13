@@ -775,8 +775,10 @@ namespace remix {
     const bool active = texturesTabOpen && m_uiState != REMIXAPI_UI_STATE_NONE;
     // Always outline the selected material with a cursor-colored halo while in the Textures tab.
     m_raster.setSelectedTextureHalo(active ? s_selectedHash : 0);
-    // Viewport picking is always enabled while the Textures tab is open.
-    if (!active)
+    auto &models = m_profileUi.models;
+    const bool pickingModels = models.active && m_uiState != REMIXAPI_UI_STATE_NONE;
+    models.active = false;
+    if (!active && !pickingModels)
       return;
     const auto &io = ImGui::GetIO();
     if (!(io.DisplaySize.x > 0.f && io.DisplaySize.y > 0.f))
@@ -804,6 +806,26 @@ namespace remix {
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !overUi) {
       const float mx = io.MousePos.x;
       const float my = io.MousePos.y;
+      if (pickingModels) {
+        const auto hits = renderer().pickSurfacesAt(mx / io.DisplaySize.x * 2.f - 1.f,
+                                                    my / io.DisplaySize.y * 2.f - 1.f, scene::PickTarget::Mesh);
+        models.missed = hits.empty();
+        if (!hits.empty()) {
+          // Recast every click so moving or retired meshes cannot leave stale layers.
+          size_t layer = 0;
+          if (std::hypot(mx - models.lastX, my - models.lastY) <= 4.f)
+            for (size_t i = 0; i < hits.size(); ++i)
+              if (hits[i].meshHash == models.selected)
+                layer = (i + 1) % hits.size();
+          models.select(hits[layer].meshHash);
+          models.search[0] = 0;
+          models.filter = 0;
+          models.scroll = true;
+          models.lastX = mx;
+          models.lastY = my;
+        }
+        return;
+      }
       const float distFromLast = std::hypot(mx - s_editor.lastClickPos[0], my - s_editor.lastClickPos[1]);
       if (distFromLast <= 4.f && s_editor.lastHits.size() > 1) {
         s_editor.lastHitIndex = (s_editor.lastHitIndex + 1) % s_editor.lastHits.size();
@@ -833,7 +855,7 @@ namespace remix {
     }
 
     // Draw projected world marker for the last picked hit.
-    if (s_editor.hasPickedMarker && renderer().cameraValid()) {
+    if (active && s_editor.hasPickedMarker && renderer().cameraValid()) {
       const auto &m = renderer().camera();
       const float *p = s_editor.pickedMarker.position;
       const float x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
