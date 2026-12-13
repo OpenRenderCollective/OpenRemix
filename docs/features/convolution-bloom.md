@@ -15,7 +15,7 @@ neither can be on. Path tracing backend, Vulkan only.
 | `convolutionLimit` | 0 to 10^6 | 0 | Each pixel's spreading light is capped at this luminance (0: no cap), so a single firefly does not flash as a whole starburst. |
 | `convolutionSize` | 0.05 to 16 | 1 | The pattern's scale: at 1 its core is about 1% of the frame's width. |
 | `convolutionContrast` | 0.05 to 4 | 1 | The exponent on the pattern's falloff from its peak: below 1, brighter rays and rings. |
-| `convolutionQuality` | 0, 1 | 0 | The FFT grid: 512 or 1024 texels square. |
+| `convolutionQuality` | 0-2 | 0 | The FFT grid: 512, 1024 or 2048 texels square. |
 | `convolutionBlades` | 0 to 32 | 6 | Aperture blades; below 3 the aperture is a circle. |
 | `convolutionRoundness` | 0 to 1 | 0.1 | The blades' bow toward the circle. |
 | `convolutionRotation` | -360 to 360 | 15 | The aperture's rotation, degrees. |
@@ -66,31 +66,60 @@ before exposure, contrast and tone mapping.
 The frame is averaged onto the n x n grid at its origin, half the grid's
 width (the larger axis), with black past it, so a kernel reaching half the
 grid spreads light across the whole frame without wrapping onto its far side;
-the kernel is windowed to that reach.
+the kernel is windowed to that reach. The glare's shape is the same fraction
+of the frame at every grid size; a finer grid draws it sharper. At 2560 x
+1440 a texel of the 512 grid spans 10 pixels, of the 1024 grid 5, of the 2048
+grid 2.5. A grid texel per pixel is not offered: with that padding it needs
+an 8192 grid at 1440p, about 16 times the 2048 grid's work. The composite
+reads the result with a Catmull-Rom bicubic filter (five bilinear taps), so
+its texels do not show.
+
+Every channel is a real signal, so its spectrum is Hermitian, and only the
+columns 0 to n/2 of each row's transform are kept. Two real channels share
+each complex value in the row transforms (red + i green, blue + i 0),
+separated by their conjugate symmetry.
 
 The kernel is made again only when one of its settings changes:
 
 1. The aperture's transmission, 4 x 4 supersampled, its diameter a quarter of
-   the grid.
-2. Its 2D FFT; the squared magnitude, centred, is the Fraunhofer diffraction
-   pattern.
-3. For each wavelength the pattern is resampled at a scale proportional to the
+   the grid; its 2D FFT; the squared magnitude, centred, is the Fraunhofer
+   diffraction pattern.
+2. For each wavelength the pattern is resampled at a scale proportional to the
    wavelength (`dispersion`) with its energy kept, weighted by the CIE 1931
    colour matching functions (the analytic fit of Wyman, Sloan and Shirley
    2013) and converted to linear BT.709.
-4. The kernel's FFT; each channel's spectrum is divided by its value at the
-   origin (the channel's sum).
+3. The kernel's FFT; each channel's spectrum is divided by its value at the
+   origin (the channel's sum). An aperture's pattern is point-symmetric, so
+   its spectrum is real and only real parts are kept; a kernel image keeps
+   complex values.
 
-Each frame (when the frame or the source settings changed): prefilter, forward
-FFT, multiply by the kernel's spectrum, inverse FFT. The transforms are
-radix-2 in shared memory, a line per 256-thread workgroup (16 KiB at n =
-1024). Two real channels share each complex value (red + i green, blue + i 0),
-separated in the frequency domain by their conjugate symmetry, so a frame
-takes two complex transforms for three channels.
+Each frame (when the frame or the source settings changed):
 
-Memory: five n x n images (four 32-bit float RGBA, one half float RGBA), 18
-MiB at 512 and 72 MiB at 1024, allocated only once the pass first runs.
-`REMIX_POSTFX_PROFILE` and the GPU timers list "Convolution bloom" (each
+1. Prefilter: the frame's spreading light averaged onto the grid's texels in
+   the frame's region.
+2. Rows: the forward transform of only the frame's rows (and a 2-row margin).
+3. Columns: each column's forward transform (rows past the frame's are zero),
+   times the kernel's spectrum, and its inverse, kept only for the frame's
+   rows; a workgroup per column pair, one line at a time.
+4. Rows inverse: the frame's rows back to light, into the result (the
+   frame's region and a 2-texel margin, (n/2 + 2) square).
+
+The transforms are mixed-radix Stockham in shared memory (radix 8, and one
+radix-2 or radix-4 stage), natural order in and out, a line per workgroup of
+n/8 threads: 16 KiB of shared memory at n = 1024, 32 KiB at 2048. A device
+with less than 32 KiB falls back from 2048 to 1024 and says so in the panel.
+
+GPU time on an RTX 5070, on top of the pyramid bloom, with the kernel cached:
+
+| Display | 512 | 1024 | 2048 |
+| --- | --- | --- | --- |
+| 1920 x 1080 | 0.08 ms | 0.14 ms | 0.41 ms |
+| 2560 x 1440 | 0.13 ms | 0.25 ms | 0.47 ms |
+| 3840 x 2160 | 0.55 ms | 0.63 ms | 0.59 ms |
+
+At 4K most of it is the prefilter's read of the frame. Memory, allocated only
+once the pass first runs: about 9 MiB at 512, 34 MiB at 1024 and 136 MiB at
+2048. `REMIX_POSTFX_PROFILE` and the GPU timers list "Convolution bloom" (each
 frame) and "Convolution bloom kernel" (on a settings change).
 
 ## Not covered

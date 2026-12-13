@@ -134,6 +134,36 @@ namespace remix::postfx {
       vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
                            nullptr, 0, nullptr, 1, &b);
     }
+    struct Buffer {
+      VkDevice device{};
+      VkBuffer handle{};
+      VkDeviceMemory memory{};
+      VkDeviceSize bytes{};
+      ~Buffer() {
+        if (handle)
+          vkDestroyBuffer(device, handle, nullptr);
+        if (memory)
+          vkFreeMemory(device, memory, nullptr);
+      }
+    };
+    std::unique_ptr<Buffer> buffer(VkPhysicalDevice physical, VkDevice device, VkDeviceSize bytes) {
+      auto out = std::make_unique<Buffer>();
+      out->device = device;
+      VkBufferCreateInfo info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                              .size = bytes,
+                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+      check(vkCreateBuffer(device, &info, nullptr, &out->handle));
+      VkMemoryRequirements requirements;
+      vkGetBufferMemoryRequirements(device, out->handle, &requirements);
+      out->bytes = requirements.size;
+      VkMemoryAllocateInfo allocation{
+          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+          .allocationSize = requirements.size,
+          .memoryTypeIndex = memoryType(physical, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+      check(vkAllocateMemory(device, &allocation, nullptr, &out->memory));
+      check(vkBindBufferMemory(device, out->handle, out->memory, 0));
+      return out;
+    }
     // Mirrored by shaders/convolution.comp.
     struct Push {
       uint32_t n{}, logN{}, flags{}, steps{};
@@ -141,7 +171,8 @@ namespace remix::postfx {
       float threshold{}, knee{}, limit{}, contrast{};
       float blades{}, roundness{}, rotation{}, vanes{};
       float vaneWidth{}, dust{}, seed{}, dispersion{};
-      float patternPerKernel{}, aperture{}, unused[2]{};
+      float patternPerKernel{}, aperture{};
+      uint32_t rows{}, columns{};
     };
     static_assert(sizeof(Push) == 96);
     // Mirrored by shaders/convolution.comp's Sky.
@@ -152,28 +183,42 @@ namespace remix::postfx {
     };
     static_assert(sizeof(SkyUniform) == 96);
     enum Flag : uint32_t {
-      Vertical = 1,
-      Inverse = 2,
-      OnB = 4,
-      Resolve = 8,
-      ApertureImage = 16,
-      KernelImage = 32,
-      Masked = 64
+      ApertureSource = 1,
+      KernelSource = 2,
+      ApertureImage = 4,
+      KernelImage = 8,
+      Masked = 16,
+      PatternMode = 32,
+      KernelMode = 64,
+      RealKernel = 128
     };
-    enum Pass : uint32_t { Aperture, Fft, Pattern, Disperse, Split, Prefilter, Multiply, Mask, PassCount };
-    // 0-4 storage images, 5-7 samplers, 8 the mask (storage), 9 the sky's
-    // depth (sampler), 10 the sky's uniform.
-    constexpr uint32_t bindingCount = 11;
+    enum Pass : uint32_t { Rows, Columns, Normalize, RowsInverse, Mask, Prefilter, PassCount };
+    // 0 the result, 1 the frame, 2-3 the pattern (storage, sampler), 4 the
+    // source image, 5 the mask, 6 the sky's depth, 7 the sky's uniform, 8-11
+    // the spectra, the kernel's and the twiddles (storage buffers), 12 the
+    // prefiltered frame.
+    constexpr uint32_t bindingCount = 13;
     VkDescriptorType bindingType(uint32_t binding) {
-      return binding < 5 || binding == 8 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-             : binding == 10             ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                                         : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      switch (binding) {
+      case 0:
+      case 2:
+      case 5:
+      case 12:
+        return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+      case 7:
+        return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+      default:
+        return binding >= 8 && binding <= 11 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      }
     }
-    // The grid's images, and the sets that name them.
+    // The grid's resources, and the sets that name them.
     struct Targets {
       VkDevice device{};
       uint32_t n = 0;
-      std::unique_ptr<Image> a, b, k1, k2, result;
+      bool whole = false;
+      std::unique_ptr<Image> result, pattern, prefiltered;
+      std::unique_ptr<Buffer> rg, blue, kernel, twiddles;
+      std::unique_ptr<Staging> twiddleUpload;
       VkDescriptorPool pool{};
       VkDescriptorSet sets[gpuFrameCount]{};
       bool initialized = false;
@@ -181,7 +226,10 @@ namespace remix::postfx {
         if (pool)
           vkDestroyDescriptorPool(device, pool, nullptr);
       }
-      uint64_t bytes() const { return a->bytes + b->bytes + k1->bytes + k2->bytes + result->bytes; }
+      uint64_t bytes() const {
+        return result->bytes + pattern->bytes + prefiltered->bytes + rg->bytes + blue->bytes + kernel->bytes +
+               twiddles->bytes;
+      }
     };
     // What the kernel is made from: a change makes it again.
     struct KernelKey {
@@ -207,6 +255,9 @@ namespace remix::postfx {
       std::unique_ptr<Staging> staging;
       uint32_t frames = 0;
     };
+    // The grid sizes: 512, 1024, 2048 (ConvolutionOptions::quality).
+    constexpr uint32_t gridCount = 3;
+    uint32_t gridIndex(uint32_t n) { return n >= 2048 ? 2 : n >= 1024 ? 1 : 0; }
   } // namespace
 
   struct Convolution::Gpu {
@@ -214,29 +265,34 @@ namespace remix::postfx {
     VkDevice device{};
     VkDescriptorSetLayout setLayout{};
     VkPipelineLayout layout{};
-    VkPipeline pipelines[PassCount]{};
+    // A set for each grid size: the transforms' line is n long (a
+    // specialization constant).
+    VkPipeline pipelines[gridCount][PassCount]{};
     VkSampler edge{}, border{};
+    uint32_t sharedBytes = 0;
     std::unique_ptr<Targets> targets;
     std::unique_ptr<Image> dummy, source;
     // The sky mask at the frame's size, and a 1 x 1 stand-in while it is off.
     std::unique_ptr<Image> mask, dummyMask;
-    bool masked = false;
+    bool masked = false, whole = false;
     std::unique_ptr<Staging> upload; // the source's pixels, until recorded
     // The sky mask's uniform, one per submission slot (host-visible).
     VkBuffer skyBuffers[gpuFrameCount]{};
     VkDeviceMemory skyMemory{};
     SkyUniform *skyMapped{};
+    VkDeviceSize skyStride = 0;
     std::vector<Retired> retired;
-    std::string loadedPath, failure;
+    std::string loadedPath, failure, gridNote, reported;
     bool loadedAperture = true, failed = false, dummyReady = false;
-    bool kernelValid = false, frameValid = false;
+    bool kernelValid = false, frameValid = false, realKernel = true;
     KernelKey kernel;
     FrameKey frame;
     float scale[2]{};
     ~Gpu() {
-      for (auto pipeline : pipelines)
-        if (pipeline)
-          pipeline::destroyPipeline(device, pipeline, nullptr);
+      for (auto &set : pipelines)
+        for (auto pipeline : set)
+          if (pipeline)
+            pipeline::destroyPipeline(device, pipeline, nullptr);
       if (layout)
         pipeline::destroyPipelineLayout(device, layout, nullptr);
       if (setLayout)
@@ -260,10 +316,11 @@ namespace remix::postfx {
         return;
       VkPhysicalDeviceProperties properties;
       vkGetPhysicalDeviceProperties(physical, &properties);
-      // The transform's workgroup: 256 threads over a line of 1024 vec4.
+      // The transforms' workgroup: n/8 threads over a line of n vec4 (16 KiB
+      // at n = 1024, 32 KiB at 2048).
+      sharedBytes = properties.limits.maxComputeSharedMemorySize;
       if (properties.limits.maxComputeWorkGroupInvocations < 256 ||
-          properties.limits.maxComputeWorkGroupSize[0] < 256 ||
-          properties.limits.maxComputeSharedMemorySize < 1024 * 16) {
+          properties.limits.maxComputeWorkGroupSize[0] < 256 || sharedBytes < 1024 * 16) {
         failure = "Convolution bloom needs 256-thread workgroups with 16 KiB of shared memory.";
         throw VK_ERROR_FEATURE_NOT_PRESENT;
       }
@@ -317,40 +374,45 @@ namespace remix::postfx {
       skyMapped = static_cast<SkyUniform *>(mapped);
       skyStride = stride;
     }
-    VkDeviceSize skyStride = 0;
     SkyUniform &skyUniform(uint32_t slot) {
       return *reinterpret_cast<SkyUniform *>(reinterpret_cast<char *>(skyMapped) + skyStride * slot);
     }
     // False while a pipeline is still compiling: the next frame asks again.
-    bool createPipelines() {
-      const uint32_t *code[] = {convApertureShader, convFftShader,       convPatternShader,  convDisperseShader,
-                                convSplitShader,    convPrefilterShader, convMultiplyShader, convMaskShader};
-      const size_t bytes[] = {sizeof(convApertureShader), sizeof(convFftShader),   sizeof(convPatternShader),
-                              sizeof(convDisperseShader), sizeof(convSplitShader), sizeof(convPrefilterShader),
-                              sizeof(convMultiplyShader), sizeof(convMaskShader)};
-      const char *names[] = {"convolution bloom aperture", "convolution bloom FFT",     "convolution bloom pattern",
-                             "convolution bloom disperse", "convolution bloom split",   "convolution bloom prefilter",
-                             "convolution bloom multiply", "convolution bloom sky mask"};
+    bool createPipelines(uint32_t n) {
+      const uint32_t *code[] = {convRowsShader,         convColumnsShader, convNormalizeShader,
+                                convRowsInverseShader, convMaskShader,    convPrefilterShader};
+      const size_t bytes[] = {sizeof(convRowsShader),        sizeof(convColumnsShader), sizeof(convNormalizeShader),
+                              sizeof(convRowsInverseShader), sizeof(convMaskShader),    sizeof(convPrefilterShader)};
+      const char *names[] = {"convolution bloom rows",         "convolution bloom columns",
+                             "convolution bloom normalize",    "convolution bloom rows inverse",
+                             "convolution bloom sky mask",     "convolution bloom prefilter"};
+      // The transforms' line length, and their threads: n/8, eight values each.
+      const uint32_t constants[2] = {n, n / 8};
+      const VkSpecializationMapEntry entries[2] = {{0, 0, sizeof(uint32_t)}, {1, sizeof(uint32_t), sizeof(uint32_t)}};
+      const VkSpecializationInfo specialization{2, entries, sizeof(constants), constants};
+      auto &set = pipelines[gridIndex(n)];
       bool ready = true;
       for (uint32_t i = 0; i < PassCount; ++i) {
-        if (pipelines[i])
+        if (set[i])
           continue;
         pipeline::nameCode(code[i], names[i]);
         VkShaderModule module{};
         VkShaderModuleCreateInfo moduleInfo{
             .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = bytes[i], .pCode = code[i]};
         check(pipeline::createShaderModule(device, &moduleInfo, nullptr, &module));
+        const bool transform = i == Rows || i == Columns || i == RowsInverse;
         VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                          .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                    .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                                                    .module = module,
-                                                   .pName = "main"},
+                                                   .pName = "main",
+                                                   .pSpecializationInfo = transform ? &specialization : nullptr},
                                          .layout = layout};
         VkPipeline created{};
         const auto result = pipeline::createComputePipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &created);
         pipeline::destroyShaderModule(device, module, nullptr);
         if (result == VK_SUCCESS) {
-          pipelines[i] = created;
+          set[i] = created;
           continue;
         }
         if (created)
@@ -361,21 +423,35 @@ namespace remix::postfx {
       }
       return ready;
     }
-    void createTargets(uint32_t n) {
+    // Rows of n/2 + 2 spectrum entries (the last padding, so columns pair up).
+    static VkDeviceSize entries(uint32_t n) { return VkDeviceSize(n) * (n / 2 + 2); }
+    void createTargets(uint32_t n, bool wholeGrid) {
       auto next = std::make_unique<Targets>();
       next->device = device;
       next->n = n;
-      next->a = image(physical, device, {n, n}, VK_FORMAT_R32G32B32A32_SFLOAT);
-      next->b = image(physical, device, {n, n}, VK_FORMAT_R32G32B32A32_SFLOAT);
-      next->k1 = image(physical, device, {n, n}, VK_FORMAT_R32G32B32A32_SFLOAT);
-      next->k2 = image(physical, device, {n, n}, VK_FORMAT_R32G32B32A32_SFLOAT);
-      next->result = image(physical, device, {n, n}, VK_FORMAT_R16G16B16A16_SFLOAT);
-      VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, gpuFrameCount * 6},
+      next->whole = wholeGrid;
+      const uint32_t side = wholeGrid ? n : n / 2 + 2;
+      next->result = image(physical, device, {side, side}, VK_FORMAT_R16G16B16A16_SFLOAT);
+      next->pattern = image(physical, device, {n, n}, VK_FORMAT_R32_SFLOAT);
+      next->prefiltered = image(physical, device, {n / 2 + 2, n / 2 + 2}, VK_FORMAT_R32G32B32A32_SFLOAT);
+      next->rg = buffer(physical, device, entries(n) * 16);
+      next->blue = buffer(physical, device, entries(n) * 8);
+      next->kernel = buffer(physical, device, entries(n) * 24);
+      next->twiddles = buffer(physical, device, VkDeviceSize(n) * 8);
+      std::vector<float> twiddles(2 * n);
+      for (uint32_t m = 0; m < n; ++m) {
+        const double angle = -2 * 3.14159265358979323846 * double(m) / double(n);
+        twiddles[2 * m] = float(std::cos(angle));
+        twiddles[2 * m + 1] = float(std::sin(angle));
+      }
+      next->twiddleUpload = staging(physical, device, twiddles.data(), twiddles.size() * sizeof(float));
+      VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, gpuFrameCount * 4},
                                       {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, gpuFrameCount * 4},
-                                      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, gpuFrameCount}};
+                                      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, gpuFrameCount},
+                                      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, gpuFrameCount * 4}};
       VkDescriptorPoolCreateInfo pool{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                                       .maxSets = gpuFrameCount,
-                                      .poolSizeCount = 3,
+                                      .poolSizeCount = 4,
                                       .pPoolSizes = sizes};
       check(vkCreateDescriptorPool(device, &pool, nullptr, &next->pool));
       for (auto &set : next->sets) {
@@ -414,20 +490,11 @@ namespace remix::postfx {
       stbi_image_free(pixels);
     }
     void dispatch(VkCommandBuffer command, Pass pass, VkDescriptorSet set, const Push &push, uint32_t x, uint32_t y) {
-      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines[pass]);
+      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines[gridIndex(push.n)][pass]);
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
       vkCmdPushConstants(command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
       vkCmdDispatch(command, x, y, 1);
       barrier(command);
-    }
-    // A 2D transform: every row, then every column (inverse: the reverse).
-    void transform(VkCommandBuffer command, VkDescriptorSet set, Push push, uint32_t flags) {
-      push.flags = flags & ~uint32_t(Resolve);
-      if (flags & Inverse)
-        push.flags |= Vertical;
-      dispatch(command, Fft, set, push, push.n, 1);
-      push.flags = (flags & Inverse) ? flags : (flags | Vertical);
-      dispatch(command, Fft, set, push, push.n, 1);
     }
   };
 
@@ -439,13 +506,16 @@ namespace remix::postfx {
 
   VkImageView Convolution::output() const { return m_gpu->targets ? m_gpu->targets->result->view : VK_NULL_HANDLE; }
   VkImage Convolution::outputImage() const { return m_gpu->targets ? m_gpu->targets->result->handle : VK_NULL_HANDLE; }
+  VkExtent2D Convolution::outputSize() const { return m_gpu->targets ? m_gpu->targets->result->size : VkExtent2D{}; }
+  void Convolution::wholeGrid(bool whole) { m_gpu->whole = whole; }
+  uint32_t Convolution::gridSize() const { return m_gpu->targets ? m_gpu->targets->n : 0; }
   VkImageView Convolution::mask() const { return m_gpu->masked && m_gpu->mask ? m_gpu->mask->view : VK_NULL_HANDLE; }
   float Convolution::uvScale(int axis) const { return m_gpu->scale[axis & 1]; }
   uint64_t Convolution::memoryBytes() const {
     const auto &g = *m_gpu;
     return (g.targets ? g.targets->bytes() : 0) + (g.source ? g.source->bytes : 0) + (g.mask ? g.mask->bytes : 0);
   }
-  const std::string &Convolution::failure() const { return m_gpu->failure; }
+  const std::string &Convolution::failure() const { return m_gpu->reported; }
 
   bool Convolution::record(VkCommandBuffer command, uint32_t slot, VkImageView frame, VkImageLayout layout,
                            VkExtent2D display, const ConvolutionOptions &options, bool changed, const SkyMask &sky) {
@@ -455,14 +525,22 @@ namespace remix::postfx {
     std::erase_if(g.retired, [](const Retired &old) { return old.frames > gpuFrameCount + 1; });
     if (g.failed || slot >= gpuFrameCount || !frame || !display.width || !display.height)
       return false;
-    const uint32_t n = options.quality ? 1024 : 512, logN = options.quality ? 10 : 9;
+    uint32_t n = options.quality >= 2 ? 2048 : options.quality == 1 ? 1024 : 512;
     try {
       g.createLayout();
-      if (!g.createPipelines())
+      g.gridNote.clear();
+      if (n * 16 > g.sharedBytes) {
+        n = 1024;
+        g.gridNote = "Convolution bloom: the 2048 grid needs 32 KiB of shared memory; using 1024.";
+      }
+      const bool ready = g.createPipelines(n);
+      g.reported = g.failure.empty() ? g.gridNote : g.failure;
+      if (!ready)
         return false;
-      if (!g.targets || g.targets->n != n)
-        g.createTargets(n);
+      if (!g.targets || g.targets->n != n || g.targets->whole != g.whole)
+        g.createTargets(n, g.whole);
       g.loadSource(options.kernelPath, options.kernelIsAperture);
+      g.reported = g.failure.empty() ? g.gridNote : g.failure;
       g.masked = options.skyMask && sky.depth && sky.guides.width && sky.guides.height;
       if (g.masked && (!g.mask || g.mask->size.width != display.width || g.mask->size.height != display.height)) {
         g.retire(nullptr, std::move(g.mask), nullptr);
@@ -470,13 +548,22 @@ namespace remix::postfx {
         toGeneral(command, g.mask->handle);
       }
     } catch (VkResult) {
+      g.reported = g.failure;
       g.failed = true;
       return false;
     }
+    const uint32_t logN = n >= 2048 ? 11 : n >= 1024 ? 10 : 9;
     auto &t = *g.targets;
     if (!t.initialized) {
-      for (auto *im : {t.a.get(), t.b.get(), t.k1.get(), t.k2.get(), t.result.get()})
-        toGeneral(command, im->handle);
+      toGeneral(command, t.result->handle);
+      toGeneral(command, t.pattern->handle);
+      toGeneral(command, t.prefiltered->handle);
+      // The spectra's padding column stays zero; the rest is written before
+      // it is read.
+      for (auto *b : {t.rg.get(), t.blue.get(), t.kernel.get()})
+        vkCmdFillBuffer(command, b->handle, 0, VK_WHOLE_SIZE, 0);
+      const VkBufferCopy copy{0, 0, VkDeviceSize(n) * 8};
+      vkCmdCopyBuffer(command, t.twiddleUpload->handle, t.twiddles->handle, 1, &copy);
       t.initialized = true;
     }
     if (!g.dummyReady) {
@@ -499,26 +586,43 @@ namespace remix::postfx {
 
     // The frame fills half the grid's width (or height, if taller), at its
     // origin: a kernel reaching half the grid then spreads light across the
-    // whole frame without wrapping onto its far side.
+    // whole frame without wrapping onto its far side. Only its rows (and a
+    // margin for the composite's bicubic taps) are transformed back.
     const float fit = .5f * float(n) / float(std::max(display.width, display.height));
     const float region[2] = {float(display.width) * fit, float(display.height) * fit};
-    g.scale[0] = region[0] / float(n);
-    g.scale[1] = region[1] / float(n);
+    const uint32_t rows = t.whole ? n : std::min(n, uint32_t(std::ceil(region[1])) + 2);
+    const uint32_t columns = t.whole ? n : std::min(n, uint32_t(std::ceil(region[0])) + 2);
+    g.scale[0] = region[0] / float(t.result->size.width);
+    g.scale[1] = region[1] / float(t.result->size.height);
 
     const auto set = t.sets[slot];
     const VkDescriptorImageInfo images[bindingCount] = {
-        {VK_NULL_HANDLE, t.a->view, VK_IMAGE_LAYOUT_GENERAL},
-        {VK_NULL_HANDLE, t.b->view, VK_IMAGE_LAYOUT_GENERAL},
-        {VK_NULL_HANDLE, t.k1->view, VK_IMAGE_LAYOUT_GENERAL},
-        {VK_NULL_HANDLE, t.k2->view, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, t.result->view, VK_IMAGE_LAYOUT_GENERAL},
         {g.edge, frame, layout},
-        {g.border, t.b->view, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, t.pattern->view, VK_IMAGE_LAYOUT_GENERAL},
+        {g.border, t.pattern->view, VK_IMAGE_LAYOUT_GENERAL},
         {g.border, g.source ? g.source->view : g.dummy->view, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, g.masked ? g.mask->view : g.dummyMask->view, VK_IMAGE_LAYOUT_GENERAL},
         {g.edge, g.masked ? sky.depth : g.dummy->view, VK_IMAGE_LAYOUT_GENERAL},
-        {}};
-    const VkDescriptorBufferInfo skyInfo{g.skyBuffers[slot], 0, sizeof(SkyUniform)};
+        {},
+        {},
+        {},
+        {},
+        {},
+        {VK_NULL_HANDLE, t.prefiltered->view, VK_IMAGE_LAYOUT_GENERAL}};
+    const VkDescriptorBufferInfo buffers[bindingCount] = {{},
+                                                          {},
+                                                          {},
+                                                          {},
+                                                          {},
+                                                          {},
+                                                          {},
+                                                          {g.skyBuffers[slot], 0, sizeof(SkyUniform)},
+                                                          {t.rg->handle, 0, VK_WHOLE_SIZE},
+                                                          {t.blue->handle, 0, VK_WHOLE_SIZE},
+                                                          {t.kernel->handle, 0, VK_WHOLE_SIZE},
+                                                          {t.twiddles->handle, 0, VK_WHOLE_SIZE},
+                                                          {}};
     VkWriteDescriptorSet writes[bindingCount]{};
     for (uint32_t i = 0; i < bindingCount; ++i) {
       writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -526,8 +630,8 @@ namespace remix::postfx {
                    .dstBinding = i,
                    .descriptorCount = 1,
                    .descriptorType = bindingType(i)};
-      if (bindingType(i) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-        writes[i].pBufferInfo = &skyInfo;
+      if (i >= 7 && i <= 11)
+        writes[i].pBufferInfo = &buffers[i];
       else
         writes[i].pImageInfo = &images[i];
     }
@@ -568,10 +672,14 @@ namespace remix::postfx {
               .seed = float(options.seed % 16777216u),
               .dispersion = std::clamp(options.dispersion, 0.f, 8.f),
               // The pattern's core spans the same fraction of the frame at
-              // either grid size (convolution.comp, disperse).
+              // every grid size (convolution.comp, kernelTexel).
               .patternPerKernel = 1024.f / float(n) / size,
-              .aperture = float(n) / 4};
+              .aperture = float(n) / 4,
+              .rows = rows,
+              .columns = columns};
     const bool fromImage = g.source != nullptr;
+    // A workgroup a column pair: n/2 + 2 columns.
+    const uint32_t pairs = n / 4 + 1;
 
     const KernelKey kernel{n,
                            options.blades,
@@ -589,17 +697,20 @@ namespace remix::postfx {
                            options.kernelIsAperture};
     if (!g.kernelValid || !(g.kernel == kernel)) {
       gpu::GpuScope scope(command, "Convolution bloom kernel", n, n);
-      const uint32_t groups = (n + 7) / 8;
-      push.flags = fromImage && options.kernelIsAperture ? uint32_t(ApertureImage) : 0u;
       if (!fromImage || options.kernelIsAperture) {
-        g.dispatch(command, Aperture, set, push, groups, groups);
-        g.transform(command, set, push, 0);
-        g.dispatch(command, Pattern, set, push, groups, groups);
+        push.flags = ApertureSource | (fromImage ? uint32_t(ApertureImage) : 0u);
+        g.dispatch(command, Rows, set, push, n, 1);
+        push.flags = PatternMode;
+        g.dispatch(command, Columns, set, push, pairs, 1);
       }
-      push.flags = fromImage && !options.kernelIsAperture ? uint32_t(KernelImage) : 0u;
-      g.dispatch(command, Disperse, set, push, groups, groups);
-      g.transform(command, set, push, 0);
-      g.dispatch(command, Split, set, push, groups, groups);
+      push.flags = KernelSource | (fromImage && !options.kernelIsAperture ? uint32_t(KernelImage) : 0u);
+      g.dispatch(command, Rows, set, push, n, 1);
+      push.flags = KernelMode;
+      g.dispatch(command, Columns, set, push, pairs, 1);
+      // An aperture's pattern is point-symmetric: its spectrum is real.
+      g.realKernel = !fromImage || options.kernelIsAperture;
+      push.flags = g.realKernel ? uint32_t(RealKernel) : 0u;
+      g.dispatch(command, Normalize, set, push, (n / 2 + 2 + 7) / 8, (n + 7) / 8);
       g.kernel = kernel;
       g.kernelValid = true;
       g.frameValid = false;
@@ -615,16 +726,18 @@ namespace remix::postfx {
         {g.masked ? uniform.sun[0] : 0.f, g.masked ? uniform.sun[1] : 0.f, g.masked ? uniform.sun[2] : 0.f, sunCosine}};
     if (changed || !g.frameValid || !(g.frame == key)) {
       gpu::GpuScope scope(command, "Convolution bloom", n, n);
-      const uint32_t groups = (n + 7) / 8;
       push.flags = 0;
       if (g.masked) {
         g.dispatch(command, Mask, set, push, (display.width + 7) / 8, (display.height + 7) / 8);
         push.flags = Masked;
       }
-      g.dispatch(command, Prefilter, set, push, groups, groups);
-      g.transform(command, set, push, 0);
-      g.dispatch(command, Multiply, set, push, groups, groups);
-      g.transform(command, set, push, Inverse | OnB | Resolve);
+      const uint32_t side = n / 2 + 2;
+      g.dispatch(command, Prefilter, set, push, (std::min(columns, side) + 7) / 8, (std::min(rows, side) + 7) / 8);
+      push.flags = 0;
+      g.dispatch(command, Rows, set, push, rows, 1);
+      push.flags = g.realKernel ? uint32_t(RealKernel) : 0u;
+      g.dispatch(command, Columns, set, push, pairs, 1);
+      g.dispatch(command, RowsInverse, set, push, rows, 1);
       g.frame = key;
       g.frameValid = true;
     }

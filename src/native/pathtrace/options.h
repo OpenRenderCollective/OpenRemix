@@ -138,7 +138,7 @@ namespace remix {
     bool convolutionBloom = false;
     float convolutionBlend = .1f, convolutionThreshold = 0, convolutionKnee = .5f, convolutionLimit = 0;
     float convolutionSize = 1, convolutionContrast = 1;
-    uint32_t convolutionQuality = 0; // 0: a 512 grid, 1: 1024
+    uint32_t convolutionQuality = 0; // 0: a 512 grid, 1: 1024, 2: 2048
     uint32_t convolutionBlades = 6;
     float convolutionRoundness = .1f, convolutionRotation = 15;
     uint32_t convolutionVanes = 0;

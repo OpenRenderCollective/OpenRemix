@@ -247,28 +247,34 @@ std::vector<float> readBloom(Fixture &f, Renderer &r, VkExtent2D size) {
     result[i] = half(static_cast<uint16_t *>(b.data)[i * 4]);
   return result;
 }
-// The convolution's n x n RGBA16F result.
-std::vector<std::array<float, 3>> readConvolution(Fixture &f, Convolution &c, uint32_t n) {
-  Buffer b(f, size_t(n) * n * 8);
+// The convolution's RGBA16F result (n x n with wholeGrid, else n/2 + 2 square).
+std::vector<std::array<float, 3>> readConvolution(Fixture &f, Convolution &c) {
+  const VkExtent2D extent = c.outputSize();
+  const uint32_t n = extent.width;
+  Buffer b(f, size_t(n) * extent.height * 8);
   f.begin();
-  VkBufferImageCopy copy{.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {n, n, 1}};
+  VkBufferImageCopy copy{.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .imageExtent = {extent.width, extent.height, 1}};
   vkCmdCopyImageToBuffer(f.cmd, c.outputImage(), VK_IMAGE_LAYOUT_GENERAL, b.handle, 1, &copy);
   barrier(f.cmd);
   f.end();
-  std::vector<std::array<float, 3>> result(size_t(n) * n);
+  std::vector<std::array<float, 3>> result(size_t(n) * extent.height);
   const auto *halves = static_cast<const uint16_t *>(b.data);
   for (size_t i = 0; i < result.size(); ++i)
     result[i] = {half(halves[i * 4]), half(halves[i * 4 + 1]), half(halves[i * 4 + 2])};
   return result;
 }
-// Convolution bloom: a 256 x 144 frame fills a 512 grid's half width, one grid
-// texel a pixel, so impulses land on single texels.
-void convolutionTests(Fixture &f) {
-  const VkExtent2D size{256, 144};
-  const uint32_t n = 512;
+// Convolution bloom: an n/2 x 9n/32 frame fills an n grid's half width, one
+// grid texel a pixel, so impulses land on single texels. Positions are given
+// for the 512 grid and scaled with it.
+void convolutionTests(Fixture &f, uint32_t quality) {
+  const uint32_t n = 512u << quality, s = n / 512;
+  const VkExtent2D size{n / 2, n * 9 / 32};
   Texture frame(f, size);
   Convolution c(f.physical, f.device);
+  c.wholeGrid(true);
   ConvolutionOptions options;
+  options.quality = quality;
   options.dust = .2f;
   options.vanes = 3; // an odd count: the pattern is still point-symmetric
   auto run = [&](const std::vector<std::array<float, 4>> &pixels, const SkyMask &sky = {}) {
@@ -282,14 +288,15 @@ void convolutionTests(Fixture &f) {
       require(attempt < 10000 && c.failure().empty(), "Convolution bloom pipelines never became ready");
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    return readConvolution(f, c, n);
+    return readConvolution(f, c);
   };
   auto at = [&](const std::vector<std::array<float, 3>> &image, int x, int y) { return image[size_t(y) * n + x]; };
   std::vector<std::array<float, 4>> pixels(size.width * size.height, {0, 0, 0, 1});
   // An impulse: the kernel itself, all of its light kept (the grid is
   // circular) and the light of each channel the impulse's.
-  pixels[40 * size.width + 64] = {1000, 1000, 1000, 1};
+  pixels[40 * s * size.width + 64 * s] = {1000, 1000, 1000, 1};
   const auto kernel = run(pixels);
+  require(c.gridSize() == n && c.outputSize().width == n, "Convolution bloom used the wrong grid");
   require(std::abs(c.uvScale(0) - .5f) < 1e-6f && std::abs(c.uvScale(1) - 144.f / 512) < 1e-6f,
           "Convolution bloom places the frame on half the grid");
   double sums[3]{};
@@ -310,10 +317,12 @@ void convolutionTests(Fixture &f) {
     }
   for (double sum : sums)
     require(std::abs(sum / 1000 - 1) < .01, "Convolution bloom's kernel does not keep the light it spreads");
-  require(peakX == 64 && peakY == 40 && peak < 1000, "Convolution bloom's kernel is not centred on its source");
+  require(peakX == int(64 * s) && peakY == int(40 * s) && peak < 1000,
+          "Convolution bloom's kernel is not centred on its source");
   // A real aperture's diffraction pattern is point-symmetric.
   for (auto [dx, dy] : {std::pair{3, 1}, {9, -4}, {20, 7}, {0, 30}}) {
-    const auto a = at(kernel, 64 + dx, 40 + dy), b = at(kernel, 64 - dx, 40 - dy);
+    const int x0 = int(64 * s), y0 = int(40 * s);
+    const auto a = at(kernel, x0 + dx, y0 + dy), b = at(kernel, x0 - dx, y0 - dy);
     for (int k = 0; k < 3; ++k)
       require(std::abs(a[k] - b[k]) <= .02f * std::max(a[k], b[k]) + .01f,
               "Convolution bloom's pattern is not point-symmetric");
@@ -321,15 +330,15 @@ void convolutionTests(Fixture &f) {
   // Linear and shift-invariant per channel (which checks the packing of two
   // channels into one transform): two coloured impulses give the sum of the
   // kernel moved to each, scaled by each channel.
-  pixels[40 * size.width + 64] = {300, 600, 900, 1};
-  pixels[100 * size.width + 180] = {800, 200, 50, 1};
+  pixels[40 * s * size.width + 64 * s] = {300, 600, 900, 1};
+  pixels[100 * s * size.width + 180 * s] = {800, 200, 50, 1};
   const auto pair = run(pixels);
   const float first[3] = {.3f, .6f, .9f}, second[3] = {.8f, .2f, .05f};
   float worst = 0;
-  for (uint32_t y = 0; y < n; y += 3)
-    for (uint32_t x = 0; x < n; x += 3) {
+  for (uint32_t y = 0; y < n; y += 3 * s)
+    for (uint32_t x = 0; x < n; x += 3 * s) {
       const auto expectedFirst = at(kernel, x, y);
-      const auto expectedSecond = at(kernel, (x + n - 116) % n, (y + n - 60) % n);
+      const auto expectedSecond = at(kernel, (x + n - 116 * s) % n, (y + n - 60 * s) % n);
       const auto actual = at(pair, x, y);
       for (int k = 0; k < 3; ++k)
         worst = std::max(worst, std::abs(actual[k] - (first[k] * expectedFirst[k] + second[k] * expectedSecond[k])));
@@ -339,13 +348,39 @@ void convolutionTests(Fixture &f) {
   // frame's edges (the rest spreads past them).
   std::fill(pixels.begin(), pixels.end(), std::array<float, 4>{1, 1, 1, 1});
   const auto flat = run(pixels);
-  const auto centre = at(flat, 128, 72);
+  const auto centre = at(flat, 128 * s, 72 * s);
   require(centre[1] > .8f && centre[1] <= 1.01f && std::abs(centre[0] - centre[1]) < .03f &&
               std::abs(centre[2] - centre[1]) < .03f,
           "Convolution bloom does not keep a flat frame's light and white balance");
-  std::printf("Convolution bloom: kernel peak %.2f of 1000, flat centre %.4f %.4f %.4f, linearity error %.4f, "
+  std::printf("Convolution bloom %u: kernel peak %.2f of 1000, flat centre %.4f %.4f %.4f, linearity error %.4f, "
               "memory %llu bytes\n",
-              peak, centre[0], centre[1], centre[2], worst, (unsigned long long)c.memoryBytes());
+              n, peak, centre[0], centre[1], centre[2], worst, (unsigned long long)c.memoryBytes());
+
+  // Not the whole grid (as rendered): only the frame's rows go back through
+  // the transforms, and the result holds the frame's region and a margin,
+  // the same light there as the whole grid's.
+  {
+    c.wholeGrid(false);
+    std::fill(pixels.begin(), pixels.end(), std::array<float, 4>{0, 0, 0, 1});
+    pixels[40 * s * size.width + 64 * s] = {300, 600, 900, 1};
+    pixels[100 * s * size.width + 180 * s] = {800, 200, 50, 1};
+    const auto region = run(pixels);
+    const VkExtent2D extent = c.outputSize();
+    require(extent.width == n / 2 + 2 && extent.height == n / 2 + 2,
+            "Convolution bloom's result is not the frame's region");
+    require(std::abs(c.uvScale(0) - float(size.width) / extent.width) < 1e-6f &&
+                std::abs(c.uvScale(1) - float(size.height) / extent.height) < 1e-6f,
+            "Convolution bloom's region has the wrong UV scale");
+    float difference = 0;
+    for (uint32_t y = 0; y < size.height + 2; ++y)
+      for (uint32_t x = 0; x < size.width + 2; ++x) {
+        const auto a = region[size_t(y) * extent.width + x], b = at(pair, x, y);
+        for (int k = 0; k < 3; ++k)
+          difference = std::max(difference, std::abs(a[k] - b[k]));
+      }
+    require(difference < .002f * peak + .01f, "Convolution bloom's frame rows differ from the whole grid's");
+    c.wholeGrid(true);
+  }
 
   // The sky mask: the left half is sky (the camera ray missed), the right
   // half geometry. Of three impulses, the one on the sun's disc and the one on
@@ -362,29 +397,29 @@ void convolutionTests(Fixture &f) {
     // (x, y, 1) / 1 and / 0 (pathtrace.comp's camera rays use z 0 and .99999).
     const float camera[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 1};
     std::memcpy(sky.inverseCamera, camera, sizeof(camera));
-    const float sunX = (64.5f / size.width) * 2 - 1, sunY = (40.5f / size.height) * 2 - 1;
+    const float sunX = ((64.f * s + .5f) / size.width) * 2 - 1, sunY = ((40.f * s + .5f) / size.height) * 2 - 1;
     sky.sun[0] = sunX;
     sky.sun[1] = sunY;
     sky.sun[2] = 1;
     std::fill(pixels.begin(), pixels.end(), std::array<float, 4>{0, 0, 0, 1});
-    pixels[40 * size.width + 64] = {1000, 1000, 1000, 1};  // the sun
-    pixels[100 * size.width + 32] = {1000, 1000, 1000, 1}; // sky
-    pixels[100 * size.width + 200] = {1000, 1000, 1000, 1}; // geometry
+    pixels[40 * s * size.width + 64 * s] = {1000, 1000, 1000, 1};  // the sun
+    pixels[100 * s * size.width + 32 * s] = {1000, 1000, 1000, 1}; // sky
+    pixels[100 * s * size.width + 200 * s] = {1000, 1000, 1000, 1}; // geometry
     options.skyMask = true;
     const auto maskedImage = run(pixels, sky);
     require(c.mask() != VK_NULL_HANDLE, "Convolution bloom's sky mask was not applied");
     double energy = 0;
     for (const auto &v : maskedImage)
       energy += v[1];
-    const float sun = at(maskedImage, 64, 40)[1], skyPixel = at(maskedImage, 32, 100)[1],
-                geometry = at(maskedImage, 200, 100)[1];
+    const float sun = at(maskedImage, 64 * s, 40 * s)[1], skyPixel = at(maskedImage, 32 * s, 100 * s)[1],
+                geometry = at(maskedImage, 200 * s, 100 * s)[1];
     require(std::abs(energy / 2000 - 1) < .02, "Convolution bloom's sky mask spread the wrong light");
     require(std::abs(sun / peak - 1) < .05 && std::abs(geometry / peak - 1) < .05 && skyPixel < .05f * peak,
             "Convolution bloom's sky mask did not keep the sun and geometry and leave the sky out");
     // Off again: all three spread.
     options.skyMask = false;
     const auto unmasked = run(pixels, sky);
-    require(c.mask() == VK_NULL_HANDLE && at(unmasked, 32, 100)[1] > .9f * peak,
+    require(c.mask() == VK_NULL_HANDLE && at(unmasked, 32 * s, 100 * s)[1] > .9f * peak,
             "Convolution bloom's sky mask stayed on");
     std::printf("Convolution bloom sky mask: sun %.2f, sky %.4f, geometry %.2f of peak %.2f\n", sun, skyPixel,
                 geometry, peak);
@@ -404,13 +439,13 @@ void convolutionTests(Fixture &f) {
   }
   options.kernelPath = path;
   options.kernelIsAperture = false;
-  options.size = 2; // one image pixel per grid texel
+  options.size = 1024.f / float(n); // one image pixel per grid texel
   std::fill(pixels.begin(), pixels.end(), std::array<float, 4>{0, 0, 0, 1});
-  pixels[40 * size.width + 64] = {1000, 500, 250, 1};
+  pixels[40 * s * size.width + 64 * s] = {1000, 500, 250, 1};
   const auto identity = run(pixels);
   std::remove(path.c_str());
   require(c.failure().empty(), "Convolution bloom could not read its kernel image");
-  const auto centreTexel = at(identity, 64, 40), beside = at(identity, 65, 40);
+  const auto centreTexel = at(identity, 64 * s, 40 * s), beside = at(identity, 64 * s + 1, 40 * s);
   require(std::abs(centreTexel[0] - 1000) < 2 && std::abs(centreTexel[1] - 500) < 1 &&
               std::abs(centreTexel[2] - 250) < 1 && beside[0] < .5f,
           "Convolution bloom's kernel image was not used as the kernel");
@@ -420,7 +455,8 @@ void convolutionTests(Fixture &f) {
 }
 int main() {
   Fixture f;
-  convolutionTests(f);
+  for (uint32_t quality = 0; quality < 3; ++quality)
+    convolutionTests(f, quality);
   {
     const VkExtent2D size{32, 24};
     auto r = f.renderer(size, false, {}, true, MeterMode::SceneRadiance);
@@ -616,9 +652,9 @@ int main() {
     std::printf("%ux%u passed; %.3f ms; %llu bytes\n", size.width, size.height, r->statistics().milliseconds,
                 (unsigned long long)r->statistics().memoryBytes);
   }
-  double footprint[2]{};
+  double footprint[3]{};
   unsigned resolution = 0;
-  for (VkExtent2D size : {VkExtent2D{1920, 1080}, VkExtent2D{3840, 2160}}) {
+  for (VkExtent2D size : {VkExtent2D{1920, 1080}, VkExtent2D{2560, 1440}, VkExtent2D{3840, 2160}}) {
     auto r = f.renderer(size);
     Texture hdr(f, size);
     TraceOptions o;
@@ -659,9 +695,9 @@ int main() {
       cached += r->statistics().milliseconds;
     }
     // Convolution bloom on top: each frame (changed), and its kernel cached.
-    double convolution[2]{};
+    double convolution[3]{};
     o.convolutionBloom = true;
-    for (uint32_t quality = 0; quality < 2; ++quality) {
+    for (uint32_t quality = 0; quality < 3; ++quality) {
       o.convolutionQuality = quality;
       run(true); // the kernel, and the pipelines on first use
       for (unsigned i = 0; i < 30; ++i) {
@@ -676,10 +712,11 @@ int main() {
       disabled += r->statistics().milliseconds;
     }
     std::printf("BENCH %ux%u enabled=%.4fms cached=%.4fms disabled=%.4fms convolution512=%.4fms "
-                "convolution1024=%.4fms memory=%llu footprint=%.6f\n",
+                "convolution1024=%.4fms convolution2048=%.4fms memory=%llu footprint=%.6f\n",
                 size.width, size.height, enabled / 30, cached / 30, disabled / 30, convolution[0] / 30,
-                convolution[1] / 30, (unsigned long long)r->statistics().memoryBytes, footprint[resolution - 1]);
+                convolution[1] / 30, convolution[2] / 30, (unsigned long long)r->statistics().memoryBytes,
+                footprint[resolution - 1]);
   }
-  require(std::abs(footprint[0] / footprint[1] - 1) < .2, "Bloom normalized footprint changed with resolution");
+  require(std::abs(footprint[0] / footprint[2] - 1) < .2, "Bloom normalized footprint changed with resolution");
   std::puts("Deterministic GPU post-processing tests passed");
 }

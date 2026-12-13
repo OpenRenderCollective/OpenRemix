@@ -1838,8 +1838,12 @@ namespace remix {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("The exponent on the pattern's falloff from its core: below 1, brighter rays and rings.");
         int quality = int(options.convolutionQuality);
-        if (ui::Combo("Grid", &quality, "512 (faster)\0" "1024 (sharper)\0"))
+        if (ui::Combo("Grid", &quality, "512 (fastest)\0" "1024 (sharper)\0" "2048 (sharpest)\0"))
           options.convolutionQuality = uint32_t(quality);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The frame covers half the grid's width: at 2560 x 1440 a texel of the 512 grid spans\n"
+                            "10 pixels, of the 1024 grid 5, of the 2048 grid 2.5. The glare's shape is the same at\n"
+                            "each; a finer grid draws its rays and fringes sharper.");
         std::array<char, 512> path{};
         std::snprintf(path.data(), path.size(), "%s", options.convolutionKernelPath.c_str());
         if (ui::InputText("Image (optional)", path.data(), path.size(), ImGuiInputTextFlags_EnterReturnsTrue))

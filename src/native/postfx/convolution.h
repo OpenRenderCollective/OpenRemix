@@ -31,16 +31,25 @@ namespace remix::postfx {
     // ready then.
     bool record(VkCommandBuffer command, uint32_t slot, VkImageView frame, VkImageLayout layout, VkExtent2D display,
                 const ConvolutionOptions &options, bool changed, const SkyMask &sky = {});
-    // The spread frame: RGBA16F, n x n, general layout; the display at its
-    // origin. Null until a record succeeded.
+    // The spread frame: RGBA16F, general layout; the display at its origin.
+    // (n/2 + 2) square: the display's region and a margin for the
+    // composite's bicubic taps (n square with wholeGrid). Null until a record
+    // succeeded.
     VkImageView output() const;
     VkImage outputImage() const;
+    VkExtent2D outputSize() const;
+    // Tests: every row and column of the n x n grid kept (the light spread
+    // past the display's region too), not only the display's.
+    void wholeGrid(bool whole);
     // The sky mask at the frame's size (R32F: 1 spreads, 0 masked), when the
     // last record applied one; null otherwise.
     VkImageView mask() const;
     // The display's extent on output(), its UV scale (composite.glsl).
     float uvScale(int axis) const;
     uint64_t memoryBytes() const;
+    // The grid's size of the last record (quality 2 falls back to 1024 on a
+    // device without 32 KiB of shared memory).
+    uint32_t gridSize() const;
     // A kernel image that could not be read, or a device without the shared
     // memory; empty otherwise.
     const std::string &failure() const;

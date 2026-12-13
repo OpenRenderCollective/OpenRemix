@@ -15,7 +15,7 @@ namespace remix::postfx {
     // The pattern's scale (1: the core about 1% of the frame's width) and the
     // exponent on its falloff (below 1: brighter rays and rings).
     float size = 1, contrast = 1;
-    uint32_t quality = 0; // the grid: 0 512, 1 1024 texels square
+    uint32_t quality = 0; // the grid: 0 512, 1 1024, 2 2048 texels square
     // The aperture: blades (below 3: a circle), their bow toward the circle
     // (0 straight, 1 round) and rotation in degrees; vanes across it (count,
     // width as a fraction of the diameter); dust specks (0..1) and their seed.

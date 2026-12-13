@@ -349,7 +349,7 @@ namespace remix::config {
         TRACE(convolutionLimit, 0, 1e6);
         TRACE(convolutionSize, .05, 16);
         TRACE(convolutionContrast, .05, 4);
-        TRACE(convolutionQuality, 0, 1);
+        TRACE(convolutionQuality, 0, 2);
         TRACE(convolutionBlades, 0, 32);
         TRACE(convolutionRoundness, 0, 1);
         TRACE(convolutionRotation, -360, 360);
