@@ -109,11 +109,11 @@ float lightWeight(LightNode node,vec3 p,vec3 n) {
   // buildings beyond a wall) otherwise draws samples that all end at zero.
   // (A select, not an early return: the tree walk interleaves two samples'
   // weights, which a branch per child would serialize.)
-  bool facing=dot(delta,n)+dot(halfSize,abs(n))>0;
+  float maxToward=dot(delta,n)+dot(halfSize,abs(n));
+  bool facing=maxToward>0;
   float d2=dot(delta,delta);
   float coneWeight=facing?lightConeWeight(node,delta,d2,radius):0.0;
   vec3 nearest=max(abs(delta)-halfSize,vec3(0));
-  float cosine=min(1,(dot(delta,n)+radius)*inversesqrt(max(max(d2,radius2),1e-12)));
   // Nearest-box distance keeps nearby lights competitive, but becomes zero
   // anywhere inside a cluster. Do not concentrate the entire cluster's flux
   // into its smallest emitter-sized distance: that starves sibling clusters
@@ -124,6 +124,7 @@ float lightWeight(LightNode node,vec3 p,vec3 n) {
   // tunnel ceiling starved the tunnel's own light. The product with the
   // center distance keeps nearby boxes ahead of far ones.
   float distance2=max(sqrt(dot(nearest,nearest)*d2),.01*radius2);
+  float cosine=min(1,maxToward*inversesqrt(max(distance2,1e-12)));
   float weight=localFalloff(dot(nearest,nearest))*node.minimumPower.w*cosine*coneWeight/max(max(distance2,node.maximum.w),1e-12);
   return facing?weight:0;
 }

@@ -3694,6 +3694,24 @@ float movedReceiverLight(Hit hit,vec3 previousPoint,uint seed) {
   }
   return level>0?change/level:0;
 }
+bool movedLightInPvs(LightEmitter cur,Hit hit) {
+  uint leaf=floatBitsToUint(cur.corners[1].y);
+  if(frame.visibilityTable==0||leaf>=frame.visibilityConfig.z)return true;
+  bool saved=visibilityCulling;
+  visibilityCulling=true;
+  bool visible=lightNodeVisible(LightNodes(frame.lightNodes),leaf,hit.p,hit.n);
+  visibilityCulling=saved;
+  return visible;
+}
+float movedLightVisibility(LightEmitter light,Hit hit) {
+  vec3 origin=shadowOrigin(hit);
+  vec3 delta=light.positionRadius.xyz-origin;
+  float reach=length(delta);
+  if(reach<=max(light.positionRadius.w,1e-4))return 1;
+  vec3 endpoint=origin+delta*(max(reach-light.positionRadius.w,0)/reach);
+  endpoint=clearedEndpoint(light,origin,endpoint);
+  return localLuminance(localVisibility(origin,endpoint));
+}
 float localHistoryConfidence(Hit hit,vec3 signal) {
   uint count=frame.visibilityConfig.y;
   if(count==0||frame.movedLights==0||hit.t>=1e30)return 1;
@@ -3701,10 +3719,35 @@ float localHistoryConfidence(Hit hit,vec3 signal) {
   float albedo=localLuminance(hit.color.rgb)/3.14159265359;
   float change=0,level=0;
   for(uint i=0;i<count;++i) {
-    float now=movedLightEstimate(moved.data[2*i],hit)*albedo,before=movedLightEstimate(moved.data[2*i+1],hit)*albedo;
+    LightEmitter cur=moved.data[2*i],prev=moved.data[2*i+1];
+    if(!movedLightInPvs(cur,hit))continue;
+    float now=movedLightEstimate(cur,hit)*albedo,before=movedLightEstimate(prev,hit)*albedo;
     change+=abs(now-before);level+=max(now,before);
   }
-  return 1-smoothstep(.05,.5,change/max(max(level,localLuminance(signal)),1e-8));
+  float refLevel=max(localLuminance(signal),2e-3);
+  if(change<=.05*max(level,refLevel))return 1;
+  // Verify line-of-sight for significant PVS-visible changed lights so
+  // flickering lights behind walls (or on maps without PVS) never wipe history
+  // on 1-spp pixels that happened to miss a static light this frame.
+  float visChange=0,visLevel=0;
+  uint rays=0;
+  for(uint i=0;i<count;++i) {
+    LightEmitter cur=moved.data[2*i],prev=moved.data[2*i+1];
+    if(!movedLightInPvs(cur,hit))continue;
+    float now=movedLightEstimate(cur,hit)*albedo,before=movedLightEstimate(prev,hit)*albedo;
+    if(abs(now-before)<=.02*max(level,refLevel))continue;
+    if(rays<4u) {
+      float visNow=now>0?movedLightVisibility(cur,hit):0;
+      if(now>0)++rays;
+      vec3 shift=cur.positionRadius.xyz-prev.positionRadius.xyz;
+      bool samePos=dot(shift,shift)<=1e-4;
+      float visPrev=before>0?(samePos?visNow:movedLightVisibility(prev,hit)):0;
+      if(!samePos&&before>0)++rays;
+      now*=visNow;before*=visPrev;
+    }
+    visChange+=abs(now-before);visLevel+=max(now,before);
+  }
+  return 1-smoothstep(.05,.5,visChange/max(visLevel,refLevel));
 }
 // Occluders that moved (a carried prop, a swinging door) between a still light
 // and a still surface: nothing above notices, and the cast shadow fades while

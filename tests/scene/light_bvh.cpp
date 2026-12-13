@@ -1047,4 +1047,95 @@ int main() {
             "In-cone spotlight lost support or distant out-of-cone spot was not culled");
     std::puts("Orientation cone bounds: out-of-cone spotlights culled, in-cone lights supported");
   }
+  // Multi-leaf ceiling fixture grid: a 5x3 grid of fixtures combining a bright
+  // downward spotlight, an omni bounce sphere, and flat emissive triangles must
+  // not slice a fixture across a split or leak out-of-cone spotlight power onto
+  // its emissive triangles (starving the ceiling omni sphere).
+  {
+    std::vector<SphereLight> lights;
+    uint64_t nextId = 1;
+    std::vector<std::tuple<float, float, uint64_t>> fixtureOmnis;
+    for (int gx = 0; gx < 5; ++gx) {
+      for (int gy = 0; gy < 3; ++gy) {
+        const float fx = float(gx) * 320.f, fy = float(gy) * 240.f;
+        SphereLight spot{};
+        spot.id = nextId++;
+        spot.position[0] = fx;
+        spot.position[1] = fy;
+        spot.position[2] = -185.f;
+        spot.radius = 2.f;
+        spot.radiance[0] = spot.radiance[1] = spot.radiance[2] = 280.f;
+        spot.direction[2] = -1.f;
+        spot.coneCos = .174f;
+        lights.push_back(spot);
+
+        SphereLight omni{};
+        omni.id = nextId++;
+        omni.position[0] = fx;
+        omni.position[1] = fy;
+        omni.position[2] = -228.5f;
+        omni.radius = 2.f;
+        omni.radiance[0] = omni.radiance[1] = omni.radiance[2] = 43.f;
+        omni.direction[2] = -1.f;
+        omni.coneCos = -1.f;
+        fixtureOmnis.emplace_back(fx, fy, omni.id);
+        lights.push_back(omni);
+
+        const uint64_t group = uint64_t(gx * 3 + gy + 1);
+        for (uint32_t t = 0; t < 96; ++t) {
+          SphereLight tri{};
+          tri.id = nextId++;
+          tri.group = group;
+          tri.rank = t;
+          tri.triangle = 2;
+          const float ox = (float(t % 6) - 2.5f) * 8.f;
+          const float oy = (float((t / 6) % 2) - .5f) * 6.f;
+          tri.position[0] = fx + ox;
+          tri.position[1] = fy + oy;
+          tri.position[2] = -181.f;
+          tri.radius = 39.f;
+          tri.radiance[0] = tri.radiance[1] = tri.radiance[2] = .12f;
+          tri.corners[0][0] = fx + ox - 12.f;
+          tri.corners[0][1] = fy + oy - 2.f;
+          tri.corners[0][2] = -181.5f;
+          tri.corners[1][0] = fx + ox + 12.f;
+          tri.corners[1][1] = fy + oy - 2.f;
+          tri.corners[1][2] = -181.5f;
+          tri.corners[2][0] = fx + ox;
+          tri.corners[2][1] = fy + oy + 2.f;
+          tri.corners[2][2] = -180.5f;
+          lights.push_back(tri);
+        }
+      }
+    }
+    LightBvh bvh;
+    bvh.update(lights);
+    const float ceilNormal[3] = {0.f, 0.f, -1.f};
+    double worstOmniPdf = 1.;
+    for (const auto &[fx, fy, omniId] : fixtureOmnis) {
+      const float p[3] = {fx + 35.f, fy, -176.f};
+      double omniPdf = 0.;
+      std::function<void(uint32_t, double)> walk = [&](uint32_t idx, double prob) {
+        const auto &node = bvh.nodes()[idx];
+        if (node.links[3] == 1) {
+          if (bvh.lights()[node.links[2]].id == omniId)
+            omniPdf += prob;
+          return;
+        }
+        const double a = LightBvh::weight(bvh.nodes()[node.links[0]], p, ceilNormal);
+        const double b = LightBvh::weight(bvh.nodes()[node.links[1]], p, ceilNormal);
+        if (a == 0 && b == 0)
+          return;
+        const double split = a == 0 ? 0. : b == 0 ? 1. : std::clamp(a / (a + b), 1.e-6, 1. - 1.e-6);
+        if (a > 0)
+          walk(node.links[0], prob * split);
+        if (b > 0)
+          walk(node.links[1], prob * (1. - split));
+      };
+      walk(0, 1.);
+      worstOmniPdf = std::min(worstOmniPdf, omniPdf);
+    }
+    require(worstOmniPdf > .3, "Ceiling omni light starved by spotlight/emissive triangle pairing");
+    std::printf("Ceiling fixture grid: worst omni PDF %.3f across all 15 fixtures\n", worstOmniPdf);
+  }
 }

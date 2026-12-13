@@ -179,6 +179,8 @@ namespace remix::scene {
 
   private:
     std::vector<MovedLight> m_moved;
+    std::vector<std::tuple<uint32_t, uint64_t, uint32_t, uint64_t>> m_movedKeys;
+    void tagMovedLeaves();
     // staticSeen: the update each static light was last present in (absent
     // ones keep their slot, unlit).
     void build(std::vector<SphereLight> statics, std::vector<uint64_t> staticStamps, std::vector<uint64_t> staticSeen,
