@@ -1555,6 +1555,18 @@ void storeBehind(ivec2 pixel,Hit hit,uint layers) {
   records.v[4u*stride+index]=uvec4(behindHalves(hit.emission.r,hit.emission.g),behindHalves(hit.emission.b,hit.self.r),
                                    behindHalves(hit.self.g,hit.self.b),packOctahedral(hit.previousNormal));
 }
+// A walk that ended on a sheet (the layer limit, or coverage that leaves
+// nothing of what is behind): its count alone, flag 32. The walk is the same
+// for every stage of the frame, and the stages after the first take the
+// pixel's raster sheet and this count in its place (loadBehind): the start
+// kernel's walk through a stack of fade planes was repeated whole by the
+// split primary (4 to 6 ms of a 17 ms frame at 640x360, gm_voidplaces' fog
+// props: 106 cards each, 32 walked by each of three stages, 94 queries a pixel).
+void storeBlocked(ivec2 pixel,uint layers) {
+  if(!sheetResolveActive()||layers==0u||layers>255u)return;
+  sheetBehinds().v[3u*frame.target.x*frame.target.y+uint(pixel.x)+uint(pixel.y)*frame.target.x]=
+      uvec4(0u,0u,0u,32u|layers<<8|sheetBodyStamp()<<16);
+}
 // The record of a pixel whose raster surface is a sheet, if this frame left one.
 bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
   layers=0u;
@@ -1563,6 +1575,7 @@ bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
   const uint stride=frame.target.x*frame.target.y,index=uint(pixel.x)+uint(pixel.y)*frame.target.x;
   uvec4 r3=records.v[3u*stride+index];
   if(r3.w>>16!=sheetBodyStamp())return false;
+  if((r3.w&32u)!=0u){layers=(r3.w>>8)&255u;return true;} // (storeBlocked: the sheet stays the surface)
   uvec4 r0=records.v[index],r1=records.v[stride+index],r2=records.v[2u*stride+index],r4=records.v[4u*stride+index];
   hit.p=uintBitsToFloat(r0.xyz);hit.t=uintBitsToFloat(r0.w);
   hit.previousPosition=uintBitsToFloat(r1.xyz);hit.lift=uintBitsToFloat(r1.w);
@@ -1579,7 +1592,7 @@ bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
 }
 // The pixel's primary surface (raster G-buffer or camera ray, a painted
 // pixel's ray traced again) and, with `sheets`, the first surface behind the
-// sheets in front of it (at most 32), the ray bent at the first translucent
+// sheets in front of it (at most sheetLayerLimit), the ray bent at the first translucent
 // body it crosses; layers: the sheets passed. One cameraHit call site serves the
 // primary ray, the decal re-query, every sheet layer and a raster sheet's
 // translucent body (sheetBody): each site inlines the scene queries.
@@ -1590,12 +1603,19 @@ bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
 // filling the screen that camera ray, a whole closest() a pixel, was most of
 // the single-sheet composition's and the sheet lighting pass's cost.
 bool primaryLayerKeys=true;
+// The sheets a camera ray passes before what is behind them counts as hidden.
+// Each is about three queries in each of three stages (the walk in two, the
+// composition): a stack of fade cards over the screen was 11 ms of a 15 ms
+// frame at 640x360 (gm_voidplaces' fog props). 16 saved 4 ms of that and hid
+// the walls and windows seen through the deeper cards, so it stays at 32.
+const uint sheetLayerLimit=32u;
 Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheets,out uint layers,bool diagnose,out vec3 front) {
   front=vec3(0);layers=0;
   bool raster=frame.target.w!=0,bent=false,body=false,trace=!raster,first=true,record=false;
   vec3 traceOrigin=origin,traceDirection=direction;
   bool tieNext=false; // the next trace is the layer behind `hit` (beginNextLayer)
   uint portals=0u,chain=0u;
+  float seen=1; // what the coverage layers passed so far leave of the surface behind
   // The front sheet's record (storeSheetBody), once the ray behind it is traced.
   bool noteBehind=false;vec2 noteBody=vec2(0);int noteSurface=-1;
   Hit hit;
@@ -1659,7 +1679,14 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
       if(portals!=0u&&hit.t<1e30&&hit.blended){traceOrigin=offsetRay(hit.p,-hit.ng);trace=true;continue;}
     }
     if(first){first=false;if(diagnose&&frame.splitLocal.w!=0)front=debugGeometry(hit,pixel);}
-    if(!sheets||layers>=32u||!hit.blended)break;
+    if(!sheets||layers>=sheetLayerLimit||!hit.blended)break;
+    // Coverage layers that leave less than 1/256 of what is behind them end
+    // the walk as the layer limit does (the hit stays a sheet: nothing behind
+    // is lit or composed), this layer counted.
+    if(!hit.tinted&&hit.sheetIndex==0u) {
+      seen*=1-hit.color.a;
+      if(seen<1./256){++layers;break;}
+    }
     if(!bent&&hit.tinted&&hit.sheetIndex==0u) {
       if(hit.thick.x==0&&raster) {
         // A raster sheet carries no material record: its ray is traced for it.
@@ -4972,7 +4999,10 @@ void main() {
     loadBehind(pixel,primary,passed); // (behind its sheets: no longer one)
     const bool traced=frame.target.w==0||primaryTraced||primary.decal||primary.film.x<0||primary.blended;
     startSkipped=traced!=(primaryRole==1u);
-    if(primaryRole==1u&&traced)primary=primarySurface(pixel,origin,direction,true,passed);
+    if(primaryRole==1u&&traced) {
+      primary=primarySurface(pixel,origin,direction,true,passed);
+      if(primary.blended&&primary.t<1e30&&!screenSheets)storeBlocked(pixel,passed);
+    }
   } else
     primary=primarySurface(pixel,origin,direction,true,passed);
 #else
