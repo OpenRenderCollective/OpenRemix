@@ -992,4 +992,59 @@ int main() {
     std::printf("Hinted updates: %llu of 2400 updates read only their changes; the same hierarchy as comparing all\n",
                 (unsigned long long)hintedUpdates);
   }
+  // Orientation cone bounds: bright narrow spotlights pointing away must be
+  // culled conservatively while wide fill lights at the same fixture keep high
+  // selection probability and every in-cone light keeps nonzero support.
+  {
+    std::vector<SphereLight> lights;
+    auto addSpot = [&](uint64_t id, float x, float y, float z, float power, float coneCos) {
+      SphereLight l{};
+      l.id = id;
+      l.position[0] = x;
+      l.position[1] = y;
+      l.position[2] = z;
+      l.radius = 2.f;
+      l.radiance[0] = l.radiance[1] = l.radiance[2] = power;
+      l.direction[0] = 0.f;
+      l.direction[1] = 0.f;
+      l.direction[2] = -1.f;
+      l.coneCos = coneCos;
+      lights.push_back(l);
+    };
+    addSpot(1, 0, 0, 128, 1200.f, .766f);   // narrow spotlight A
+    addSpot(2, 0, 0, 117, 180.f, .174f);    // wide fill A
+    addSpot(3, 256, 0, 128, 1200.f, .766f); // narrow spotlight B
+    addSpot(4, 256, 0, 117, 180.f, .174f);  // wide fill B
+    LightBvh bvh;
+    bvh.update(lights);
+    const float mid[3] = {128, 0, 0}, underA[3] = {0, 0, 0}, n[3] = {0, 0, 1};
+    auto evalPdfs = [&](const float p[3]) {
+      std::vector<double> pdf(lights.size(), 0.);
+      std::function<void(uint32_t, double)> walk = [&](uint32_t idx, double prob) {
+        const auto &node = bvh.nodes()[idx];
+        if (node.links[3] == 1) {
+          pdf[bvh.lights()[node.links[2]].id - 1] = prob;
+          return;
+        }
+        const double a = LightBvh::weight(bvh.nodes()[node.links[0]], p, n);
+        const double b = LightBvh::weight(bvh.nodes()[node.links[1]], p, n);
+        if (a == 0 && b == 0)
+          return;
+        const double split = a == 0 ? 0. : b == 0 ? 1. : std::clamp(a / (a + b), 1.e-6, 1. - 1.e-6);
+        if (a > 0)
+          walk(node.links[0], prob * split);
+        if (b > 0)
+          walk(node.links[1], prob * (1. - split));
+      };
+      walk(0, 1.);
+      return pdf;
+    };
+    const auto midPdf = evalPdfs(mid);
+    require(midPdf[0] == 0. && midPdf[2] == 0., "Out-of-cone spotlights were not culled");
+    require(midPdf[1] > .45 && midPdf[3] > .45, "Wide fill lights starved between spotlights");
+    const auto underPdf = evalPdfs(underA);
+    require(underPdf[0] > .7 && underPdf[1] > .05 && underPdf[2] == 0.,
+            "In-cone spotlight lost support or distant out-of-cone spot was not culled");
+    std::puts("Orientation cone bounds: out-of-cone spotlights culled, in-cone lights supported");
+  }
 }

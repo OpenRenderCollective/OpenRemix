@@ -1,7 +1,7 @@
 // Analytic sphere next-event estimation, RT Gems I chapter 18. The selection
 // PDF and solid-angle PDF both belong in the estimator. No light-count ray loop.
 struct LightEmitter { vec4 positionRadius; vec4 radiance; vec4 corners[3]; vec4 directionCone; vec4 shaping; };
-struct LightNode { vec4 minimumPower; vec4 maximum; uvec4 links; };
+struct LightNode { vec4 minimumPower; vec4 maximum; uvec4 links; float coneX; float coneY; float coneZ; uint coneAngles; };
 layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer LightEmitters { LightEmitter data[]; };
 layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer LightNodes { LightNode data[]; };
 // A sphere light's shadow clearance (corners[2].z;
@@ -77,18 +77,43 @@ float rangeWindow(LightEmitter light,float distance2) {
 }
 // The frame's falloff (localFalloff) and the emitter's range together.
 float emitterFalloff(LightEmitter light,float distance2) { return localFalloff(distance2)*rangeWindow(light,distance2); }
+// Conty & Kulla (2018) orientation cone bound for a light-tree node: culls
+// subtrees whose lights cannot emit toward the receiver (spotlights pointing
+// away, back-facing one-sided emitters) and weights by the cone's margin.
+// Uses trig-free cosine-difference identities on packed snorm16x2 (cosO, cosE).
+float lightConeWeight(LightNode node,vec3 delta,float distance2,float radius) {
+  float radius2=radius*radius;
+  if(node.coneAngles==0x80018001u||distance2<=radius2)return 1.0;
+  vec2 cosOE=unpackSnorm2x16(node.coneAngles);
+  float invD=inversesqrt(max(distance2,1e-12));
+  vec3 axis=vec3(node.coneX,node.coneY,node.coneZ);
+  float cosT=clamp(-dot(delta,axis)*invD,-1.0,1.0);
+  float sinT=sqrt(max(0.0,1.0-cosT*cosT));
+  float sinO=sqrt(max(0.0,1.0-cosOE.x*cosOE.x));
+  bool withinO=cosT>=cosOE.x;
+  float cos1=withinO?1.0:cosT*cosOE.x+sinT*sinO;
+  float sin1=withinO?0.0:max(0.0,sinT*cosOE.x-cosT*sinO);
+  float sinU=radius*invD;
+  float cosU=sqrt(max(0.0,distance2-radius2))*invD;
+  float cosPrime=cos1>=cosU?1.0:cos1*cosU+sin1*sinU;
+  if(cosPrime<=cosOE.y-1e-4)return 0.0;
+  return clamp((cosPrime-cosOE.y)/max(1.0-cosOE.y,1e-4),1e-3,1.0);
+}
 float lightWeight(LightNode node,vec3 p,vec3 n) {
   vec3 halfSize=.5*(node.maximum.xyz-node.minimumPower.xyz);
   vec3 delta=.5*(node.maximum.xyz+node.minimumPower.xyz)-p;
   float radius2=dot(halfSize,halfSize);
+  float radius=sqrt(radius2);
   // Cull by the box's farthest reach along the normal, not its enclosing
   // sphere's: a wide cluster behind the receiving plane (lit windows of
   // buildings beyond a wall) otherwise draws samples that all end at zero.
   // (A select, not an early return: the tree walk interleaves two samples'
   // weights, which a branch per child would serialize.)
   bool facing=dot(delta,n)+dot(halfSize,abs(n))>0;
+  float d2=dot(delta,delta);
+  float coneWeight=facing?lightConeWeight(node,delta,d2,radius):0.0;
   vec3 nearest=max(abs(delta)-halfSize,vec3(0));
-  float cosine=min(1,(dot(delta,n)+sqrt(radius2))*inversesqrt(max(max(dot(delta,delta),radius2),1e-12)));
+  float cosine=min(1,(dot(delta,n)+radius)*inversesqrt(max(max(d2,radius2),1e-12)));
   // Nearest-box distance keeps nearby lights competitive, but becomes zero
   // anywhere inside a cluster. Do not concentrate the entire cluster's flux
   // into its smallest emitter-sized distance: that starves sibling clusters
@@ -98,8 +123,8 @@ float lightWeight(LightNode node,vec3 p,vec3 n) {
   // closest corner: a cluster of street lamps whose box reaches down to a
   // tunnel ceiling starved the tunnel's own light. The product with the
   // center distance keeps nearby boxes ahead of far ones.
-  float distance2=max(sqrt(dot(nearest,nearest)*dot(delta,delta)),.01*radius2);
-  float weight=localFalloff(dot(nearest,nearest))*node.minimumPower.w*cosine/max(max(distance2,node.maximum.w),1e-12);
+  float distance2=max(sqrt(dot(nearest,nearest)*d2),.01*radius2);
+  float weight=localFalloff(dot(nearest,nearest))*node.minimumPower.w*cosine*coneWeight/max(max(distance2,node.maximum.w),1e-12);
   return facing?weight:0;
 }
 // Potentially visible lights (remixapi_SetVisibilityPartitionEXT): the
@@ -550,6 +575,7 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
   }
   LightTop top;
   bool cachedTop=lightTopLevels(nodes,hit.p,hit.n,top);
+  vec2 blueTree=blue.x>=0?blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u):vec2(-1);
   for(uint sampleIndex=0;sampleIndex<samples;++sampleIndex) {
     LocalCandidate selected;
     selected.physical=selected.specular=vec3(0);selected.endpoint=hit.p;selected.distance=0;
@@ -559,9 +585,11 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
     for(uint pairIndex=0;pairIndex<count;pairIndex+=2) {
       bool both=pairIndex+1<count;
       bool guidedA=guideMix>0&&lightRandom(state)<guideMix;
-      float uA=(float(pairIndex)+lightRandom(state))/float(count);
+      float xiA=blueTree.x>=0?fract(blueTree.x+float(sampleIndex*count+pairIndex)*0.61803399):lightRandom(state);
+      float uA=(float(pairIndex)+xiA)/float(count);
       bool guidedB=both&&guideMix>0&&lightRandom(state)<guideMix;
-      float uB=both?(float(pairIndex+1)+lightRandom(state))/float(count):-1;
+      float xiB=blueTree.x>=0?fract(blueTree.x+float(sampleIndex*count+pairIndex+1u)*0.61803399):lightRandom(state);
+      float uB=both?(float(pairIndex+1)+xiB)/float(count):-1;
       uint indexA=guidedA?guideRoot:0,indexB=guidedB?guideRoot:0;
       float pdfA=guidedA?rootPdf:1,pdfB=both?(guidedB?rootPdf:1):-1;
       // A dead top (pdf 0) leaves its walk at the root, weighed and discarded.
@@ -714,7 +742,11 @@ bool regirLookup=true; // localLighting may use ReGIR pools (false at directly s
 // Returns material-demodulated total radiance and its specular component.
 vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool useGuiding,out vec3 specular,float threshold) {
   specular=vec3(0);lightDistance=0;
+#ifdef SHARC_UPDATE_PASS
+  visibilityCulling=true;
+#else
   visibilityCulling=useGuiding;
+#endif
   if(!enableLocalLights||frame.localConfig.x==0||samples==0)return vec3(0);
   LightNodes nodes=LightNodes(frame.lightNodes);
   LightEmitters emitters=LightEmitters(frame.lightEmitters);
@@ -744,6 +776,11 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
   // whose light the cell rates unlikely but is near lit about one pixel in
   // K with a large weight, cell-sized splotches the denoiser kept.
   uint pool=useGuiding||!regirLookup?regirNone:regirPool(hit.p,state);
+  // Spatiotemporal blue-noise (Owen-scrambled Sobol, rotated away from the
+  // emitter-point tile) for primary light-tree selection: adjacent pixels
+  // anti-correlate which light they pick and cycle low-discrepancy over time,
+  // avoiding spatial clumps and temporal streaks at low sample counts.
+  vec2 blueTree=blue.x>=0?blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u):vec2(-1);
   // The tree (or pool) variates of the samples that are not guided are
   // stratified, (j + xi)/walked: samples no longer pile onto one bright
   // cluster by chance. Each keeps its marginal distribution, so every
@@ -754,7 +791,8 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
   uint pendingIndex=0;float pendingPdf=-1;
   for(uint sampleIndex=0;sampleIndex<adaptiveSamples;++sampleIndex) {
     uint guideState=hash(guideSeed+sampleIndex);
-    walked+=guideMix>0&&lightRandom(guideState)<guideMix?0u:1u;
+    float guideXi=blueTree.y>=0?fract(blueTree.y+float(sampleIndex)*0.61803399):lightRandom(guideState);
+    walked+=guideMix>0&&guideXi<guideMix?0u:1u;
   }
   // The walked samples come first and the guided ones after them (their
   // order is no part of the estimate): a warp's threads then walk their
@@ -767,8 +805,10 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
     bool guided=sampleIndex>=walked;
     uint index=0;float selectionPdf=1,u=0;
     if(!guided) {
-      uint strataState=hash(walkSeed+stratum*0x9e3779b9u);
-      u=min((float(stratum++)+lightRandom(strataState))/float(walked),.99999994);
+      uint sIndex=stratum++;
+      uint strataState=hash(walkSeed+sIndex*0x9e3779b9u);
+      float xi=blueTree.x>=0?fract(blueTree.x+float(sIndex)*0.61803399):lightRandom(strataState);
+      u=min((float(sIndex)+xi)/float(walked),.99999994);
     }
     if(guided) {
       index=preferred;selectionPdf=preferredPdf;
@@ -782,7 +822,8 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
       float next=-1;
       if(stratum<walked) {
         uint strataState=hash(walkSeed+stratum*0x9e3779b9u);
-        next=min((float(stratum)+lightRandom(strataState))/float(walked),.99999994);
+        float nextXi=blueTree.x>=0?fract(blueTree.x+float(stratum)*0.61803399):lightRandom(strataState);
+        next=min((float(stratum)+nextXi)/float(walked),.99999994);
       }
       lightWalkPair(nodes,hit.p,hit.n,u,next,index,selectionPdf,pendingIndex,pendingPdf);
     }
@@ -823,7 +864,16 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
       endpoint=clearedEndpoint(light,hit.p,hit.p+direction*distance);
     }
     // A spot light facing away or a back-facing response: no visibility ray.
-    if(localLuminance(physical)<=0)continue;
+    // Still count the wasted base draw in the light guide so it detects cells
+    // dominated by zero-contribution selections.
+    if(localLuminance(physical)<=0) {
+      if(enableLocalGuiding&&useGuiding&&guideKey!=0&&(hash(state^0xd1b54a35u)&63u)==0) {
+#ifndef WAVEFRONT_DEFER_SHADOWS
+        trainLightGuide(guideKey,index,guided,vec3(0),vec3(0),false);
+#endif
+      }
+      continue;
+    }
     vec3 estimate=physical/selectionPdf;
     vec3 visibility=sampleVisibility(hit,endpoint,estimate);
     noteLocalProbe(visibility,estimate);

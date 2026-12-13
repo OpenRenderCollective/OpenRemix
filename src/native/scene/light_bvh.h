@@ -27,8 +27,13 @@ namespace remix::scene {
     // up to and including each, shaping[3] its own share (the shader picks
     // one by it: light_bvh.glsl leafEmitter).
     uint32_t links[4] = {};
+    // Conty & Kulla (2018) orientation bounding cone: unit axis and packed
+    // snorm16x2 (cos(theta_o), cos(theta_e)) rounded down so the angular bound
+    // is conservative; 0x80018001u (-1, -1) marks omnidirectional emission.
+    float coneAxis[3] = {0.f, 0.f, 1.f};
+    uint32_t coneAngles = 0x80018001u;
   };
-  static_assert(sizeof(LightEmitter) == 112 && sizeof(LightNode) == 48);
+  static_assert(sizeof(LightEmitter) == 112 && sizeof(LightNode) == 64);
   // Dev aid (lighttree.request, api/lifecycle.cpp): the renderer saves its
   // next combined light tree to this path (LightBvh::save) and clears it.
   inline std::mutex g_lightTreeSaveMutex;
@@ -204,9 +209,10 @@ namespace remix::scene {
       uint32_t first, count;
     };
     std::vector<SortRun> m_runs;
-    // Per leaf: first emitter and count, and the center of its emitters.
+    // Per leaf: first emitter and count, center and static cone span of its emitters.
     std::vector<std::pair<uint32_t, uint32_t>> m_clusters;
     std::vector<std::array<float, 3>> m_centers;
+    std::vector<float> m_coneAngles;
     uint32_t m_clusterSize = 1, m_staticClusters = 0;
     float m_powerExponent = 1;
     std::vector<uint32_t> m_leafRemap;

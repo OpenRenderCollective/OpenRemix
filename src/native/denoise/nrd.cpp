@@ -277,8 +277,9 @@ namespace remix::denoise {
             std::min(settings.maxAccumulatedFrameNum, responsive ? 2u : localTuning.historyFrames);
         settings.antilagSettings.luminanceSigmaScale = localTuning.antilagSigma;
         settings.antilagSettings.luminanceSensitivity = localTuning.antilagSensitivity;
-        settings.maxFastAccumulatedFrameNum = 2;
-        settings.maxStabilizedFrameNum = responsive ? 1u : 8u;
+        settings.maxFastAccumulatedFrameNum =
+            responsive ? 1u : std::clamp(settings.maxAccumulatedFrameNum / 4u, 2u, 6u);
+        settings.maxStabilizedFrameNum = responsive ? 1u : settings.maxAccumulatedFrameNum;
         if (split && frame.local[3] == 1) {
           // Complementary family selection leaves unsampled pixels. NRD's
           // probabilistic-sampling contract requires distance reconstruction

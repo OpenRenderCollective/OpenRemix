@@ -27,18 +27,134 @@ namespace remix::scene {
     double lightPower(const SphereLight &light) {
       return powerScale(light) * (.2126 * light.radiance[0] + .7152 * light.radiance[1] + .0722 * light.radiance[2]);
     }
-    // A run of leaves' emitter positions and count, for choosing splits.
+    constexpr double kPi = 3.14159265358979323846;
+    struct Cone {
+      double axis[3] = {0., 0., 1.};
+      double thetaO = kPi, thetaE = kPi;
+      bool valid = false;
+    };
+    Cone omniCone() { return {{0., 0., 1.}, kPi, kPi, true}; }
+    Cone makeCone(double ax, double ay, double az, double thetaO, double thetaE) {
+      const double len = std::sqrt(ax * ax + ay * ay + az * az);
+      if (!(len > 1e-12))
+        return omniCone();
+      return {{ax / len, ay / len, az / len}, std::clamp(thetaO, 0., kPi), std::clamp(thetaE, 0., kPi), true};
+    }
+    Cone emitterCone(const SphereLight &light) {
+      if (!light.triangle) {
+        if (light.coneCos > -1.f)
+          return makeCone(light.direction[0], light.direction[1], light.direction[2], 0.,
+                          std::acos(std::clamp(double(light.coneCos), -1., 1.)));
+        if (light.focus > 0.f)
+          return makeCone(light.direction[0], light.direction[1], light.direction[2], 0., .5 * kPi);
+        return omniCone();
+      }
+      if (light.triangle > 1)
+        return omniCone();
+      double a[3], b[3];
+      for (unsigned c = 0; c < 3; ++c) {
+        a[c] = double(light.corners[1][c]) - light.corners[0][c];
+        b[c] = double(light.corners[2][c]) - light.corners[0][c];
+      }
+      return makeCone(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 0., .5 * kPi);
+    }
+    // Refit-invariant cone for split decisions: ignores mutable triangle corners
+    // and radiance so refits match fresh builds identically.
+    Cone staticCone(const SphereLight &light) {
+      if (!light.triangle) {
+        if (light.coneCos > -1.f)
+          return makeCone(light.direction[0], light.direction[1], light.direction[2], 0.,
+                          std::acos(std::clamp(double(light.coneCos), -1., 1.)));
+        if (light.focus > 0.f)
+          return makeCone(light.direction[0], light.direction[1], light.direction[2], 0., .5 * kPi);
+      }
+      return omniCone();
+    }
+    Cone unionCone(Cone a, Cone b) {
+      if (!a.valid)
+        return b;
+      if (!b.valid)
+        return a;
+      const double thetaE = std::max(a.thetaE, b.thetaE);
+      if (a.thetaO >= kPi || b.thetaO >= kPi)
+        return omniCone();
+      if (b.thetaO > a.thetaO)
+        std::swap(a, b);
+      const double cosD = std::clamp(a.axis[0] * b.axis[0] + a.axis[1] * b.axis[1] + a.axis[2] * b.axis[2], -1., 1.);
+      const double thetaD = std::acos(cosD);
+      if (std::min(thetaD + b.thetaO, kPi) <= a.thetaO)
+        return {{a.axis[0], a.axis[1], a.axis[2]}, a.thetaO, thetaE, true};
+      const double thetaO = .5 * (a.thetaO + thetaD + b.thetaO);
+      if (thetaO >= kPi)
+        return omniCone();
+      const double thetaR = thetaO - a.thetaO;
+      double px = b.axis[0] - cosD * a.axis[0], py = b.axis[1] - cosD * a.axis[1], pz = b.axis[2] - cosD * a.axis[2];
+      const double plen = std::sqrt(px * px + py * py + pz * pz);
+      if (!(plen > 1e-9))
+        return {{a.axis[0], a.axis[1], a.axis[2]}, thetaO, thetaE, true};
+      px /= plen;
+      py /= plen;
+      pz /= plen;
+      const double ct = std::cos(thetaR), st = std::sin(thetaR);
+      return makeCone(a.axis[0] * ct + px * st, a.axis[1] * ct + py * st, a.axis[2] * ct + pz * st, thetaO, thetaE);
+    }
+    double orientationMeasure(const Cone &c) {
+      if (!c.valid || c.thetaO >= kPi)
+        return 4. * kPi;
+      const double tw = std::min(c.thetaO + c.thetaE, kPi);
+      return 2. * kPi * (1. - std::cos(c.thetaO)) +
+             .5 * kPi * (2. * tw * std::sin(c.thetaO) - std::cos(c.thetaO - 2. * tw) -
+                         2. * c.thetaO * std::sin(c.thetaO) + std::cos(c.thetaO));
+    }
+    constexpr uint32_t kOmniConeAngles = 0x80018001u;
+    uint32_t packConeCos(double cosO, double cosE) {
+      const auto pack = [](double v) -> uint16_t {
+        const int q = int(std::clamp(std::floor(v * 32767.), -32767., 32767.));
+        return uint16_t(int16_t(q));
+      };
+      return uint32_t(pack(cosO)) | (uint32_t(pack(cosE)) << 16);
+    }
+    std::pair<double, double> unpackConeCos(uint32_t packed) {
+      const int16_t lo = int16_t(packed & 0xffffu);
+      const int16_t hi = int16_t(packed >> 16);
+      return {std::clamp(double(lo) / 32767., -1., 1.), std::clamp(double(hi) / 32767., -1., 1.)};
+    }
+    Cone unpackNodeCone(const LightNode &node) {
+      if (node.coneAngles == kOmniConeAngles)
+        return omniCone();
+      const auto [cosO, cosE] = unpackConeCos(node.coneAngles);
+      return {{double(node.coneAxis[0]), double(node.coneAxis[1]), double(node.coneAxis[2])},
+              std::acos(cosO),
+              std::acos(cosE),
+              true};
+    }
+    void storeNodeCone(LightNode &node, const Cone &c) {
+      if (!c.valid || c.thetaO + c.thetaE >= kPi - 1e-4) {
+        node.coneAxis[0] = 0.f;
+        node.coneAxis[1] = 0.f;
+        node.coneAxis[2] = 1.f;
+        node.coneAngles = kOmniConeAngles;
+        return;
+      }
+      node.coneAxis[0] = float(c.axis[0]);
+      node.coneAxis[1] = float(c.axis[1]);
+      node.coneAxis[2] = float(c.axis[2]);
+      node.coneAngles = packConeCos(std::cos(c.thetaO), std::cos(c.thetaE));
+    }
+    // A run of leaves' emitter positions, static cone and count, for choosing splits.
     struct Extent {
       float minimum[3] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
                           std::numeric_limits<float>::max()};
       float maximum[3] = {std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
                           std::numeric_limits<float>::lowest()};
+      Cone cone;
       double count = 0;
       void add(const Extent &other) {
         for (unsigned c = 0; c < 3; ++c) {
           minimum[c] = std::min(minimum[c], other.minimum[c]);
           maximum[c] = std::max(maximum[c], other.maximum[c]);
         }
+        cone = unionCone(cone, other.cone);
         count += other.count;
       }
       // Half the box's perimeter, not its area: points on a plane or a line
@@ -233,13 +349,17 @@ namespace remix::scene {
         const uint32_t from = i + uint32_t(uint64_t(run) * p / parts),
                        to = i + uint32_t(uint64_t(run) * (p + 1) / parts);
         std::array<float, 3> center{};
-        for (uint32_t e = from; e < to; ++e)
+        Cone clusterCone;
+        for (uint32_t e = from; e < to; ++e) {
           for (unsigned c = 0; c < 3; ++c)
             center[c] += m_lights[e].position[c];
+          clusterCone = unionCone(clusterCone, staticCone(m_lights[e]));
+        }
         for (auto &c : center)
           c /= float(to - from);
         m_clusters.emplace_back(from, to - from);
         m_centers.push_back(center);
+        m_coneAngles.push_back(float(clusterCone.valid ? std::min(clusterCone.thetaO + clusterCone.thetaE, kPi) : kPi));
       }
       i = j;
     }
@@ -934,6 +1054,7 @@ namespace remix::scene {
       m_emitters[i] = emitterOf(m_lights[i]);
     m_clusters.clear();
     m_centers.clear();
+    m_coneAngles.clear();
     makeClusters(0, m_staticCount);
     m_staticClusters = uint32_t(m_clusters.size());
     makeClusters(m_staticCount, total);
@@ -1003,6 +1124,7 @@ namespace remix::scene {
       m_emitters[i] = emitterOf(m_lights[i]);
     m_clusters.resize(m_staticClusters);
     m_centers.resize(m_staticClusters);
+    m_coneAngles.resize(m_staticClusters);
     makeClusters(m_staticCount, total);
     const uint32_t leaves = uint32_t(m_clusters.size());
     m_nodes.resize(m_staticNodes);
@@ -1050,18 +1172,21 @@ namespace remix::scene {
       uint32_t middle = begin + (end - begin) / 2;
       const auto byAxis = [&](unsigned a) {
         return [&, a](uint32_t x, uint32_t y) {
-          return m_centers[x][a] != m_centers[y][a] ? m_centers[x][a] < m_centers[y][a] : x < y;
+          const float vx = a < 3 ? m_centers[x][a] : m_coneAngles[x];
+          const float vy = a < 3 ? m_centers[y][a] : m_coneAngles[y];
+          return vx != vy ? vx < vy : x < y;
         };
       };
       // The count median on the widest axis keeps the tree balanced, but it
       // can keep a small nearby light with huge distant emitters (a 3D
       // skybox's lit windows) for several levels, where the shared box's
       // distance regularization starves it; so do a few lights far below a
-      // map, stretching a box 16000 units. Take a surface area heuristic
-      // (by perimeter) split instead when it is at least a fifth cheaper,
-      // above a depth bound (uniform grids keep the median up to about .85).
-      // It reads only the emitters' positions and counts, which refits keep:
-      // a refit must match a rebuild (power and radius change by refit).
+      // map, stretching a box 16000 units, or narrow spotlights grouped with
+      // wide/emissive lights. Take a surface-area orientation heuristic (SAOH)
+      // split instead when it is at least a fifth cheaper, above a depth bound
+      // (uniform omni grids keep the median up to about .85). It reads only
+      // the emitters' positions, counts and static spotlight cones, which
+      // refits keep: a refit must match a rebuild.
       if (level < m_splitDepthLimit) {
         std::vector<Extent> extents(end - begin), suffix(end - begin + 1);
         for (uint32_t i = begin; i < end; ++i) {
@@ -1073,15 +1198,16 @@ namespace remix::scene {
               extent.minimum[c] = std::min(extent.minimum[c], light.position[c]);
               extent.maximum[c] = std::max(extent.maximum[c], light.position[c]);
             }
+            extent.cone = unionCone(extent.cone, staticCone(light));
           }
           extent.count = count;
         }
-        const auto cost = [&](const Extent &e) { return e.count * e.size(); };
+        const auto cost = [&](const Extent &e) { return e.count * (e.size() + 1.) * orientationMeasure(e.cone); };
         double medianCost = 0, bestCost = std::numeric_limits<double>::max();
         unsigned bestAxis = axis;
         uint32_t bestSplit = middle;
         std::vector<uint32_t> sorted(order.begin() + begin, order.begin() + end), local(end - begin);
-        for (unsigned a = 0; a < 3; ++a) {
+        for (unsigned a = 0; a < 4; ++a) {
           std::iota(local.begin(), local.end(), 0u);
           std::sort(local.begin(), local.end(),
                     [&](uint32_t x, uint32_t y) { return byAxis(a)(sorted[x], sorted[y]); });
@@ -1108,7 +1234,7 @@ namespace remix::scene {
           middle = bestSplit;
         }
       }
-      if (middle == begin + (end - begin) / 2)
+      if (middle == begin + (end - begin) / 2 && axis < 3)
         std::nth_element(order.begin() + begin, order.begin() + middle, order.begin() + end, byAxis(axis));
       else
         std::sort(order.begin() + begin, order.begin() + end, byAxis(axis));
@@ -1172,14 +1298,17 @@ namespace remix::scene {
       std::fill_n(node.minimumPower, 3, std::numeric_limits<float>::max());
       std::fill_n(node.maximum, 4, std::numeric_limits<float>::lowest());
       double running = 0;
+      Cone leafCone;
       for (uint32_t e = first; e < first + count; ++e) {
         const auto &light = m_lights[e];
         const double own = power(light);
-        if (own > 0 || total == 0)
+        if (own > 0 || total == 0) {
           for (unsigned c = 0; c < 3; ++c) {
             node.minimumPower[c] = std::min(node.minimumPower[c], light.position[c] - light.radius);
             node.maximum[c] = std::max(node.maximum[c], light.position[c] + light.radius);
           }
+          leafCone = unionCone(leafCone, emitterCone(light));
+        }
         node.maximum[3] = std::max(node.maximum[3], light.radius * light.radius);
         const double share = total > 0 ? own / total : 1. / count;
         running += share;
@@ -1187,6 +1316,7 @@ namespace remix::scene {
         m_emitters[e].shaping[3] = float(share);
       }
       node.minimumPower[3] = float(total);
+      storeNodeCone(node, total > 0 ? leafCone : omniCone());
     } else {
       const auto &a = m_nodes[node.links[0]], &b = m_nodes[node.links[1]];
       if (a.minimumPower[3] == 0 || b.minimumPower[3] == 0) {
@@ -1195,12 +1325,15 @@ namespace remix::scene {
         const auto &live = a.minimumPower[3] > 0 ? a : b;
         std::copy_n(live.minimumPower, 3, node.minimumPower);
         std::copy_n(live.maximum, 4, node.maximum);
+        std::copy_n(live.coneAxis, 3, node.coneAxis);
+        node.coneAngles = live.coneAngles;
       } else {
         for (unsigned c = 0; c < 3; ++c) {
           node.minimumPower[c] = std::min(a.minimumPower[c], b.minimumPower[c]);
           node.maximum[c] = std::max(a.maximum[c], b.maximum[c]);
         }
         node.maximum[3] = std::max(a.maximum[3], b.maximum[3]);
+        storeNodeCone(node, unionCone(unpackNodeCone(a), unpackNodeCone(b)));
       }
       node.minimumPower[3] = a.minimumPower[3] + b.minimumPower[3];
     }
@@ -1226,7 +1359,7 @@ namespace remix::scene {
   }
 
   double LightBvh::weight(const LightNode &node, const float position[3], const float normal[3], double range) {
-    double distance2 = 0, radius2 = 0, toward = 0, reach = 0, nearest2 = 0;
+    double distance2 = 0, radius2 = 0, toward = 0, reach = 0, nearest2 = 0, alongCone = 0;
     for (unsigned c = 0; c < 3; ++c) {
       const double half = .5 * (node.maximum[c] - node.minimumPower[c]);
       const double delta = .5 * (node.maximum[c] + node.minimumPower[c]) - position[c];
@@ -1234,6 +1367,7 @@ namespace remix::scene {
       radius2 += half * half;
       toward += delta * normal[c];
       reach += half * std::abs(normal[c]);
+      alongCone -= delta * node.coneAxis[c];
       const double nearest = std::max(std::abs(delta) - half, 0.);
       nearest2 += nearest * nearest;
     }
@@ -1241,11 +1375,28 @@ namespace remix::scene {
     // (light_bvh.glsl).
     if (toward + reach <= 0)
       return 0;
+    double coneWeight = 1.;
+    if (node.coneAngles != kOmniConeAngles && distance2 > radius2) {
+      const auto [cosO, cosE] = unpackConeCos(node.coneAngles);
+      const double invD = 1. / std::sqrt(distance2);
+      const double cosT = std::clamp(alongCone * invD, -1., 1.);
+      const double sinT = std::sqrt(std::max(0., 1. - cosT * cosT));
+      const double sinO = std::sqrt(std::max(0., 1. - cosO * cosO));
+      const bool withinO = cosT >= cosO;
+      const double cos1 = withinO ? 1. : cosT * cosO + sinT * sinO;
+      const double sin1 = withinO ? 0. : std::max(0., sinT * cosO - cosT * sinO);
+      const double sinU = std::sqrt(radius2) * invD;
+      const double cosU = std::sqrt(std::max(0., distance2 - radius2)) * invD;
+      const double cosPrime = cos1 >= cosU ? 1. : cos1 * cosU + sin1 * sinU;
+      if (cosPrime <= cosE - 1e-4)
+        return 0;
+      coneWeight = std::clamp((cosPrime - cosE) / std::max(1. - cosE, 1e-4), 1e-3, 1.);
+    }
     const double cosine =
         std::min(1., (toward + std::sqrt(radius2)) / std::sqrt(std::max({distance2, radius2, 1.e-12})));
     // Nearest-box times center distance (light_bvh.glsl).
     const double regularized = std::max(std::sqrt(nearest2 * distance2), .01 * radius2);
-    return falloff(nearest2, range) * node.minimumPower[3] * cosine /
+    return falloff(nearest2, range) * node.minimumPower[3] * cosine * coneWeight /
            std::max({regularized, double(node.maximum[3]), 1.e-12});
   }
 } // namespace remix::scene

@@ -58,14 +58,19 @@ bool regirSample(uint pool,float u,out uint leaf,out float pmf) {
   return leaf!=regirNone&&pmf>0;
 }
 // Light-tree weight for any point in a box, any normal: emitter power over
-// the squared box-to-cluster distance, with the estimators' regularization.
+// the squared box-to-cluster distance, with the estimators' regularization
+// and conservative orientation cone culling over the combined boxes.
 float regirWeight(LightNode node,vec3 lo,vec3 hi) {
   vec3 halfSize=.5*(node.maximum.xyz-node.minimumPower.xyz);
+  vec3 cellHalf=.5*(hi-lo);
   vec3 delta=.5*(node.maximum.xyz+node.minimumPower.xyz)-.5*(lo+hi);
-  vec3 nearest=max(abs(delta)-halfSize-.5*(hi-lo),vec3(0));
-  float near2=dot(nearest,nearest),radius2=dot(halfSize,halfSize);
-  float distance2=max(sqrt(near2*dot(delta,delta)),.01*radius2);
-  return localFalloff(near2)*node.minimumPower.w/max(max(distance2,node.maximum.w),1e-12);
+  vec3 nearest=max(abs(delta)-halfSize-cellHalf,vec3(0));
+  float near2=dot(nearest,nearest),radius2=dot(halfSize,halfSize),d2=dot(delta,delta);
+  float combinedRadius=sqrt(radius2)+length(cellHalf);
+  float coneWeight=lightConeWeight(node,delta,d2,combinedRadius);
+  if(coneWeight<=0)return 0;
+  float distance2=max(sqrt(near2*d2),.01*radius2);
+  return localFalloff(near2)*node.minimumPower.w*coneWeight/max(max(distance2,node.maximum.w),1e-12);
 }
 #ifdef REGIR_PRESAMPLE_PASS
 void regirPresample(uint index) {

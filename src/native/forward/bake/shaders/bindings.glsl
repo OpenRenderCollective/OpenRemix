@@ -67,6 +67,8 @@ layout(set = RAY_SCENE_SET, binding = 8) uniform sampler2DArray rayAtlas;
 struct RayLightNode {
   vec4 minimumPower, maximum;
   uvec4 links;
+  float coneX, coneY, coneZ;
+  uint coneAngles;
 };
 layout(set = RAY_SCENE_SET, binding = 9, std430) readonly buffer RayLightNodesBuffer {
   RayLightNode rayLightNodes[];

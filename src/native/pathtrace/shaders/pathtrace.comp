@@ -1933,9 +1933,18 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
     } else
 #endif
     {
+#ifdef SHARC_UPDATE_PASS
+    // SHARC update traces a sparse ~4% subset of pixels; use the exact
+    // normal-, cone- and PVS-aware LightBVH walk with 2 stratified samples
+    // instead of normal-blind ReGIR so cached local lighting converges cleanly.
+    regirLookup=false;
+    local=materialFactor(hit)*localLighting(hit,rng,2u,distance,false,specular,0);
+    regirLookup=true;
+#else
     regirLookup=!primary;
     local=materialFactor(hit)*localLighting(hit,rng,primary?max(1u,(frame.pathConfig.z>>24)&31u):1u,distance,false,specular,primary?frame.firefly.x:0);
     regirLookup=true;
+#endif
     specular*=materialFactor(hit);
 #ifdef WAVEFRONT_DEFER_SHADOWS
     wavefrontLocal=materialFactor(hit)*wavefrontLocalEstimate;
@@ -3712,38 +3721,58 @@ float localHistoryConfidence(Hit hit,vec3 signal) {
 // re-tests its own history samples instead (restirOcclusionChange). Call
 // after the estimators ran with localProbing set; writes this frame's probe.
 // localOcclusionAge: frames since the pixel's last change (localBlurScale).
-struct LocalProbe { vec4 light; vec4 point; }; // light: x 1 while a crossing waits for its second frame, y the average before it, w the arrived share's recent average (-1: no local light); surface point, age
+struct LocalProbe { vec4 light; vec4 point; }; // light: x 1 while a crossing waits for its second frame, y the average before it, z this frame's raw arrived share (-1: none), w the arrived share's recent average (-1: no local light); surface point, age
 layout(buffer_reference,std430,buffer_reference_align=16) buffer LocalProbes { LocalProbe data[]; };
 float localOcclusionAge=255;
 float localOcclusionConfidence(ivec2 pixel,Hit hit) {
   float confidence=1;localOcclusionAge=255;
-  float share=localUnshadowed>0?clamp(localShadowed/localUnshadowed,0,1):-1,pendingAverage=0;
+  float rawShare=localUnshadowed>0?clamp(localShadowed/localUnshadowed,0,1):-1,share=rawShare,pendingAverage=0;
   bool pending=false;
   vec4 motion=imageLoad(guideMotion,pixel);
   ivec2 at=ivec2(floor(vec2(pixel)+.5+frame.jitter.xy+motion.xy-temporal.jitter.zw));
   if(frame.localProbeRead!=0&&motion.w!=0&&all(greaterThanEqual(at,ivec2(0)))&&all(lessThan(at,ivec2(frame.target.xy)))) {
-    LocalProbe previous=LocalProbes(frame.localProbeRead).data[uint(at.x)+uint(at.y)*frame.target.x];
+    LocalProbes probes=LocalProbes(frame.localProbeRead);
+    LocalProbe previous=probes.data[uint(at.x)+uint(at.y)*frame.target.x];
     // The same surface point: within 1% of its distance (a pixel's footprint
     // is far smaller at render resolutions), so a moved surface is not tested.
     float near=.01*max(distance(hit.p,frame.eye.xyz),1);
     if(dot(previous.point.xyz-hit.p,previous.point.xyz-hit.p)<=near*near) {
+      // At low local sample counts a single pixel's visibility ratio is binary
+      // (0 or 1), so choosing an occluded light in two consecutive frames
+      // falsely reset NRD history on static surfaces. Average last frame's raw
+      // ratios across coplanar 3x3 neighbours so coherent moving shadows still
+      // trip immediately while isolated per-pixel misses do not.
+      float tested=rawShare;
+      if(rawShare>=0&&frame.localConfig.y<4u) {
+        float neighborSum=rawShare;float neighborCount=1;
+        float neighborNear=near*4;
+        ivec2 limit=ivec2(frame.target.xy)-1;
+        for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx) {
+          ivec2 q=clamp(at+ivec2(dx,dy),ivec2(0),limit);
+          LocalProbe np=probes.data[uint(q.x)+uint(q.y)*frame.target.x];
+          if(np.light.z>=0&&dot(np.point.xyz-hit.p,np.point.xyz-hit.p)<=neighborNear*neighborNear) {
+            neighborSum+=np.light.z;neighborCount+=1;
+          }
+        }
+        tested=neighborSum/neighborCount;
+      }
       float average=previous.light.w;
-      if(average>=0&&share>=0) {
+      if(average>=0&&tested>=0) {
         // A crossing waiting since the last frame is judged against the
         // average from before it.
         bool waiting=previous.light.x>.5;
         float before=waiting?previous.light.y:average;
-        bool crossed=min(before,share)<.3&&max(before,share)>.7;
+        bool crossed=min(before,tested)<.3&&max(before,tested)>.7;
         confidence=crossed&&waiting?0:1;
         pending=crossed&&!waiting;pendingAverage=before;
-        share=crossed&&waiting?share:pending?average:mix(before,share,.25);
+        share=crossed&&waiting?tested:pending?average:mix(before,tested,.25);
       }
       localOcclusionAge=confidence<.5?0:min(previous.point.w+1,255);
     }
   }
   if(frame.localProbeWrite!=0)
     LocalProbes(frame.localProbeWrite).data[uint(pixel.x)+uint(pixel.y)*frame.target.x]=
-        LocalProbe(vec4(pending?1:0,pendingAverage,0,share),vec4(hit.p,localOcclusionAge));
+        LocalProbe(vec4(pending?1:0,pendingAverage,rawShare,share),vec4(hit.p,localOcclusionAge));
   return confidence;
 }
 // The local denoiser's hit distance scale. REBLUR widens its spatial blur with
@@ -5058,7 +5087,7 @@ void main() {
   vec3 torch=vec3(0),emissive=vec3(0),torchSpecular=vec3(0),emissiveSpecular=vec3(0);float torchDistance=0,emissiveDistance=0;
   float historyConfidence=1,occlusionConfidence=1;
   if(normal.a<=0&&frame.localProbeWrite!=0)
-    LocalProbes(frame.localProbeWrite).data[uint(pixel.x)+uint(pixel.y)*frame.target.x]=LocalProbe(vec4(0,0,0,-1),vec4(0,0,0,255));
+    LocalProbes(frame.localProbeWrite).data[uint(pixel.x)+uint(pixel.y)*frame.target.x]=LocalProbe(vec4(0,0,-1,-1),vec4(0,0,0,255));
   if(normal.a>0) {
     vec3 origin,direction;
     ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
