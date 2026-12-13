@@ -14,6 +14,12 @@ namespace remix::usd {
   void modBoundary(NativeResources &);
   bool modInstance(NativeResources &, const remixapi_InstanceInfo &, uint64_t originalHash = 0,
                    const uint64_t *alternates = nullptr, uint32_t alternateCount = 0);
+  // Whether a mod names a mesh under any of these keys: modInstance's first
+  // look, without its drawing. key: the original hash, or the mesh handle's
+  // value where there is none. The answer for a key holds while
+  // modMeshGeneration() does.
+  bool modNamesMesh(uint64_t key, const uint64_t *alternates = nullptr, uint32_t alternateCount = 0);
+  uint64_t modMeshGeneration();
   bool modLight(NativeResources &, remixapi_LightHandle, uint64_t originalHash = 0);
   remixapi_ErrorCode configureMods(const char *directory, double meters, uint32_t axis, bool watch);
   const char *modDiagnostic();

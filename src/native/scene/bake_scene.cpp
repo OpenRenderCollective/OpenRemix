@@ -566,6 +566,29 @@ namespace remix {
     }
     if (bakeRequestCurrent(*info))
       return;
+    // What follows copies the scene: a count of the captures and where the
+    // last refusal was (the timings dump), since a host retries refused ones.
+    const auto refuse = [&](int line) {
+      m_bakeRefusals.line = line;
+      ++m_bakeRefusals.count;
+      throw invalid;
+    };
+    // The lights first: what refuses them needs none of the scene, and a host
+    // asks again twice a second while it is refused. Copying a map's draws and
+    // charts each time before finding its second sun was 3 ms a request and a
+    // 9 ms frame every 30 (gm_voidplaces, which has two light_environments).
+    {
+      std::unordered_set<uint64_t> keys;
+      bool sun = false, dome = false;
+      for (uint32_t i = 0; i < info->lightCount; ++i) {
+        const auto key = uint64_t(reinterpret_cast<uintptr_t>(info->lights[i]));
+        const auto found = m_lights.find(key);
+        if (found == m_lights.end() || !keys.insert(key).second || found->second.dynamic ||
+            (found->second.distant.isDistant && std::exchange(sun, true)) ||
+            (found->second.dome.enabled && std::exchange(dome, true)))
+          refuse(__LINE__);
+      }
+    }
     auto next = std::make_shared<scene::BakeScene>();
     next->sceneId = info->sceneId;
     next->revision = info->revision;
@@ -585,7 +608,7 @@ namespace remix {
         for (uint32_t c = 0; c < 3; ++c) {
           const float value = reflectionInfo->positions[size_t(i) * 3 + c];
           if (!std::isfinite(value) || value < next->minimum[c] || value > next->maximum[c])
-            throw invalid;
+            refuse(__LINE__);
           next->reflectionHints[i][c] = value;
         }
     }
@@ -595,14 +618,14 @@ namespace remix {
     std::unordered_set<uint64_t> receiverHandles;
     if (receivers)
       for (uint32_t i = 0; i < receiverInfo->receiverCount; ++i)
-        if (!receiverHandles.insert(receiverInfo->receivers[i]).second) throw invalid;
+        if (!receiverHandles.insert(receiverInfo->receivers[i]).second) refuse(__LINE__);
     std::unordered_map<uint64_t, size_t> drawBases;
     for (uint32_t i = 0; i < info->instanceCount; ++i) {
       const auto *entry = retained(info->instances[i]);
       if (!entry || !seen.insert(entry->handle).second || !entry->mesh || entry->watch || !entry->placed ||
           entry->description.hidden || (!entry->visible && !receiverHandles.contains(entry->handle)) || retainedStale(*entry) ||
           entry->resolvedModGeneration != m_modGeneration)
-        throw invalid;
+        refuse(__LINE__);
       drawBases.emplace(entry->handle, next->draws.size());
       instances.emplace_back(entry->handle, entry->revision);
       next->draws.insert(next->draws.end(), entry->records.begin(), entry->records.end());
@@ -613,7 +636,7 @@ namespace remix {
         const auto handle = receiverInfo->receivers[i];
         const auto base = drawBases.find(handle);
         const auto *entry = retained(handle);
-        if (base == drawBases.end() || !entry) throw invalid;
+        if (base == drawBases.end() || !entry) refuse(__LINE__);
         next->receiverInstances.push_back(handle);
         std::fill_n(next->receiverDraws.begin() + base->second, entry->records.size(), uint8_t(1));
       }
@@ -640,12 +663,12 @@ namespace remix {
         if (base == drawBases.end() || !entry || source.surfaceIndex >= entry->surfaceCount ||
             source.instanceIndex >= entry->instanceCount() || !source.indexCount || source.indexCount % 3 ||
             !source.texcoords || totalCorners > (1u << 24))
-          throw invalid;
+          refuse(__LINE__);
         scene::BakeSurfaceChart chart;
         const size_t draw =
             base->second + size_t(source.instanceIndex) * entry->surfaceCount + source.surfaceIndex;
         if (draw >= next->draws.size())
-          throw invalid;
+          refuse(__LINE__);
         chart.draw = uint32_t(draw);
         chart.firstIndex = source.firstIndex;
         chart.width = source.width;
@@ -661,20 +684,20 @@ namespace remix {
       const auto key = uint64_t(reinterpret_cast<uintptr_t>(info->lights[i]));
       const auto found = m_lights.find(key);
       if (found == m_lights.end() || !seen.insert(key).second)
-        throw invalid;
+        refuse(__LINE__);
       const auto &light = found->second;
       if (light.dynamic)
-        throw invalid;
+        refuse(__LINE__);
       lights.push_back({key, light.revision, !light.emitters.empty()});
       next->lights.insert(next->lights.end(), light.emitters.begin(), light.emitters.end());
       if (light.distant.isDistant) {
         if (next->sun.isDistant)
-          throw invalid; // one sun, never silently overwrite another
+          refuse(__LINE__); // one sun, never silently overwrite another
         next->sun = light.distant;
       }
       if (light.dome.enabled) {
         if (next->dome.enabled)
-          throw invalid;
+          refuse(__LINE__);
         next->dome = light.dome;
       }
     }
@@ -687,15 +710,15 @@ namespace remix {
         const auto authored = m_lights.find(authoredKey), runtime = m_lights.find(runtimeKey);
         if (authored == m_lights.end() || runtime == m_lights.end() ||
             !seen.insert(authoredKey).second || !seen.insert(runtimeKey).second)
-          throw invalid;
+          refuse(__LINE__);
         const auto &a = authored->second;
         const auto &r = runtime->second;
         if (a.dynamic || r.dynamic || a.distant.isDistant || r.distant.isDistant ||
             a.dome.enabled || r.dome.enabled || a.emitters.empty() || a.emitters.size() != r.emitters.size())
-          throw invalid;
+          refuse(__LINE__);
         for (size_t emitter = 0; emitter < a.emitters.size(); ++emitter) {
           auto light = a.emitters[emitter];
-          if (!scene::sameStyledShape(light, r.emitters[emitter])) throw invalid;
+          if (!scene::sameStyledShape(light, r.emitters[emitter])) refuse(__LINE__);
           light.id = r.emitters[emitter].id;
           light.style = request.style;
           next->lights.push_back(light);
@@ -704,6 +727,7 @@ namespace remix {
       }
     if (next->ready)
       scene::freezeBakeScene(*next);
+    ++m_bakeRefusals.captures;
     m_bakeInstances = std::move(instances);
     m_bakeLights = std::move(lights);
     m_bakeStyledLights = std::move(styledDependencies);

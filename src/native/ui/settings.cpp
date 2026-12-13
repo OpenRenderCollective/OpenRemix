@@ -1921,6 +1921,11 @@ namespace remix {
                           "the draw list, scene preparation, surface table, temporal history or scene\n"
                           "signature. The same output as without it. Path tracing only; applies from the\n"
                           "next frame.");
+      ui::Checkbox("Raster: draw only what the camera's area can see", &settings.rasterVisibilityCulling);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("With the raster backend, scene instances in areas the host's visibility data\n"
+                          "(a map's potentially visible set) says the camera cannot see are not drawn,\n"
+                          "as the game's own renderer leaves them out. Off while the free camera is on.");
       ImGui::BeginDisabled(!settings.persistentStatic);
       ui::Checkbox("Validate persistent static scene", &settings.persistentStaticValidation);
       if (ImGui::IsItemHovered())

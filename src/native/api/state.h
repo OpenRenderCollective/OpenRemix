@@ -46,6 +46,16 @@ namespace remix::api {
   // frame pacing figures: all of it, and the longest single call.
   inline std::atomic<uint64_t> g_apiCallNanoseconds{0}, g_apiLongestNanoseconds{0};
   inline std::atomic<const char *> g_apiLongestName{""};
+  // The same time by call, since the last timings dump. A slot belongs to the
+  // first name stored in it (a call site's __builtin_FUNCTION, one pointer).
+  struct ApiCallTotal {
+    std::atomic<const char *> name{nullptr};
+    std::atomic<uint64_t> nanoseconds{0}, calls{0};
+  };
+  inline ApiCallTotal g_apiCallTotals[128];
+  // DrawSceneInstancesEXT's parts since the last timings dump: offering the
+  // instances to the mods, and the replay (under the API mutex).
+  inline uint64_t g_sceneDrawNanoseconds[2] = {};
 
   template <typename F> remixapi_ErrorCode resourceCall(F &&call, const char *name = __builtin_FUNCTION()) {
     struct Timed {
@@ -55,6 +65,16 @@ namespace remix::api {
         const uint64_t elapsed = uint64_t(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count());
         g_apiCallNanoseconds.fetch_add(elapsed, std::memory_order_relaxed);
+        for (auto &total : g_apiCallTotals) {
+          const char *owner = total.name.load(std::memory_order_relaxed);
+          if (!owner && total.name.compare_exchange_strong(owner, name, std::memory_order_relaxed))
+            owner = name;
+          if (owner == name) {
+            total.nanoseconds.fetch_add(elapsed, std::memory_order_relaxed);
+            total.calls.fetch_add(1, std::memory_order_relaxed);
+            break;
+          }
+        }
         if (elapsed > g_apiLongestNanoseconds.load(std::memory_order_relaxed)) {
           g_apiLongestNanoseconds.store(elapsed, std::memory_order_relaxed);
           g_apiLongestName.store(name, std::memory_order_relaxed);

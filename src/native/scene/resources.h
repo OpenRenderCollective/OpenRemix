@@ -238,6 +238,13 @@ namespace remix {
     // Authored definition dependencies, independent of this frame's light draw
     // list. Published frames retain the answer from their own publication.
     bool bakeLightsCurrent(scene::BakeLightScope scope = scene::BakeLightScope::Combined) const;
+    // setBakeScene requests that got as far as copying the scene: captured,
+    // refused, and the line of bake_scene.cpp that refused the last one.
+    struct BakeRequests {
+      uint64_t captures = 0, count = 0;
+      int line = 0;
+    };
+    const BakeRequests &bakeRequests() const { return m_bakeRefusals; }
     size_t retainedCount() const { return m_retained.size(); }
     const scene::RetainedStatistics &retainedStatistics() const { return m_retainedStats; }
     // DrawRetainedInstances calls after which a moved instance returns to static.
@@ -250,6 +257,15 @@ namespace remix {
     // effect at the next drawRetained; switching bumps staticEpoch.
     void setPersistentStatic(bool enabled);
     bool persistentStatic() const { return m_staticEnabled; }
+    // Visibility culling of scene instances ("rtx.native.scene.rasterVisibilityCulling"):
+    // while on, drawRetained leaves out the instances with camera culling by
+    // visibility (remixapi_InstanceInfoCameraCullingEXT) whose clusters of the
+    // visibility partition (setVisibilityPartition) the world camera's cluster
+    // cannot see, as a host's own renderer does with its potentially visible
+    // set. For a consumer that draws the camera's view only (the raster
+    // backend): shadows, reflections and rays need what the camera does not
+    // see. Takes effect at the next drawRetained.
+    void setRetainedVisibilityCull(bool enabled) { m_retainedCull = enabled; }
     // This frame's members are drawn through the static set, not m_draws.
     // Cleared by finishFrame and by expandStatic.
     bool staticDrawn() const { return m_staticDrawn; }
@@ -548,6 +564,7 @@ namespace remix {
       uint64_t authoredRevision = 0, runtimeShape = 0;
     };
     std::vector<BakeStyledDependency> m_bakeStyledLights;
+    BakeRequests m_bakeRefusals;
     bool bakeRequestCurrent(const remixapi_BakeSceneInfoEXT &info) const;
     // A profile's number (+ 1) by its text's hash; the profile for an IES text.
     std::shared_ptr<const std::vector<float>> m_iesProfiles;
@@ -634,6 +651,9 @@ namespace remix {
         expandStatic();
     }
     bool m_staticEnabled = false, m_staticDrawn = false;
+    bool m_retainedCull = false;
+    std::vector<int32_t> m_clusterScratch;
+    bool retainedUnseen(scene::RetainedInstance &entry, const scene::VisibilityPartition &partition, int32_t eye);
     uint64_t m_staticEpoch = 1;
     size_t m_staticDraws = 0, m_staticEmissive = 0;
     std::vector<std::pair<size_t, uint32_t>> m_staticPlacement;

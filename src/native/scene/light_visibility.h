@@ -35,6 +35,10 @@ namespace remix::scene {
     SegmentResult firstSolid(const float start[3], const float end[3], uint32_t budget = 4096) const;
     // Cluster of a point, or -1.
     int32_t cluster(const float point[3]) const;
+    // The clusters of the leaves a box touches (closed partitions only), each
+    // once. False when they cannot be told or are more than limit: out is
+    // then not to be used. A box wholly in solid or outside has none.
+    bool boxClusters(const float low[3], const float high[3], std::vector<int32_t> &out, size_t limit) const;
     bool visible(int32_t from, int32_t to) const {
       return (visibility[size_t(from) * rowBytes + uint32_t(to) / 8] >> (uint32_t(to) % 8)) & 1;
     }

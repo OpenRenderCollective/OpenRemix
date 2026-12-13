@@ -117,6 +117,10 @@ namespace remix::config {
     // them, updated only where they change, instead of rebuilding their
     // frame tables every frame. Output-identical.
     bool persistentStatic = true;
+    // The raster backend leaves out scene instances the camera's cluster of
+    // the host's visibility partition cannot see
+    // (NativeResources::setRetainedVisibilityCull).
+    bool rasterVisibilityCulling = true;
     // Diagnostic: rebuild the kept static tables every frame and compare;
     // the first difference is logged and shown in Diagnostics.
     bool persistentStaticValidation = false;

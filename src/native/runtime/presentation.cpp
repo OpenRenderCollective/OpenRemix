@@ -608,6 +608,9 @@ namespace remix {
           frame.expandStatic();
         // From the next replay on; the tracer reads the setting this frame.
         m_raster.setPersistentStatic(settings.persistentStatic && traceStatic);
+        m_raster.setRetainedVisibilityCull(settings.rasterVisibilityCulling && m_backend == config::Backend::Raster &&
+                                           m_targetBackend == config::Backend::Raster && !m_loading &&
+                                           !m_freeCamera.enabled);
         m_raster.publishStaticSetting(frame);
         if (m_pathTracer)
           m_pathTracer->setStaticValidation(settings.persistentStatic && settings.persistentStaticValidation);
@@ -915,6 +918,9 @@ namespace remix {
           m_raster.expandStatic();
         // From the next replay on.
         m_raster.setPersistentStatic(settings.persistentStatic && traceStatic);
+        m_raster.setRetainedVisibilityCull(settings.rasterVisibilityCulling && m_backend == config::Backend::Raster &&
+                                           m_targetBackend == config::Backend::Raster && !m_loading &&
+                                           !m_freeCamera.enabled);
         if (m_pathTracer)
           m_pathTracer->setStaticValidation(settings.persistentStatic && settings.persistentStaticValidation);
       }

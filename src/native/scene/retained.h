@@ -94,6 +94,17 @@ namespace remix::scene {
     uint64_t freshRetire = ~0ull; // NativeResources' retire generation it was last found not stale at
     uint32_t surfaceCount = 0;
     uint32_t replicaSlot = ~0u;   // publishFrame: its slot in the published replica, when still valid
+    // Visibility culling (NativeResources::setRetainedVisibilityCull): the
+    // partition's clusters its world bounds touch, found for these records
+    // (clustersRevision) in this partition (clustersPartition). clustersAll:
+    // not told apart (no camera culling by visibility asked for, a skinned,
+    // sky or view-model draw, too many clusters, none): always drawn.
+    uint64_t clustersRevision = ~0ull, clustersPartition = ~0ull;
+    bool clustersAll = true;
+    // In the entry itself: the replay reads them for every instance.
+    static constexpr uint32_t maxClusters = 16;
+    uint32_t clusterCount = 0;
+    std::array<int32_t, maxClusters> clusters{};
     std::shared_ptr<Mesh> mesh;                       // what the mesh handle resolved to
     std::vector<std::shared_ptr<Material>> resolved;  // what the material handles resolved to
     std::vector<Draw> records;                        // instance-major, surfaceCount per instance
@@ -106,6 +117,11 @@ namespace remix::scene {
     // Persistent static set: members drawn by this replay and their draws
     // (both included above), and handles whose membership or records changed.
     uint64_t staticMembers = 0, staticDraws = 0, staticChanges = 0;
+    // Visibility culling: whether this replay culled (the camera in a
+    // cluster), instances left out as unseen from it, and instances that are
+    // always drawn (RetainedInstance::clustersAll).
+    bool culling = false;
+    uint64_t unseen = 0, unrestricted = 0;
   };
 
   // Whether every record of a retained instance can be traced through the

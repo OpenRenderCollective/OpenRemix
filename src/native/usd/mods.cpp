@@ -100,6 +100,8 @@ namespace remix::usd {
       uint64_t scanEpoch = 0;
       Clock::time_point next{}, changed{};
     } state;
+    // Changes whenever state.active.meshes may have (modMeshGeneration).
+    uint64_t meshGeneration = 1;
     std::vector<std::string> paths(const std::string &directory) {
       std::vector<std::string> result;
       std::error_code error;
@@ -430,6 +432,7 @@ namespace remix::usd {
       // A set's tables and JSON are large: the Present thread does not free them.
       state.retiring = std::async(std::launch::async, [old = std::move(state.active)] {});
       state.active = std::move(published->set);
+      ++meshGeneration;
       state.generation = published->generation;
       // A toggle during the load is not in this set's tables.
       state.reindex = state.active.partsVersion != state.partsVersion;
@@ -585,6 +588,7 @@ namespace remix::usd {
       resources.destroyLight(light);
     state.submissions.clear();
     state = State{};
+    ++meshGeneration;
   }
   remixapi_ErrorCode configureMods(const char *directory, double meters, uint32_t axis, bool watch) {
     if (!directory || !std::isfinite(meters) || meters <= 0 || axis < 1 || axis > 2)
@@ -673,6 +677,7 @@ namespace remix::usd {
     if (state.reindex) {
       state.reindex = false;
       index(state.active, state.modParts, state.modsEnabled, state.partsVersion);
+      ++meshGeneration;
       applyMaterials(resources);
     } else if (state.materialOverridesDirty) {
       applyMaterialOverrides(resources);
@@ -722,6 +727,15 @@ namespace remix::usd {
       launch(true);
     }
   }
+  bool modNamesMesh(uint64_t key, const uint64_t *alternates, uint32_t alternateCount) {
+    if (state.active.meshes.contains(key))
+      return true;
+    for (uint32_t i = 0; i < alternateCount; ++i)
+      if (alternates[i] && state.active.meshes.contains(alternates[i]))
+        return true;
+    return false;
+  }
+  uint64_t modMeshGeneration() { return meshGeneration; }
   bool modInstance(NativeResources &resources, const remixapi_InstanceInfo &info, uint64_t originalHash,
                    const uint64_t *alternates, uint32_t alternateCount) {
     auto it = state.active.meshes.find(originalHash ? originalHash : uint64_t(reinterpret_cast<uintptr_t>(info.mesh)));

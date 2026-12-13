@@ -69,6 +69,49 @@ namespace remix::scene {
     return c >= 0 && uint32_t(c) < clusterCount ? c : -1;
   }
 
+  bool VisibilityPartition::boxClusters(const float low[3], const float high[3], std::vector<int32_t> &out,
+                                        size_t limit) const {
+    out.clear();
+    if (!closed || nodes.empty() || !clusterCount)
+      return false;
+    float center[3], extent[3];
+    for (int c = 0; c < 3; ++c) {
+      if (!std::isfinite(low[c]) || !std::isfinite(high[c]) || low[c] > high[c])
+        return false;
+      center[c] = .5f * (low[c] + high[c]);
+      extent[c] = .5f * (high[c] - low[c]);
+    }
+    int32_t stack[256];
+    uint32_t depth = 0, budget = 8192;
+    stack[depth++] = 0;
+    while (depth) {
+      if (!budget--)
+        return false;
+      const int32_t index = stack[--depth];
+      if (index < 0) {
+        const size_t leaf = size_t(-1 - int64_t(index));
+        const int32_t c = leaf < leafClusters.size() ? leafClusters[leaf] : -1;
+        if (c < 0 || uint32_t(c) >= clusterCount || std::find(out.begin(), out.end(), c) != out.end())
+          continue;
+        if (out.size() >= limit)
+          return false;
+        out.push_back(c);
+        continue;
+      }
+      const auto &n = nodes[size_t(index)];
+      const float distance = n.plane[0] * center[0] + n.plane[1] * center[1] + n.plane[2] * center[2] - n.plane[3];
+      const float reach =
+          std::abs(n.plane[0]) * extent[0] + std::abs(n.plane[1]) * extent[1] + std::abs(n.plane[2]) * extent[2];
+      if (!std::isfinite(distance) || !std::isfinite(reach) || depth + 2 > std::size(stack))
+        return false;
+      if (distance + reach >= 0)
+        stack[depth++] = n.children[0];
+      if (distance - reach < 0)
+        stack[depth++] = n.children[1];
+    }
+    return true;
+  }
+
   VisibilityPartition::VisibleCount VisibilityPartition::visibleLeaves(int32_t a, int32_t b,
                                                                        std::vector<uint32_t> &bits) const {
     VisibleCount count;

@@ -13,6 +13,7 @@
 #include <array>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #endif
 
@@ -39,8 +40,31 @@ namespace {
     bool hasIdentity = false, hasKeys = false, hasBlend = false, hasCulling = false, hasMaterial = false;
     bool visible = true;   // as the host has it
     bool replaced = false; // a mod drew in its place at the last draw: the kept instance is hidden
+    bool named() const {
+      const uint64_t key =
+          replacement.meshHash ? replacement.meshHash : uint64_t(reinterpret_cast<uintptr_t>(info.mesh));
+      return remix::usd::modNamesMesh(key, hasKeys ? keyValues.data() : nullptr, hasKeys ? keys.count : 0);
+    }
   };
   std::unordered_map<uint64_t, std::unique_ptr<Replaceable>> g_replaceable;
+  // Of those, the ones a mod names (as of g_offeredGeneration, a
+  // usd::modMeshGeneration()): only these are offered to the mods each frame.
+  // Most of a map's props are named by none, and walking all of them every
+  // frame was a third of DrawSceneInstancesEXT (gm_voidplaces: 8000 props,
+  // 0.46 ms).
+  std::unordered_set<uint64_t> g_offered;
+  uint64_t g_offeredGeneration = 0;
+
+  void keep(uint64_t handle, std::unique_ptr<Replaceable> kept) {
+    // (A set of mods not looked at yet is looked at whole, at the next draw.)
+    if (g_offeredGeneration == remix::usd::modMeshGeneration() && kept->named())
+      g_offered.insert(handle);
+    g_replaceable[handle] = std::move(kept);
+  }
+  void forget(uint64_t handle) {
+    g_replaceable.erase(handle);
+    g_offered.erase(handle);
+  }
 
   struct Header {
     remixapi_StructType sType;
@@ -128,13 +152,13 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_AddSceneInstancesEXT(const re
         outInstances[added] = resources.createRetained(infos[added]);
 #if REMIX_HAS_USD
         if (auto kept = replaceable(infos[added]))
-          g_replaceable[outInstances[added]] = std::move(kept);
+          keep(outInstances[added], std::move(kept));
 #endif
       }
     } catch (...) {
 #if REMIX_HAS_USD
       for (uint32_t i = 0; i < added; ++i)
-        g_replaceable.erase(outInstances[i]);
+        forget(outInstances[i]);
 #endif
       // All or nothing: a refused description takes the ones before it along.
       resources.destroyRetained(outInstances, added);
@@ -157,11 +181,11 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSceneInstanceEXT(uint64_t 
       visible = found->second->visible;
       if (found->second->replaced)
         show(resources, instance, visible);
-      g_replaceable.erase(found);
+      forget(instance);
     }
     if (auto kept = replaceable(*info)) {
       kept->visible = visible;
-      g_replaceable[instance] = std::move(kept);
+      keep(instance, std::move(kept));
     }
 #endif
   });
@@ -200,7 +224,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_RemoveSceneInstancesEXT(const
     resources.destroyRetained(instances, count);
 #if REMIX_HAS_USD
     for (uint32_t i = 0; instances && i < count; ++i)
-      g_replaceable.erase(instances[i]);
+      forget(instances[i]);
 #endif
   });
 }
@@ -208,7 +232,21 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_RemoveSceneInstancesEXT(const
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawSceneInstancesEXT(const float *origin) {
   return resourceCall([&](auto &resources) {
 #if REMIX_HAS_USD
-    for (auto &[handle, kept] : g_replaceable) {
+    const auto began = std::chrono::steady_clock::now();
+    // Another set of mods: which instances it names, and those a mod drew in
+    // place of until now, which are shown again below if it no longer does.
+    if (const uint64_t generation = remix::usd::modMeshGeneration(); generation != g_offeredGeneration) {
+      g_offeredGeneration = generation;
+      g_offered.clear();
+      for (const auto &[handle, kept] : g_replaceable)
+        if (kept->replaced || kept->named())
+          g_offered.insert(handle);
+    }
+    for (const uint64_t handle : g_offered) {
+      const auto found = g_replaceable.find(handle);
+      if (found == g_replaceable.end())
+        continue;
+      auto *kept = found->second.get();
       bool replaced = false;
       if (kept->visible) {
         auto info = described(*kept);
@@ -224,8 +262,12 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawSceneInstancesEXT(const f
         show(resources, handle, kept->visible && !replaced);
       }
     }
+    const auto offered = std::chrono::steady_clock::now();
+    g_sceneDrawNanoseconds[0] += uint64_t((offered - began).count());
 #endif
+    const auto replayBegan = std::chrono::steady_clock::now();
     resources.drawRetained(origin);
+    g_sceneDrawNanoseconds[1] += uint64_t((std::chrono::steady_clock::now() - replayBegan).count());
 #if REMIX_HAS_USD
     remix::usd::captureSceneInstances(resources, origin);
 #endif

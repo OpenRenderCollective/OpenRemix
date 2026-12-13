@@ -308,6 +308,21 @@ namespace {
                         (unsigned long long)breakdown.rasterDraws, (unsigned long long)breakdown.rasterCulledDraws,
                         breakdown.rasterPrepareMilliseconds, breakdown.compositeMilliseconds);
           text += line;
+          {
+            const auto &retained = g_runtime.raster().retainedStatistics();
+            std::snprintf(line, sizeof(line),
+                          "# scene instances %llu: drawn %llu (%llu draws), visibility culling %s, unseen from the "
+                          "camera's cluster %llu, always drawn %llu\n",
+                          (unsigned long long)retained.registered, (unsigned long long)retained.appended,
+                          (unsigned long long)retained.draws, retained.culling ? "on" : "off",
+                          (unsigned long long)retained.unseen, (unsigned long long)retained.unrestricted);
+            text += line;
+            const auto &bake = g_runtime.raster().bakeRequests();
+            std::snprintf(line, sizeof(line),
+                          "# bake scene requests since launch: captured %llu, refused %llu (last at bake_scene.cpp:%d)\n",
+                          (unsigned long long)bake.captures, (unsigned long long)bake.count, bake.line);
+            text += line;
+          }
           const auto raster = g_runtime.rasterProfile();
           std::snprintf(line, sizeof(line),
                         "# raster prepare %.3f ms: retire %.3f, texture refresh %.3f (%llu), order %.3f, draws %.3f "
@@ -512,6 +527,33 @@ namespace {
                 s.total / n, s.requests / n, s.mutex / n, s.present / n, s.wait / n, s.sleep / n, s.mods / n,
                 s.after / n, s.api / n);
             text += line;
+            {
+              // Those calls by name, the costliest first.
+              struct Named {
+                const char *name;
+                double milliseconds, calls;
+              };
+              std::vector<Named> named;
+              for (auto &total : g_apiCallTotals)
+                if (const char *name = total.name.load(std::memory_order_relaxed))
+                  if (const uint64_t calls = total.calls.exchange(0, std::memory_order_relaxed))
+                    named.push_back({name, double(total.nanoseconds.exchange(0, std::memory_order_relaxed)) / 1e6 / n,
+                                     double(calls) / n});
+              std::sort(named.begin(), named.end(),
+                        [](const Named &a, const Named &b) { return a.milliseconds > b.milliseconds; });
+              text += "# host calls a frame:";
+              for (size_t i = 0; i < named.size() && i < 24; ++i) {
+                std::snprintf(line, sizeof(line), "%s %s %.3f ms (%.1f calls)", i ? "," : "", named[i].name,
+                              named[i].milliseconds, named[i].calls);
+                text += line;
+              }
+              text += "\n";
+              std::snprintf(line, sizeof(line),
+                            "# DrawSceneInstancesEXT a frame: offering to mods %.3f ms, replay %.3f ms\n",
+                            double(std::exchange(g_sceneDrawNanoseconds[0], 0)) / 1e6 / n,
+                            double(std::exchange(g_sceneDrawNanoseconds[1], 0)) / 1e6 / n);
+              text += line;
+            }
             std::snprintf(
                 line, sizeof(line),
                 "# longest interval %.2f ms, the Present call that began it %.2f: dev requests %.2f, API mutex "

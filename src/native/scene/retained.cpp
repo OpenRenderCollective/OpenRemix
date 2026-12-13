@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 // Scene instances (remixapi_AddSceneInstancesEXT), "retained" here: a draw is
 // validated and resolved once, when it is added or re-described, into ready
@@ -313,6 +314,71 @@ namespace remix {
     }
   }
 
+  // Whether the camera's cluster sees none of the entry's. The entry's
+  // clusters are those its records' world bounds touch, found again when the
+  // records or the partition change.
+  bool NativeResources::retainedUnseen(RetainedInstance &e, const VisibilityPartition &partition, int32_t eye) {
+    if (e.clustersRevision != e.revision || e.clustersPartition != partition.version) {
+      e.clustersRevision = e.revision;
+      e.clustersPartition = partition.version;
+      e.clusterCount = 0;
+      float low[3], high[3];
+      std::fill_n(low, 3, std::numeric_limits<float>::max());
+      std::fill_n(high, 3, std::numeric_limits<float>::lowest());
+      bool bounded = true;
+      for (const auto &draw : e.records) {
+        // What the host said the camera does not see from clusters that cannot
+        // see it (remixapi_InstanceInfoCameraCullingEXT VISIBILITY: a map's
+        // 3D skybox geometry, in the map's space but seen from everywhere,
+        // does not say so), where the mesh's own positions are drawn in the
+        // world camera's space.
+        if (!(draw.cameraCull & REMIXAPI_INSTANCE_CAMERA_CULL_VISIBILITY_EXT) ||
+            draw.camera != REMIXAPI_CAMERA_TYPE_WORLD || draw.ui || draw.viewModel || draw.spriteFlags ||
+            draw.backdrop || draw.bones || draw.surface->bonesPerVertex || draw.surface->vertices.empty()) {
+          bounded = false;
+          break;
+        }
+        float lo[3], hi[3];
+        std::fill_n(lo, 3, std::numeric_limits<float>::max());
+        std::fill_n(hi, 3, std::numeric_limits<float>::lowest());
+        for (const auto &vertex : draw.surface->vertices)
+          for (int c = 0; c < 3; ++c) {
+            lo[c] = std::min(lo[c], vertex.position[c]);
+            hi[c] = std::max(hi[c], vertex.position[c]);
+          }
+        const auto &m = draw.model;
+        for (int corner = 0; corner < 8; ++corner) {
+          const float p[3] = {corner & 1 ? hi[0] : lo[0], corner & 2 ? hi[1] : lo[1], corner & 4 ? hi[2] : lo[2]};
+          for (int c = 0; c < 3; ++c) {
+            const float world = m[c] * p[0] + m[4 + c] * p[1] + m[8 + c] * p[2] + m[12 + c];
+            low[c] = std::min(low[c], world);
+            high[c] = std::max(high[c], world);
+          }
+        }
+      }
+      // A wall lies in the planes that part its leaves: its own box touches
+      // the space in front of it by rounding alone, and without it the wall is
+      // in the clusters behind it only. One unit more on every side.
+      for (int c = 0; c < 3; ++c) {
+        low[c] -= 1;
+        high[c] += 1;
+      }
+      e.clustersAll = !bounded || e.records.empty() ||
+                      !partition.boxClusters(low, high, m_clusterScratch, RetainedInstance::maxClusters) ||
+                      m_clusterScratch.empty();
+      if (!e.clustersAll) {
+        e.clusterCount = uint32_t(m_clusterScratch.size());
+        std::copy(m_clusterScratch.begin(), m_clusterScratch.end(), e.clusters.begin());
+      }
+    }
+    if (e.clustersAll)
+      return false;
+    for (uint32_t i = 0; i < e.clusterCount; ++i)
+      if (partition.visible(eye, e.clusters[i]))
+        return false;
+    return true;
+  }
+
   void NativeResources::drawRetained(const float *sceneOrigin) {
     float origin[3] = {};
     if (sceneOrigin) {
@@ -333,12 +399,35 @@ namespace remix {
     m_retainedModGeneration = m_modGeneration;
     m_retainedResourceGeneration = m_resourceGeneration;
     const size_t changes = m_staticChanges.size();
+    // Visibility culling: the cluster of the world camera as the host set it
+    // (-1: none, or outside the world, where everything is drawn).
+    const VisibilityPartition *partition = nullptr;
+    int32_t eyeCluster = -1;
+    if (m_retainedCull && !persistent && !rebase && m_cameraValid[REMIXAPI_CAMERA_TYPE_WORLD] &&
+        m_visibilityPartition && m_visibilityPartition->closed && m_visibilityPartition->clusterCount) {
+      const auto &view = m_authoredViews[REMIXAPI_CAMERA_TYPE_WORLD];
+      float eye[3];
+      for (int c = 0; c < 3; ++c)
+        eye[c] = -(view[c * 4] * view[12] + view[c * 4 + 1] * view[13] + view[c * 4 + 2] * view[14]);
+      if (std::isfinite(eye[0]) && std::isfinite(eye[1]) && std::isfinite(eye[2])) {
+        partition = m_visibilityPartition.get();
+        eyeCluster = partition->cluster(eye);
+      }
+    }
+    stats.culling = eyeCluster >= 0;
     for (size_t index = 0; index < m_retained.size(); ++index) {
       auto &e = m_retained[index];
       // What the entry resolved to can only have been retired if something was
       // since it was last found current.
+      // Unseen from the camera's cluster: left out below, and not looked at
+      // for retired objects until it is seen (freshRetire stays behind). A
+      // game creates and destroys meshes every frame, so that look, at every
+      // instance of a map, was most of a replay's time.
+      const bool unseen = eyeCluster >= 0 && e.visible && e.placed && !e.records.empty() && !e.description.halo &&
+                          !e.description.maskSource && !modsChanged && !(resourcesChanged && e.watch) &&
+                          retainedUnseen(e, *partition, eyeCluster);
       bool stale = false;
-      if (e.visible && e.freshRetire != m_retireGeneration) {
+      if (!unseen && e.visible && e.freshRetire != m_retireGeneration) {
         stale = retainedStale(e);
         if (!stale)
           e.freshRetire = m_retireGeneration;
@@ -399,6 +488,11 @@ namespace remix {
         appendMask(e.description.maskParameters, std::vector<Draw>(e.records), rebase ? origin : nullptr);
         continue;
       }
+      if (unseen) {
+        ++stats.unseen;
+        continue;
+      }
+      stats.unrestricted += eyeCluster >= 0 && e.clustersAll;
       if (pendingDrawCount() + e.records.size() > 65536) {
         ++stats.overCapacity; // DrawInstance's per-frame limit.
         continue;
