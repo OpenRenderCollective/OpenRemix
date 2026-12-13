@@ -4852,10 +4852,12 @@ void main() {
     // (Sheet path roulette: a kept path counts 1 / chance; a pixel whose
     // path the start left out traces none here either.)
     float pathScale=1;bool useQueued=false;
-    if(sheetRound&&traces==1u&&!patchTrace) {
+    // (Without the sheet round as well, the path traced here: sparse
+    // rendering, where this pass took 3.7 ms of a 14 ms frame over water.)
+    if(traces==1u&&!patchTrace) {
       const float chance=sheetPathChance(hit,pixel);
       pathScale=1/chance;
-      if(sheetPathQueued(queued))useQueued=true;
+      if(sheetRound&&sheetPathQueued(queued))useQueued=true;
       else if(!sheetPathKept(pixel,chance))traces=0u;
     }
     emissiveSpecularFromPaths=bounces>0u;
