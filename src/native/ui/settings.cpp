@@ -1487,11 +1487,17 @@ namespace remix {
     auto &options = settings.trace;
     const bool rrActive = uiReconstruction().denoises;
     if (ui::Panel panel{"Translucency", ImGuiTreeNodeFlags_DefaultOpen}) {
-      ui::Checkbox("Denoise translucent surfaces", &options.translucencyDenoiser);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Filters single-layer surface lighting with its own motion and depth.\n"
-                          "Uses NRD, including before DLSS RR; overlapping layers retain their existing rendering.");
-      if (options.translucencyDenoiser)
+      // Shown off with Ray Reconstruction, which leaves the stored choice alone.
+      bool translucencyDenoiser = options.translucencyDenoiser && !rrActive;
+      ImGui::BeginDisabled(rrActive);
+      if (ui::Checkbox("Denoise translucent surfaces", &translucencyDenoiser))
+        options.translucencyDenoiser = translucencyDenoiser;
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", rrActive ? "Not with Ray Reconstruction, which denoises these surfaces itself."
+                                         : "Filters single-layer surface lighting with its own motion and depth.\n"
+                                           "Uses NRD; overlapping layers retain their existing rendering.");
+      if (options.translucencyDenoiser && !rrActive)
         ImGui::TextDisabled("Surface filter: %s", m_pathTracer && m_pathTracer->translucencyDenoiserActive()
                                                       ? "active"
                                                       : "inactive (requires NRD and translucent surfaces)");

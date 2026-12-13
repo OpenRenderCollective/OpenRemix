@@ -1128,8 +1128,10 @@ namespace remix {
                               std::any_of(resources.draws().begin(), resources.draws().end(),
                                           [](const auto &draw) { return draw.traced() && !draw.material->pbr; });
     // Table entries with blending enabled (state[3] bit 1): blended geometry.
-    temporalFrame.translucency[0] = denoiser && (postReblur || (rrActive() && postCapabilities.reblurShSupported)) &&
-                                    options.translucencyDenoiser && hasBlendedGeometry;
+    // Not with DLSS RR, which denoises the composed frame: the filter before
+    // it cost more (35 against 33 ms over water at 1080p) for no visible gain.
+    temporalFrame.translucency[0] =
+        denoiser && postReblur && !rrActive() && options.translucencyDenoiser && hasBlendedGeometry;
     temporalFrame.translucency[1] = denoiser && postReblur && !rrActive() && options.translucencyReuse &&
                                     options.bounces > 0 && options.indirectClamp == 0 && !debugView &&
                                     hasBlendedGeometry;
