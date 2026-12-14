@@ -33,6 +33,17 @@ float ggxG2(float ni,float no,float alpha) {
   float li=sqrt(1+a2*(1/(ni*ni)-1)),lo=sqrt(1+a2*(1/(no*no)-1));
   return 2/(li+lo);
 }
+// The same with an alpha along each tangent axis (Heitz 2014): h, wi and wo
+// in the tangent frame. Equal alphas give the functions above.
+float ggxD(vec3 h,vec2 alpha) {
+  float den=h.x*h.x/(alpha.x*alpha.x)+h.y*h.y/(alpha.y*alpha.y)+h.z*h.z;
+  return 1/(eonPi*alpha.x*alpha.y*den*den);
+}
+float ggxLambdaRoot(vec3 v,vec2 alpha) {
+  return sqrt(1+(alpha.x*alpha.x*v.x*v.x+alpha.y*alpha.y*v.y*v.y)/(v.z*v.z));
+}
+float ggxG1(vec3 v,vec2 alpha) { return 2/(1+ggxLambdaRoot(v,alpha)); }
+float ggxG2(vec3 wi,vec3 wo,vec2 alpha) { return 2/(ggxLambdaRoot(wi,alpha)+ggxLambdaRoot(wo,alpha)); }
 // Directional albedo of single-scattering GGX (F = 1, height-correlated
 // Smith), integrated with visible-normal sampling: rows perceptual roughness
 // 0..1, columns cos(view) 0..1, 16 steps each.
@@ -77,6 +88,22 @@ vec3 ggxMultiScatter(vec3 f0,float roughness,float no) {
 // (openFresnel), the coat's lobe (a second GGX, in the specular signal) and
 // the fuzz's (openFuzzLobe, in the diffuse signal: its light is sampled with
 // the diffuse lobe's cosine).
+// The base reflection's GGX alphas along hit.tangent and across it: equal but
+// on an OpenPBR surface with specular_roughness_anisotropy (surfaceHit).
+vec2 baseAlphas(Hit hit) {
+  float alpha=max(.001,hit.rm.x*hit.rm.x),anisotropy=length(hit.tangent);
+  if(anisotropy<=0||hit.sheetIndex!=0u)return vec2(alpha);
+  float along=openTangentAlpha(alpha,anisotropy);
+  return vec2(along,max(.001,(1-anisotropy)*along));
+}
+// The frame directions are sampled in: about the shading normal, its x along
+// hit.tangent where the surface has one.
+mat3 hitBasis(Hit hit) {
+  float anisotropy=length(hit.tangent);
+  if(anisotropy<=0)return shadingBasis(hit.n);
+  vec3 t=hit.tangent/anisotropy;
+  return mat3(t,cross(hit.n,t),hit.n);
+}
 void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   diffuse=specular=vec3(0);
   float ni=dot(hit.n,wi),no=dot(hit.n,hit.wo);
@@ -94,7 +121,13 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   float alpha=max(.001,hit.rm.x*hit.rm.x);
   if(dot(hit.ng,wi)>0) {
     float nh=max(0,dot(hit.n,h));
-    specular=f*ggxMultiScatter(f0,hit.rm.x,no)*(ggxD(nh,alpha)*ggxG2(ni,no,alpha)/(4*ni*no));
+    vec2 alphas=baseAlphas(hit);
+    float lobe;
+    if(alphas.x!=alphas.y) {
+      mat3 toTangent=transpose(hitBasis(hit));
+      lobe=ggxD(toTangent*h,alphas)*ggxG2(toTangent*wi,toTangent*hit.wo,alphas);
+    } else lobe=ggxD(nh,alpha)*ggxG2(ni,no,alpha);
+    specular=f*ggxMultiScatter(f0,hit.rm.x,no)*(lobe/(4*ni*no));
     if(coat.x>0) {
       float coatAlpha=max(.001,coat.y*coat.y);
       specular+=vec3(coat.x*openSchlick(coat.z*.25,vh)*ggxD(nh,coatAlpha)*ggxG2(ni,no,coatAlpha)/(4*ni*no));
@@ -195,8 +228,8 @@ float specularSpread(float roughness) {
 float diffuseLikeMotion(Hit hit) {
   return hit.pbr?mix(diffuseShare(hit),1,specularSpread(hit.rm.x)):1;
 }
-// Heitz 2018 GGX visible-normal sampling (isotropic), followed by reflection.
-vec3 sampleGgx(vec3 wo,float alpha,vec2 u) {
+// Heitz 2018 GGX visible-normal sampling, followed by reflection.
+vec3 sampleGgx(vec3 wo,vec2 alpha,vec2 u) {
   vec3 v=normalize(vec3(alpha*wo.xy,wo.z));
   float lensq=dot(v.xy,v.xy);
   vec3 t1=lensq>0?vec3(-v.y,v.x,0)/sqrt(lensq):vec3(1,0,0);
@@ -207,6 +240,12 @@ vec3 sampleGgx(vec3 wo,float alpha,vec2 u) {
   vec3 nh=x*t1+y*t2+sqrt(max(0,1-x*x-y*y))*v;
   vec3 h=normalize(vec3(alpha*nh.xy,max(0,nh.z)));
   return reflect(-wo,h);
+}
+vec3 sampleGgx(vec3 wo,float alpha,vec2 u) { return sampleGgx(wo,vec2(alpha),u); }
+// The density sampleGgx draws wi with about wo.
+float ggxPdf(vec3 wo,vec3 wi,vec2 alpha) {
+  vec3 h=normalize(wi+wo);
+  return alpha.x!=alpha.y?ggxD(h,alpha)*ggxG1(wo,alpha)/(4*wo.z):ggxD(max(0,h.z),alpha.x)*ggxG1(wo.z,alpha.x)/(4*wo.z);
 }
 // The PDF of the last direction materialSample or lobeSample drew (0: none),
 // which widens a path's ray cone.
@@ -226,18 +265,18 @@ vec3 materialSample(Hit hit,out vec3 direction,out vec3 specularWeight) {
     samplePdf=max(dot(direction,hit.n),0.)/eonPi;
     return dot(direction,hit.ng)>0?hit.color.rgb:vec3(0);
   }
-  mat3 basis=shadingBasis(hit.n);
+  mat3 basis=hitBasis(hit);
   vec3 wo=transpose(basis)*hit.wo;
   if(wo.z<=0){direction=hit.n;return vec3(0);}
   float p=specularProbability(hit),choice=random();
   vec2 u=directionRandom();
-  float alpha=max(.001,hit.rm.x*hit.rm.x),coatAlpha,coat=coatShare(hit,coatAlpha);
-  vec3 wi=choice<p?sampleGgx(wo,choice<p*coat?coatAlpha:alpha,u):eonSample(wo,hit.rm.x,u.x,u.y).xyz;
+  float coatAlpha,coat=coatShare(hit,coatAlpha);
+  vec2 alpha=baseAlphas(hit);
+  vec3 wi=choice<p?sampleGgx(wo,choice<p*coat?vec2(coatAlpha):alpha,u):eonSample(wo,hit.rm.x,u.x,u.y).xyz;
   direction=aboveSurface(basis*wi,hit.ng);
   if(wi.z<=0||dot(direction,hit.ng)<=0)return vec3(0);
-  vec3 h=normalize(wi+wo);
-  float specPdf=ggxD(max(0,h.z),alpha)*ggxG1(wo.z,alpha)/(4*wo.z);
-  if(coat>0)specPdf=mix(specPdf,ggxD(max(0,h.z),coatAlpha)*ggxG1(wo.z,coatAlpha)/(4*wo.z),coat);
+  float specPdf=ggxPdf(wo,wi,alpha);
+  if(coat>0)specPdf=mix(specPdf,ggxPdf(wo,wi,vec2(coatAlpha)),coat);
   float pdf=p*specPdf+(1-p)*eonPdf(wo,wi,hit.rm.x);
   samplePdf=pdf;
   vec3 diffuse,specular;materialLobes(hit,direction,diffuse,specular);
@@ -255,19 +294,19 @@ vec3 materialSample(Hit hit,out vec3 direction) {
 // distances. The caller divides by the selection probability.
 vec3 lobeSample(Hit hit,bool diffuseLobe,out vec3 direction) {
   samplePdf=0;
-  mat3 basis=shadingBasis(hit.n);
+  mat3 basis=hitBasis(hit);
   vec3 wo=transpose(basis)*hit.wo;
   if(wo.z<=0){direction=hit.n;return vec3(0);}
   vec2 u=directionRandom();
-  float alpha=max(.001,hit.rm.x*hit.rm.x),coatAlpha=0,coat=diffuseLobe?0:coatShare(hit,coatAlpha);
-  vec3 wi=diffuseLobe?eonSample(wo,hit.rm.x,u.x,u.y).xyz:sampleGgx(wo,coat>0&&random()<coat?coatAlpha:alpha,u);
+  float coatAlpha=0,coat=diffuseLobe?0:coatShare(hit,coatAlpha);
+  vec2 alpha=baseAlphas(hit);
+  vec3 wi=diffuseLobe?eonSample(wo,hit.rm.x,u.x,u.y).xyz:sampleGgx(wo,coat>0&&random()<coat?vec2(coatAlpha):alpha,u);
   direction=aboveSurface(basis*wi,hit.ng);
   if(wi.z<=0||dot(direction,hit.ng)<=0)return vec3(0);
   vec3 diffuse,specular;materialLobes(hit,direction,diffuse,specular);
   if(diffuseLobe){samplePdf=eonPdf(wo,wi,hit.rm.x);return diffuse*(wi.z/max(samplePdf,1e-20));}
-  vec3 h=normalize(wi+wo);
-  float pdf=ggxD(max(0,h.z),alpha)*ggxG1(wo.z,alpha)/(4*wo.z);
-  if(coat>0)pdf=mix(pdf,ggxD(max(0,h.z),coatAlpha)*ggxG1(wo.z,coatAlpha)/(4*wo.z),coat);
+  float pdf=ggxPdf(wo,wi,alpha);
+  if(coat>0)pdf=mix(pdf,ggxPdf(wo,wi,vec2(coatAlpha)),coat);
   samplePdf=pdf;
   return specular*(wi.z/max(pdf,1e-20));
 }

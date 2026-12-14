@@ -777,7 +777,7 @@ Layers surfaceLayers(Surface s) {
   l.coat=coat.x;l.coatRoughness=coat.y;l.coatColor=tint.rgb;l.coatDarkening=tint.a;
   l.coatIor=unpackHalf2x16(s.layers1.z).x;
   vec4 fuzz=unpackUnorm4x8(s.layers1.x),rest=unpackUnorm4x8(s.layers1.y);
-  l.fuzzColor=fuzz.rgb;l.fuzz=fuzz.a;l.fuzzRoughness=rest.r;l.baseWeight=rest.g;
+  l.fuzzColor=fuzz.rgb;l.fuzz=fuzz.a;l.fuzzRoughness=rest.r;l.baseWeight=rest.g;l.anisotropy=rest.b;
   return l;
 }
 bool filmed(Surface s) { return s.film.x>0&&(frame.pathConfig.w&0x200u)==0u; }

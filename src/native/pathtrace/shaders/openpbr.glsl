@@ -15,7 +15,7 @@ struct Layers {
   vec3 specularColor; float specularWeight; float specularF0;
   vec3 coatColor; float coat; float coatRoughness; float coatIor; float coatDarkening;
   vec3 fuzzColor; float fuzz; float fuzzRoughness;
-  float baseWeight;
+  float baseWeight; float anisotropy;
 };
 float openSquare(float v) { return v*v; }
 // A dielectric's reflectance at normal incidence, by its index over the
@@ -74,4 +74,10 @@ vec3 openFresnel(vec3 f0,vec3 color,float metal,float mu) {
   float m=clamp(1-mu,0.f,1.f),m2=m*m,m5=m2*m2*m;
   vec3 dip=(f0*.53734f+vec3(.46266f))*(vec3(1)-color)*(metal*17.6514f*mu*m5*m);
   return max(f0+(mix(color,vec3(1),metal)-f0)*m5-dip,vec3(0));
+}
+// specular_roughness_anisotropy: the GGX alpha along the tangent, by the
+// isotropic one (the roughness squared); the one across it is that times
+// 1-anisotropy.
+float openTangentAlpha(float alpha,float anisotropy) {
+  return min(1.f,alpha*sqrt(2/(1+openSquare(1-anisotropy))));
 }

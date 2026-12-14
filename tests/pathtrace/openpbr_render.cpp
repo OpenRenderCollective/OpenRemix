@@ -178,6 +178,7 @@ int main(int argc, char **argv) {
   struct Result {
     std::array<double, 3> centre{}, rim{};
     double peak = 0; // the brightest pixel's green: the sun's highlight
+    double stretch = 0; // the highlight's extent along x over its extent along y
   };
   auto capture = [&](const char *name) {
     ok(api.CreateMaterial(&material, &mat));
@@ -206,13 +207,26 @@ int main(int argc, char **argv) {
         for (int channel = 0; channel < 3; ++channel)
           (region ? result.rim : result.centre)[channel] += std::pow(bytes[(y * w + x) * 4 + channel] / 255., 2.2);
       }
+    // The highlight: the columns and the rows with several pixels above
+    // half the peak (a stray bright sample is not the highlight).
+    std::vector<int> columns(w), rows(h);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        if (std::pow(bytes[(y * w + x) * 4 + 1] / 255., 2.2) > .5 * result.peak) {
+          ++columns[x];
+          ++rows[y];
+        }
+    const auto wide = [](const std::vector<int> &counts) {
+      return double(std::count_if(counts.begin(), counts.end(), [](int count) { return count >= 4; }));
+    };
+    result.stretch = (wide(columns) / w) / std::max(wide(rows) / h, 1. / h);
     stbi_image_free(bytes);
     for (int channel = 0; channel < 3; ++channel) {
       result.centre[channel] /= std::max(counts[0], 1);
       result.rim[channel] /= std::max(counts[1], 1);
     }
-    std::printf("%-18s centre %.4f %.4f %.4f  rim %.4f %.4f %.4f  peak %.3f\n", name, result.centre[0], result.centre[1],
-                result.centre[2], result.rim[0], result.rim[1], result.rim[2], result.peak);
+    std::printf("%-18s centre %.4f %.4f %.4f  rim %.4f %.4f %.4f  peak %.3f  stretch %.2f\n", name, result.centre[0], result.centre[1],
+                result.centre[2], result.rim[0], result.rim[1], result.rim[2], result.peak, result.stretch);
     std::fflush(stdout);
     return result;
   };
@@ -282,6 +296,12 @@ int main(int argc, char **argv) {
   const auto tinted = capture("metal-edge-tint");
   expect(close(metal.centre, tinted.centre, .1), "The edge tint changed a metal seen head-on");
   expect(tinted.rim[2] < .95 * metal.rim[2], "specular_color does not tint a metal's rim");
+  // specular_roughness_anisotropy: rougher along the tangent (texture U,
+  // the dome's x), so the sun's highlight is drawn out along it.
+  open.specularColor = {1, 1, 1};
+  open.specularRoughnessAnisotropy = .8f;
+  const auto brushed = capture("metal-anisotropic");
+  expect(brushed.stretch > 1.5 * metal.stretch, "Anisotropy does not draw the highlight out along the tangent");
   // Traced primary rays agree with the rasterized ones.
   opaque.albedoConstant = {.6f, .6f, .6f};
   opaque.metallicConstant = 0;

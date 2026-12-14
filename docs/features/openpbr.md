@@ -61,6 +61,12 @@ where a material without the struct uses the specular roughness for both.
   Schlick's at 82 degrees. (The dip does not follow the coat's attenuation or
   `specularWeight`, and on a part-metal texel it is taken from the mixed
   reflectance.)
+- **Anisotropy.** `specularRoughnessAnisotropy` makes the base's reflection
+  rougher along the surface's tangent than across it (OpenPBR's alphas: the
+  tangent's `r²·sqrt(2 / (1 + (1 - a)²))`, the other `1 - a` times that). The
+  tangent is the direction texture U runs in, about the shading normal; there
+  is no `geometry_tangent` input. The multiple-scattering term and what the
+  denoiser is told of the roughness stay the isotropic roughness's.
 - **Coat.** A second GGX reflection of its own roughness and index over the
   base. What is under it is tinted by `coatColor` (the tint seen head-on,
   deeper where the surface is seen at a grazing angle and the path through
@@ -82,8 +88,6 @@ in the diffuse signal.
 
 ## Not rendered
 
-- `specularRoughnessAnisotropy` is validated and kept but reflections stay
-  isotropic: a hit carries no tangent yet.
 - The coat and the fuzz lie on the material's shading normal: there is no
   `geometry_coat_normal`, and no `coat_roughness_anisotropy`.
 - Weights and colours are constants over a surface: there are no maps for the
@@ -138,6 +142,7 @@ with the equations of `openpbr.glsl`), into fields a hit already carries:
 - `hit.metal` (w 2): the whole reflectance at normal incidence, likewise;
 - `hit.rm.x`: the specular roughness as the coat widens it;
 - `hit.sheen`: the fuzz's reflection;
+- `hit.tangent`: the anisotropy's tangent, its length the anisotropy;
 - `hit.layers`: the surface's index, for what remains.
 
 `brdf.glsl` `materialLobes` then adds only the diffuse roughness, the grazing

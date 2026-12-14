@@ -141,5 +141,10 @@ int main() {
       require(near(openFresnel(tint * .04f, tint, 0, mu), tint * openSchlick(.04f, mu)),
               "A dielectric's reflectance is not specular_color times Schlick's");
   }
+  // Anisotropy: none leaves the alpha, all of it takes the tangent's to
+  // sqrt(2) times it, never past 1.
+  require(abs(openTangentAlpha(.25f, 0) - .25f) < 1e-7f && abs(openTangentAlpha(.25f, 1) - .25f * sqrt(2.f)) < 1e-6f &&
+              openTangentAlpha(.9f, 1) == 1,
+          "The tangent's alpha is off OpenPBR's");
   std::puts("OpenPBR layers passed");
 }
