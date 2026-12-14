@@ -2161,6 +2161,54 @@ typedef struct remixapi_MaterialSubsurfaceWeightEXT {
   float weight;
 } remixapi_MaterialSubsurfaceWeightEXT;
 
+// Optional pNext on an opaque MaterialInfo: the surface as an OpenPBR Surface
+// (Academy Software Foundation, specification 1.1), the parameters the
+// material's other structs lack. Path tracing only; other renderers shade
+// the material as without it. It enables PBR shading
+// (remixapi_MaterialInfoPbrEXT is not needed, and may not disable it).
+// What OpenPBR names differently is taken from the material:
+//   base_color              albedo (texture times albedoConstant)
+//   base_metalness          metallic (constant or map)
+//   specular_roughness      roughness (constant or map)
+//   geometry_opacity/normal opacity, alpha test and blending; the normal map
+//   emission_*              emissive colour, intensity and texture
+//   thin_film_*             remixapi_MaterialIridescenceEXT
+//   subsurface_*            remixapi_MaterialInfoOpaqueSubsurfaceEXT
+// The transmission group is not rendered: translucent materials
+// (remixapi_MaterialInfoTranslucentEXT) are not OpenPBR surfaces.
+// Each field is its OpenPBR parameter, with OpenPBR's range; the defaults
+// are OpenPBR's (a zero-initialized struct is not: set every field).
+//   baseWeight 0..1 (1), baseDiffuseRoughness 0..1 (0)
+//   specularWeight 0..8 (1), specularColor 0..1 (1, 1, 1),
+//   specularIor 1..3 (1.5), specularRoughnessAnisotropy 0..1 (0)
+//   coatWeight 0..1 (0), coatColor 0..1 (1, 1, 1), coatRoughness 0..1 (0),
+//   coatIor 1..3 (1.6), coatDarkening 0..1 (1)
+//   fuzzWeight 0..1 (0), fuzzColor 0..1 (1, 1, 1), fuzzRoughness 0..1 (0.5)
+// The coat and the fuzz lie on the material's shading normal
+// (geometry_coat_normal is not a parameter). specularRoughnessAnisotropy is
+// validated and kept, but not rendered yet: reflections stay isotropic.
+// Weights and colours are constants over the surface (no maps yet).
+// Approximations (docs/features/openpbr.md): a metal's reflection tends to
+// specularColor at grazing angles by Schlick's curve, not the F82-tint
+// model's; the fuzz has OpenPBR's strength by angle and roughness but
+// spreads its light as a diffuse surface does; the coat's tint deepens by
+// the angle the surface is seen at, not the light's.
+#define REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT ((remixapi_StructType)0x7fff107c)
+typedef struct remixapi_MaterialOpenPbrEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  float baseWeight, baseDiffuseRoughness;
+  float specularWeight;
+  remixapi_Float3D specularColor;
+  float specularIor, specularRoughnessAnisotropy;
+  float coatWeight;
+  remixapi_Float3D coatColor;
+  float coatRoughness, coatIor, coatDarkening;
+  float fuzzWeight;
+  remixapi_Float3D fuzzColor;
+  float fuzzRoughness;
+} remixapi_MaterialOpenPbrEXT;
+
 // Optional pNext on LightInfo (sphere, rect, disk and cylinder lights): an IES
 // photometric profile, the contents of an IESNA LM-63 file (not
 // null-terminated). The light's radiance in a direction is scaled by the

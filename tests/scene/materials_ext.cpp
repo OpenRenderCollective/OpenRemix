@@ -1051,6 +1051,78 @@ namespace {
     require(r.draws().size() == 1 && !r.draws()[0].wound, "Wound cut: a wireframe overlay was cut");
   }
 
+  // remixapi_MaterialOpenPbrEXT: OpenPBR's parameters on an opaque material.
+  void openPbr() {
+    remix::NativeResources r;
+    remixapi_MaterialInfoOpaqueEXT opaque{};
+    opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
+    opaque.albedoConstant = {1, 1, 1};
+    opaque.opacityConstant = 1;
+    opaque.alphaTestType = 7;
+    remixapi_MaterialOpenPbrEXT open{};
+    open.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT;
+    open.pNext = &opaque;
+    open.baseWeight = .5f;
+    open.baseDiffuseRoughness = .25f;
+    open.specularWeight = 2;
+    open.specularColor = {1, .5f, 0};
+    open.specularIor = 1.5f;
+    open.coatWeight = 1;
+    open.coatColor = {1, 0, 0};
+    open.coatRoughness = .1f;
+    open.coatIor = 1.6f;
+    open.coatDarkening = 1;
+    open.fuzzWeight = .75f;
+    open.fuzzColor = {0, 0, 1};
+    open.fuzzRoughness = .5f;
+    remixapi_MaterialInfo info{};
+    info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+    info.pNext = &open;
+    info.hash = 0xc0;
+    remixapi_MaterialHandle handle;
+    r.createMaterial(info, handle);
+    const auto material = drawn(r, quad(r, 0xc0, handle));
+    const auto &p = material->openPbr;
+    require(material->pbr && p.enabled && p.baseWeight == .5f && p.diffuseRoughness == .25f && p.specularWeight == 2 &&
+                p.specularColor[1] == .5f && p.coatWeight == 1 && p.coatColor[0] == 1 && p.coatColor[1] == 0 &&
+                p.coatRoughness == .1f && p.coatIor == 1.6f && p.fuzzWeight == .75f && p.fuzzColor[2] == 1 &&
+                p.fuzzRoughness == .5f,
+            "OpenPBR: the parameters are the material's, which shades as PBR");
+    // Without it a material has none.
+    info.pNext = &opaque;
+    r.createMaterial(info, handle);
+    require(!drawn(r, quad(r, 0xc1, handle))->openPbr.enabled, "OpenPBR: a material without the struct");
+    info.pNext = &open;
+    const auto invalid = [&](auto change) {
+      const auto saved = open;
+      change();
+      rejected([&] { r.createMaterial(info, handle); });
+      open = saved;
+    };
+    invalid([&] { open.baseWeight = 1.5f; });
+    invalid([&] { open.specularIor = .5f; });
+    invalid([&] { open.specularWeight = -1; });
+    invalid([&] { open.coatIor = 4; });
+    invalid([&] { open.coatColor.y = 2; });
+    invalid([&] { open.fuzzRoughness = std::numeric_limits<float>::quiet_NaN(); });
+    invalid([&] { open.specularRoughnessAnisotropy = -.1f; });
+    // Not with PBR shading switched off, nor on a translucent material.
+    remixapi_MaterialInfoPbrEXT pbr{};
+    pbr.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_EXT;
+    pbr.pNext = &opaque;
+    open.pNext = &pbr;
+    rejected([&] { r.createMaterial(info, handle); });
+    pbr.enabled = 1;
+    r.createMaterial(info, handle);
+    remixapi_MaterialInfoTranslucentEXT translucent{};
+    translucent.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
+    translucent.refractiveIndex = 1.5f;
+    translucent.transmittanceColor = {1, 1, 1};
+    translucent.transmittanceMeasurementDistance = 1;
+    open.pNext = &translucent;
+    rejected([&] { r.createMaterial(info, handle); });
+  }
+
   // Subsurface scattering: RTX Remix's controls, and OpenRemix's weight.
   void subsurface() {
     remix::NativeResources r;
@@ -1419,6 +1491,7 @@ int main() {
   gradientMap();
   woundCut();
   subsurface();
+  openPbr();
   materialBlendType();
   displacement();
   std::puts("Instance material and dynamic textures passed");

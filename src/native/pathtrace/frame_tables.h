@@ -94,9 +94,12 @@ namespace remix::trace::detail {
     // shell marches rebuild a displaced pixel's triangle from its G-buffer
     // record (surface, triangle) in world space.
     scene::Matrix model{};
+    // remixapi_MaterialOpenPbrEXT (layerFields; all zero without it).
+    uint32_t layers[8] = {};
   };
-  static_assert(sizeof(TraceSurface) == 496 && offsetof(TraceSurface, relief) == 400 &&
-                offsetof(TraceSurface, shell) == 416 && offsetof(TraceSurface, model) == 432);
+  static_assert(sizeof(TraceSurface) == 528 && offsetof(TraceSurface, relief) == 400 &&
+                offsetof(TraceSurface, shell) == 416 && offsetof(TraceSurface, model) == 432 &&
+                offsetof(TraceSurface, layers) == 496);
   // IEEE binary16 bits of v, rounded to nearest (subnormals kept).
   inline uint32_t halfBits(float v) {
     uint32_t bits;
@@ -177,6 +180,37 @@ namespace remix::trace::detail {
                  ? 8
                  : (material.normalEncoding == 3 ? 4 : 0) |
                        uint32_t(material.normalTexture && material.normalTexture->pixels.twoChannel);
+  }
+  // remixapi_MaterialOpenPbrEXT (scene::Material::openPbr) as the shaders
+  // read it (scene.glsl surfaceLayers), unorm8 unless noted:
+  //   [0] specular colour RGB | 1 << 24 (enabled)
+  //   [1] half2(the dielectric base's reflectance at normal incidence,
+  //       specular weight): by the specular index (relative to the coat's
+  //       under one), times the weight
+  //   [2] coat weight | coat roughness << 8 | a quarter of the coat's
+  //       reflectance at normal incidence << 16 | diffuse roughness << 24
+  //   [3] coat colour RGB | coat darkening << 24
+  //   [4] fuzz colour RGB | fuzz weight << 24
+  //   [5] fuzz roughness | base weight << 8 | anisotropy << 16
+  //   [6] half(coat index); [7] unused
+  // brdf.glsl reads [0] and [2] at each evaluation, surfaceHit all of it.
+  inline void layerFields(const scene::Material &material, uint32_t layers[8]) {
+    std::fill_n(layers, 8, 0u);
+    const auto &p = material.openPbr;
+    if (!p.enabled)
+      return;
+    const auto unorm = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.f, 1.f) * 255)); };
+    const auto rgb = [&](const float c[3]) { return unorm(c[0]) | unorm(c[1]) << 8 | unorm(c[2]) << 16; };
+    const auto f0 = [](float eta) { return (eta - 1) * (eta - 1) / ((eta + 1) * (eta + 1)); };
+    const float eta = p.specularIor + (p.specularIor / p.coatIor - p.specularIor) * p.coatWeight;
+    layers[0] = rgb(p.specularColor) | 1u << 24;
+    layers[1] = halfBits(std::min(p.specularWeight * f0(eta), .99999f)) | halfBits(p.specularWeight) << 16;
+    layers[2] = unorm(p.coatWeight) | unorm(p.coatRoughness) << 8 | unorm(4 * f0(p.coatIor)) << 16 |
+                unorm(p.diffuseRoughness) << 24;
+    layers[3] = rgb(p.coatColor) | unorm(p.coatDarkening) << 24;
+    layers[4] = rgb(p.fuzzColor) | unorm(p.fuzzWeight) << 24;
+    layers[5] = unorm(p.fuzzRoughness) | unorm(p.baseWeight) << 8 | unorm(p.anisotropy) << 16;
+    layers[6] = halfBits(p.coatIor);
   }
   // A material's thin film (scene::Material::iridescence), but for its
   // thickness map's descriptor (filmMaps[3] bits 0-30, set by assign).
@@ -421,6 +455,7 @@ namespace remix::trace {
     float pbrScaleBias[4] = {1.f, 0.f, 1.f, 0.f};
     float pbrSurface[4] = {0.f, 0.f, 0.f, 1.f};
     uint32_t relief[4] = {}; // TraceSurface::relief
+    uint32_t layers[8] = {}; // TraceSurface::layers
   };
   // One entry of the frame's texture descriptor array, in first-use order:
   // Albedo (sampledMaterial), Map (sampledTexture of *texture) or Emission.
@@ -436,7 +471,7 @@ namespace remix::trace {
   };
   // Byte layouts of the SHARC geometry and scene signatures.
   constexpr size_t staticInstanceBytes = 8 + 4 + sizeof(scene::Matrix) + sizeof(uintptr_t) + 8 + 8;
-  constexpr size_t staticSurfaceBytes = 4 * 4 * 4 + 2 * 4 * 4 + sizeof(SheetMaterial);
+  constexpr size_t staticSurfaceBytes = 4 * 4 * 4 + 2 * 4 * 4 + 8 * 4 + sizeof(SheetMaterial);
   constexpr size_t dynamicInstanceBytes = 8 + 4 + sizeof(scene::Matrix) + 8 + 8;
   constexpr size_t sceneInstanceBytes = sizeof(scene::Matrix) + 8 + 8 + 4 + 4;
   constexpr size_t sceneSurfaceBytes = offsetof(TraceSurface, previousVertices);
@@ -934,6 +969,7 @@ namespace remix::trace {
       std::copy_n(material.albedoBias, 3, entry.pbrSurface);
       entry.pbrSurface[3] = material.normalStrength;
       detail::reliefFields(material, entry.relief);
+      detail::layerFields(material, entry.layers);
       return entry;
     }
 
@@ -1085,9 +1121,11 @@ namespace remix::trace {
       std::copy_n(material.albedoBias, 3, entry.pbrSurface);
       entry.pbrSurface[3] = material.normalStrength;
       std::copy_n(value.relief, 4, entry.relief);
+      detail::layerFields(material, entry.layers);
       append(entry.pbrScaleBias, sizeof(entry.pbrScaleBias));
       append(entry.pbrSurface, sizeof(entry.pbrSurface));
       append(entry.relief, sizeof(entry.relief));
+      append(entry.layers, sizeof(entry.layers));
       return entry;
     }
 
@@ -1222,6 +1260,7 @@ namespace remix::trace {
         std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
         std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
         std::copy_n(entry.relief, 4, value.relief);
+        std::copy_n(entry.layers, 8, value.layers);
         value.vertices = view.vertices.at(surface.surfaceIndex)->address;
         value.model = surface.model;
         shellFields(view, surface.surfaceIndex, value);
@@ -1312,6 +1351,7 @@ namespace remix::trace {
           write(staticCursor, value.material, sizeof(value.material));
           write(staticCursor, value.pbrScaleBias, sizeof(value.pbrScaleBias));
           write(staticCursor, value.pbrSurface, sizeof(value.pbrSurface));
+          write(staticCursor, value.layers, sizeof(value.layers));
           write(staticCursor, &entry.sheet, sizeof(entry.sheet));
         }
         *primaryOut = {model,     uint32_t(next), uint32_t(surface.surface->indices.size()),
@@ -1642,6 +1682,7 @@ namespace remix::trace {
             std::copy_n(entry.subsurfaceMaps, 4, value.subsurfaceMaps);
             std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
             std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
+            std::copy_n(entry.layers, 8, value.layers);
             const uint32_t shellBit = value.relief[0] & 1u << 17;
             std::copy_n(entry.relief, 4, value.relief);
             if (shellBit && (value.relief[0] & 0xffffu))

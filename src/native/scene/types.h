@@ -335,6 +335,17 @@ namespace remix {
         std::shared_ptr<Texture> transmittanceTexture, thicknessTexture, singleScatteringAlbedoTexture, radiusTexture;
         bool operator==(const Subsurface &) const = default;
       } subsurface;
+      // remixapi_MaterialOpenPbrEXT: the OpenPBR Surface parameters the
+      // material has no other field for (base colour, metalness and specular
+      // roughness are albedo, metallic and roughness). Path tracing only.
+      struct OpenPbr {
+        bool enabled = false;
+        float baseWeight = 1, diffuseRoughness = 0;
+        float specularWeight = 1, specularColor[3] = {1, 1, 1}, specularIor = 1.5f, anisotropy = 0;
+        float coatWeight = 0, coatColor[3] = {1, 1, 1}, coatRoughness = 0, coatIor = 1.6f, coatDarkening = 1;
+        float fuzzWeight = 0, fuzzColor[3] = {1, 1, 1}, fuzzRoughness = .5f;
+        bool operator==(const OpenPbr &) const = default;
+      } openPbr;
       float emission[3] = {};
       bool suppressEmissionLight = false;
       // remixapi_MaterialInfoSelfIlluminationEXT: 0 off, else the mask + 1

@@ -532,7 +532,42 @@ namespace remix {
       if ((out.diffusionProfile && scatters) || out.measurementDistance > 0)
         out.weight = sssWeight ? sssWeight->weight : 1;
     }
-    material->pbr = material->transmittanceDistance > 0 ||
+    if (const auto *open = static_cast<const remixapi_MaterialOpenPbrEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT))) {
+      // (The struct's floats are contiguous from baseWeight to fuzzRoughness.)
+      finite(&open->baseWeight, 20);
+      const auto unit = [](float v) { return v >= 0 && v <= 1; };
+      const auto color = [&](const remixapi_Float3D &c) { return unit(c.x) && unit(c.y) && unit(c.z); };
+      const auto index = [](float v) { return v >= 1 && v <= 3; };
+      if (!opaque || (pbr && !pbr->enabled) || !unit(open->baseWeight) || !unit(open->baseDiffuseRoughness) ||
+          open->specularWeight < 0 || open->specularWeight > 8 || !color(open->specularColor) ||
+          !index(open->specularIor) || !unit(open->specularRoughnessAnisotropy) || !unit(open->coatWeight) ||
+          !color(open->coatColor) || !unit(open->coatRoughness) || !index(open->coatIor) ||
+          !unit(open->coatDarkening) || !unit(open->fuzzWeight) || !color(open->fuzzColor) ||
+          !unit(open->fuzzRoughness))
+        throw invalid;
+      auto &out = material->openPbr;
+      out.enabled = true;
+      out.baseWeight = open->baseWeight;
+      out.diffuseRoughness = open->baseDiffuseRoughness;
+      out.specularWeight = open->specularWeight;
+      out.specularIor = open->specularIor;
+      out.anisotropy = open->specularRoughnessAnisotropy;
+      out.coatWeight = open->coatWeight;
+      out.coatRoughness = open->coatRoughness;
+      out.coatIor = open->coatIor;
+      out.coatDarkening = open->coatDarkening;
+      out.fuzzWeight = open->fuzzWeight;
+      out.fuzzRoughness = open->fuzzRoughness;
+      const remixapi_Float3D *colors[] = {&open->specularColor, &open->coatColor, &open->fuzzColor};
+      float *outs[] = {out.specularColor, out.coatColor, out.fuzzColor};
+      for (int i = 0; i < 3; ++i) {
+        outs[i][0] = colors[i]->x;
+        outs[i][1] = colors[i]->y;
+        outs[i][2] = colors[i]->z;
+      }
+    }
+    material->pbr = material->transmittanceDistance > 0 || material->openPbr.enabled ||
                     (opaque && (pbr ? pbr->enabled != 0
                                     : material->roughness > 0 || material->metallic > 0 || material->roughnessTexture ||
                                           material->metallicTexture || material->normalTexture)) ||
@@ -618,7 +653,7 @@ namespace remix {
              a.thinWallThickness == b.thinWallThickness &&
              std::equal(a.transmittanceScroll, a.transmittanceScroll + 2, b.transmittanceScroll) &&
              a.bakeTintAxes == b.bakeTintAxes && a.iridescence == b.iridescence &&
-             a.subsurface == b.subsurface && a.metalColored == b.metalColored &&
+             a.subsurface == b.subsurface && a.openPbr == b.openPbr && a.metalColored == b.metalColored &&
              std::equal(a.metalColor, a.metalColor + 3, b.metalColor) && a.pbrBlur == b.pbrBlur &&
              std::equal(a.albedoBias, a.albedoBias + 3, b.albedoBias) &&
              a.roughnessScale == b.roughnessScale && a.roughnessBias == b.roughnessBias &&

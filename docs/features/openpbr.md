@@ -1,0 +1,117 @@
+# OpenPBR Surface
+
+[OpenPBR Surface](https://academysoftwarefoundation.github.io/OpenPBR/) (Academy
+Software Foundation, specification 1.1) describes a surface as a stack of
+layers: a base that is a metal or a dielectric over a diffuse or scattering
+body, a clear coat over it, and fuzz over that. The path tracer shades a
+material as an OpenPBR surface when it carries `remixapi_MaterialOpenPbrEXT`.
+Forward+ and the raster backend shade the material as they do without it.
+
+An OpenPBR material is an ordinary opaque material with more parameters: what
+OpenRemix already has a field for keeps that field, and the struct holds the
+rest.
+
+| OpenPBR | Source |
+|---|---|
+| `base_color` | albedo texture times `albedoConstant` |
+| `base_metalness` | `metallicConstant` or the metallic map |
+| `specular_roughness` | `roughnessConstant` or the roughness map |
+| `geometry_normal` | the normal map |
+| `geometry_opacity` | opacity, alpha test and blending |
+| `emission_*` | emissive colour, intensity and texture |
+| `thin_film_*` | `remixapi_MaterialIridescenceEXT` ([iridescence](iridescence.md)) |
+| `subsurface_*` | `remixapi_MaterialInfoOpaqueSubsurfaceEXT` ([subsurface](subsurface.md)) |
+| everything below | `remixapi_MaterialOpenPbrEXT` |
+
+## Parameters
+
+Each field is its OpenPBR parameter with OpenPBR's range. The defaults are
+OpenPBR's; a zero-initialized struct is not the default surface, so set every
+field.
+
+| Field | OpenPBR | Range | Default |
+|---|---|---|---|
+| `baseWeight` | `base_weight` | 0–1 | 1 |
+| `baseDiffuseRoughness` | `base_diffuse_roughness` | 0–1 | 0 |
+| `specularWeight` | `specular_weight` | 0–8 | 1 |
+| `specularColor` | `specular_color` | 0–1 | 1, 1, 1 |
+| `specularIor` | `specular_ior` | 1–3 | 1.5 |
+| `specularRoughnessAnisotropy` | `specular_roughness_anisotropy` | 0–1 | 0 |
+| `coatWeight` | `coat_weight` | 0–1 | 0 |
+| `coatColor` | `coat_color` | 0–1 | 1, 1, 1 |
+| `coatRoughness` | `coat_roughness` | 0–1 | 0 |
+| `coatIor` | `coat_ior` | 1–3 | 1.6 |
+| `coatDarkening` | `coat_darkening` | 0–1 | 1 |
+| `fuzzWeight` | `fuzz_weight` | 0–1 | 0 |
+| `fuzzColor` | `fuzz_color` | 0–1 | 1, 1, 1 |
+| `fuzzRoughness` | `fuzz_roughness` | 0–1 | 0.5 |
+
+With the defaults the surface is the one every PBR material is, with one
+difference: its diffuse lobe has its own roughness (`baseDiffuseRoughness`),
+where a material without the struct uses the specular roughness for both.
+
+## What is rendered
+
+- **Base.** The diffuse lobe is EON (energy-preserving Oren–Nayar), the model
+  OpenPBR specifies, scaled by `baseWeight`. The dielectric reflection's
+  strength follows `specularIor` and `specularWeight` and is tinted by
+  `specularColor`. A metal reflects `baseWeight` times the base colour head-on,
+  times `specularWeight`. Both reflections tend to `specularColor` at grazing
+  angles (Schlick's curve between the two; OpenPBR's F82-tint model for
+  metals, which dips before the edge, is approximated by it).
+- **Coat.** A second GGX reflection of its own roughness and index over the
+  base. What is under it is tinted by `coatColor` (the tint seen head-on,
+  deeper where the surface is seen at a grazing angle and the path through
+  the coat is longer; the light's own angle is not counted), loses
+  what the coat's surface reflects, is darkened by the light the coat returns
+  to the base (`coatDarkening`), and has its reflections widened by the coat's
+  roughness. The base's index is taken relative to the coat's. Emission is
+  tinted by the coat.
+- **Fuzz.** A sheen of `fuzzColor` strongest where the surface is seen at a
+  grazing angle, taking from the layers under it what it reflects. Its
+  strength by angle and `fuzzRoughness` is OpenPBR's model (Zeltner, Burley
+  and Chiang's sheen, by MaterialX's fit to its albedo); the light it
+  reflects is spread as a diffuse surface spreads it, not by that model's
+  own lobe.
+
+The denoiser's two signals hold the layers as their shape suggests: the coat
+is in the specular signal and is sampled as a second specular lobe, the fuzz is
+in the diffuse signal.
+
+## Not rendered
+
+- `specularRoughnessAnisotropy` is validated and kept but reflections stay
+  isotropic: a hit carries no tangent yet.
+- The coat and the fuzz lie on the material's shading normal: there is no
+  `geometry_coat_normal`, and no `coat_roughness_anisotropy`.
+- Weights and colours are constants over a surface: there are no maps for the
+  struct's fields yet.
+- The transmission group. Translucent materials
+  (`remixapi_MaterialInfoTranslucentEXT`) are not OpenPBR surfaces, and the
+  struct is invalid on them.
+- A coat's reflection is not counted where the path tracer estimates how
+  specular a surface is (the denoiser's lobe split and guides use the base's
+  reflectance).
+- USD mods cannot author the struct yet; it arrives through the API only.
+
+## Implementation
+
+`scene::Material::openPbr` holds the parameters; `frame_tables.h` `layerFields`
+packs them into each surface's record (`TraceSurface::layers`, eight words).
+
+The path tracer's stages compile with every function inlined, and the BRDF
+is evaluated at dozens of places in the largest (41 in `localTemporal`): code
+added there multiplies. So the layers are resolved where a hit is made (`pathtrace.comp` `surfaceHit`,
+with the equations of `openpbr.glsl`), into fields a hit already carries:
+
+- `hit.color`: the base colour as the coat passes it and the fuzz leaves it;
+- `hit.metal` (w 2): the whole reflectance at normal incidence, likewise;
+- `hit.rm.x`: the specular roughness as the coat widens it;
+- `hit.sheen`: the fuzz's reflection;
+- `hit.layers`: the surface's index, for what remains.
+
+`brdf.glsl` `materialLobes` then adds only the diffuse roughness, the grazing
+tint and the coat's lobe, reading one word of the record; `coatShare` splits
+the specular samples between the base's lobe and the coat's.
+`tests/pathtrace/openpbr.cpp` compiles `openpbr.glsl` as C++ to check the
+equations; `tests/pathtrace/openpbr_render.cpp` renders each layer.

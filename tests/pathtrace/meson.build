@@ -335,11 +335,17 @@ buffer_cache_test = executable('remix-buffer-cache-test', 'buffer_cache.cpp',
 test('Upload buffer cache ownership and bounds', buffer_cache_test)
 eon_test = executable('remix-eon-test', 'eon.cpp', include_directories : native_include)
 test('EON furnace reciprocity and sampling PDFs', eon_test)
+openpbr_test = executable('remix-openpbr-test', 'openpbr.cpp', include_directories : native_include)
+test('OpenPBR layers conserve energy', openpbr_test)
 if get_option('gpu_tests')
   pbr_render_test = executable('remix-pbr-render-test', 'pbr.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
   test('EON PBR maps and primary visibility agreement', pbr_render_test,
     args : [meson.current_build_dir() / 'pbr-scenes'], timeout : 300)
+  openpbr_render_test = executable('remix-openpbr-render-test', 'openpbr_render.cpp',
+    include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
+  test('OpenPBR base, specular, coat and fuzz render', openpbr_render_test,
+    args : [meson.current_build_dir() / 'openpbr-scenes'], timeout : 300)
   pbr_denoise_test = executable('remix-pbr-denoise-test', 'pbr_denoise.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
   test('PBR denoising noise energy and camera cuts', pbr_denoise_test,

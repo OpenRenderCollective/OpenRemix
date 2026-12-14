@@ -57,6 +57,8 @@ struct Surface {
   uint64_t shell, shellReserved;
   // The draw's object-to-world transform this frame (frame_tables.h).
   mat4 model;
+  // remixapi_MaterialOpenPbrEXT (frame_tables.h layerFields; zero without it).
+  uvec4 layers0,layers1;
 };
 // Shading reads the AS index order directly. Only debug identity needs the
 // original triangle mapping; motion still addresses the original vertex array.
@@ -73,6 +75,7 @@ vec3 textureShift(Surface s,vec3 e1,vec3 e2,vec2 d1,vec2 d2) {
   return ((e1*d2.y-e2*d1.y)*shift.x+(e2*d1.x-e1*d2.x)*shift.y)/det;
 }
 layout(set=0,binding=2,std430) readonly buffer Surfaces { Surface surfaces[]; };
+#include "openpbr.glsl"
 layout(set=0,binding=3,std140) uniform Frame {
   mat4 inverseCamera;
   mat4 camera;
@@ -762,6 +765,21 @@ bool visibleAlpha(Surface s,float a) {
 }
 // Whether a surface shows its thin film: it has one, and films are on
 // (frame.pathConfig.w bit 9 clear; iridescence.glsl).
+// remixapi_MaterialOpenPbrEXT: the surface's OpenPBR parameters
+// (frame_tables.h layerFields), read whole where a hit is made
+// (pathtrace.comp surfaceHit); brdf.glsl reads layers0 alone.
+bool layered(Surface s) { return (s.layers0.x>>24)!=0u; }
+Layers surfaceLayers(Surface s) {
+  Layers l;
+  l.specularColor=unpackUnorm4x8(s.layers0.x).rgb;
+  vec2 specular=unpackHalf2x16(s.layers0.y);l.specularF0=specular.x;l.specularWeight=specular.y;
+  vec4 coat=unpackUnorm4x8(s.layers0.z),tint=unpackUnorm4x8(s.layers0.w);
+  l.coat=coat.x;l.coatRoughness=coat.y;l.coatColor=tint.rgb;l.coatDarkening=tint.a;
+  l.coatIor=unpackHalf2x16(s.layers1.z).x;
+  vec4 fuzz=unpackUnorm4x8(s.layers1.x),rest=unpackUnorm4x8(s.layers1.y);
+  l.fuzzColor=fuzz.rgb;l.fuzz=fuzz.a;l.fuzzRoughness=rest.r;l.baseWeight=rest.g;
+  return l;
+}
 bool filmed(Surface s) { return s.film.x>0&&(frame.pathConfig.w&0x200u)==0u; }
 // Subsurface scattering, unless the renderer turned it off (pathConfig.w 0x400,
 // its kind 0x800 a profile, 0x1000 thin opaque).

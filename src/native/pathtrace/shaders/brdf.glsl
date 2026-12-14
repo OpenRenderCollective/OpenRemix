@@ -69,17 +69,49 @@ vec3 ggxMultiScatter(vec3 f0,float roughness,float no) {
 // The diffuse lobe ends at the lighting horizon (terminatorLift: the smooth
 // surface's on lifted triangles, else the triangle's), the specular one at
 // the triangle's.
+// An OpenPBR surface (remixapi_MaterialOpenPbrEXT; hit.layers, scene.glsl
+// surfaceLayers): surfaceHit has put what the view alone decides into the
+// hit (its colour and reflectance as the coat and fuzz leave them, the
+// fuzz's reflection in hit.sheen), so that here it costs little: the diffuse
+// lobe's own roughness, the reflection tending to the specular colour at
+// grazing angles, the coat's lobe (a second GGX, in the specular signal) and
+// the fuzz (a cosine lobe, in the diffuse signal).
 void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   diffuse=specular=vec3(0);
   float ni=dot(hit.n,wi),no=dot(hit.n,hit.wo);
   if(ni<=0||no<=0||dot(hit.horizon,wi)<=0)return;
   if(!hit.pbr){diffuse=hit.color.rgb/eonPi;return;}
-  diffuse=eonBrdfCosines(hit.color.rgb,hit.rm.x,ni,no,dot(wi,hit.wo));
+  bool stack=hit.layers!=0u&&hit.sheetIndex==0u;
+  uvec4 open=stack?surfaces[hit.layers-1u].layers0:uvec4(0);
+  // The coat's weight, roughness and reflectance (a quarter); the diffuse roughness.
+  vec4 coat=unpackUnorm4x8(open.z);
+  diffuse=eonBrdfCosines(hit.color.rgb,stack?coat.a:hit.rm.x,ni,no,dot(wi,hit.wo));
   vec3 h=normalize(wi+hit.wo),f0=materialF0(hit);
-  vec3 f=hit.sheetIndex!=0u?sheetOptics(hit,max(0,dot(hit.wo,h))).reflection:surfaceFresnel(hit,f0,max(0,dot(hit.wo,h)));
+  float vh=max(0,dot(hit.wo,h));
+  vec3 f=hit.sheetIndex!=0u?sheetOptics(hit,vh).reflection:surfaceFresnel(hit,f0,vh);
+  if(stack&&hit.film.x<=0)f=f0+(unpackUnorm4x8(open.x).rgb-f0)*pow(clamp(1-vh,0,1),5);
   float alpha=max(.001,hit.rm.x*hit.rm.x);
-  if(dot(hit.ng,wi)>0)specular=f*ggxMultiScatter(f0,hit.rm.x,no)*(ggxD(max(0,dot(hit.n,h)),alpha)*ggxG2(ni,no,alpha)/(4*ni*no));
+  if(dot(hit.ng,wi)>0) {
+    float nh=max(0,dot(hit.n,h));
+    specular=f*ggxMultiScatter(f0,hit.rm.x,no)*(ggxD(nh,alpha)*ggxG2(ni,no,alpha)/(4*ni*no));
+    if(coat.x>0) {
+      float coatAlpha=max(.001,coat.y*coat.y);
+      specular+=vec3(coat.x*openSchlick(coat.z*.25,vh)*ggxD(nh,coatAlpha)*ggxG2(ni,no,coatAlpha)/(4*ni*no));
+    }
+  }
   diffuse*=hit.sheetIndex!=0u?vec3(0):(1-hit.rm.y)*(1-f);
+  if(stack)diffuse+=hit.sheen/eonPi;
+}
+// The share of an OpenPBR surface's specular samples drawn from its coat's
+// lobe (0: no coat), and that lobe's GGX alpha.
+float coatShare(Hit hit,out float coatAlpha) {
+  coatAlpha=0;
+  if(hit.layers==0u||hit.sheetIndex!=0u)return 0;
+  vec4 coat=unpackUnorm4x8(surfaces[hit.layers-1u].layers0.z);
+  if(coat.x<=0)return 0;
+  coatAlpha=max(.001,coat.y*coat.y);
+  float reflected=coat.x*openSchlick(coat.z*.25,max(0,dot(hit.n,hit.wo)));
+  return clamp(reflected/max(reflected+dot(hitF0(hit),vec3(.2126,.7152,.0722)),1e-6),.1,.9);
 }
 vec3 materialBrdf(Hit hit,vec3 wi) {
   vec3 diffuse,specular;materialLobes(hit,wi,diffuse,specular);
@@ -137,6 +169,7 @@ float diffuseShare(Hit hit) {
   vec3 f0=hitF0(hit);
   float specular=dot(surfaceFresnel(hit,f0,max(0,dot(hit.n,hit.wo))),vec3(.2126,.7152,.0722));
   float diffuse=dot(hit.color.rgb,vec3(.2126,.7152,.0722))*(1-hit.rm.y)*(1-specular);
+  if(hit.layers!=0u)diffuse+=dot(hit.sheen,vec3(.2126,.7152,.0722)); // an OpenPBR surface's fuzz
   float share=diffuse/max(diffuse+specular,1e-6);
   return share<.005?0:share>.995?1:share;
 }
@@ -191,12 +224,13 @@ vec3 materialSample(Hit hit,out vec3 direction,out vec3 specularWeight) {
   if(wo.z<=0){direction=hit.n;return vec3(0);}
   float p=specularProbability(hit),choice=random();
   vec2 u=directionRandom();
-  float alpha=max(.001,hit.rm.x*hit.rm.x);
-  vec3 wi=choice<p?sampleGgx(wo,alpha,u):eonSample(wo,hit.rm.x,u.x,u.y).xyz;
+  float alpha=max(.001,hit.rm.x*hit.rm.x),coatAlpha,coat=coatShare(hit,coatAlpha);
+  vec3 wi=choice<p?sampleGgx(wo,choice<p*coat?coatAlpha:alpha,u):eonSample(wo,hit.rm.x,u.x,u.y).xyz;
   direction=aboveSurface(basis*wi,hit.ng);
   if(wi.z<=0||dot(direction,hit.ng)<=0)return vec3(0);
   vec3 h=normalize(wi+wo);
   float specPdf=ggxD(max(0,h.z),alpha)*ggxG1(wo.z,alpha)/(4*wo.z);
+  if(coat>0)specPdf=mix(specPdf,ggxD(max(0,h.z),coatAlpha)*ggxG1(wo.z,coatAlpha)/(4*wo.z),coat);
   float pdf=p*specPdf+(1-p)*eonPdf(wo,wi,hit.rm.x);
   samplePdf=pdf;
   vec3 diffuse,specular;materialLobes(hit,direction,diffuse,specular);
@@ -218,14 +252,15 @@ vec3 lobeSample(Hit hit,bool diffuseLobe,out vec3 direction) {
   vec3 wo=transpose(basis)*hit.wo;
   if(wo.z<=0){direction=hit.n;return vec3(0);}
   vec2 u=directionRandom();
-  float alpha=max(.001,hit.rm.x*hit.rm.x);
-  vec3 wi=diffuseLobe?eonSample(wo,hit.rm.x,u.x,u.y).xyz:sampleGgx(wo,alpha,u);
+  float alpha=max(.001,hit.rm.x*hit.rm.x),coatAlpha=0,coat=diffuseLobe?0:coatShare(hit,coatAlpha);
+  vec3 wi=diffuseLobe?eonSample(wo,hit.rm.x,u.x,u.y).xyz:sampleGgx(wo,coat>0&&random()<coat?coatAlpha:alpha,u);
   direction=aboveSurface(basis*wi,hit.ng);
   if(wi.z<=0||dot(direction,hit.ng)<=0)return vec3(0);
   vec3 diffuse,specular;materialLobes(hit,direction,diffuse,specular);
   if(diffuseLobe){samplePdf=eonPdf(wo,wi,hit.rm.x);return diffuse*(wi.z/max(samplePdf,1e-20));}
   vec3 h=normalize(wi+wo);
   float pdf=ggxD(max(0,h.z),alpha)*ggxG1(wo.z,alpha)/(4*wo.z);
+  if(coat>0)pdf=mix(pdf,ggxD(max(0,h.z),coatAlpha)*ggxG1(wo.z,coatAlpha)/(4*wo.z),coat);
   samplePdf=pdf;
   return specular*(wi.z/max(pdf,1e-20));
 }
