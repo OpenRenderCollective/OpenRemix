@@ -6,7 +6,10 @@
 #include <cmath>
 #include <cstdio>
 #include <imgui.h>
+#include <cstring>
+#include <iterator>
 #include <string>
+#include <vector>
 
 namespace remix::ui {
   namespace {
@@ -32,6 +35,98 @@ namespace remix::ui {
         panel.accent = defaults.accent;
       }
       theme::setColors(panel.background, panel.accent);
+    }
+
+    // The tabs as shelves: rows of tab buttons that wrap at the panel's width, so each one is
+    // reachable without scrolling a tab bar. The rows are balanced and stretched to the width.
+    // Returns the rows it needs when they are more than `maxRows` and draws nothing: the
+    // caller falls back to the scrolling tab bar (a short or very narrow panel).
+    int drawTabShelves(const char *const *labels, const int *order, int count, int maxRows, int &selected) {
+      const auto &style = ImGui::GetStyle();
+      const float scale = style.FontScaleDpi, gap = style.ItemInnerSpacing.x, rowGap = 2 * scale;
+      const float available = ImGui::GetContentRegionAvail().x, height = ImGui::GetFrameHeight();
+      std::vector<float> widths(count);
+      float total = 0, widest = 0;
+      for (int at = 0; at < count; ++at) {
+        widths[at] = ImGui::CalcTextSize(labels[order[at]], nullptr, true).x + 2 * style.FramePadding.x;
+        total += widths[at] + gap;
+        widest = std::max(widest, widths[at]);
+      }
+      // The first tab of each row, for rows no wider than `limit`.
+      const auto wrap = [&](float limit, std::vector<int> *starts) {
+        int rows = 1;
+        float used = 0;
+        if (starts)
+          starts->assign(1, 0);
+        for (int at = 0; at < count; ++at) {
+          if (used > 0 && used + widths[at] > limit) {
+            ++rows;
+            used = 0;
+            if (starts)
+              starts->push_back(at);
+          }
+          used += widths[at] + gap;
+        }
+        return rows;
+      };
+      const int rows = wrap(available, nullptr);
+      if (rows > maxRows || widest > available)
+        return rows;
+      // Balanced: the narrowest limit that still takes no more rows.
+      float low = std::max(widest, total / float(rows) - gap), high = available;
+      for (int i = 0; i < 12; ++i) {
+        const float middle = (low + high) / 2;
+        (wrap(middle, nullptr) <= rows ? high : low) = middle;
+      }
+      std::vector<int> starts;
+      wrap(high, &starts);
+      starts.push_back(count);
+      auto *draw = ImGui::GetWindowDrawList();
+      const ImVec2 origin = ImGui::GetCursorScreenPos();
+      ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, rowGap));
+      for (size_t row = 0; row + 1 < starts.size(); ++row) {
+        const int first = starts[row], end = starts[row + 1];
+        float used = 0;
+        for (int at = first; at < end; ++at)
+          used += widths[at];
+        const float extra = std::max(0.f, available - used - gap * float(end - first - 1)) / float(end - first);
+        float x = origin.x;
+        for (int at = first; at < end; ++at) {
+          const int tab = order[at];
+          const char *label = labels[tab];
+          // (The last tab of a row ends on the panel's edge whatever the rounding.)
+          const float right = at + 1 == end ? origin.x + available : std::floor(x + widths[at] + extra);
+          const ImVec2 min(std::floor(x), origin.y + float(row) * (height + rowGap)), max(right, min.y + height);
+          ImGui::SetCursorScreenPos(min);
+          ImGui::PushID(tab);
+          if (ImGui::InvisibleButton("Tab", ImVec2(max.x - min.x, height)))
+            selected = tab;
+          ImGui::PopID();
+          const bool current = selected == tab;
+          draw->AddRectFilled(min, max,
+                              ImGui::GetColorU32(current                  ? ImGuiCol_TabSelected
+                                                 : ImGui::IsItemHovered() ? ImGuiCol_TabHovered
+                                                                          : ImGuiCol_Tab),
+                              style.TabRounding, ImDrawFlags_RoundCornersTop);
+          if (current && style.TabBarOverlineSize > 0)
+            draw->AddLine(ImVec2(min.x + style.TabRounding, min.y + style.TabBarOverlineSize * .5f),
+                          ImVec2(max.x - style.TabRounding, min.y + style.TabBarOverlineSize * .5f),
+                          ImGui::GetColorU32(ImGuiCol_TabSelectedOverline), style.TabBarOverlineSize);
+          const char *textEnd = std::strstr(label, "##");
+          const float textWidth = ImGui::CalcTextSize(label, textEnd).x;
+          draw->AddText(ImVec2(std::floor((min.x + max.x - textWidth) / 2), min.y + style.FramePadding.y),
+                        ImGui::GetColorU32(ImGuiCol_Text), label, textEnd);
+          x = right + gap;
+        }
+      }
+      ImGui::PopStyleVar();
+      // The shelves' base line, as a tab bar's.
+      const float base = origin.y + float(rows) * (height + rowGap) - rowGap;
+      draw->AddLine(ImVec2(origin.x, base), ImVec2(origin.x + available, base),
+                    ImGui::GetColorU32(ImGuiCol_TabSelected), std::max(1.f, style.TabBarBorderSize));
+      ImGui::SetCursorScreenPos(ImVec2(origin.x, base + style.ItemSpacing.y));
+      ImGui::Dummy(ImVec2(0, 0));
+      return rows;
     }
   } // namespace
 
@@ -102,8 +197,8 @@ namespace remix::ui {
       remixapi_imgui_GetDrawCallbackTitle(title, int(sizeof(title)));
       std::snprintf(pluginTab, sizeof(pluginTab), "%s###Plugin tab", title);
     }
-    const char *tabs[] = {"Display",     "Lighting", "Materials", "Sky & weather", "Post-Process", "Performance",
-                          "Diagnostics", "Textures", "Capture",   "Profiles",      pluginTab};
+    const char *tabs[] = {"Display",     "Lighting", "Materials",       "Sky & weather", "Post-Process", "Performance",
+                          "Diagnostics", "Textures", "Mods & Captures", "Profiles",      pluginTab};
     const float footerHeight = ImGui::GetFrameHeightWithSpacing() * 2 + ImGui::GetStyle().ItemSpacing.y * 2;
     auto draft = profiles.current();
     if (panel.tab >= tabCount)
@@ -122,6 +217,25 @@ namespace remix::ui {
       ImGui::EndChild();
     };
     const bool searching = !minimal && profileUi.search[0] != 0;
+    // The bar's order (panel.tab counts in ui::Tab's, where the plugin's is last).
+    int order[std::size(tabs)];
+    for (int at = 0; at < tabCount; ++at)
+      order[at] = !hasPlugin ? at : at == 0 ? int(Tab::Plugin) : at - 1;
+    const auto tabContents = [&](int i) {
+      contents("Tab contents", [&] {
+        if (i == int(Tab::Profiles)) {
+          drawProfiles(profiles, profileUi);
+          drawPanelColors(panel);
+        } else if (i == int(Tab::Plugin)) {
+          // The runtime's settings that are the game's, then the plugin's own.
+          drawTab(user, i, draft);
+          remixapi_imgui_InvokeDrawCallback();
+        } else
+          drawTab(user, i, draft);
+      });
+    };
+    // Shelves may take a fifth of the panel's height; past that the tab bar scrolls instead.
+    const int maxShelves = minimal ? 0 : int(viewport->WorkSize.y * .2f / (ImGui::GetFrameHeight() + 2 * scale));
     if (searching) {
       // Every settings tab at once, each a panel holding its matches.
       contents("Search results", [&] {
@@ -146,6 +260,9 @@ namespace remix::ui {
           ImGui::TextDisabled("No settings match \"%s\".", profileUi.search);
       });
       profileUi.restoreTab = true;
+    } else if (maxShelves > 0 && drawTabShelves(tabs, order, tabCount, maxShelves, panel.tab) <= maxShelves) {
+      tabContents(panel.tab);
+      profileUi.restoreTab = true;
     } else if (ImGui::BeginTabBar("Settings tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
       if (minimal) {
         if (ImGui::TabItemButton(panel.right ? "<" : ">", ImGuiTabItemFlags_Trailing))
@@ -158,23 +275,12 @@ namespace remix::ui {
           ImGui::SetTooltip("Close developer panel (%s)", profileUi.menuShortcut.c_str());
       }
       for (int at = 0; at < tabCount; ++at) {
-        // (panel.tab counts in ui::Tab's order, where the plugin's is last.)
-        const int i = !hasPlugin ? at : at == 0 ? int(Tab::Plugin) : at - 1;
+        const int i = order[at];
         const auto flags =
             profileUi.restoreTab && i == restoreTab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
         if (ImGui::BeginTabItem(tabs[i], nullptr, flags)) {
           panel.tab = i;
-          contents("Tab contents", [&] {
-            if (i == int(Tab::Profiles)) {
-              drawProfiles(profiles, profileUi);
-              drawPanelColors(panel);
-            } else if (i == int(Tab::Plugin)) {
-              // The runtime's settings that are the game's, then the plugin's own.
-              drawTab(user, i, draft);
-              remixapi_imgui_InvokeDrawCallback();
-            } else
-              drawTab(user, i, draft);
-          });
+          tabContents(i);
           ImGui::EndTabItem();
         }
       }
