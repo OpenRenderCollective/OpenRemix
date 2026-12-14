@@ -20,8 +20,12 @@ namespace remix {
     s.supported = v11.storageBuffer16BitAccess && v12.shaderFloat16 && v12.shaderBufferInt64Atomics;
     std::strncpy(s.unavailableReason,
                  s.supported ? ""
-                             : "SHARC requires storageBuffer16BitAccess, shaderFloat16 and shaderBufferInt64Atomics; "
-                               "uncached tracing is active",
+                             : REMIX_HAS_UNCACHED_STAGES
+                                   ? "SHARC requires storageBuffer16BitAccess, shaderFloat16 and "
+                                     "shaderBufferInt64Atomics; uncached tracing is active"
+                                   : "SHARC requires storageBuffer16BitAccess, shaderFloat16 and "
+                                     "shaderBufferInt64Atomics, and this build has no uncached stages "
+                                     "(-Dpathtrace_uncached_shaders=false): nothing is traced",
                  sizeof(s.unavailableReason) - 1);
     cachedStages = s.supported != 0;
 #else

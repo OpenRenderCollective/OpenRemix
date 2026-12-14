@@ -7,7 +7,8 @@ shader_python = find_program('python3')
 shader_scripts = meson.project_source_root() / 'scripts/shaders'
 # Generation imports these modules; bytecode would land in the source tree.
 shader_env = {'PYTHONDONTWRITEBYTECODE' : '1',
-  'REMIX_PATHTRACE_HARDWARE_SHADERS' : get_option('pathtrace_hardware_shaders') ? '1' : '0'}
+  'REMIX_PATHTRACE_HARDWARE_SHADERS' : get_option('pathtrace_hardware_shaders') ? '1' : '0',
+  'REMIX_PATHTRACE_UNCACHED_SHADERS' : get_option('pathtrace_uncached_shaders') ? '1' : '0'}
 shader_tools = custom_target('shader-tools',
   output : 'shader-tools.json',
   command : [shader_python, shader_scripts / 'toolchain.py', '--output', '@OUTPUT@',

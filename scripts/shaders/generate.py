@@ -486,6 +486,12 @@ def optimization_runs(backend, optimization):
     return runs
 
 
+def uncached_stages(stages):
+    """The path tracer's lighting stages with a SHARC twin (sharc.cpp lightingStage)."""
+    twin = lambda stage: 'sharcQuery' if stage == 'comp' else 'sharc' + stage[0].upper() + stage[1:]
+    return {stage for stage in stages if twin(stage) in stages}
+
+
 def compile_stage(backend, stage, temporary, cache, identity, statistics, pool):
     """SPIR-V of one stage (bytes), compiled and validated; for an optimized
     backend, the optimized module and its XZ stream. The finished stage is
@@ -498,6 +504,12 @@ def compile_stage(backend, stage, temporary, cache, identity, statistics, pool):
     # and gigabytes of spirv-opt).
     if os.environ.get('REMIX_PATHTRACE_HARDWARE_SHADERS') == '0' and backend == 'pathtrace' \
             and stage in SOFTWARE_STAGES.values():
+        defines = defines + ['-DSOFTWARE_RAY_QUERY=1', '-DHARDWARE_STAGE_STUB=1']
+    # -Dpathtrace_uncached_shaders=false: the same stubs for the lighting stages a device with
+    # SHARC never runs (PathTracer::Gpu::lightingStage takes their sharc twins there): about 40%
+    # of the path tracer's spirv-opt time, for developer builds.
+    elif os.environ.get('REMIX_PATHTRACE_UNCACHED_SHADERS') == '0' and backend == 'pathtrace' \
+            and stage in uncached_stages(stages):
         defines = defines + ['-DSOFTWARE_RAY_QUERY=1', '-DHARDWARE_STAGE_STUB=1']
     binary = Path(temporary) / (backend + '-' + stage + '.spv')
     started = time.monotonic()
@@ -513,7 +525,9 @@ def compile_stage(backend, stage, temporary, cache, identity, statistics, pool):
             # Inlining combined material paths can exhaust temporary IDs even
             # when dead-code removal leaves a small final module. Compact the
             # result before validating it against the normal SPIR-V limits.
-            optimization = ['--max-id-bound=16777216', '-O', '--compact-ids']
+            # The bound only has to hold -O's largest intermediate (its SSA
+            # rewrite takes about twenty IDs for each instruction it leaves).
+            optimization = ['--max-id-bound=268435456', '-O', '--compact-ids']
     recipe = f'{environment} {optimization} {"xz" if backend in OPTIMIZED else "words"}'
     name = stage_cache.key(identity, recipe, binary.read_bytes())
     cached = cache.get(name)

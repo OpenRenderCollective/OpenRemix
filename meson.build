@@ -26,7 +26,11 @@ if metal_backend
   add_project_arguments('-DREMIX_METAL=1', language : ['c', 'cpp', 'objcpp'])
   metal_frameworks = dependency('appleframeworks', modules : ['Metal', 'MetalFX', 'QuartzCore', 'Foundation', 'CoreGraphics'])
 endif
+if not get_option('sharc') and not get_option('pathtrace_uncached_shaders')
+  error('-Dpathtrace_uncached_shaders=false needs -Dsharc=true: the build would have no lighting stages.')
+endif
 add_project_arguments('-DREMIX_HAS_SHARC=' + (get_option('sharc') ? '1' : '0'),
+  '-DREMIX_HAS_UNCACHED_STAGES=' + (get_option('pathtrace_uncached_shaders') ? '1' : '0'),
   language : metal_backend ? ['c', 'cpp', 'objcpp'] : ['c', 'cpp'])
 threads_dep = dependency('threads')
 dl_dep = cpp.find_library('dl', required : false)
