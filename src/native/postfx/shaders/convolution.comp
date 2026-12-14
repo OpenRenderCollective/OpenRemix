@@ -1,0 +1,462 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Convolution bloom (postfx/convolution.cpp): the frame convolved with the
+// point spread function of a camera aperture, by the convolution theorem, on
+// an n x n grid (n a power of two). The frame takes the grid's top-left
+// region, half its width (or height); the rest is black padding, so a kernel
+// reaching half the grid spreads light across the whole frame without wrapping
+// onto its far side.
+//
+// Every channel is a real signal, so its spectrum is Hermitian: only the
+// columns 0 to n/2 of each row's transform are kept (the spectrum buffers,
+// rows of n/2 + 2 entries, the last padding), and the columns pass transforms
+// those.
+//
+// The kernel, made again only when its settings change:
+//   0 rows     forward, from the aperture's transmission (procedural, or an image)
+//   1 columns  forward: its far-field amplitude, |amplitude|^2 centred into the
+//              pattern: the Fraunhofer diffraction pattern
+//   0 rows     forward, from the pattern summed over wavelengths, each scaled
+//              with its wavelength and weighted by the colour matching
+//              functions (or from a kernel image), windowed, its origin at
+//              texel 0
+//   1 columns  forward, kept in the spectrum buffers
+//   2 normalize  each channel's spectrum divided by its sum (so the kernel moves
+//              light without adding any); only real parts for an aperture's
+//              (point-symmetric) pattern
+// Each frame:
+//   4 mask     with the sky mask: 0 on the frame's sky (the camera ray missed)
+//              outside the sun's disc, else 1, at the frame's size
+//   5 prefilter  the frame's spreading part (glare.glsl) averaged onto the
+//              grid: the frame's region and a margin
+//   0 rows     forward, from the prefilter; only its rows
+//   1 columns  forward, times the kernel's spectrum, inverse; rows past the
+//              frame's are zero going in, and are not kept coming out
+//   3 rows     inverse, the frame's rows, into the result (the frame's region
+//              and a margin)
+//
+// In the rows passes two real channels share one complex value: red + i green
+// and blue + i 0. The transform of red + i green is split into the two
+// channels' by its symmetry, and two real channels' spectra join back the same
+// way, red's result returning in x and green's in y.
+#if CONV_PASS == 0 || CONV_PASS == 1 || CONV_PASS == 3
+// The grid's n, and the threads: n/8, eight values each a stage.
+layout(local_size_x_id = 1) in;
+layout(constant_id = 0) const uint lineLength = 1024;
+const uint threads = gl_WorkGroupSize.x;
+shared vec4 line[lineLength];
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+#endif
+layout(binding = 0, rgba16f) uniform writeonly image2D result;
+layout(binding = 1) uniform sampler2D frame;
+layout(binding = 2, r32f) uniform writeonly image2D patternOut; // the pattern, written
+layout(binding = 3) uniform sampler2D pattern;                  // the pattern, read (border black)
+layout(binding = 4) uniform sampler2D source;  // the aperture or kernel image (border black)
+layout(binding = 5, r32f) uniform image2D mask; // 1: spreads, 0: masked sky (the frame's size)
+layout(binding = 6) uniform sampler2D skyDepth; // linear view depth, from 1e9 where the camera ray missed
+layout(binding = 7, std140) uniform Sky {
+  mat4 inverseCamera; // camera-relative inverse view-projection: NDC to eye-relative points
+  vec4 sun;           // xyz: toward the sun, w: the cosine of the kept angle around it
+  uvec4 guides;       // xy: skyDepth's size
+} sky;
+// Row-major, n/2 + 2 entries a row: red's and green's spectra (xy, zw), and blue's.
+layout(binding = 8, std430) buffer SpectrumRG { vec4 rg[]; };
+layout(binding = 9, std430) buffer SpectrumB { vec2 blue[]; };
+// The kernel's spectrum: a plane for each column and channel (red, green,
+// blue), its rows contiguous, as the columns pass reads them;
+// complex (two floats an entry), or with RealKernel real (one: a
+// point-symmetric kernel's spectrum is real).
+layout(binding = 10, std430) buffer Kernel { float kernel[]; };
+layout(binding = 11, std430) readonly buffer Twiddles { vec2 twiddle[]; }; // exp(-2 pi i m / n), m < n
+// The frame's spreading light on the grid (prefilter): the frame's region and
+// the margin, (n/2 + 2) square.
+layout(binding = 12, rgba32f) uniform image2D prefiltered;
+// Mirrored by convolution.cpp's Push.
+layout(push_constant) uniform Settings {
+  uint n, logN, flags, steps;
+  vec2 region;  // the frame's extent on the grid, in texels
+  vec2 display; // the frame's size in pixels
+  float threshold, knee, limit, contrast;
+  float blades, roundness, rotation, vanes;
+  float vaneWidth, dust, seed, dispersion;
+  float patternPerKernel; // pattern texels per kernel texel at the reference wavelength
+  float aperture;         // the aperture's diameter in grid texels
+  uint rows;              // rows transformed each frame: the frame's, and a margin
+  uint columns;           // the result's columns written
+} settings;
+const uint ApertureSource = 1, KernelSource = 2, ApertureImage = 4, KernelImage = 8, Masked = 16, PatternMode = 32,
+           KernelMode = 64, RealKernel = 128;
+const float pi = 3.14159265358979;
+
+#include "glare.glsl"
+#include "cmf.glsl"
+
+vec2 cmul(vec2 x, vec2 y) { return vec2(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); }
+vec4 cmul2(vec2 w, vec4 x) { return vec4(cmul(w, x.xy), cmul(w, x.zw)); }
+vec2 conj(vec2 x) { return vec2(x.x, -x.y); }
+bool has(uint flag) { return (settings.flags & flag) != 0; }
+uint stride() { return settings.n / 2 + 2; }
+// The kernel's entry for column c, channel, and row ky.
+uint kernelEntry(uint c, uint channel, uint ky) { return (c * 3 + channel) * settings.n + ky; }
+
+#if CONV_PASS == 0 || CONV_PASS == 1 || CONV_PASS == 3
+// The line transformed in place, natural order in and out: mixed-radix
+// Stockham stages (radix 8, and one of 2 or 4 first where n is not a power of
+// 8). Each thread takes eight values a stage, read at a stride of n/radix (no
+// bank conflicts), transforms them in registers, and writes them back after a
+// barrier.
+vec2 rotation(uint m, bool inverse) {
+  const vec2 w = twiddle[m & (settings.n - 1)];
+  return inverse ? vec2(w.x, -w.y) : w;
+}
+// Times -i (forward) or i (inverse).
+vec4 quarter(vec4 x, bool inverse) { return inverse ? vec4(-x.y, x.x, -x.w, x.z) : vec4(x.y, -x.x, x.w, -x.z); }
+void fft4(inout vec4 v0, inout vec4 v1, inout vec4 v2, inout vec4 v3, bool inverse) {
+  const vec4 t0 = v0 + v2, t1 = v0 - v2, t2 = v1 + v3, t3 = quarter(v1 - v3, inverse);
+  v0 = t0 + t2;
+  v2 = t0 - t2;
+  v1 = t1 + t3;
+  v3 = t1 - t3;
+}
+void fft8(inout vec4 v[8], bool inverse) {
+  vec4 e0 = v[0], e1 = v[2], e2 = v[4], e3 = v[6], o0 = v[1], o1 = v[3], o2 = v[5], o3 = v[7];
+  fft4(e0, e1, e2, e3, inverse);
+  fft4(o0, o1, o2, o3, inverse);
+  // o_k times exp(-+i pi k / 4).
+  const float h = .70710678118654752;
+  const vec2 w1 = inverse ? vec2(h, h) : vec2(h, -h), w3 = inverse ? vec2(-h, h) : vec2(-h, -h);
+  o1 = cmul2(w1, o1);
+  o2 = quarter(o2, inverse);
+  o3 = cmul2(w3, o3);
+  v[0] = e0 + o0;
+  v[4] = e0 - o0;
+  v[1] = e1 + o1;
+  v[5] = e1 - o1;
+  v[2] = e2 + o2;
+  v[6] = e2 - o2;
+  v[3] = e3 + o3;
+  v[7] = e3 - o3;
+}
+// A stage of radix 2 or 4 (span: the sub-transforms' size so far), each
+// thread taking 8/radix butterflies.
+void smallStage(uint radix, uint span, bool inverse) {
+  const uint n = settings.n, thread = gl_LocalInvocationID.x, count = 8 / radix, apart = n / radix;
+  vec4 v[8];
+  for (uint m = 0; m < count; ++m)
+    for (uint r = 0; r < radix; ++r)
+      v[m * radix + r] = line[thread + m * threads + r * apart];
+  memoryBarrierShared();
+  barrier();
+  for (uint m = 0; m < count; ++m) {
+    const uint b = thread + m * threads, k = b & (span - 1), step = n / (span * radix);
+    const uint o = m * radix;
+    for (uint r = 1; r < radix; ++r)
+      v[o + r] = cmul2(rotation(r * k * step, inverse), v[o + r]);
+    if (radix == 2) {
+      const vec4 a = v[o];
+      v[o] = a + v[o + 1];
+      v[o + 1] = a - v[o + 1];
+    } else
+      fft4(v[o], v[o + 1], v[o + 2], v[o + 3], inverse);
+    const uint d = (b - k) * radix + k;
+    for (uint r = 0; r < radix; ++r)
+      line[d + r * span] = v[o + r];
+  }
+  memoryBarrierShared();
+  barrier();
+}
+void stage8(uint span, bool inverse) {
+  const uint n = settings.n, b = gl_LocalInvocationID.x, apart = n / 8;
+  vec4 v[8];
+  for (uint r = 0; r < 8; ++r)
+    v[r] = line[b + r * apart];
+  memoryBarrierShared();
+  barrier();
+  const uint k = b & (span - 1), step = n / (span * 8);
+  for (uint r = 1; r < 8; ++r)
+    v[r] = cmul2(rotation(r * k * step, inverse), v[r]);
+  fft8(v, inverse);
+  const uint d = (b - k) * 8 + k;
+  for (uint r = 0; r < 8; ++r)
+    line[d + r * span] = v[r];
+  memoryBarrierShared();
+  barrier();
+}
+void transform(bool inverse) {
+  memoryBarrierShared();
+  barrier();
+  uint span = 1;
+  const uint first = settings.logN % 3;
+  if (first != 0) {
+    smallStage(1u << first, 1, inverse);
+    span = 1u << first;
+  }
+  for (; span < settings.n; span *= 8)
+    stage8(span, inverse);
+}
+#endif
+
+#if CONV_PASS == 0
+uint mixBits(uint x) {
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+vec4 random4(ivec2 cell, uint seed) {
+  uint h = mixBits(uint(cell.x) * 1973u ^ mixBits(uint(cell.y) * 9277u ^ seed * 26699u));
+  uvec4 v = uvec4(h, mixBits(h + 1u), mixBits(h + 2u), mixBits(h + 3u));
+  return vec4(v >> 8) / 16777216.;
+}
+// Transmission at p, the aperture's circumscribed circle of radius 1.
+float transmission(vec2 p) {
+  if (has(ApertureImage))
+    return dot(textureLod(source, p * .5 + .5, 0).rgb, vec3(.2126, .7152, .0722));
+  const float r = length(p);
+  if (r > 1)
+    return 0;
+  if (settings.blades >= 3) {
+    // A regular polygon, its sides bowed out toward the circle by roundness.
+    const float sector = 2 * pi / settings.blades;
+    const float offset = mod(atan(p.y, p.x) - settings.rotation, sector) - .5 * sector;
+    if (r > mix(cos(.5 * sector) / cos(offset), 1., settings.roundness))
+      return 0;
+  }
+  // Vanes: opaque strips from the centre outward.
+  for (int i = 0; i < int(settings.vanes); ++i) {
+    const float angle = settings.rotation + float(i) * 2 * pi / settings.vanes;
+    const vec2 along = vec2(cos(angle), sin(angle));
+    if (dot(p, along) > 0 && abs(dot(p, vec2(-along.y, along.x))) < .5 * settings.vaneWidth)
+      return 0;
+  }
+  // Dust: at most one opaque speck in each of 24 x 24 cells across the aperture.
+  if (settings.dust > 0) {
+    const vec2 g = (p + 1) * 12;
+    const ivec2 cell = ivec2(floor(g));
+    const vec4 h = random4(cell, uint(settings.seed));
+    if (h.x < settings.dust && distance(g, vec2(cell) + .25 + .5 * h.yz) < .05 + .2 * h.w)
+      return 0;
+  }
+  return 1;
+}
+// The aperture, centred on the grid, 4 x 4 samples a texel.
+float apertureTexel(ivec2 texel) {
+  const float n = float(settings.n);
+  float sum = 0;
+  for (int j = 0; j < 4; ++j)
+    for (int i = 0; i < 4; ++i) {
+      const vec2 at = vec2(texel) + (vec2(i, j) + .5) / 4;
+      sum += transmission((at - .5 * n) / (.5 * settings.aperture));
+    }
+  return sum / 16;
+}
+// The kernel's texel, its origin at texel 0 (wrapping around the grid).
+vec3 kernelTexel(ivec2 texel) {
+  const uint n = settings.n;
+  const vec2 offset = vec2(((texel + ivec2(n / 2)) & ivec2(n - 1)) - ivec2(n / 2));
+  // Past half the grid a kernel's light would wrap onto the far side of the
+  // frame (the frame takes half the grid's width): fade it out before then.
+  const float window = 1 - smoothstep(.35 * float(n), .5 * float(n), length(offset));
+  if (window <= 0)
+    return vec3(0);
+  vec3 color = vec3(0);
+  if (has(KernelImage)) {
+    const vec2 size = vec2(textureSize(source, 0));
+    color = textureLod(source, (.5 * size + offset * settings.patternPerKernel) / size, 0).rgb;
+    color = pow(max(color, vec3(0)), vec3(settings.contrast));
+  } else {
+    const vec2 centre = vec2(n / 2) + .5;
+    const float peak = max(texelFetch(pattern, ivec2(n / 2), 0).x, 1e-30);
+    const uint steps = max(settings.steps, 1u);
+    vec3 xyz = vec3(0);
+    for (uint i = 0; i < steps; ++i) {
+      // A pattern's size is proportional to its wavelength (dispersion 1);
+      // its energy spreads over the square of that.
+      const float wavelength = 380 + 400 * (float(i) + .5) / float(steps);
+      const float scale = pow(wavelength / 550, settings.dispersion);
+      const vec2 at = centre + offset * settings.patternPerKernel / scale;
+      const float value = textureLod(pattern, at / float(n), 0).x / peak;
+      xyz += cmfXyz(wavelength) * (pow(max(value, 0.), settings.contrast) / (scale * scale));
+    }
+    color = max(xyzToRec709(xyz), vec3(0));
+  }
+  return color * window;
+}
+// The prefilter's texel; black past its rows and columns.
+vec3 frameTexel(ivec2 texel) {
+  const uint side = stride();
+  if (any(greaterThanEqual(uvec2(texel), min(uvec2(settings.columns, settings.rows), uvec2(side)))))
+    return vec3(0);
+  return imageLoad(prefiltered, texel).rgb;
+}
+void main() {
+  const uint n = settings.n, y = gl_WorkGroupID.x, thread = gl_LocalInvocationID.x;
+  for (uint x = thread; x < n; x += threads) {
+    const ivec2 texel = ivec2(x, y);
+    const vec3 value = has(ApertureSource) ? vec3(apertureTexel(texel), 0, 0)
+                       : has(KernelSource) ? kernelTexel(texel)
+                                           : frameTexel(texel);
+    line[x] = vec4(value, 0);
+  }
+  transform(false);
+  // Split red + i green by symmetry: Z(k) = R(k) + i G(k), conj Z(-k) = R(k) - i G(k).
+  const uint row = y * stride();
+  for (uint k = thread; k <= n / 2; k += threads) {
+    const vec4 z = line[k], mirror = line[(n - k) & (n - 1)];
+    rg[row + k] = vec4(.5 * (z.xy + conj(mirror.xy)), cmul(vec2(0, -.5), z.xy - conj(mirror.xy)));
+    blue[row + k] = z.zw;
+  }
+}
+#elif CONV_PASS == 1
+// A workgroup takes the columns 2j and 2j + 1: red and green of each, then
+// blue of both, one line at a time.
+void main() {
+  const uint n = settings.n, thread = gl_LocalInvocationID.x, width = stride();
+  const uint c0 = 2 * gl_WorkGroupID.x, c1 = c0 + 1;
+  const bool whole = has(PatternMode) || has(KernelMode), real = has(RealKernel);
+  const uint rows = whole ? n : settings.rows;
+  for (uint part = 0; part < 3; ++part) {
+    if (has(PatternMode) && part == 2)
+      break;
+    const uint c = part == 1 ? c1 : c0;
+    for (uint i = thread; i < n; i += threads) {
+      vec4 v = vec4(0);
+      if (i < rows)
+        v = part < 2 ? rg[i * width + c] : vec4(blue[i * width + c0], blue[i * width + c1]);
+      line[i] = v;
+    }
+    transform(false);
+    if (has(PatternMode)) {
+      // The aperture is real and in red alone: |amplitude|^2, centred, and
+      // its point-symmetric half from this column's mirror.
+      if (c <= n / 2)
+        for (uint ky = thread; ky < n; ky += threads) {
+          const vec2 a = line[ky].xy;
+          const float intensity = dot(a, a);
+          imageStore(patternOut, ivec2((c + n / 2) & (n - 1), (ky + n / 2) & (n - 1)), vec4(intensity));
+          imageStore(patternOut, ivec2((n - c + n / 2) & (n - 1), (n - ky + n / 2) & (n - 1)), vec4(intensity));
+        }
+    } else if (has(KernelMode)) {
+      for (uint ky = thread; ky < n; ky += threads) {
+        if (part < 2)
+          rg[ky * width + c] = line[ky];
+        else {
+          blue[ky * width + c0] = line[ky].xy;
+          blue[ky * width + c1] = line[ky].zw;
+        }
+      }
+    } else {
+      // Times the kernel's spectrum.
+      for (uint j = thread; j < n; j += threads) {
+        const vec4 v = line[j];
+        const uint a = kernelEntry(part < 2 ? c : c0, part < 2 ? 0 : 2, j);
+        const uint b = part < 2 ? kernelEntry(c, 1, j) : kernelEntry(c1, 2, j);
+        line[j] = real ? vec4(v.xy * kernel[a], v.zw * kernel[b])
+                       : vec4(cmul(v.xy, vec2(kernel[2 * a], kernel[2 * a + 1])),
+                              cmul(v.zw, vec2(kernel[2 * b], kernel[2 * b + 1])));
+      }
+      transform(true);
+      for (uint i = thread; i < settings.rows; i += threads) {
+        if (part < 2)
+          rg[i * width + c] = line[i];
+        else {
+          blue[i * width + c0] = line[i].xy;
+          blue[i * width + c1] = line[i].zw;
+        }
+      }
+    }
+    memoryBarrierShared();
+    barrier();
+  }
+}
+#elif CONV_PASS == 3
+void main() {
+  const uint n = settings.n, y = gl_WorkGroupID.x, thread = gl_LocalInvocationID.x, row = y * stride();
+  // Each channel's row back to the whole line by its symmetry, red and green
+  // joined as red + i green.
+  for (uint k = thread; k < n; k += threads) {
+    const bool mirrored = k > n / 2;
+    const uint s = mirrored ? n - k : k;
+    vec4 v = rg[row + s];
+    vec2 b = blue[row + s];
+    if (mirrored) {
+      v = vec4(conj(v.xy), conj(v.zw));
+      b = conj(b);
+    }
+    line[k] = vec4(v.xy + vec2(-v.w, v.z), b);
+  }
+  transform(true);
+  const float scale = 1. / (float(n) * float(n));
+  for (uint x = thread; x < settings.columns; x += threads) {
+    const vec4 v = line[x];
+    imageStore(result, ivec2(x, y), vec4(max(vec3(v.x, v.y, v.z) * scale, vec3(0)), 1));
+  }
+}
+#else
+void main() {
+  const ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+#if CONV_PASS == 2
+  const uint n = settings.n, width = stride();
+  if (texel.x >= int(width) || texel.y >= int(n))
+    return;
+  const uint e = uint(texel.y) * width + uint(texel.x);
+  // At the origin each channel's spectrum is its sum.
+  const vec3 sums = vec3(rg[0].x, rg[0].z, blue[0].x);
+  const vec3 inverse = mix(vec3(0), 1 / max(sums, vec3(1e-30)), greaterThan(sums, vec3(1e-12)));
+  const bool padding = uint(texel.x) > n / 2;
+  const vec4 v = padding ? vec4(0) : rg[e];
+  const vec2 b = padding ? vec2(0) : blue[e];
+  const uint j = uint(texel.y), c = uint(texel.x);
+  const uint r = kernelEntry(c, 0, j), g = kernelEntry(c, 1, j), bl = kernelEntry(c, 2, j);
+  if (has(RealKernel)) {
+    kernel[r] = v.x * inverse.r;
+    kernel[g] = v.z * inverse.g;
+    kernel[bl] = b.x * inverse.b;
+  } else {
+    kernel[2 * r] = v.x * inverse.r;
+    kernel[2 * r + 1] = v.y * inverse.r;
+    kernel[2 * g] = v.z * inverse.g;
+    kernel[2 * g + 1] = v.w * inverse.g;
+    kernel[2 * bl] = b.x * inverse.b;
+    kernel[2 * bl + 1] = b.y * inverse.b;
+  }
+#elif CONV_PASS == 4
+  if (any(greaterThanEqual(texel, ivec2(settings.display))))
+    return;
+  const vec2 uv = (vec2(texel) + .5) / settings.display;
+  const ivec2 guide = min(ivec2(uv * vec2(sky.guides.xy)), ivec2(sky.guides.xy) - 1);
+  float spreads = 1;
+  if (texelFetch(skyDepth, guide, 0).x >= 1e9) {
+    // The pixel's view direction (pathtrace.comp's camera rays).
+    const vec2 ndc = uv * 2 - 1;
+    const vec4 near = sky.inverseCamera * vec4(ndc, 0, 1), far = sky.inverseCamera * vec4(ndc, .99999, 1);
+    const vec3 direction = normalize(far.xyz / far.w - near.xyz / near.w);
+    spreads = dot(direction, sky.sun.xyz) >= sky.sun.w ? 1 : 0;
+  }
+  imageStore(mask, texel, vec4(spreads));
+#elif CONV_PASS == 5
+  // The frame's spreading light averaged over the grid texel's footprint: up
+  // to 8 x 8 bilinear taps, each averaging 2 x 2 pixels. Black past the frame.
+  if (any(greaterThanEqual(uvec2(texel), min(uvec2(settings.columns, settings.rows), uvec2(stride())))))
+    return;
+  vec3 color = vec3(0);
+  if (all(lessThan(vec2(texel), settings.region))) {
+    const vec2 footprint = settings.display / settings.region;
+    const ivec2 taps = clamp(ivec2(ceil(footprint * .5)), ivec2(1), ivec2(8));
+    for (int j = 0; j < taps.y; ++j)
+      for (int i = 0; i < taps.x; ++i) {
+        const vec2 at = (vec2(texel) + (vec2(i, j) + .5) / vec2(taps)) / settings.region;
+        float weight = 1;
+        if (has(Masked))
+          weight = imageLoad(mask, min(ivec2(at * settings.display), ivec2(settings.display) - 1)).x;
+        color += weight * glareSource(textureLod(frame, at, 0).rgb, settings.threshold, settings.knee, settings.limit);
+      }
+    color /= float(taps.x * taps.y);
+  }
+  imageStore(prefiltered, texel, vec4(color, 0));
+#endif
+}
+#endif

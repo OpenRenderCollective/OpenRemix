@@ -1,8 +1,10 @@
 #pragma once
+#include "postfx/convolution.h"
 #include "postfx/options.h"
 #include "scene/temporal.h"
 #include "upscale/renderer.h"
 #include <memory>
+#include <string>
 
 namespace remix::postfx {
   class State;
@@ -19,11 +21,15 @@ namespace remix::postfx {
     // Optional resolved linear material color for raster scene metering. Supplying
     // this selects the same material-normalized policy as the path tracer.
     VkDescriptorImageInfo material{};
+    // Optional: the sky the convolution bloom's sky mask leaves out
+    // (ConvolutionOptions::skyMask). The path tracer's, with the NUMOS sky.
+    SkyMask sky;
   };
   struct Statistics {
     float exposure = 1, target = 1, limit = 0, milliseconds = 0;
     uint64_t memoryBytes = 0, meterFrames = 0, bloomFrames = 0;
     bool adapting = false;
+    std::string convolutionFailure; // Convolution::failure
   };
   // Shared by both compositors. The device cache owns the immutable layout.
   VkDescriptorSetLayout compositeLayout(VkDevice device);

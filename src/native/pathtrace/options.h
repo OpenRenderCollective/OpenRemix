@@ -132,6 +132,24 @@ namespace remix {
     // displacement at the image's left and right edges, a fraction of its width.
     bool chromaticAberration = false;
     float chromaticAberrationAmount = .002f;
+    // Convolution bloom (postfx::ConvolutionOptions; docs/features/convolution-bloom.md):
+    // glare from an aperture's diffraction pattern, convolved over the frame
+    // by FFT. Independent of the pyramid bloom above; the two stack.
+    bool convolutionBloom = false;
+    float convolutionBlend = .1f, convolutionThreshold = 0, convolutionKnee = .5f, convolutionLimit = 0;
+    float convolutionSize = 1, convolutionContrast = 1;
+    uint32_t convolutionQuality = 0; // 0: a 512 grid, 1: 1024, 2: 2048
+    uint32_t convolutionBlades = 6;
+    float convolutionRoundness = .1f, convolutionRotation = 15;
+    uint32_t convolutionVanes = 0;
+    float convolutionVaneWidth = .02f, convolutionDust = 0;
+    uint32_t convolutionSeed = 1;
+    float convolutionDispersion = 1;
+    uint32_t convolutionSteps = 32;
+    std::string convolutionKernelPath; // empty: the procedural aperture
+    bool convolutionKernelIsAperture = true;
+    // The NUMOS sky stays out of the glare, except its sun's disc.
+    bool convolutionSkyMask = false;
     // Motion blur (postfx/motion_blur.h; docs/features/motion-blur.md): the
     // finished frame drawn out along its motion vectors, before exposure and
     // bloom. Shutter: the exposure as a fraction of the frame's interval (0.5:

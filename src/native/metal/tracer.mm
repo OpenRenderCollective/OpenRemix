@@ -1632,6 +1632,9 @@ namespace remix::metal {
     postSet.begin(frameIndex);
     postSet.buffer(0, post->exposure());
     postSet.texture(1, post->bloom(), metal::sampler(device, 1, 3, 3));
+    // The convolution bloom's image: never read here (its blend is 0).
+    postSet.texture(3, post->bloom(), metal::sampler(device, 1, 3, 3));
+    postSet.texture(4, post->bloom(), metal::sampler(device, 1, 3, 3)); // its sky mask: never read
     postSet.buffer(2, post->settings());
     stats.peakAccelerationBytes = std::max(stats.accelerationBytes, stats.peakAccelerationBytes);
     rendered = true;
