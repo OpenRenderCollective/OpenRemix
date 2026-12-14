@@ -118,6 +118,8 @@ namespace remix::ui {
     uint64_t memoryBytes = 0;
     float activeExposure = 1; // exposure applied to the frame
     bool motionBlur = false;  // the backend has the motion blur pass
+    bool convolutionBloom = false; // the backend has the convolution bloom
+    std::string convolutionFailure;
     std::string failure;
   };
 

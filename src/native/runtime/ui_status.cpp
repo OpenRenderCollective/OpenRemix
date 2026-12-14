@@ -146,6 +146,8 @@ namespace remix {
     result.activeExposure = m_postOptions.exposure * (m_postOptions.autoExposure ? post.exposure : 1.f);
     result.failure = m_postFailure;
     result.motionBlur = true;
+    result.convolutionBloom = true;
+    result.convolutionFailure = post.convolutionFailure;
     return result;
   }
 
