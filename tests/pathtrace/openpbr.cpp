@@ -107,5 +107,39 @@ int main() {
     }
   }
   require(openFuzzAlbedo(.05f, .5f) > .5f && openFuzzAlbedo(1, .5f) < .05f, "Fuzz albedo off its fit");
+  // The fuzz's lobe is a density over the hemisphere: it integrates to 1
+  // (grid integration: the narrowest lobes are left to the fit's authors).
+  for (float roughness : {.25f, .5f, 1.f})
+    for (float mu : {.2f, .6f, 1.f}) {
+      double sum = 0;
+      const int steps = 512;
+      for (int i = 0; i < steps; ++i)
+        for (int j = 0; j < steps; ++j) {
+          const float z = (i + .5f) / steps, phi = 6.2831853f * (j + .5f) / steps, r = sqrt(1 - z * z);
+          sum += openFuzzLobe(vec3(r * std::cos(phi), r * std::sin(phi), z), mu, roughness);
+        }
+      sum *= 6.2831853 / (double(steps) * steps);
+      require(sum > .9 && sum < 1.02, "The fuzz lobe is not a density over the hemisphere");
+    }
+  // The base's Fresnel: f0 head-on; a dielectric's is specular_color times
+  // Schlick's; a metal's reaches 1 at grazing and, tinted, specular_color
+  // times Schlick's at 82 degrees (cosine 1/7).
+  {
+    const vec3 f0(.9f, .6f, .2f), tint(.5f, .25f, 1);
+    const auto near = [](vec3 a, vec3 b) { return abs(a.x - b.x) + abs(a.y - b.y) + abs(a.z - b.z) < 3e-4f; };
+    require(near(openFresnel(f0, tint, 1, 1), f0) && near(openFresnel(f0, tint, 1, 0), vec3(1)),
+            "A tinted metal's reflectance is not f0 head-on or 1 at grazing");
+    for (float mu : {.1f, .5f, .9f})
+      require(near(openFresnel(f0, vec3(1), 1, mu),
+                   vec3(openSchlick(f0.x, mu), openSchlick(f0.y, mu), openSchlick(f0.z, mu))),
+              "An untinted metal is not Schlick's");
+    const float edge = 1 / 7.f;
+    require(near(openFresnel(f0, tint, 1, edge),
+                 tint * vec3(openSchlick(f0.x, edge), openSchlick(f0.y, edge), openSchlick(f0.z, edge))),
+            "specular_color is not a metal's tint at 82 degrees");
+    for (float mu : {.1f, .5f, 1.f})
+      require(near(openFresnel(tint * .04f, tint, 0, mu), tint * openSchlick(.04f, mu)),
+              "A dielectric's reflectance is not specular_color times Schlick's");
+  }
   std::puts("OpenPBR layers passed");
 }

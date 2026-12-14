@@ -56,9 +56,11 @@ where a material without the struct uses the specular roughness for both.
   OpenPBR specifies, scaled by `baseWeight`. The dielectric reflection's
   strength follows `specularIor` and `specularWeight` and is tinted by
   `specularColor`. A metal reflects `baseWeight` times the base colour head-on,
-  times `specularWeight`. Both reflections tend to `specularColor` at grazing
-  angles (Schlick's curve between the two; OpenPBR's F82-tint model for
-  metals, which dips before the edge, is approximated by it).
+  times `specularWeight`. A metal's reflection follows OpenPBR's F82-tint
+  model: Schlick's curve, less a dip that makes it `specularColor` times
+  Schlick's at 82 degrees. (The dip does not follow the coat's attenuation or
+  `specularWeight`, and on a part-metal texel it is taken from the mixed
+  reflectance.)
 - **Coat.** A second GGX reflection of its own roughness and index over the
   base. What is under it is tinted by `coatColor` (the tint seen head-on,
   deeper where the surface is seen at a grazing angle and the path through
@@ -69,10 +71,10 @@ where a material without the struct uses the specular roughness for both.
   tinted by the coat.
 - **Fuzz.** A sheen of `fuzzColor` strongest where the surface is seen at a
   grazing angle, taking from the layers under it what it reflects. Its
-  strength by angle and `fuzzRoughness` is OpenPBR's model (Zeltner, Burley
-  and Chiang's sheen, by MaterialX's fit to its albedo); the light it
-  reflects is spread as a diffuse surface spreads it, not by that model's
-  own lobe.
+  strength and its lobe by angle and `fuzzRoughness` are OpenPBR's model
+  (Zeltner, Burley and Chiang's sheen, by MaterialX's fits). Its light is
+  sampled with the diffuse lobe's cosine, so a fuzz of very low roughness
+  (a narrow lobe) is noisier than the rest.
 
 The denoiser's two signals hold the layers as their shape suggests: the coat
 is in the specular signal and is sampled as a second specular lobe, the fuzz is
@@ -92,7 +94,35 @@ in the diffuse signal.
 - A coat's reflection is not counted where the path tracer estimates how
   specular a surface is (the denoiser's lobe split and guides use the base's
   reflectance).
-- USD mods cannot author the struct yet; it arrives through the API only.
+- OpenPBR's transmission and subsurface groups in a USD shader (a warning
+  says so).
+- USD captures do not write the layers of an API material.
+
+## In USD
+
+A mod authors the layers in either of two ways (`usd/scene.cpp`):
+
+- **On an AperturePBR shader**, as `openremix:openpbr:*` attributes beside its
+  `inputs:` ([material extensions in USD](usd-material-extensions.md)):
+  `baseWeight`, `baseDiffuseRoughness`, `specularWeight`, `specularColor`,
+  `specularIor`, `specularRoughnessAnisotropy`, `coatWeight`, `coatColor`,
+  `coatRoughness`, `coatIor`, `coatDarkening`, `fuzzWeight`, `fuzzColor`,
+  `fuzzRoughness` (floats and color3f). Where any is authored the material is
+  an OpenPBR surface, the others at OpenPBR's defaults. On an `over` of a
+  captured material they are a part of their own: the game's surface keeps its
+  textures and gains the layers.
+- **As a MaterialX OpenPBR Surface shader**
+  (`info:id = "ND_open_pbr_surface_surfaceshader"`, the material's `mtlx` or
+  universal surface): `base_color`, `base_metalness`, `specular_roughness`,
+  `geometry_normal`, `emission_color` (constants, or connected to an image
+  node, through a normal map node and node graph outputs; other nodes are not
+  evaluated and are warned about), `geometry_opacity`, `emission_luminance`
+  (taken as the runtime's emissive intensity, which has no unit), the
+  `thin_film_*` inputs as the [iridescence](iridescence.md), and the layers
+  above under OpenPBR's names (`coat_weight`, ...). The material is opaque,
+  with linear filtering and repeating coordinates.
+
+Values outside the struct's ranges are clamped.
 
 ## Implementation
 

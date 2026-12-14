@@ -4,7 +4,7 @@
 // made (pathtrace.comp surfaceHit; brdf.glsl materialLobes shades by the
 // result). Written to compile as C++ too (tests/pathtrace/openpbr.cpp):
 // floats and whole vec3s only.
-// The fuzz albedo is MaterialX's fit to Zeltner, Burley and Chiang,
+// The fuzz albedo and lobe are MaterialX's fits to Zeltner, Burley and Chiang,
 // "Practical Multiple-Scattering Sheen Using Linearly Transformed Cosines"
 // (2022), adapted from MaterialX's mx_microfacet_sheen.glsl (Apache-2.0;
 // LICENSE-materialx.txt).
@@ -51,4 +51,27 @@ float openFuzzAlbedo(float x,float y) {
   float m=y*(-.193854f+y*(-1.14885f+y*(1.7932f-.95943f*y*y)))/(.046391f+y);
   float o=y*(.000654023f+(-.0207818f+.119681f*y)*y)/(1.26264f+y*(-1.92021f+y));
   return clamp(exp(-.5f*openSquare((x-m)/s))/(s*2.5066283f)+o,0.f,1.f);
+}
+// The fuzz layer's lobe (Zeltner's linearly transformed cosine, MaterialX's
+// fits to its matrix): the density of the light arriving along w, the cosine
+// included, w in the basis of the view's tangent (x), y and the normal (z);
+// it integrates to 1 over the hemisphere. no: the view's cosine.
+float openFuzzLobe(vec3 w,float no,float roughness) {
+  float y=clamp(roughness,.01f,1.f);
+  float a=(2.58126f*no+.813703f*y)*y/(1+.310327f*no*no+2.60994f*no*y);
+  float b=sqrt(1-no)*(y-1)*y*y*y/(.0000254053f+1.71228f*no-1.71506f*no*y+1.34174f*y*y);
+  vec3 o=vec3(a*w.x+b*w.z,a*w.y,w.z);
+  return max(o.z,0.f)*.31830989f*openSquare(a/dot(o,o));
+}
+// The base's reflectance at cosine mu to the microfacet normal. f0: at
+// normal incidence, dielectric and metal mixed by metalness (surfaceHit).
+// A dielectric's is Schlick's times specular_color; a metal's is the F82-tint
+// model (Kutz, Hasan and Edmondson, "Novel aspects of the Adobe Standard
+// Material", 2023): Schlick's, less a dip that makes the reflectance at 82
+// degrees specular_color times Schlick's. (The dip is taken from the mixed
+// f0: exact for a metal and for a dielectric.)
+vec3 openFresnel(vec3 f0,vec3 color,float metal,float mu) {
+  float m=clamp(1-mu,0.f,1.f),m2=m*m,m5=m2*m2*m;
+  vec3 dip=(f0*.53734f+vec3(.46266f))*(vec3(1)-color)*(metal*17.6514f*mu*m5*m);
+  return max(f0+(mix(color,vec3(1),metal)-f0)*m5-dip,vec3(0));
 }

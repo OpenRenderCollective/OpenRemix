@@ -73,9 +73,10 @@ vec3 ggxMultiScatter(vec3 f0,float roughness,float no) {
 // surfaceLayers): surfaceHit has put what the view alone decides into the
 // hit (its colour and reflectance as the coat and fuzz leave them, the
 // fuzz's reflection in hit.sheen), so that here it costs little: the diffuse
-// lobe's own roughness, the reflection tending to the specular colour at
-// grazing angles, the coat's lobe (a second GGX, in the specular signal) and
-// the fuzz (a cosine lobe, in the diffuse signal).
+// lobe's own roughness, the base's Fresnel with the specular colour
+// (openFresnel), the coat's lobe (a second GGX, in the specular signal) and
+// the fuzz's (openFuzzLobe, in the diffuse signal: its light is sampled with
+// the diffuse lobe's cosine).
 void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   diffuse=specular=vec3(0);
   float ni=dot(hit.n,wi),no=dot(hit.n,hit.wo);
@@ -89,7 +90,7 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   vec3 h=normalize(wi+hit.wo),f0=materialF0(hit);
   float vh=max(0,dot(hit.wo,h));
   vec3 f=hit.sheetIndex!=0u?sheetOptics(hit,vh).reflection:surfaceFresnel(hit,f0,vh);
-  if(stack&&hit.film.x<=0)f=f0+(unpackUnorm4x8(open.x).rgb-f0)*pow(clamp(1-vh,0,1),5);
+  if(stack&&hit.film.x<=0)f=openFresnel(f0,unpackUnorm4x8(open.x).rgb,hit.rm.y,vh);
   float alpha=max(.001,hit.rm.x*hit.rm.x);
   if(dot(hit.ng,wi)>0) {
     float nh=max(0,dot(hit.n,h));
@@ -100,7 +101,13 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
     }
   }
   diffuse*=hit.sheetIndex!=0u?vec3(0):(1-hit.rm.y)*(1-f);
-  if(stack)diffuse+=hit.sheen/eonPi;
+  if(stack&&dot(hit.sheen,vec3(1))>0) {
+    // The fuzz's lobe, about the view's tangent.
+    vec3 x=hit.wo-hit.n*no;float lengthSquared=dot(x,x);
+    x=lengthSquared>1e-8?x*inversesqrt(lengthSquared):shadingBasis(hit.n)[0];
+    float roughness=unpackUnorm4x8(surfaces[hit.layers-1u].layers1.y).x;
+    diffuse+=hit.sheen*(openFuzzLobe(vec3(dot(wi,x),dot(wi,cross(hit.n,x)),ni),no,roughness)/ni);
+  }
 }
 // The share of an OpenPBR surface's specular samples drawn from its coat's
 // lobe (0: no coat), and that lobe's GGX alpha.
