@@ -59,6 +59,11 @@ namespace remix::usd {
       if (!shader)
         shader = material;
       using namespace scene::ModParts;
+      // An OpenPBR Surface shader describes the whole material.
+      TfToken id;
+      if (auto attr = shader.GetAttribute(TfToken("info:id"));
+          attr && attr.Get(&id) && id == TfToken("ND_open_pbr_surface_surfaceshader"))
+        return all;
       static const std::vector<std::pair<uint32_t, std::vector<const char *>>> parts{
           {color, {"inputs:diffuse_color_constant", "inputs:diffuse_texture", "inputs:opacity_constant"}},
           {roughness, {"inputs:reflection_roughness_constant", "inputs:reflectionroughness_texture"}},
@@ -100,6 +105,8 @@ namespace remix::usd {
           result |= film;
         else if (name.rfind("openremix:subsurface:", 0) == 0)
           result |= subsurface;
+        else if (name.rfind("openremix:openpbr:", 0) == 0)
+          result |= layers;
       }
       return result;
     }

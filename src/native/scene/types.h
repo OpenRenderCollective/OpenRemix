@@ -239,7 +239,7 @@ namespace remix {
     };
     namespace ModParts {
       constexpr uint32_t color = 1, roughness = 2, metallic = 4, normal = 8, emission = 16, transmission = 32,
-                         film = 64, alpha = 128, sampling = 256, subsurface = 512, displacement = 1024, all = ~0u;
+                         film = 64, alpha = 128, sampling = 256, subsurface = 512, displacement = 1024, layers = 2048, all = ~0u;
     }
     struct Material {
       uint64_t sourceHash = 0;

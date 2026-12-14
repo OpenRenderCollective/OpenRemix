@@ -642,6 +642,10 @@ namespace remix {
                 merged->iridescence = mod->iridescence;
               if (p & ModParts::subsurface)
                 merged->subsurface = mod->subsurface;
+              // OpenPBR's layers over the game's surface, opaque ones only
+              // (materials.cpp refuses them on a translucent material).
+              if ((p & ModParts::layers) && !merged->translucent)
+                merged->openPbr = mod->openPbr;
               if (p & ModParts::alpha) {
                 merged->compare = mod->compare;
                 merged->reference = mod->reference;
@@ -659,6 +663,7 @@ namespace remix {
               // authored parts ask for it, a film on glass over a smooth
               // dielectric, caustics through translucent bumps.
               merged->pbr = original->pbr || merged->transmittanceDistance > 0 ||
+                            merged->openPbr.enabled ||
                             (mod->pbr && (p & (ModParts::roughness | ModParts::metallic | ModParts::normal |
                                                ModParts::film | ModParts::transmission | ModParts::subsurface)));
               if (merged->transmission && merged->iridescence.strength > 0 && (p & ModParts::film)) {

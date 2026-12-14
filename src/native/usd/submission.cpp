@@ -956,6 +956,7 @@ namespace remix::usd {
     remixapi_MaterialMetalColorEXT metal_color{};
     remixapi_MaterialPbrRemapEXT remap{};
     remixapi_MaterialPbrBlurEXT pbr_blur{};
+    remixapi_MaterialOpenPbrEXT open_pbr{};
     remixapi_MaterialInfoPaintFinishEXT paint_finish{};
     remixapi_MaterialDirectSpecularEXT direct_specular{};
     remixapi_MaterialGradientMapEXT gradient{};
@@ -1000,6 +1001,32 @@ namespace remix::usd {
             out.scale = std::isfinite(scale) ? scale : 1.f;
           }
           chain(remap, REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_REMAP_EXT);
+        }
+        if (const auto o = x.find("openpbr"); o != x.end() && o->is_object()) {
+          const auto range = [&](const char *key, float fallback, float low, float high) {
+            const float v = o->value(key, fallback);
+            return std::isfinite(v) ? std::clamp(v, low, high) : fallback;
+          };
+          const auto colour = [&](const char *key) {
+            const auto c = o->value(key, Json::array({1, 1, 1}));
+            return c.is_array() && c.size() == 3 ? remixapi_Float3D{unit(c[0]), unit(c[1]), unit(c[2])}
+                                                 : remixapi_Float3D{1, 1, 1};
+          };
+          open_pbr.baseWeight = range("base_weight", 1, 0, 1);
+          open_pbr.baseDiffuseRoughness = range("base_diffuse_roughness", 0, 0, 1);
+          open_pbr.specularWeight = range("specular_weight", 1, 0, 8);
+          open_pbr.specularColor = colour("specular_color");
+          open_pbr.specularIor = range("specular_ior", 1.5f, 1, 3);
+          open_pbr.specularRoughnessAnisotropy = range("specular_roughness_anisotropy", 0, 0, 1);
+          open_pbr.coatWeight = range("coat_weight", 0, 0, 1);
+          open_pbr.coatColor = colour("coat_color");
+          open_pbr.coatRoughness = range("coat_roughness", 0, 0, 1);
+          open_pbr.coatIor = range("coat_ior", 1.6f, 1, 3);
+          open_pbr.coatDarkening = range("coat_darkening", 1, 0, 1);
+          open_pbr.fuzzWeight = range("fuzz_weight", 0, 0, 1);
+          open_pbr.fuzzColor = colour("fuzz_color");
+          open_pbr.fuzzRoughness = range("fuzz_roughness", .5f, 0, 1);
+          chain(open_pbr, REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT);
         }
         if (const auto b = x.find("pbr_blur"); b != x.end()) {
           const float lod = b->get<float>();

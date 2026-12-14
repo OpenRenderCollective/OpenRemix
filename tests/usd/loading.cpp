@@ -117,6 +117,68 @@ int main(int argc, char **argv) {
                   drawn.remap[0].invert && drawn.pbrBlur == 3 && drawn.paintFinish && drawn.suppressDirectSpecular,
               "extensions submitted to the material");
       resources.finishFrame();
+      // OpenPBR's layers as openremix:openpbr:* on an AperturePBR shader:
+      // unauthored ones at OpenPBR's defaults, out-of-range ones clamped.
+      {
+        auto layered = load_with("\nfloat openremix:openpbr:coatWeight = 0.75"
+                                 "\ncolor3f openremix:openpbr:coatColor = (1, 0.5, 0.25)"
+                                 "\nfloat openremix:openpbr:coatIor = 9"
+                                 "\nfloat openremix:openpbr:fuzzWeight = 0.5");
+        const auto &open = layered.scene["materials"].at(0).at("extensions").at("openpbr");
+        require(open["coat_weight"] == .75 && open["coat_darkening"] == 1 && open["specular_ior"] == 1.5,
+                "OpenPBR layers in the material JSON");
+        NativeResources layeredResources;
+        usd::Submission layeredSubmission(layeredResources, layered, 1);
+        layeredSubmission.draw(false, 1);
+        require(!layeredResources.draws().empty(), "layered material submission");
+        const auto &m = *layeredResources.draws()[0].material;
+        require(m.pbr && m.openPbr.enabled && m.openPbr.coatWeight == .75f && m.openPbr.coatColor[2] == .25f &&
+                    m.openPbr.coatIor == 3 && m.openPbr.fuzzWeight == .5f && m.openPbr.fuzzRoughness == .5f &&
+                    m.openPbr.baseWeight == 1,
+                "OpenPBR layers submitted to the material");
+        layeredResources.finishFrame();
+      }
+      // A MaterialX OpenPBR Surface shader: its inputs under OpenPBR's own
+      // names, a colour taken from the image node it is connected to.
+      {
+        const auto image =
+            std::filesystem::temp_directory_path() / ("openremix-usd-openpbr-" + std::to_string(getpid()) + ".dds");
+        std::ofstream(image) << "image";
+        auto edited = text;
+        edited.insert(at + shader.size(), "\nuniform token info:id = \"ND_open_pbr_surface_surfaceshader\""
+                                          "\ncolor3f inputs:base_color = (0.2, 0.4, 0.6)"
+                                          "\ncolor3f inputs:base_color.connect = </OpenPbrImage.outputs:out>"
+                                          "\nfloat inputs:base_metalness = 0.25"
+                                          "\nfloat inputs:specular_roughness = 0.125"
+                                          "\nfloat inputs:specular_ior = 1.8"
+                                          "\nfloat inputs:coat_weight = 1"
+                                          "\nfloat inputs:coat_roughness = 0.5"
+                                          "\ncolor3f inputs:fuzz_color = (0.5, 0.25, 1)"
+                                          "\nfloat inputs:fuzz_weight = 0.5"
+                                          "\nfloat inputs:thin_film_weight = 1"
+                                          "\nfloat inputs:thin_film_thickness = 0.3"
+                                          "\nfloat inputs:transmission_weight = 0.5");
+        edited += "\ndef Shader \"OpenPbrImage\"\n{\n    uniform token info:id = \"ND_image_color3\"\n"
+                  "    asset inputs:file = @" +
+                  image.generic_string() + "@\n    color3f outputs:out\n}\n";
+        const auto path =
+            std::filesystem::temp_directory_path() / ("openremix-usd-openpbr-" + std::to_string(getpid()) + ".usda");
+        std::ofstream(path) << edited;
+        auto surface = usd::load({path.string()});
+        std::filesystem::remove(path);
+        std::filesystem::remove(image);
+        const auto &json = surface.scene["materials"].at(0);
+        const auto &open = json.at("extensions").at("openpbr");
+        require(json["roughness"] == .125 && json["metallic"] == .25 && !json["albedo_texture"].get<std::string>().empty() &&
+                    json["normal_encoding"] == 1 && std::abs(json["iridescence"]["thickness"].get<float>() - 300) < 1e-3f &&
+                    open["coat_weight"] == 1 && open["coat_roughness"] == .5 && open["fuzz_color"][1] == .25 &&
+                    std::abs(open["specular_ior"].get<float>() - 1.8f) < 1e-6f,
+                "an OpenPBR Surface shader in the material JSON");
+        bool warned = false;
+        for (const auto &warning : surface.scene["warnings"])
+          warned |= warning.get<std::string>().find("transmission_weight") != std::string::npos;
+        require(warned, "OpenPBR's unread transmission is warned about");
+      }
       // A gradient map cannot share a material with a thin film.
       const auto ramp =
           std::filesystem::temp_directory_path() / ("openremix-usd-ramp-" + std::to_string(getpid()) + ".dds");

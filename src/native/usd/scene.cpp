@@ -152,12 +152,122 @@ namespace remix::usd {
                          (anchor.empty() ? "" : " (authored in " + anchor + ")"));
       return {};
     }
+    // OpenPBR's layers (remixapi_MaterialOpenPbrEXT) from a shader's
+    // attributes: `prefix` + a name per field, OpenRemix's own
+    // (openremix:openpbr:coatWeight) or OpenPBR Surface's (inputs:coat_weight).
+    Json openpbr_layers(const UsdPrim &shader, const std::string &prefix, bool snake) {
+      const auto name = [&](const char *camel) {
+        std::string result = prefix;
+        for (const char *c = camel; *c; ++c)
+          if (snake && *c >= 'A' && *c <= 'Z') {
+            result += '_';
+            result += char(*c - 'A' + 'a');
+          } else
+            result += *c;
+        return result;
+      };
+      const auto number = [&](const char *field, float fallback) {
+        return attribute(shader, name(field).c_str(), fallback);
+      };
+      const auto colour = [&](const char *field) {
+        const auto v = attribute(shader, name(field).c_str(), GfVec3f(1.f));
+        return Json::array({v[0], v[1], v[2]});
+      };
+      return {{"base_weight", number("baseWeight", 1.f)},
+              {"base_diffuse_roughness", number("baseDiffuseRoughness", 0.f)},
+              {"specular_weight", number("specularWeight", 1.f)},
+              {"specular_color", colour("specularColor")},
+              {"specular_ior", number("specularIor", 1.5f)},
+              {"specular_roughness_anisotropy", number("specularRoughnessAnisotropy", 0.f)},
+              {"coat_weight", number("coatWeight", 0.f)},
+              {"coat_color", colour("coatColor")},
+              {"coat_roughness", number("coatRoughness", 0.f)},
+              {"coat_ior", number("coatIor", 1.6f)},
+              {"coat_darkening", number("coatDarkening", 1.f)},
+              {"fuzz_weight", number("fuzzWeight", 0.f)},
+              {"fuzz_color", colour("fuzzColor")},
+              {"fuzz_roughness", number("fuzzRoughness", .5f)}};
+    }
+    // The image file an OpenPBR Surface input is connected to: through node
+    // graph outputs and a normal map node to a MaterialX image node (or a
+    // UsdUVTexture). Other nodes between them are not evaluated.
+    std::string connected_image(const UsdPrim &shader, const char *input, Json &warnings) {
+      auto attr = shader.GetAttribute(TfToken(input));
+      for (int depth = 0; attr && depth < 8; ++depth) {
+        SdfPathVector sources;
+        if (!attr.GetConnections(&sources) || sources.empty())
+          return {};
+        const auto node = shader.GetStage()->GetPrimAtPath(sources[0].GetPrimPath());
+        const auto id = attribute(node, "info:id", TfToken()).GetString();
+        if (id.rfind("ND_image_", 0) == 0 || id.rfind("ND_tiledimage_", 0) == 0 || id == "UsdUVTexture")
+          return texture(node, "inputs:file", warnings);
+        if (id.rfind("ND_normalmap", 0) == 0)
+          attr = node.GetAttribute(TfToken("inputs:in"));
+        else if (id.empty())
+          attr = shader.GetStage()->GetAttributeAtPath(sources[0]); // a node graph's output or input
+        else {
+          warnings.push_back("Ignored the connection of " + shader.GetPath().GetString() + "." + input + ": a " + id +
+                             " node is not evaluated");
+          return {};
+        }
+      }
+      return {};
+    }
+    // A MaterialX OpenPBR Surface shader (ND_open_pbr_surface_surfaceshader)
+    // as the material JSON an AperturePBR shader gives (material_json): the
+    // base, specular, coat and fuzz as OpenPBR's layers, the thin film as
+    // the iridescence. Transmission and subsurface are not read.
+    Json openpbr_surface_json(const UsdPrim &prim, const UsdPrim &shader, Json &warnings) {
+      const auto number = [&](const char *name, float fallback) { return attribute(shader, name, fallback); };
+      const auto color = attribute(shader, "inputs:base_color", GfVec3f(.8f));
+      const auto emission = attribute(shader, "inputs:emission_color", GfVec3f(1.f));
+      Json result = {{"id", prim.GetPath().GetString()},
+                     {"kind", "opaque"},
+                     {"albedo", {color[0], color[1], color[2]}},
+                     {"roughness", number("inputs:specular_roughness", .3f)},
+                     {"metallic", number("inputs:base_metalness", 0.f)},
+                     {"opacity", number("inputs:geometry_opacity", 1.f)},
+                     {"use_legacy_alpha", false},
+                     {"blend_enabled", false},
+                     {"blend_type", 0},
+                     {"inverted_blend", false},
+                     {"alpha_test", 7},
+                     {"alpha_reference", 0},
+                     {"emissive", {emission[0], emission[1], emission[2]}},
+                     // OpenPBR's luminance is in nits; the runtime's intensity has no unit.
+                     {"emissive_intensity", number("inputs:emission_luminance", 0.f)},
+                     {"filter_mode", 1},
+                     {"wrap_mode_u", 1},
+                     {"wrap_mode_v", 1},
+                     {"albedo_texture", connected_image(shader, "inputs:base_color", warnings)},
+                     {"normal_texture", connected_image(shader, "inputs:geometry_normal", warnings)},
+                     {"normal_encoding", 1}, // MaterialX normal maps: tangent space, OpenGL
+                     {"roughness_texture", connected_image(shader, "inputs:specular_roughness", warnings)},
+                     {"metallic_texture", connected_image(shader, "inputs:base_metalness", warnings)},
+                     {"emissive_texture", connected_image(shader, "inputs:emission_color", warnings)}};
+      if (const float film = number("inputs:thin_film_weight", 0.f); film > 0)
+        result["iridescence"] = {{"thickness", number("inputs:thin_film_thickness", .5f) * 1000}, // micrometres
+                                 {"from_alpha", false},
+                                 {"strength", film},
+                                 {"ior", number("inputs:thin_film_ior", 1.4f)},
+                                 {"texture", ""}};
+      for (const char *unread : {"inputs:transmission_weight", "inputs:subsurface_weight"})
+        if (number(unread, 0.f) > 0)
+          warnings.push_back(std::string("Ignored ") + (unread + 7) + " on " + prim.GetPath().GetString() +
+                             ": OpenPBR's transmission and subsurface are not rendered");
+      result["extensions"]["openpbr"] = openpbr_layers(shader, "inputs:", true);
+      return result;
+    }
     Json material_json(const UsdPrim &prim, Json &warnings) {
       UsdPrim shader;
       if (auto material = UsdShadeMaterial(prim); material && prim.IsA<UsdShadeMaterial>()) {
         if (auto connected = material.ComputeSurfaceSource(TfToken("mdl")))
           shader = connected.GetPrim();
+        else if (auto mtlx = material.ComputeSurfaceSource(TfToken("mtlx")))
+          shader = mtlx.GetPrim();
       }
+      if (shader && attribute(shader, "info:id", TfToken()) == TfToken("ND_open_pbr_surface_surfaceshader"))
+        return openpbr_surface_json(prim, shader, warnings);
       if (!shader) {
         if (auto child = prim.GetChild(TfToken("Shader")))
           shader = child;
@@ -293,6 +403,13 @@ namespace remix::usd {
                                         {"bias", attribute(shader, (base + "bias").c_str(), 0.0f)},
                                         {"scale", attribute(shader, (base + "scale").c_str(), 1.0f)}};
         }
+        // OpenPBR's layers: read where any is authored, the others at
+        // OpenPBR's defaults.
+        for (const auto &attr : shader.GetAttributes())
+          if (attr.GetName().GetString().rfind("openremix:openpbr:", 0) == 0 && attr.HasAuthoredValue()) {
+            extensions["openpbr"] = openpbr_layers(shader, "openremix:openpbr:", false);
+            break;
+          }
         if (authored("openremix:roughness:blurLod"))
           extensions["pbr_blur"] = attribute(shader, "openremix:roughness:blurLod", 0.0f);
         if (attribute(shader, "openremix:paint:finish", false))
