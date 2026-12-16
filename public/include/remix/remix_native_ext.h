@@ -1390,10 +1390,15 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetConfigDefaultEXT(const cha
 // own lines (from the point to the place on the near cap at the same part of
 // its width; for a tapered shaft, toward the point its sides meet). The rest,
 // by the cap, is the window, lamp or roof the shaft comes in through.
+// Hollow (REMIXAPI_VOLUME_SHAFT_HOLLOW_EXT), the air glows at the sides instead
+// of in the middle (a hot pipe's wall, a glowing ring): `radiance` at the sides,
+// fading linearly inward to nothing over `softness` of the half width; what is
+// further in is clear. 1 fades to the axis itself.
 #define REMIXAPI_STRUCT_TYPE_VOLUME_SHAFT_EXT ((remixapi_StructType)0x7fff107C)
 #define REMIXAPI_VOLUME_SHAFT_BOX_EXT 0u
 #define REMIXAPI_VOLUME_SHAFT_ELLIPSE_EXT 1u
 #define REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT 1u
+#define REMIXAPI_VOLUME_SHAFT_HOLLOW_EXT 2u
 typedef struct remixapi_VolumeShaftEXT {
   remixapi_StructType sType;
   const void *pNext;
@@ -1405,7 +1410,7 @@ typedef struct remixapi_VolumeShaftEXT {
   float farFade;
   float softness;
   uint32_t shape;
-  uint32_t flags; // REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT
+  uint32_t flags; // REMIXAPI_VOLUME_SHAFT_*_EXT: SHADOWED, HOLLOW
 } remixapi_VolumeShaftEXT;
 // The frame's light shafts, replacing any set earlier this frame (count 0: none);
 // they last until the next Present. The traced view draws up to 32, the
