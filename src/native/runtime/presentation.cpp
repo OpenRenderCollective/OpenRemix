@@ -1551,6 +1551,17 @@ namespace remix {
       // The tracer's passes nest in this range; its own time is what they
       // leave out (barriers, small uploads and readbacks between passes).
       gpu::GpuScope scope(buffer, "Path tracer: barriers, copies, other");
+      // The host's paint on the scene's surfaces
+      // (REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT), drawn within the tracer's
+      // frame. (Its other passes run below, in recordHostPasses.)
+      PathTracer::SurfacePaint paint;
+      if (m_snapshotSupported)
+        paint.view = m_hostPasses.beginPaint(buffer, m_frameIndex, m_pathTracer->renderExtent());
+      if (paint.view)
+        paint.draw = [this](VkCommandBuffer command, VkImageView opaqueDepth, const float *jitter) {
+          return m_hostPasses.recordPaint(command, opaqueDepth, jitter);
+        };
+      m_pathTracer->setSurfacePaint(std::move(paint));
       m_pathTracer->prepare(buffer, raster, m_traceOptions, *traceScene);
     }
     if (m_forward && !m_loading) {

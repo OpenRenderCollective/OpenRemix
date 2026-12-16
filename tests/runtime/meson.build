@@ -70,6 +70,12 @@ if not metal_backend
   test('Pipeline preparation, persistence and shutdown', pipeline_test, args : ['@CONFIG_DIR@'], timeout : 30)
 endif
 
+if get_option('gpu_tests')
+  surface_paint_test = executable('remix-surface-paint-test', 'surface_paint_gpu.cpp',
+    include_directories : test_includes, dependencies : [runtime_test_dep, dl_dep])
+  test('Host paint on path-traced surfaces, under the sheets in front', surface_paint_test,
+    args : [meson.current_build_dir() / 'surface-paint-images'], timeout : 600, is_parallel : false)
+endif
 if get_option('gpu_tests') and system == 'linux'
   preparation_gpu_test = executable('remix-preparation-gpu-test', 'preparation_gpu.cpp',
     include_directories : [test_includes, include_directories('../../samples')],

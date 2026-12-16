@@ -1080,9 +1080,12 @@ namespace remix {
     if (sceneChanged || history.reset())
       reconstructionWarmFrames = 0;
     // An unchanged world can reuse its cached output once both histories are warm.
-    if (!sceneChanged && !profileEveryFrame && !std::getenv("REMIX_PATH_LINEAR_CAPTURE") && !options.accumulate &&
-        !debugView && !postProcessing->needsGuide() && denoiser && !denoiser->statistics().redrawRequested &&
-        !history.reset() && !((upscaler || options.neuralUplift) && reconstructionWarmFrames < 128) &&
+    // The host's paint is no part of the signature: it is drawn while there is
+    // any, and the first frame without it is traced.
+    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !profileEveryFrame &&
+        !std::getenv("REMIX_PATH_LINEAR_CAPTURE") && !options.accumulate && !debugView &&
+        !postProcessing->needsGuide() && denoiser && !denoiser->statistics().redrawRequested && !history.reset() &&
+        !((upscaler || options.neuralUplift) && reconstructionWarmFrames < 128) &&
         !(sharc.stats.active && sharc.hasReceivers && sharc.warmFrames < 2 * options.sharcAccumulationFrames))
       return;
     if (sceneChanged) {
@@ -1471,7 +1474,13 @@ namespace remix {
     if (textures.empty())
       textures.push_back(resources.sampledMaterial(resources.defaultMaterial(), command));
     breakdown.textureDescriptors += textures.size();
+    // The host's paint takes the table's last slot (pathtrace.comp
+    // surfacePaint), while the scene's textures leave it free.
+    auto paint = std::exchange(surfacePaint, {});
+    const bool painting = denoiser && paint.view && paint.draw && textures.size() < PathTracer::textureLimit;
     textures.resize(PathTracer::textureLimit, textures.front());
+    if (painting)
+      textures.back() = {textures.front().sampler, paint.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo buffers[] = {{table->handle, 0, tableBytes}, {uniform->handle, 0, sizeof(frame)}};
     VkDescriptorImageInfo images[] = {
         {VK_NULL_HANDLE, world->view, VK_IMAGE_LAYOUT_GENERAL},
@@ -2017,6 +2026,14 @@ namespace remix {
       stageTime(8);
     }
     stageTime(11);
+    // The host's paint on the opaque surfaces, lit by now and composed below:
+    // their depth is still in the guide, which the front sheets' replaces.
+    bool painted = false;
+    if (painting) {
+      gpu::GpuScope scope(command, "Surface paint (host passes)", extent);
+      painted = paint.draw(command, denoiser->image(denoise::Depth).view, temporalFrame.jitter);
+    }
+    surfacePainted = painted;
     // The multi-sheet pass compiles off the activation batch; until it is
     // ready the composition pass composes layered pixels from the front
     // sheet's light (REMIX_MULTI_SHEET_FALLBACK=1 keeps it so, for comparison).
@@ -2131,7 +2148,8 @@ namespace remix {
         selectLightingPipeline(denoiser ? singleTemporalTransparencyCompute : singleTransparencyCompute);
     if (!multiSheetPipeline)
       selectedFeatures |= featureMultiSheetFallback;
-    selectedFeatures |= fogFeatures; // (the plain tiles' too)
+    const uint32_t composeFeatures = fogFeatures | (painted ? featureSurfacePaint : 0u);
+    selectedFeatures |= composeFeatures; // (the plain tiles' too)
     if (tiled) {
       // The sheet tiles' pixels with one sheet: the front composition, a
       // fraction of the single-sheet stage, whose layers' walk and lighting
@@ -2167,7 +2185,7 @@ namespace remix {
     const auto transparencyKey = selectedLightingKey;
     if (transparencyPipeline) {
       gpu::GpuScope scope(command, "Trace transparency (multi-sheet)", extent);
-      selectedFeatures |= fogFeatures;
+      selectedFeatures |= composeFeatures;
       bindSelected(command, transparencyPipeline);
       launchSheets(0);
     }

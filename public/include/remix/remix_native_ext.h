@@ -1097,7 +1097,8 @@ typedef uint64_t remixapi_HostShaderHandleEXT; // 0: none
 // A host render target, by the host's own identity of it (a texture); 0 is
 // the frame itself, as composed so far (raw bytes, UNORM). Handles from
 // REMIXAPI_HOST_TARGET_RESERVED_EXT up are the runtime's own images: passes
-// sample them, nothing targets, copies into or updates them.
+// sample them, nothing targets, copies into or updates them (but where one
+// says so below).
 typedef uint64_t remixapi_HostTargetHandleEXT;
 #define REMIXAPI_HOST_TARGET_RESERVED_EXT ((remixapi_HostTargetHandleEXT)0xffffffff00000000ull)
 // The view depth of the path-traced frame: R32 float, the distance along the
@@ -1128,6 +1129,29 @@ typedef uint64_t remixapi_HostTargetHandleEXT;
 // host's own draws with that projection would write it). A pass sampling it
 // is skipped on a frame that has none.
 #define REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT ((remixapi_HostTargetHandleEXT)0xffffffff00000005ull)
+// Paint on the surfaces of the path-traced frame, under everything seen in
+// front of them: RGBA8 (UNORM) at the tracer's render resolution, white at the
+// start of every frame. A draw targeting it multiplies, per pixel, the light
+// of the first surface that is not a sheet by the rgb it leaves here, before
+// the frame's glass, water, fog, particles and overlays are composed over it
+// (and before reconstruction, whose albedo guides take the same factor). Paint
+// shows in no reflection and bounces no light. For a host's decals composited
+// on the scene's surfaces, which drawn on the frame would cover what is in
+// front of them.
+// Its draws run ahead of the list's other passes, in their order, with the
+// frame's subpixel jitter applied by the runtime: the host projects with the
+// unjittered camera, y up. The target's size and format are the runtime's (a
+// pass's targetWidth, targetHeight, targetFormat and targetChannels are
+// ignored); `depth` is 0, and only draws may name it. Such a draw may sample
+// host targets (as uploaded, or as an earlier frame's passes left them) and
+// REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT, which then has this target's
+// size and the same jitter: texelFetch at gl_FragCoord is the depth of the
+// surface being painted, and a decal discards where that is not its own. One
+// that samples anything else, and any on a frame that was not path-traced or
+// has no denoiser or upscaler, is skipped. A runtime without it refuses the
+// list: a host targets it only where the statistics' passFlags name
+// REMIXAPI_HOST_PASS_SURFACE_PAINT_EXT.
+#define REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT ((remixapi_HostTargetHandleEXT)0xffffffff00000006ull)
 #define REMIXAPI_HOST_DEPTH_WRITE_EXT 0x100u
 
 #define REMIXAPI_HOST_SHADER_VERTEX_EXT 1u
@@ -1290,6 +1314,9 @@ typedef struct remixapi_HostPassListEXT {
 // the next list has its own. A runtime without it replays the latest list
 // alone, and a host cannot tell an unreplayed list from one not replayed yet.
 #define REMIXAPI_HOST_PASS_KEPT_EXT 8u
+// In the statistics' passFlags only, likewise: draws may target
+// REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT.
+#define REMIXAPI_HOST_PASS_SURFACE_PAINT_EXT 16u
 #define REMIXAPI_STRUCT_TYPE_HOST_PASS_LIST_FLAGS_EXT ((remixapi_StructType)0x7fff1032)
 typedef struct remixapi_HostPassListFlagsEXT {
   remixapi_StructType sType;
