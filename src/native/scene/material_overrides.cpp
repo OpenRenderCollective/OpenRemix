@@ -187,6 +187,29 @@ namespace remix::scene {
       film.fromAlpha = ov.iridescenceFromAlpha;
     }
 
+    // --- OpenPBR's layers (materials.cpp refuses them on a translucent material) ---
+    if (ov.overrideLayers && !m->translucent && !m->transmission) {
+      const auto &in = ov.layers;
+      auto &out = m->openPbr;
+      out.enabled = true;
+      out.baseWeight = clampFinite(in.baseWeight, 0.0f, 1.0f, 1.0f);
+      out.diffuseRoughness = clampFinite(in.diffuseRoughness, 0.0f, 1.0f, 0.0f);
+      out.specularWeight = clampFinite(in.specularWeight, 0.0f, 8.0f, 1.0f);
+      out.specularIor = clampFinite(in.specularIor, 1.0f, 3.0f, 1.5f);
+      out.anisotropy = clampFinite(in.anisotropy, 0.0f, 1.0f, 0.0f);
+      out.coatWeight = clampFinite(in.coatWeight, 0.0f, 1.0f, 0.0f);
+      out.coatRoughness = clampFinite(in.coatRoughness, 0.0f, 1.0f, 0.0f);
+      out.coatIor = clampFinite(in.coatIor, 1.0f, 3.0f, 1.6f);
+      out.coatDarkening = clampFinite(in.coatDarkening, 0.0f, 1.0f, 1.0f);
+      out.fuzzWeight = clampFinite(in.fuzzWeight, 0.0f, 1.0f, 0.0f);
+      out.fuzzRoughness = clampFinite(in.fuzzRoughness, 0.0f, 1.0f, 0.5f);
+      for (int c = 0; c < 3; ++c) {
+        out.specularColor[c] = clampFinite(in.specularColor[c], 0.f, 1.f, 1.f);
+        out.coatColor[c] = clampFinite(in.coatColor[c], 0.f, 1.f, 1.f);
+        out.fuzzColor[c] = clampFinite(in.fuzzColor[c], 0.f, 1.f, 1.f);
+      }
+    }
+
     // --- Subsurface scattering ---
     if (ov.overrideSubsurface && !m->transmission) {
       auto &sss = m->subsurface;
@@ -223,7 +246,7 @@ namespace remix::scene {
     // Enable PBR shading whenever any PBR / glossy / metallic / optical feature is active.
     const bool pbrTouched = ov.forcePbr || rScale != 1.f || rBias != 0.f || mScale != 1.f || mBias != 0.f ||
                             ov.overrideMetalColor || ov.overridePbrBlur || m->iridescence.strength > 0.f ||
-                            m->subsurface.weight > 0.f || m->transmission;
+                            m->subsurface.weight > 0.f || m->transmission || m->openPbr.enabled;
     if (pbrTouched)
       m->pbr = true;
 

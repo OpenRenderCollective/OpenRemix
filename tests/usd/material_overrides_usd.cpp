@@ -54,6 +54,10 @@ int main() {
   op.albedoTint[1] = 0.6f;
   op.albedoTint[2] = 0.4f;
   op.albedoScale = 1.25f;
+  op.overrideLayers = true;
+  op.layers.coatWeight = 0.6f;
+  op.layers.coatColor[1] = 0.5f;
+  op.layers.anisotropy = 0.3f;
   op.albedoBias = 0.05f;
   op.roughnessScale = 0.4f;
   op.roughnessBias = 0.12f;
@@ -116,7 +120,11 @@ int main() {
   check(lop.overrideEmission && approx(lop.emissiveIntensity, 3.5f) && lop.suppressEmissionLight,
         "emission round-trip");
 
+  check(lop.overrideLayers && approx(lop.layers.coatWeight, 0.6f) && approx(lop.layers.coatColor[1], 0.5f) &&
+            approx(lop.layers.anisotropy, 0.3f) && approx(lop.layers.coatIor, 1.6f),
+        "OpenPBR layers round-trip");
   const auto &lgl = loaded.at(kGlassHash);
+  check(!lgl.overrideLayers, "no layers read where none were written");
   check(lgl.surfaceMode == remix::scene::MaterialOverride::SurfaceMode::Translucent, "glass surfaceMode round-trip");
   check(lgl.overrideRefractiveIndex && approx(lgl.refractiveIndex, 1.52f), "glass IOR round-trip");
   check(lgl.overrideThinWall && lgl.thinWall && approx(lgl.thinWallThickness, 0.25f), "glass thinWall round-trip");

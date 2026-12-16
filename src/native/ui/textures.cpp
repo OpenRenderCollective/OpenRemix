@@ -686,6 +686,49 @@ namespace {
       }
     }
 
+    // OpenPBR's layers over the surface: opaque materials only.
+    {
+      const ImGuiTreeNodeFlags layerFlags = ov.overrideLayers ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+      if (remix::ui::Panel panel{"Layers (OpenPBR)", layerFlags}) {
+        if (effectiveTranslucent)
+          ImGui::TextDisabled("Not available on translucent materials.");
+        ImGui::BeginDisabled(effectiveTranslucent);
+        changed |= remix::ui::Checkbox("Override layers", &ov.overrideLayers);
+        if (ov.overrideLayers) {
+          auto &l = ov.layers;
+          ImGui::Indent();
+          ImGui::SeparatorText("Base");
+          changed |= remix::ui::SliderFloat("Base weight", &l.baseWeight, 0.f, 1.f, "%.2f");
+          changed |= remix::ui::SliderFloat("Diffuse roughness", &l.diffuseRoughness, 0.f, 1.f, "%.2f");
+          ImGui::SeparatorText("Specular");
+          changed |= remix::ui::SliderFloat("Specular weight", &l.specularWeight, 0.f, 2.f, "%.2f");
+          changed |= remix::ui::ColorEdit3("Specular color", l.specularColor);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Tints a dielectric's reflection; on a metal, the tint near grazing angles.");
+          changed |= remix::ui::SliderFloat("Specular IOR", &l.specularIor, 1.f, 3.f, "%.2f");
+          changed |= remix::ui::SliderFloat("Anisotropy", &l.anisotropy, 0.f, 1.f, "%.2f");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Reflections rougher along texture U than across it (path tracer).");
+          ImGui::SeparatorText("Coat");
+          changed |= remix::ui::SliderFloat("Coat weight", &l.coatWeight, 0.f, 1.f, "%.2f");
+          if (l.coatWeight > 0.f) {
+            changed |= remix::ui::ColorEdit3("Coat color", l.coatColor);
+            changed |= remix::ui::SliderFloat("Coat roughness", &l.coatRoughness, 0.f, 1.f, "%.2f");
+            changed |= remix::ui::SliderFloat("Coat IOR", &l.coatIor, 1.f, 3.f, "%.2f");
+            changed |= remix::ui::SliderFloat("Coat darkening", &l.coatDarkening, 0.f, 1.f, "%.2f");
+          }
+          ImGui::SeparatorText("Fuzz");
+          changed |= remix::ui::SliderFloat("Fuzz weight", &l.fuzzWeight, 0.f, 1.f, "%.2f");
+          if (l.fuzzWeight > 0.f) {
+            changed |= remix::ui::ColorEdit3("Fuzz color", l.fuzzColor);
+            changed |= remix::ui::SliderFloat("Fuzz roughness", &l.fuzzRoughness, 0.f, 1.f, "%.2f");
+          }
+          ImGui::Unindent();
+        }
+        ImGui::EndDisabled();
+      }
+    }
+
     // 7. Subsurface Scattering
     if (!effectiveTranslucent) {
       const ImGuiTreeNodeFlags sssFlags = ov.overrideSubsurface ? ImGuiTreeNodeFlags_DefaultOpen : 0;

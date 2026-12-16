@@ -159,6 +159,20 @@ namespace remix::usd {
         "openremix:iridescence:flowScale",
         "openremix:iridescence:flowSpeed",
         "openremix:iridescence:structural",
+        "openremix:openpbr:baseWeight",
+        "openremix:openpbr:baseDiffuseRoughness",
+        "openremix:openpbr:specularWeight",
+        "openremix:openpbr:specularIor",
+        "openremix:openpbr:specularRoughnessAnisotropy",
+        "openremix:openpbr:coatWeight",
+        "openremix:openpbr:coatRoughness",
+        "openremix:openpbr:coatIor",
+        "openremix:openpbr:coatDarkening",
+        "openremix:openpbr:fuzzWeight",
+        "openremix:openpbr:fuzzRoughness",
+        "openremix:openpbr:specularColor",
+        "openremix:openpbr:coatColor",
+        "openremix:openpbr:fuzzColor",
         "inputs:subsurface_diffusion_profile",
         "inputs:subsurface_radius",
         "inputs:subsurface_radius_scale",
@@ -296,6 +310,27 @@ namespace remix::usd {
                 true);
         setAttr(shader, "openremix:selfIllumination:scale", SdfValueTypeNames->Float, VtValue(ov.selfIlluminationScale),
                 true);
+      }
+
+      // OpenPBR's layers: every field, so that reading any back reads them all.
+      if (ov.overrideLayers) {
+        setAttr(shader, "openremix:openpbr:baseWeight", SdfValueTypeNames->Float, VtValue(ov.layers.baseWeight), true);
+        setAttr(shader, "openremix:openpbr:baseDiffuseRoughness", SdfValueTypeNames->Float, VtValue(ov.layers.diffuseRoughness), true);
+        setAttr(shader, "openremix:openpbr:specularWeight", SdfValueTypeNames->Float, VtValue(ov.layers.specularWeight), true);
+        setAttr(shader, "openremix:openpbr:specularIor", SdfValueTypeNames->Float, VtValue(ov.layers.specularIor), true);
+        setAttr(shader, "openremix:openpbr:specularRoughnessAnisotropy", SdfValueTypeNames->Float, VtValue(ov.layers.anisotropy), true);
+        setAttr(shader, "openremix:openpbr:coatWeight", SdfValueTypeNames->Float, VtValue(ov.layers.coatWeight), true);
+        setAttr(shader, "openremix:openpbr:coatRoughness", SdfValueTypeNames->Float, VtValue(ov.layers.coatRoughness), true);
+        setAttr(shader, "openremix:openpbr:coatIor", SdfValueTypeNames->Float, VtValue(ov.layers.coatIor), true);
+        setAttr(shader, "openremix:openpbr:coatDarkening", SdfValueTypeNames->Float, VtValue(ov.layers.coatDarkening), true);
+        setAttr(shader, "openremix:openpbr:fuzzWeight", SdfValueTypeNames->Float, VtValue(ov.layers.fuzzWeight), true);
+        setAttr(shader, "openremix:openpbr:fuzzRoughness", SdfValueTypeNames->Float, VtValue(ov.layers.fuzzRoughness), true);
+        setAttr(shader, "openremix:openpbr:specularColor", SdfValueTypeNames->Color3f,
+                VtValue(GfVec3f(ov.layers.specularColor[0], ov.layers.specularColor[1], ov.layers.specularColor[2])), true);
+        setAttr(shader, "openremix:openpbr:coatColor", SdfValueTypeNames->Color3f,
+                VtValue(GfVec3f(ov.layers.coatColor[0], ov.layers.coatColor[1], ov.layers.coatColor[2])), true);
+        setAttr(shader, "openremix:openpbr:fuzzColor", SdfValueTypeNames->Color3f,
+                VtValue(GfVec3f(ov.layers.fuzzColor[0], ov.layers.fuzzColor[1], ov.layers.fuzzColor[2])), true);
       }
 
       // Iridescence (Thin Film)
@@ -495,6 +530,24 @@ namespace remix::usd {
         ov.selfIllumination = uint8_t(std::clamp(siMode, 0, 3));
         readAttr(shader, "openremix:selfIllumination:scale", ov.selfIlluminationScale);
       }
+
+      // OpenPBR's layers
+      bool gotLayers = false;
+      gotLayers |= readAttr(shader, "openremix:openpbr:baseWeight", ov.layers.baseWeight);
+      gotLayers |= readAttr(shader, "openremix:openpbr:baseDiffuseRoughness", ov.layers.diffuseRoughness);
+      gotLayers |= readAttr(shader, "openremix:openpbr:specularWeight", ov.layers.specularWeight);
+      gotLayers |= readAttr(shader, "openremix:openpbr:specularIor", ov.layers.specularIor);
+      gotLayers |= readAttr(shader, "openremix:openpbr:specularRoughnessAnisotropy", ov.layers.anisotropy);
+      gotLayers |= readAttr(shader, "openremix:openpbr:coatWeight", ov.layers.coatWeight);
+      gotLayers |= readAttr(shader, "openremix:openpbr:coatRoughness", ov.layers.coatRoughness);
+      gotLayers |= readAttr(shader, "openremix:openpbr:coatIor", ov.layers.coatIor);
+      gotLayers |= readAttr(shader, "openremix:openpbr:coatDarkening", ov.layers.coatDarkening);
+      gotLayers |= readAttr(shader, "openremix:openpbr:fuzzWeight", ov.layers.fuzzWeight);
+      gotLayers |= readAttr(shader, "openremix:openpbr:fuzzRoughness", ov.layers.fuzzRoughness);
+      gotLayers |= readVec3(shader, "openremix:openpbr:specularColor", ov.layers.specularColor);
+      gotLayers |= readVec3(shader, "openremix:openpbr:coatColor", ov.layers.coatColor);
+      gotLayers |= readVec3(shader, "openremix:openpbr:fuzzColor", ov.layers.fuzzColor);
+      ov.overrideLayers = gotLayers;
 
       // Iridescence
       bool enableFilm = false;

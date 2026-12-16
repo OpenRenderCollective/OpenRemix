@@ -128,6 +128,14 @@ A mod authors the layers in either of two ways (`usd/scene.cpp`):
 
 Values outside the struct's ranges are clamped.
 
+## In the editor
+
+The material editor (the Textures tab, a selected material) has a "Layers
+(OpenPBR)" section: "Override layers" gives an opaque material the layers,
+over its own textures, and its sliders are the struct's fields. The override
+is saved with the mod's other material overrides, as the `openremix:openpbr:*`
+attributes above (`usd/material_overrides_usd.cpp`).
+
 ## Implementation
 
 `scene::Material::openPbr` holds the parameters; `frame_tables.h` `layerFields`

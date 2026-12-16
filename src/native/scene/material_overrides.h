@@ -89,6 +89,10 @@ namespace remix::scene {
     float iridescenceStructural = 0.f;
     bool iridescenceFromAlpha = false;
 
+    // OpenPBR's layers (scene::Material::openPbr; opaque materials only)
+    bool overrideLayers = false;
+    Material::OpenPbr layers;
+
     // Subsurface scattering
     bool overrideSubsurface = false;
     float sssWeight = 1.f;

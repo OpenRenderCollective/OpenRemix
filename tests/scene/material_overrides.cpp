@@ -102,6 +102,10 @@ int main() {
   ovA.emissiveColor[1] = 0.5f;
   ovA.emissiveColor[2] = 0.25f;
   ovA.emissiveIntensity = 4.f;
+  ovA.overrideLayers = true;
+  ovA.layers.coatWeight = 0.75f;
+  ovA.layers.coatIor = 9.f; // clamped to the layers' range
+  ovA.layers.fuzzColor[2] = 0.25f;
   ovA.overrideIridescence = true;
   ovA.iridescenceStrength = 0.6f;
   ovA.iridescenceThickness = 350.f;
@@ -131,6 +135,10 @@ int main() {
           "emission override mismatch");
   require(approx(drawA.material->iridescence.strength, 0.6f) && approx(drawA.material->subsurface.weight, 0.3f),
           "iridescence / SSS override mismatch");
+  const auto &layersA = drawA.material->openPbr;
+  require(layersA.enabled && drawA.material->pbr && approx(layersA.coatWeight, 0.75f) && layersA.coatIor == 3.f &&
+              approx(layersA.fuzzColor[2], 0.25f) && layersA.baseWeight == 1.f,
+          "OpenPBR layers override mismatch");
   require(remix::scene::TemporalHistory::materialSignature(drawA) != origSigA,
           "temporal material signature must reflect PBR override");
   resources.finishFrame();
