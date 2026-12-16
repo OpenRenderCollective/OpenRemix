@@ -68,7 +68,8 @@ CONVOLUTION_STAGES = ('convRows', 'convColumns', 'convNormalize', 'convRowsInver
 # Lens flares' compute passes, in FLARE_PASS order (postfx/shaders/lens_flare.comp).
 FLARE_STAGES = ('flareTiles', 'flarePeaks', 'flareSelect', 'flareTrace', 'flareDensity', 'flareSort')
 FLARE_DRAWS = {'flareVert': 'lens_flare.vert', 'flareFrag': 'lens_flare.frag', 'flareLargeVert': 'lens_flare_large.vert',
-               'flareLargeFrag': 'lens_flare_large.frag'}
+               'flareLargeFrag': 'lens_flare_large.frag', 'flareOverVert': 'lens_flare_over.vert',
+               'flareOverFrag': 'lens_flare_over.frag'}
 BACKENDS = {
     'styled_lighting': ('forward::styled_lighting', 'vulkan1.1', ('compose',)),
     'probe_batch_test': ('forward::test::probe_batch_input', 'vulkan1.1', ('query',)),

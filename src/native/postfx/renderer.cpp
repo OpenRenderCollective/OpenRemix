@@ -1,6 +1,7 @@
 #include "postfx/renderer.h"
 #include "postfx/convolution.h"
 #include "postfx/lens_flare.h"
+#include "postfx/lens_flare_over.h"
 #include "postfx/meter.h"
 #include "postfx/shaders/embedded.h"
 #include "platform/gpu_timers.h"
@@ -128,6 +129,7 @@ namespace remix::postfx {
     static_assert(sizeof(Push) == 48); // mirrored by shaders/postfx.comp
     // composite.glsl's PostSettings: values, lens, glare, glareSource, flare.
     constexpr VkDeviceSize uniformBytes = 80;
+    constexpr size_t flareAt = 16; // the floats before `flare`
   } // namespace
   class State {
   public:
@@ -164,6 +166,8 @@ namespace remix::postfx {
     // Options::lensFlare: likewise; and the epoch of the last frame it saw.
     std::unique_ptr<LensFlare> flare;
     scene::TemporalEpoch flareEpoch{};
+    std::unique_ptr<LensFlareOver> flareOver; // made by the first frame that defers them
+    float flareIntensity = 0;                 // the frame's; 0: none
     VkDescriptorSetLayout computeSetLayout{}, compositeSetLayout{};
     VkPipelineLayout layout{};
     VkPipeline pipelines[4]{};
@@ -618,8 +622,9 @@ namespace remix::postfx {
     }
     // values; lens: x the chromatic aberration; glare: blend, the display's UV
     // scale on the convolution's grid, threshold; glareSource: knee, limit,
-    // whether the sky mask applies; flare: x the lens flares' intensity
-    // (composite.glsl).
+    // whether the sky mask applies; flare: x the lens flares' intensity, y
+    // deferLensFlare's (composite.glsl).
+    g.flareIntensity = flare ? options.flare.intensity : 0.f;
     const float values[] = {bypass ? 1.f : options.exposure,
                             bloom ? options.bloomIntensity : 0.f,
                             float(!bypass && options.autoExposure),
@@ -636,7 +641,7 @@ namespace remix::postfx {
                             std::max(glare.limit, 0.f),
                             skyMask ? 1.f : 0.f,
                             0.f,
-                            flare ? options.flare.intensity : 0.f,
+                            g.flareIntensity,
                             0.f,
                             0.f,
                             0.f};
@@ -673,6 +678,24 @@ namespace remix::postfx {
     f.pending = true;
   }
   VkDescriptorSet Renderer::bindings() const { return m_gpu->frames[m_gpu->slot].composite; }
+  bool Renderer::deferLensFlare(VkRenderPass pass, VkFormat format) {
+    auto &g = *m_gpu;
+    if (!(g.flareIntensity > 0))
+      return false;
+    if (!g.flareOver)
+      g.flareOver = std::make_unique<LensFlareOver>(g.physical, g.device, g.compositeSetLayout);
+    if (!g.flareOver->prepare(pass, format, g.display))
+      return false;
+    const float deferred[2] = {0, g.flareIntensity};
+    std::memcpy(static_cast<float *>(g.frames[g.slot].uniform->mapped) + flareAt, deferred, sizeof(deferred));
+    return true;
+  }
+  void Renderer::captureLensFlareTarget(VkCommandBuffer command, VkImage target, VkImageLayout layout) {
+    m_gpu->flareOver->capture(command, target, layout);
+  }
+  void Renderer::drawLensFlare(VkCommandBuffer command, const scene::DisplayOutput &display) {
+    m_gpu->flareOver->draw(command, bindings(), display);
+  }
   Statistics Renderer::statistics() const {
     auto result = m_gpu->stats;
     if (const auto &c = m_gpu->convolution) {
@@ -683,6 +706,8 @@ namespace remix::postfx {
       result.memoryBytes += l->memoryBytes();
       result.lensFlareFailure = l->failure();
     }
+    if (m_gpu->flareOver)
+      result.memoryBytes += m_gpu->flareOver->memoryBytes();
     return result;
   }
 } // namespace remix::postfx

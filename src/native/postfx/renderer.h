@@ -1,6 +1,7 @@
 #pragma once
 #include "postfx/convolution.h"
 #include "postfx/options.h"
+#include "scene/display.h"
 #include "scene/temporal.h"
 #include "upscale/renderer.h"
 #include <memory>
@@ -54,6 +55,16 @@ namespace remix::postfx {
                 bool changed, bool bypass, float seconds = -1, uint64_t generation = 0, MeterInputs inputs = {});
     void freeze();
     VkDescriptorSet bindings() const;
+    // Lens flares over a frame that more is drawn into after the composite.
+    // deferLensFlare, after record() and before the frame's submission: takes
+    // the flare out of the composite; drawLensFlare must then add it. False
+    // when there is none, or when it cannot be drawn so yet (the composite
+    // keeps it). `pass`: the pass it will be drawn in, of colour `format`.
+    bool deferLensFlare(VkRenderPass pass, VkFormat format);
+    // Outside a render pass: copies `target`, in `layout` before and after.
+    void captureLensFlareTarget(VkCommandBuffer command, VkImage target, VkImageLayout layout);
+    // Then inside `pass`.
+    void drawLensFlare(VkCommandBuffer command, const scene::DisplayOutput &display);
     Statistics statistics() const;
 
   private:

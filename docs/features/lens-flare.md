@@ -104,6 +104,14 @@ Each frame:
    than three texels are widened to that, keeping their light, so that ghosts in
    focus do not flicker.
 
+What a game rasterizes (skies, effects, the view model) is drawn onto the tone
+mapped image, after the composite, and would cover the flares. In a frame with
+such draws the composite leaves the flares out, and `postfx::LensFlareOver`
+(`postfx/lens_flare_over.cpp`) adds them after those draws, under the HUD: each
+pixel goes back through the tone curve and the contrast, takes the flare's light
+and goes forward again, which gives what the composite would have. With frame
+generation, particles are still drawn after them.
+
 Lights come from the image, so whatever hides one hides its flare, and a light
 off the screen has none.
 
@@ -119,9 +127,10 @@ for dimmer lights most are dropped):
 Fewer `lensFlareGhosts` or `lensFlareLights` cost less.
 
 Memory, allocated once the pass first runs: about 33 MiB for the rays and tables
-at the default settings, and an image of the display's size (8 bytes a pixel).
-The GPU timers list "Lens flare lights", "Lens flare rays" and "Lens flare
-ghosts".
+at the default settings, and an image of the display's size (8 bytes a pixel);
+a copy of the frame too once flares are drawn over raster. The GPU timers list
+"Lens flare lights", "Lens flare rays", "Lens flare ghosts" and "Lens flare over
+raster".
 
 ## Not covered
 
@@ -130,6 +139,7 @@ ghosts".
 - Forward+ and the raster fallback: their options have no lens flares.
 - Lights are points: a wide one's ghosts are not blurred by its size, and one
   wider than about 7% of the frame counts as several.
+- Rasterized lights: the lights are found in the traced image.
 - Lights off the screen, dirt on the lens, and anamorphic lenses.
 
 The method is that of M. Hullin, E. Eisemann, H.-P. Seidel and S. Lee,

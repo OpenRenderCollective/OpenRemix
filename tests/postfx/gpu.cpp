@@ -694,9 +694,241 @@ void lensFlareTests(Fixture &f) {
   require(flareSum(t.run(pixels)) > 0 && !t.flare.failure().empty(), "A missing prescription was not reported");
   std::printf("Lens flare memory: %llu bytes\n", (unsigned long long)t.flare.memoryBytes());
 }
+// A finished frame lens flares are drawn over: RGBA32F, so that the tests see the curve alone.
+struct FrameTarget {
+  Fixture &f;
+  VkExtent2D size;
+  VkImage image{};
+  VkDeviceMemory memory{};
+  VkImageView view{};
+  VkRenderPass pass{};
+  VkFramebuffer framebuffer{};
+  static constexpr VkFormat format = VK_FORMAT_R32G32B32A32_SFLOAT;
+  FrameTarget(Fixture &f, VkExtent2D size) : f(f), size(size) {
+    const VkImageCreateInfo info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                                 .imageType = VK_IMAGE_TYPE_2D,
+                                 .format = format,
+                                 .extent = {size.width, size.height, 1},
+                                 .mipLevels = 1,
+                                 .arrayLayers = 1,
+                                 .samples = VK_SAMPLE_COUNT_1_BIT,
+                                 .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                 .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                          VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    check(vkCreateImage(f.device, &info, nullptr, &image));
+    VkMemoryRequirements r;
+    vkGetImageMemoryRequirements(f.device, image, &r);
+    const VkMemoryAllocateInfo a{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                 .allocationSize = r.size,
+                                 .memoryTypeIndex = f.type(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+    check(vkAllocateMemory(f.device, &a, nullptr, &memory));
+    check(vkBindImageMemory(f.device, image, memory, 0));
+    const VkImageViewCreateInfo v{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                                  .image = image,
+                                  .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                  .format = format,
+                                  .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    check(vkCreateImageView(f.device, &v, nullptr, &view));
+    const VkAttachmentDescription attachment{.format = format,
+                                             .samples = VK_SAMPLE_COUNT_1_BIT,
+                                             .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                                             .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                                             .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                                             .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                                             .initialLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                             .finalLayout = VK_IMAGE_LAYOUT_GENERAL};
+    const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    const VkSubpassDescription subpass{.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                       .colorAttachmentCount = 1,
+                                       .pColorAttachments = &reference};
+    constexpr VkAccessFlags any = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    const VkSubpassDependency dependencies[] = {
+        {VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, any, any, 0},
+        {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, any, any, 0}};
+    const VkRenderPassCreateInfo p{.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+                                   .attachmentCount = 1,
+                                   .pAttachments = &attachment,
+                                   .subpassCount = 1,
+                                   .pSubpasses = &subpass,
+                                   .dependencyCount = 2,
+                                   .pDependencies = dependencies};
+    check(pipeline::createRenderPass(f.device, &p, nullptr, &pass));
+    const VkFramebufferCreateInfo b{.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                                    .renderPass = pass,
+                                    .attachmentCount = 1,
+                                    .pAttachments = &view,
+                                    .width = size.width,
+                                    .height = size.height,
+                                    .layers = 1};
+    check(vkCreateFramebuffer(f.device, &b, nullptr, &framebuffer));
+  }
+  ~FrameTarget() {
+    vkDestroyFramebuffer(f.device, framebuffer, nullptr);
+    pipeline::destroyRenderPass(f.device, pass, nullptr);
+    vkDestroyImageView(f.device, view, nullptr);
+    vkDestroyImage(f.device, image, nullptr);
+    vkFreeMemory(f.device, memory, nullptr);
+  }
+};
+using Colour = std::array<float, 3>;
+// pathtrace/shaders/display.glsl's displayColor.
+Colour displayed(Colour c, const scene::DisplayOutput &d) {
+  const float peak = d.hdr10 ? d.peakNits / d.paperWhiteNits : 1;
+  const auto times = [](const float(&columns)[3][3], Colour v) {
+    Colour out{};
+    for (int row = 0; row < 3; ++row)
+      for (int column = 0; column < 3; ++column)
+        out[row] += columns[column][row] * v[column];
+    return out;
+  };
+  static const float inset[3][3] = {
+      {.72634649f, .13423698f, .07263955f}, {.16665483f, .70013888f, .06012051f}, {.10699868f, .16562414f, .86723994f}};
+  static const float outset[3][3] = {{1.45021560f, -.25347057f, -.10389769f},
+                                     {-.33533138f, 1.51071102f, -.07664130f},
+                                     {-.11488422f, -.25724045f, 1.18053899f}};
+  if (d.prism && !d.prismBt709)
+    c = times(inset, c);
+  for (auto &x : c) {
+    if (!d.prism)
+      x = std::clamp(x, 0.f, peak);
+    else if (x > .18f) {
+      const float t = (x - .18f) / (peak - .18f);
+      x = .18f + (peak - .18f) * t / (1 + t * std::exp(-.01f / (t * t)));
+    }
+  }
+  if (d.prism && !d.prismBt709)
+    c = times(outset, c);
+  for (auto &x : c)
+    x = std::copysign(std::pow(std::abs(x), 1 / 2.2f), x);
+  return c;
+}
+// Lens flares over a finished frame: it must become what tone mapping the
+// scene and the flare together makes.
+void lensFlareOverTests(Fixture &f) {
+  const VkExtent2D size{256, 144};
+  const size_t count = size_t(size.width) * size.height;
+  auto r = f.renderer(size, false, {}, false);
+  Texture hdr(f, size);
+  FrameTarget target(f, size);
+  std::vector<std::array<float, 4>> light(count, {0, 0, 0, 1});
+  for (uint32_t y = 50; y < 54; ++y)
+    for (uint32_t x = 80; x < 84; ++x)
+      light[y * size.width + x] = {1000, 900, 800, 1};
+  hdr.upload(light);
+  TraceOptions o;
+  o.bloom = o.autoExposure = o.contrast = false;
+  o.exposure = 2;
+  o.lensFlare = true;
+  o.lensFlareIntensity = 20;
+  const auto run = [&](const std::vector<Colour> &frame, const scene::DisplayOutput &display, bool wanted = true) {
+    Buffer b(f, count * 16);
+    auto *texels = static_cast<std::array<float, 4> *>(b.data);
+    for (size_t i = 0; i < count; ++i)
+      texels[i] = {frame[i][0], frame[i][1], frame[i][2], .5f};
+    for (unsigned attempt = 0;; ++attempt) {
+      r->selectFrame(0);
+      f.begin();
+      r->begin(f.cmd);
+      // Long enough a frame for a light to have brightened fully.
+      r->record(f.cmd, {hdr.image, hdr.view}, postfx::settings(o), {3, 0}, true, false, 10);
+      const bool deferred = r->deferLensFlare(target.pass, FrameTarget::format);
+      require(wanted || !deferred, "A flare that is off was deferred");
+      VkImageMemoryBarrier general{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                                   .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                                   .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                   .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                   .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                   .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                   .image = target.image,
+                                   .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+      vkCmdPipelineBarrier(f.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                           nullptr, 1, &general);
+      VkBufferImageCopy copy{.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                             .imageExtent = {size.width, size.height, 1}};
+      vkCmdCopyBufferToImage(f.cmd, b.handle, target.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+      barrier(f.cmd);
+      if (deferred) {
+        r->captureLensFlareTarget(f.cmd, target.image, VK_IMAGE_LAYOUT_GENERAL);
+        const VkRenderPassBeginInfo begin{.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                                          .renderPass = target.pass,
+                                          .framebuffer = target.framebuffer,
+                                          .renderArea = {{0, 0}, size}};
+        vkCmdBeginRenderPass(f.cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        r->drawLensFlare(f.cmd, display);
+        vkCmdEndRenderPass(f.cmd);
+        barrier(f.cmd);
+        vkCmdCopyImageToBuffer(f.cmd, target.image, VK_IMAGE_LAYOUT_GENERAL, b.handle, 1, &copy);
+        barrier(f.cmd);
+      }
+      f.end();
+      if (deferred || !wanted)
+        break;
+      require(attempt < 5000, "Lens flares over raster never became ready");
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::vector<Colour> result(count);
+    for (size_t i = 0; i < count; ++i) {
+      require(!wanted || texels[i][3] == .5f, "Lens flares over raster changed the frame's alpha");
+      result[i] = {texels[i][0], texels[i][1], texels[i][2]};
+    }
+    return result;
+  };
+  scene::DisplayOutput plain{.prism = false};
+  // Over black and without the tone curve: the flare itself.
+  auto flare = run(std::vector<Colour>(count, Colour{}), plain);
+  size_t flared = 0;
+  float brightest = 0;
+  for (auto &pixel : flare) {
+    for (auto &x : pixel)
+      x = std::pow(x, 2.2f);
+    flared += pixel[1] > .01f;
+    brightest = std::max(brightest, pixel[1]);
+  }
+  std::printf("Lens flare over raster: %zu pixels above .01, brightest %.3f\n", flared, brightest);
+  require(flared > 200, "The flare over raster is too faint to test");
+  std::vector<Colour> scene(count);
+  for (uint32_t y = 0; y < size.height; ++y)
+    for (uint32_t x = 0; x < size.width; ++x) {
+      const float level = std::exp2(float(x) / size.width * 10 - 8); // 1/256 to 4
+      scene[y * size.width + x] = {level, level * (.4f + .6f * y / size.height), level * .7f};
+    }
+  for (const auto &display :
+       {plain, scene::DisplayOutput{}, scene::DisplayOutput{.prismBt709 = true}, scene::DisplayOutput{.hdr10 = true},
+        scene::DisplayOutput{.hdr10 = true, .prismBt709 = true}})
+    for (const bool contrast : {false, true}) {
+      o.contrast = contrast;
+      o.contrastAmount = 1.3f;
+      const auto shown = [&](Colour c) {
+        if (contrast)
+          for (auto &x : c)
+            x = std::pow(x / .18f, o.contrastAmount) * .18f;
+        return displayed(c, display);
+      };
+      std::vector<Colour> before(count);
+      for (size_t i = 0; i < count; ++i)
+        before[i] = shown(scene[i]);
+      const auto after = run(before, display);
+      float worst = 0, most = 0;
+      for (size_t i = 0; i < count; ++i) {
+        if (std::max({flare[i][0], flare[i][1], flare[i][2]}) > .99f)
+          continue; // clipped when it was measured
+        const auto expected = shown({scene[i][0] + flare[i][0], scene[i][1] + flare[i][1], scene[i][2] + flare[i][2]});
+        for (int c = 0; c < 3; ++c) {
+          worst = std::max(worst, std::abs(after[i][c] - expected[c]));
+          most = std::max(most, std::abs(after[i][c] - before[i][c]));
+        }
+      }
+      std::printf("Lens flare over raster, display %u, contrast %d: off by %.5f, changed by %.3f\n", display.mode(),
+                  contrast, worst, most);
+      require(worst < .004f && most > .05f, "A flare over raster differs from one in the composite");
+    }
+  o.lensFlare = false;
+  run(scene, plain, false);
+}
 int main() {
   Fixture f;
   lensFlareTests(f);
+  lensFlareOverTests(f);
   for (uint32_t quality = 0; quality < 3; ++quality)
     convolutionTests(f, quality);
   {
