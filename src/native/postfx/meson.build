@@ -1,4 +1,5 @@
-postfx_library = static_library('remix_postfx', 'renderer.cpp', 'motion_blur.cpp', 'convolution.cpp', 'lens.cpp', postfx_shaders,
+postfx_library = static_library('remix_postfx', 'renderer.cpp', 'motion_blur.cpp', 'convolution.cpp', 'lens.cpp',
+  'lens_flare.cpp', postfx_shaders,
   link_with : pipeline_library, dependencies : vulkan_dep,
   include_directories : [native_include, remix_public_include, image_include],
   cpp_args : cpp.get_supported_arguments('-Wno-missing-field-initializers'),

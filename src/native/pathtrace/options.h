@@ -150,6 +150,18 @@ namespace remix {
     bool convolutionKernelIsAperture = true;
     // The NUMOS sky stays out of the glare, except its sun's disc.
     bool convolutionSkyMask = false;
+    // Lens flares (postfx::LensFlareOptions; docs/features/lens-flare.md): the
+    // ghosts of bright lights, traced through a real lens's surfaces.
+    bool lensFlare = false;
+    float lensFlareIntensity = 1;
+    uint32_t lensFlareLens = 0;    // 0: double Gauss 50 mm, 1: wide angle 22 mm, 2: telephoto 250 mm
+    std::string lensFlareLensPath; // a prescription in its place; empty: none
+    float lensFlareThreshold = 4, lensFlareLimit = 0;
+    uint32_t lensFlareLights = 4, lensFlareGhosts = 48, lensFlareQuality = 1;
+    float lensFlareCoating = 1, lensFlareCoatingWavelength = 550, lensFlareCoatingVariation = .15f;
+    float lensFlareDispersion = 1, lensFlareStop = 4;
+    uint32_t lensFlareBlades = 6;
+    float lensFlareRoundness = .1f, lensFlareRotation = 15;
     // Motion blur (postfx/motion_blur.h; docs/features/motion-blur.md): the
     // finished frame drawn out along its motion vectors, before exposure and
     // bloom. Shutter: the exposure as a fraction of the frame's interval (0.5:

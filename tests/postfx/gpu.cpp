@@ -1,4 +1,6 @@
 #include "postfx/convolution.h"
+#include "postfx/lens.h"
+#include "postfx/lens_flare.h"
 #include "postfx/meter.h"
 #include "postfx/renderer.h"
 #include "pathtrace/options.h"
@@ -75,7 +77,8 @@ struct Fixture {
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
-    while (!(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT))
+    while ((families[family].queueFlags & (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) !=
+           (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT))
       ++family;
     float priority = 1;
     VkDeviceQueueCreateInfo qi{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -147,10 +150,10 @@ struct Buffer {
   VkBuffer handle{};
   VkDeviceMemory memory{};
   void *data{};
-  Buffer(Fixture &f, size_t size) : f(f) {
+  Buffer(Fixture &f, size_t size, VkBufferUsageFlags usage = 0) : f(f) {
     VkBufferCreateInfo i{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                          .size = size,
-                         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+                         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | usage};
     check(vkCreateBuffer(f.device, &i, nullptr, &handle));
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(f.device, handle, &r);
@@ -453,8 +456,249 @@ void convolutionTests(Fixture &f, uint32_t quality) {
   run(pixels);
   require(!c.failure().empty(), "Convolution bloom did not report an unreadable kernel image");
 }
+// Lens flares: lights of known flux, and the ghosts they leave.
+struct FlareFixture {
+  using Pixels = std::vector<std::array<float, 4>>;
+  using Image = std::vector<std::array<float, 3>>;
+  Fixture &f;
+  VkExtent2D size;
+  Texture frame;
+  Buffer exposure;
+  LensFlare flare;
+  LensFlareOptions options;
+  float seconds = .02f;
+  FlareFixture(Fixture &f, VkExtent2D size)
+      : f(f), size(size), frame(f, size), exposure(f, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
+        flare(f.physical, f.device) {
+    setExposure(1);
+    options.threshold = 0;
+    options.blades = 0;
+    options.intensity = 1e9f; // no ghost too faint to draw
+  }
+  void setExposure(float value) {
+    const float state[4] = {value, value, 1, 0};
+    std::memcpy(exposure.data, state, sizeof(state));
+  }
+  Pixels black() const { return Pixels(size.width * size.height, {0, 0, 0, 1}); }
+  // Keeps the ghosts of the tests' lights clear of a half float's smallest values.
+  static constexpr float unit = 100;
+  // A light of `radiance` units x 16 pixels centred at (x, y), which need not be whole pixels.
+  void light(Pixels &pixels, float x, float y, std::array<float, 3> radiance) const {
+    for (int j = 0; j < int(size.height); ++j)
+      for (int i = 0; i < int(size.width); ++i) {
+        const float w = std::clamp(std::min(i + 1.f, x + 2) - std::max(float(i), x - 2), 0.f, 1.f) *
+                        std::clamp(std::min(j + 1.f, y + 2) - std::max(float(j), y - 2), 0.f, 1.f);
+        for (int c = 0; c < 3; ++c)
+          pixels[j * size.width + i][c] += w * radiance[c] * unit;
+      }
+  }
+  Image run(const Pixels &pixels, bool reset = true) {
+    frame.upload(pixels);
+    for (unsigned attempt = 0;; ++attempt) {
+      f.begin();
+      const bool ready = flare.record(f.cmd, 0,
+                                      {.view = frame.view,
+                                       .display = size,
+                                       .exposureState = exposure.handle,
+                                       .automatic = true,
+                                       .seconds = seconds,
+                                       .reset = reset},
+                                      options, true);
+      f.end();
+      if (ready && settled)
+        break;
+      // A changed lens is made on a thread: the last one draws until then.
+      settled = ready && attempt > 0 && waited > 60;
+      ++waited;
+      require(attempt < 5000, flare.failure().empty() ? "Lens flares never became ready" : flare.failure().c_str());
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return read();
+  }
+  // After a change to the lens itself.
+  void changeLens() { settled = false, waited = 0; }
+  Image read() {
+    const auto extent = flare.outputSize();
+    Buffer b(f, size_t(extent.width) * extent.height * 8);
+    f.begin();
+    VkBufferImageCopy copy{.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                           .imageExtent = {extent.width, extent.height, 1}};
+    vkCmdCopyImageToBuffer(f.cmd, flare.outputImage(), VK_IMAGE_LAYOUT_GENERAL, b.handle, 1, &copy);
+    barrier(f.cmd);
+    f.end();
+    Image result(size_t(extent.width) * extent.height);
+    const auto *halves = static_cast<const uint16_t *>(b.data);
+    for (size_t i = 0; i < result.size(); ++i)
+      for (int c = 0; c < 3; ++c)
+        result[i][c] = half(halves[i * 4 + c]) / unit;
+    return result;
+  }
+  bool settled = false;
+  unsigned waited = 0;
+};
+double flareSum(const FlareFixture::Image &image, int channel = 1) {
+  double sum = 0;
+  for (const auto &v : image) {
+    require(std::isfinite(v[channel]) && v[channel] >= 0, "A lens flare is not finite or is negative");
+    sum += v[channel];
+  }
+  return sum;
+}
+// The difference between two images over their mean sum; `x`, `y`: the second mirrored.
+double flareDifference(const FlareFixture::Image &a, const FlareFixture::Image &b, VkExtent2D size, bool x = false,
+                       bool y = false) {
+  double difference = 0;
+  for (uint32_t j = 0; j < size.height; ++j)
+    for (uint32_t i = 0; i < size.width; ++i)
+      difference += std::abs(a[j * size.width + i][1] -
+                             b[(y ? size.height - 1 - j : j) * size.width + (x ? size.width - 1 - i : i)][1]);
+  return difference / (.5 * (flareSum(a) + flareSum(b)));
+}
+void lensFlareTests(Fixture &f) {
+  const VkExtent2D size{640, 360};
+  FlareFixture t(f, size);
+  // Nothing bright enough: nothing at all.
+  t.options.threshold = 4;
+  auto pixels = t.black();
+  require(flareSum(t.run(pixels)) == 0, "A black frame flared");
+  std::fill(pixels.begin(), pixels.end(), std::array<float, 4>{1.5f, 1.5f, 1.5f, 1});
+  require(flareSum(t.run(pixels)) == 0, "A frame below the threshold flared");
+  // The threshold is after exposure.
+  t.setExposure(8);
+  require(flareSum(t.run(pixels)) > 0, "The threshold ignored the exposure");
+  t.setExposure(1);
+  t.options.threshold = 0;
+
+  // The total, against rays traced on the CPU, for each lens on and off the axis.
+  const auto extent = [&] { return t.flare.outputSize(); };
+  for (uint32_t lens = 0; lens < optics::builtinCount; ++lens) {
+    t.options.lens = lens;
+    t.changeLens();
+    std::string error;
+    const auto model = optics::build(optics::builtin(lens), {}, error);
+    for (const auto &at : {std::array<float, 2>{320, 180}, std::array<float, 2>{410, 130}}) {
+      pixels = t.black();
+      t.light(pixels, at[0], at[1], {1000, 1000, 1000});
+      const auto image = t.run(pixels);
+      const float pixel = optics::sensorWidth / float(size.width);
+      const double sx = (at[0] - 320) * pixel, sy = (at[1] - 180) * pixel, radius = std::hypot(sx, sy);
+      const double cosine = radius > 0 ? sx / radius : 1, sine = radius > 0 ? sy / radius : 0;
+      double expected[3]{};
+      constexpr int n = 96;
+      const double reach = 1.4 * model.surfaces[0].semi, cell = 2 * reach / n;
+      for (const auto &ghost : model.ghosts)
+        for (uint32_t k = 0; k < model.wavelengths; ++k)
+          for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+              const auto ray = optics::trace(model, ghost.first, ghost.second, k, -reach + (i + .5) * cell,
+                                             -reach + (j + .5) * cell, radius / model.focal);
+              bool open = ray.valid && ray.clip <= 1;
+              for (const auto &s : ray.stop)
+                open = open && s[0] * s[0] + s[1] * s[1] <= 1;
+              const double x = cosine * ray.x - sine * ray.y, y = sine * ray.x + cosine * ray.y;
+              if (!open || std::abs(x) > 18 || std::abs(y) > 18 * 360. / 640)
+                continue;
+              for (int c = 0; c < 3; ++c)
+                expected[c] += ray.reflection * ghost.transmission[k] * model.normalization[k] *
+                               model.colour[k][size_t(c)] * cell * cell;
+            }
+      // The flare's pixels are 2 x 2 of the display's.
+      double worst = 0;
+      for (int c = 0; c < 3; ++c)
+        worst = std::max(worst, std::abs(flareSum(image, c) * 4 / 16000 / expected[c] - 1));
+      std::printf("Lens flare, %s, light at %.0f,%.0f: %.5f of its flux (CPU %.5f), off by %.1f%%\n",
+                  optics::builtin(lens).name.c_str(), at[0], at[1], flareSum(image) * 4 / 16000, expected[1],
+                  100 * worst);
+      require(worst < .1, "A lens flare's light is not what the lens reflects");
+    }
+  }
+  t.options.lens = 0;
+  t.changeLens();
+
+  // Symmetry: a light in the middle, and one mirrored.
+  pixels = t.black();
+  t.light(pixels, 320, 180, {1000, 1000, 1000});
+  const auto centred = t.run(pixels);
+  const double across = flareDifference(centred, centred, extent(), true),
+               down = flareDifference(centred, centred, extent(), false, true);
+  std::printf("Lens flare symmetry: %.4f across, %.4f down\n", across, down);
+  require(across < .05 && down < .05, "A light on the axis does not flare symmetrically");
+  pixels = t.black();
+  t.light(pixels, 200, 100, {1000, 1000, 1000});
+  const auto left = t.run(pixels);
+  pixels = t.black();
+  t.light(pixels, 440, 100, {1000, 1000, 1000});
+  const double mirrored = flareDifference(left, t.run(pixels), extent(), true);
+  std::printf("Lens flare mirrored: %.4f\n", mirrored);
+  require(mirrored < .05, "A mirrored light's flare is not mirrored");
+  // Linear in the light, by channel.
+  pixels = t.black();
+  t.light(pixels, 200, 100, {2000, 500, 0});
+  const auto tinted = t.run(pixels);
+  require(std::abs(flareSum(tinted, 0) / flareSum(left, 0) - 2) < .02 &&
+              std::abs(flareSum(tinted, 1) / flareSum(left, 1) - .5) < .01 && flareSum(tinted, 2) == 0,
+          "A lens flare is not proportional to its light");
+  // A second light adds its own.
+  pixels = t.black();
+  t.light(pixels, 200, 100, {1000, 1000, 1000});
+  t.light(pixels, 440, 100, {1000, 1000, 1000});
+  require(std::abs(flareSum(t.run(pixels)) / flareSum(left) - 2) < .03, "Two lights do not flare as two");
+  // Moving by a quarter of a pixel across several tiles never makes it jump.
+  double step = 0;
+  FlareFixture::Image last;
+  for (int i = 0; i < 64; ++i) {
+    pixels = t.black();
+    t.light(pixels, 200 + .25f * float(i), 100 + .1f * float(i), {1000, 1000, 1000});
+    auto image = t.run(pixels, i == 0);
+    if (i)
+      step = std::max(step, flareDifference(last, image, extent()));
+    last = std::move(image);
+  }
+  std::printf("Lens flare greatest step: %.4f\n", step);
+  require(step < .08, "A slowly moving light's flare jumps");
+  // A light that goes out fades, by the clock; after a reset it is simply gone.
+  const double lit = flareSum(last);
+  t.seconds = .1f;
+  pixels = t.black();
+  const double faded = flareSum(t.run(pixels, false));
+  require(std::abs(faded / lit - std::exp(-1.)) < .01, "A light that went out does not fade as it should");
+  require(flareSum(t.run(pixels, true)) == 0, "A flare outlived a camera cut");
+  t.seconds = .02f;
+  // Ghosts too faint to show are left out, and those left add up to nearly all.
+  pixels = t.black();
+  t.light(pixels, 200, 100, {1e4f, 1e4f, 1e4f});
+  t.options.intensity = 1;
+  const double drawn = flareSum(t.run(pixels)) / (10 * flareSum(left));
+  std::printf("Lens flare without its faint ghosts: %.4f\n", drawn);
+  require(drawn > .9 && drawn < 1.01, "Leaving out faint ghosts changed the flare");
+  pixels = t.black();
+  t.light(pixels, 200, 100, {1e-4f, 1e-4f, 1e-4f});
+  require(flareSum(t.run(pixels)) == 0, "Ghosts too faint to show were drawn");
+  t.options.intensity = 1e9f;
+  // Hostile pixels are ignored.
+  pixels = t.black();
+  t.light(pixels, 200, 100, {1000, 1000, 1000});
+  pixels[50 * size.width + 500] = {NAN, INFINITY, -1, 1};
+  require(std::abs(flareSum(t.run(pixels)) / flareSum(left) - 1) < .01, "An invalid pixel changed the flare");
+
+  // A prescription file, and one that is not there.
+  const std::string path = "lens-flare-test.txt";
+  {
+    std::ofstream file(path);
+    file << "name Singlet\n50 5 1.5168 64.17 20\n-50 2 1 0 20\nstop 0 10\n";
+  }
+  t.options.path = path;
+  t.changeLens();
+  require(flareSum(t.run(pixels)) > 0 && t.flare.failure().empty(), "A prescription file was not used");
+  std::remove(path.c_str());
+  t.options.path = "missing-lens.txt";
+  t.changeLens();
+  require(flareSum(t.run(pixels)) > 0 && !t.flare.failure().empty(), "A missing prescription was not reported");
+  std::printf("Lens flare memory: %llu bytes\n", (unsigned long long)t.flare.memoryBytes());
+}
 int main() {
   Fixture f;
+  lensFlareTests(f);
   for (uint32_t quality = 0; quality < 3; ++quality)
     convolutionTests(f, quality);
   {
@@ -706,6 +950,32 @@ int main() {
       }
     }
     o.convolutionBloom = false;
+    // Lens flares in its place, of one light and of four, so bright that every ghost is drawn.
+    for (const uint32_t lights : {1u, 4u}) {
+      for (uint32_t i = 0; i < lights; ++i)
+        for (uint32_t y = 0; y < 8; ++y)
+          for (uint32_t x = 0; x < 8; ++x)
+            pixels[(size.height * (2 + i) / 8 + y) * size.width + size.width * (1 + 2 * i) / 10 + x] = {30000, 27000,
+                                                                                                        24000, 1};
+      hdr.upload(pixels);
+      double flares[3]{};
+      o.lensFlare = true;
+      o.lensFlareIntensity = 1000;
+      for (uint32_t quality = 0; quality < 3; ++quality) {
+        o.lensFlareQuality = quality;
+        for (unsigned i = 0; i < 60 || !r->statistics().lensFlareFrames; ++i) {
+          run(true);
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        for (unsigned i = 0; i < 30; ++i) {
+          run(true);
+          flares[quality] += r->statistics().milliseconds;
+        }
+      }
+      std::printf("BENCH %ux%u lens flares, %u lights: low=%.4fms medium=%.4fms high=%.4fms\n", size.width, size.height,
+                  lights, flares[0] / 30, flares[1] / 30, flares[2] / 30);
+    }
+    o.lensFlare = false;
     o.autoExposure = o.bloom = false;
     for (unsigned i = 0; i < 30; ++i) {
       run(false);

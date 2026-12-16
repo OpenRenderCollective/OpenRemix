@@ -27,9 +27,10 @@ namespace remix::postfx {
   };
   struct Statistics {
     float exposure = 1, target = 1, limit = 0, milliseconds = 0;
-    uint64_t memoryBytes = 0, meterFrames = 0, bloomFrames = 0;
+    uint64_t memoryBytes = 0, meterFrames = 0, bloomFrames = 0, lensFlareFrames = 0;
     bool adapting = false;
     std::string convolutionFailure; // Convolution::failure
+    std::string lensFlareFailure;   // LensFlare::failure
   };
   // Shared by both compositors. The device cache owns the immutable layout.
   VkDescriptorSetLayout compositeLayout(VkDevice device);

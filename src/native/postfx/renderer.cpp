@@ -1,5 +1,6 @@
 #include "postfx/renderer.h"
 #include "postfx/convolution.h"
+#include "postfx/lens_flare.h"
 #include "postfx/meter.h"
 #include "postfx/shaders/embedded.h"
 #include "platform/gpu_timers.h"
@@ -125,8 +126,8 @@ namespace remix::postfx {
       uint32_t hasBackground{};
     };
     static_assert(sizeof(Push) == 48); // mirrored by shaders/postfx.comp
-    // composite.glsl's PostSettings: values, lens, glare, glareSource.
-    constexpr VkDeviceSize uniformBytes = 64;
+    // composite.glsl's PostSettings: values, lens, glare, glareSource, flare.
+    constexpr VkDeviceSize uniformBytes = 80;
   } // namespace
   class State {
   public:
@@ -141,9 +142,10 @@ namespace remix::postfx {
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo info{
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = bindings};
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 6, .pBindings = bindings};
     VkDescriptorSetLayout result{};
     check(pipeline::createDescriptorSetLayout(device, &info, nullptr, &result));
     return result;
@@ -159,6 +161,9 @@ namespace remix::postfx {
     std::unique_ptr<Buffer> partials;
     // Options::convolutionBloom: made by the first frame that asks for it.
     std::unique_ptr<Convolution> convolution;
+    // Options::lensFlare: likewise; and the epoch of the last frame it saw.
+    std::unique_ptr<LensFlare> flare;
+    scene::TemporalEpoch flareEpoch{};
     VkDescriptorSetLayout computeSetLayout{}, compositeSetLayout{};
     VkPipelineLayout layout{};
     VkPipeline pipelines[4]{};
@@ -336,7 +341,7 @@ namespace remix::postfx {
     g.timestampPeriod = properties.limits.timestampPeriod;
     uint32_t sets = 2 + g.down.size() + g.up.size();
     for (auto &f : g.frames) {
-      VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * 4 + 2},
+      VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * 4 + 3},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sets},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets * 2},
                                       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, sets + 1}};
@@ -591,9 +596,30 @@ namespace remix::postfx {
           g.convolution->record(command, g.slot, hdr.view, inputs.colorLayout, g.display, glare, changed, inputs.sky);
     }
     const VkImageView skyMask = convolution ? g.convolution->mask() : VK_NULL_HANDLE;
+    // Lens flares, from the same frame too.
+    bool flare = !bypass && options.lensFlare && options.flare.intensity > 0;
+    if (flare) {
+      if (!g.flare)
+        g.flare = std::make_unique<LensFlare>(g.physical, g.device);
+      flare = g.flare->record(command, g.slot,
+                              {.view = hdr.view,
+                               .layout = inputs.colorLayout,
+                               .display = g.display,
+                               .exposureState = s.exposure->handle,
+                               .automatic = options.autoExposure,
+                               .exposure = options.exposure,
+                               .seconds = seconds,
+                               .reset = g.flareEpoch != epoch},
+                              options.flare, changed);
+      if (flare) {
+        g.flareEpoch = epoch;
+        ++g.stats.lensFlareFrames;
+      }
+    }
     // values; lens: x the chromatic aberration; glare: blend, the display's UV
     // scale on the convolution's grid, threshold; glareSource: knee, limit,
-    // whether the sky mask applies (composite.glsl).
+    // whether the sky mask applies; flare: x the lens flares' intensity
+    // (composite.glsl).
     const float values[] = {bypass ? 1.f : options.exposure,
                             bloom ? options.bloomIntensity : 0.f,
                             float(!bypass && options.autoExposure),
@@ -609,6 +635,10 @@ namespace remix::postfx {
                             std::clamp(glare.knee, 0.f, 1.f),
                             std::max(glare.limit, 0.f),
                             skyMask ? 1.f : 0.f,
+                            0.f,
+                            flare ? options.flare.intensity : 0.f,
+                            0.f,
+                            0.f,
                             0.f};
     static_assert(sizeof(values) == uniformBytes);
     std::memcpy(f.uniform->mapped, values, sizeof(values));
@@ -617,9 +647,10 @@ namespace remix::postfx {
     VkDescriptorImageInfo spread{g.edge, convolution ? g.convolution->output() : g.dummy->view,
                                  VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo masked{g.edge, skyMask ? skyMask : g.dummy->view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo ghosts{g.edge, flare ? g.flare->output() : g.dummy->view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo buffers[] = {{s.exposure->handle, 0, 16}, {f.uniform->handle, 0, uniformBytes}};
-    VkWriteDescriptorSet writes[5]{};
-    for (uint32_t i = 0; i < 5; ++i) {
+    VkWriteDescriptorSet writes[6]{};
+    for (uint32_t i = 0; i < 6; ++i) {
       writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                    .dstSet = f.composite,
                    .dstBinding = i,
@@ -628,11 +659,11 @@ namespace remix::postfx {
                                      : i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                               : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
       if (i == 1 || i >= 3)
-        writes[i].pImageInfo = i == 1 ? &im : i == 3 ? &spread : &masked;
+        writes[i].pImageInfo = i == 1 ? &im : i == 3 ? &spread : i == 4 ? &masked : &ghosts;
       else
         writes[i].pBufferInfo = &buffers[i == 0 ? 0 : 1];
     }
-    vkUpdateDescriptorSets(g.device, 5, writes, 0, nullptr);
+    vkUpdateDescriptorSets(g.device, 6, writes, 0, nullptr);
     barrier(command);
     VkBufferCopy copy{0, 0, 16};
     vkCmdCopyBuffer(command, s.exposure->handle, f.readback->handle, 1, &copy);
@@ -647,6 +678,10 @@ namespace remix::postfx {
     if (const auto &c = m_gpu->convolution) {
       result.memoryBytes += c->memoryBytes();
       result.convolutionFailure = c->failure();
+    }
+    if (const auto &l = m_gpu->flare) {
+      result.memoryBytes += l->memoryBytes();
+      result.lensFlareFailure = l->failure();
     }
     return result;
   }

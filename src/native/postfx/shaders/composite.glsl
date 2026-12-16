@@ -4,10 +4,11 @@ layout(set=1,binding=1) uniform sampler2D bloomImage;
 // chromatic aberration (fraction of the width at its left and right edges);
 // glare: the convolution bloom's blend, the display's UV scale on its image,
 // threshold; glareSource: knee, limit, z > 0: its sky mask applies
-// (postfx/convolution.h).
-layout(set=1,binding=2,std140) uniform PostSettings { vec4 values; vec4 lens; vec4 glare; vec4 glareSource; } postSettings;
+// (postfx/convolution.h); flare: x the lens flares' intensity.
+layout(set=1,binding=2,std140) uniform PostSettings { vec4 values; vec4 lens; vec4 glare; vec4 glareSource; vec4 flare; } postSettings;
 layout(set=1,binding=3) uniform sampler2D convolutionImage;
 layout(set=1,binding=4) uniform sampler2D convolutionMask; // 0 on masked sky, which keeps its light
+layout(set=1,binding=5) uniform sampler2D flareImage; // the lens flares' ghosts (postfx/lens_flare.h)
 #include "glare.glsl"
 // Lens chromatic aberration: where the red and blue channels of the pixel at
 // `pixel` (of an image `size` pixels) are read, displaced outward and inward
@@ -44,6 +45,9 @@ vec3 postColor(vec3 color, vec2 uv) {
     color+=postSettings.glare.x*(spread-spreads*glareSource(color,postSettings.glare.w,postSettings.glareSource.x,
                                                             postSettings.glareSource.y));
   }
+  // The lens's ghosts are light on top: a small fraction of what the lights send.
+  if(postSettings.flare.x>0)
+    color+=postSettings.flare.x*min(textureLod(flareImage,uv,0).rgb,vec3(65504));
   float automatic=postSettings.values.z>0 ? postState.exposureState.x : 1;
   color*=postSettings.values.x*automatic;
   // Per-channel contrast around middle grey, before the tonemapper (w: the
