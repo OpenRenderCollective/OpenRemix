@@ -4360,6 +4360,23 @@ vec3 rasterFogGlow(vec3 origin,vec3 direction,float far,float forward,float jitt
   tint=brightest>0?tint/brightest:vec3(1);
   return glow*tint*frame.volumeMedium.w;
 }
+// The air's mean density along a shaft's span of a camera ray, [t,t+span]: the
+// sun glow's noise (its own size, else the fog's), 1 without it. A span is often
+// longer than the noise's cells (an eighth of the way through a shaft), so it
+// takes up to 4 samples, about two a cell; what stays finer than half their
+// spacing fades to its mean (rasterFogNoise). Only the noise is sampled more
+// often, not the shaft's shadow ray.
+float volumeShaftDensity(vec3 origin,vec3 direction,float t,float span,float jitter) {
+  if(frame.volumeNoise.x<=0)return 1;
+  bool sun=frame.volumeNoiseSun.w>0;
+  float perUnit=sun?frame.volumeNoiseSun.w:frame.volumeNoise.y;
+  vec3 wind=sun?frame.volumeNoiseSun.xyz:frame.volumeNoiseOffset.xyz;
+  uint samples=uint(clamp(ceil(span*perUnit*2),1,4));
+  float each_=span/float(samples),sum=0;
+  for(uint i=0u;i<samples;++i)
+    sum+=rasterFogNoise(origin+direction*(t+each_*(float(i)+jitter)),perUnit,wind,each_*.5);
+  return sum/float(samples);
+}
 // Cuts t0..t1, the stretch of a ray between a shaft's caps, to the part within
 // its cone: |p+t d|<=g+t k, both across the axis in units of the near cap's half
 // extents, g+t k the cone's scale there (positive between the caps). The cone is
@@ -4420,7 +4437,8 @@ bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum) {
 // begins above (Source maps' vol_light cones reach in through the roof), do
 // not shadow it; what stands in the room does.
 // A hollow shaft (REMIXAPI_VOLUME_SHAFT_HOLLOW_EXT) glows at its sides and fades
-// inward.
+// inward. With raster fog's noise on, the air is as uneven as the fog's
+// (volumeShaftDensity), whether or not the game has fog.
 vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
   vec3 sum=vec3(0);
   uint count=min(frame.volumeShaftConfig.x,32u);
@@ -4471,6 +4489,7 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
         float reach=length(toCap);
         if(reach>1e-4&&volumeShaftBlocked(origin+direction*t,toCap/reach,reach*.65))weight=0;
       }
+      if(weight>0)weight*=volumeShaftDensity(origin,direction,t0+stretch*float(k)*.125,stretch*.125,jitter);
       along+=weight;
     }
     sum+=glow.rgb*(along*stretch*.125);

@@ -1184,7 +1184,7 @@ namespace remix {
         ui::SliderFloat("Fog noise", &options.volumetricRasterNoise, 0.f, 1.f, "%.2f");
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Drifting world-space noise in the fog's density: thick patches and clear gaps,\n"
-                            "in the fog colour and the glow alike. 0: even fog.");
+                            "in the fog colour, the glow and light shafts alike. 0: even fog.");
         if (options.volumetricRasterNoise > 0) {
           ImGui::Indent();
           ui::SliderFloat("Noise size (m)", &options.volumetricRasterNoiseScale, .5f, 200.f, "%.1f",
@@ -1210,7 +1210,7 @@ namespace remix {
           ui::SliderFloat("Sun noise size (m)", &options.volumetricRasterNoiseSunScale, 0.f, 200.f, "%.1f",
                           ImGuiSliderFlags_Logarithmic);
           if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Meters across the patches in the sun's glow, so its shafts can break up\n"
+            ImGui::SetTooltip("Meters across the patches in the sun's glow and in light shafts, so they can break up\n"
                               "coarser or finer than the rest of the fog. 0: the same as Noise size.");
           ui::SliderFloat("Wind speed (m/s)", &options.volumetricRasterNoiseSpeed, 0.f, 20.f, "%.2f");
           if (ImGui::IsItemHovered())
