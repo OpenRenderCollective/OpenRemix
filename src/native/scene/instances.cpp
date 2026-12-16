@@ -474,6 +474,21 @@ namespace remix {
       s.softness = std::clamp(in.softness, 0.f, 1.f);
       if (std::max({s.radiance[0], s.radiance[1], s.radiance[2]}) * std::max(1.f, s.farFade) <= 0)
         continue;
+      s.farEnd = {s.length, 0, 0};
+      if (const auto *ends = reinterpret_cast<const remixapi_VolumeShaftEndsEXT *>(
+              extension(in.pNext, REMIXAPI_STRUCT_TYPE_VOLUME_SHAFT_ENDS_EXT))) {
+        auto cut = [&](const remixapi_Float3D &at, const remixapi_Float3D &normal, std::array<float, 3> &end) {
+          const float plane[] = {at.x, at.y, at.z, normal.x, normal.y, normal.z};
+          finite(plane, std::size(plane));
+          const float offset[3] = {at.x - s.origin[0], at.y - s.origin[1], at.z - s.origin[2]}, *n = plane + 3;
+          const float along = dot(n, s.axis.data());
+          if (std::abs(along) <= 1e-3f * std::sqrt(dot(n, n)))
+            return; // along the axis: it cuts no end
+          end = {dot(n, offset) / along, -dot(n, s.u.data()) / along, -dot(n, s.v.data()) / along};
+        };
+        cut(ends->nearPoint, ends->nearNormal, s.nearEnd);
+        cut(ends->farPoint, ends->farNormal, s.farEnd);
+      }
       accepted.push_back(s);
     }
     m_volumeShafts = std::move(accepted);

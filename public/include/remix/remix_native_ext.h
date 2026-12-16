@@ -1412,6 +1412,20 @@ typedef struct remixapi_VolumeShaftEXT {
   uint32_t shape;
   uint32_t flags; // REMIXAPI_VOLUME_SHAFT_*_EXT: SHADOWED, HOLLOW
 } remixapi_VolumeShaftEXT;
+// Optional pNext on remixapi_VolumeShaftEXT: its ends cut by planes instead of
+// square to its axis (a window's shaft starts on the wall and ends on the
+// floor). Each plane goes through its point with its normal, whose sign and
+// length don't matter; the shaft is what lies past the near plane, before the
+// far one and between its caps, so give caps that reach past both planes. The
+// fade to farFade runs from plane to plane, and a shadowed shaft's light comes
+// from the near plane. A plane without a normal, or along the axis, cuts nothing.
+#define REMIXAPI_STRUCT_TYPE_VOLUME_SHAFT_ENDS_EXT ((remixapi_StructType)0x7fff1080)
+typedef struct remixapi_VolumeShaftEndsEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Float3D nearPoint, nearNormal;
+  remixapi_Float3D farPoint, farNormal;
+} remixapi_VolumeShaftEndsEXT;
 // The frame's light shafts, replacing any set earlier this frame (count 0: none);
 // they last until the next Present. The traced view draws up to 32, the
 // nearest of those in view.

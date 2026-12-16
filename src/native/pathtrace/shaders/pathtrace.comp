@@ -4424,13 +4424,14 @@ bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum) {
 }
 // remixapi_DrawVolumeShaftsEXT: the light shafts' glow along a camera ray up to
 // `far` (the first surface that is not a sheet). Each shaft is clipped to its
-// tapered box (both caps, four sides), an elliptical one to its cone within
+// tapered box (both caps, the planes its ends are cut by
+// (remixapi_VolumeShaftEndsEXT), four sides), an elliptical one to its cone within
 // that box (volumeShaftCone), then its glow is summed at 8 points of that
 // stretch, offset by `jitter`: the sides' soft fade and the fade along the
 // axis. A wall inside a shaft cuts the stretch, so the glow fades with the
 // path left through it instead of ending at an edge. A shadowed shaft
 // (REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT) glows at a point only when nothing
-// opaque stands between it and the near cap, along the shaft's lines: to the
+// opaque stands between it and the near end, along the shaft's lines: to the
 // place on the cap at the same part of its width (at the point its sides meet,
 // for a taper). That ray covers only the 65% of the way nearest the point: the
 // window or lamp a shaft starts at, and the roof a game's shaft mesh often
@@ -4443,20 +4444,24 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
   vec3 sum=vec3(0);
   uint count=min(frame.volumeShaftConfig.x,32u);
   for(uint i=0;i<count;++i) {
-    vec4 place=frame.volumeShafts[i*5],sideU=frame.volumeShafts[i*5+1],sideV=frame.volumeShafts[i*5+2];
-    vec4 glow=frame.volumeShafts[i*5+3],farCap=frame.volumeShafts[i*5+4];
+    vec4 place=frame.volumeShafts[i*7],sideU=frame.volumeShafts[i*7+1],sideV=frame.volumeShafts[i*7+2];
+    vec4 glow=frame.volumeShafts[i*7+3],farCap=frame.volumeShafts[i*7+4];
+    // The ends' planes: z = x + y*(across u) + z*(across v).
+    vec3 nearEnd=frame.volumeShafts[i*7+5].xyz,farEnd=frame.volumeShafts[i*7+6].xyz;
     float len=place.w;
     vec3 axis=cross(sideU.xyz,sideV.xyz);
     vec3 p=origin-place.xyz;
     vec3 o=vec3(dot(p,sideU.xyz),dot(p,sideV.xyz),dot(p,axis));
     vec3 d=vec3(dot(direction,sideU.xyz),dot(direction,sideV.xyz),dot(direction,axis));
     float ku=(farCap.x-sideU.w)/len,kv=(farCap.y-sideV.w)/len;
-    // Half-spaces a t + b <= 0: the caps, then |x| <= half u (z), |y| <= half v (z).
-    vec2 planes[6]=vec2[6](vec2(-d.z,-o.z),vec2(d.z,o.z-len),
+    // Half-spaces a t + b <= 0: the caps, the ends' planes, then |x| <= half u (z), |y| <= half v (z).
+    vec2 planes[8]=vec2[8](vec2(-d.z,-o.z),vec2(d.z,o.z-len),
+                           vec2(dot(nearEnd.yz,d.xy)-d.z,nearEnd.x+dot(nearEnd.yz,o.xy)-o.z),
+                           vec2(d.z-dot(farEnd.yz,d.xy),o.z-farEnd.x-dot(farEnd.yz,o.xy)),
                            vec2(d.x-ku*d.z,o.x-sideU.w-ku*o.z),vec2(-d.x-ku*d.z,-o.x-sideU.w-ku*o.z),
                            vec2(d.y-kv*d.z,o.y-sideV.w-kv*o.z),vec2(-d.y-kv*d.z,-o.y-sideV.w-kv*o.z));
     float t0=0,t1=far;
-    for(int k=0;k<6;++k) {
+    for(int k=0;k<8;++k) {
       vec2 h=planes[k];
       if(abs(h.x)<1e-8) { if(h.y>0)t1=-1; }
       else if(h.x>0)t1=min(t1,-h.y/h.x);
@@ -4481,13 +4486,20 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
       float r=ellipse?length(across):max(abs(across.x),abs(across.y));
       float side=clamp((1-r)/soft,0,1);
       side=hollow?1-side:side*side*(3-2*side);
+      // Faded from end to end, where this line along the shaft meets them.
+      float from=max(nearEnd.x+dot(nearEnd.yz,q.xy),0),to=min(farEnd.x+dot(farEnd.yz,q.xy),len);
+      float fade=clamp((q.z-from)/max(to-from,1e-5),0,1);
       // Thinner as it widens: a path across it glows alike all along it.
-      float weight=side*mix(1,glow.w,s)*(sideU.w+sideV.w)/(half_.x+half_.y);
+      float weight=side*mix(1,glow.w,fade)*(sideU.w+sideV.w)/(half_.x+half_.y);
       if(shadowed&&weight>0) {
         // The near cap's point at the same part of its width, in world space.
         vec3 toCap=sideU.xyz*(across.x*sideU.w-q.x)+sideV.xyz*(across.y*sideV.w-q.y)-axis*q.z;
         float reach=length(toCap);
-        if(reach>1e-4&&volumeShaftBlocked(origin+direction*t,toCap/reach,reach*.65))weight=0;
+        // Only as far as the near end's plane, where it is cut before the cap.
+        float above=q.z-nearEnd.x-dot(nearEnd.yz,q.xy);
+        float beyond=-nearEnd.x-dot(nearEnd.yz,across*vec2(sideU.w,sideV.w));
+        float toEnd=beyond<0?clamp(above/max(above-beyond,1e-6),0,1):1;
+        if(reach>1e-4&&volumeShaftBlocked(origin+direction*t,toCap/reach,reach*toEnd*.65))weight=0;
       }
       if(weight>0)weight*=volumeShaftDensity(origin,direction,t0+stretch*float(k)*.125,stretch*.125,jitter);
       along+=weight;
