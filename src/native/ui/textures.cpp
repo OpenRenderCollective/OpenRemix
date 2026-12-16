@@ -244,7 +244,11 @@ namespace {
     texData->Create(ImTextureFormat_RGBA32, int(thumb.width), int(thumb.height));
     std::memcpy(texData->Pixels, thumb.pixels.data(), size_t(thumb.width) * thumb.height * 4);
     ImGui::RegisterUserTexture(texData);
-    remix::ui::updateTexture(texData);
+    try {
+      remix::ui::updateTexture(texData);
+    } catch (...) {
+      // The UI's descriptor pool is full: no thumbnail.
+    }
 
     if (texData->Status == ImTextureStatus_OK && texData->TexID != ImTextureID_Invalid) {
       s_thumbnailCache[hash] = texData;
@@ -255,6 +259,26 @@ namespace {
     delete texData;
     s_thumbnailCache[hash] = nullptr;
     return nullptr;
+  }
+
+  // A texture's picture for the UI: the renderer's own image, or a thumbnail of its pixels.
+  // Empty when there is none, or the UI's descriptor pool is full.
+  ImTextureRef thumbnailRef(const void *view, uint64_t hash, const remix::scene::Texture &texture) {
+    if (view) {
+      auto it = s_descriptorCache.find(view);
+      if (it == s_descriptorCache.end()) {
+        ImTextureID added = ImTextureID_Invalid;
+        try {
+          added = remix::ui::addTexture(view);
+        } catch (...) {
+          return {};
+        }
+        it = s_descriptorCache.emplace(view, added).first;
+      }
+      return it->second != ImTextureID_Invalid ? ImTextureRef(it->second) : ImTextureRef();
+    }
+    ImTextureData *thumb = getOrCreateThumbnail(hash, texture);
+    return thumb && thumb->TexID != ImTextureID_Invalid ? thumb->GetTexRef() : ImTextureRef();
   }
 
   // Draws the Material PBR Editor controls for `hash`. Returns true if any edit was made.
@@ -1060,25 +1084,18 @@ namespace remix {
       auto *gridDrawList = ImGui::GetWindowDrawList();
       for (size_t i = 0; i < displayItems.size(); ++i) {
         const auto &item = *displayItems[i];
-        const void *view = uiTextureView(item.texture.get());
-
-        ImTextureRef texRef;
-        if (view) {
-          auto it = s_descriptorCache.find(view);
-          if (it == s_descriptorCache.end())
-            it = s_descriptorCache.emplace(view, ui::addTexture(view)).first;
-          texRef = ImTextureRef(it->second);
-        } else {
-          ImTextureData *thumb = getOrCreateThumbnail(item.hash, *item.texture);
-          if (thumb && thumb->TexID != ImTextureID_Invalid) {
-            texRef = thumb->GetTexRef();
-          }
-        }
-
         const float aspect =
             float(std::max(1u, item.texture->pixels.width)) / float(std::max(1u, item.texture->pixels.height));
         const ImVec2 extent(aspect >= 1.0f ? s_thumbSize : s_thumbSize * aspect,
                             aspect <= 1.0f ? s_thumbSize : s_thumbSize / aspect);
+
+        // Only the cells in view take a thumbnail: each one holds a descriptor of the UI's pool,
+        // and a map has more textures than the pool has descriptors.
+        const ImVec2 padding = ImGui::GetStyle().FramePadding;
+        const ImVec2 cell(extent.x + padding.x * 2, extent.y + padding.y * 2);
+        ImTextureRef texRef;
+        if (ImGui::IsRectVisible(cell))
+          texRef = thumbnailRef(uiTextureView(item.texture.get()), item.hash, *item.texture);
 
         ImGui::PushID(int(i));
         ImGui::BeginGroup();
@@ -1103,7 +1120,7 @@ namespace remix {
         } else {
           char hashLabel[16];
           std::snprintf(hashLabel, sizeof(hashLabel), "%08" PRIX64, item.hash & 0xFFFFFFFF);
-          if (ImGui::Button(hashLabel, ImVec2(s_thumbSize, s_thumbSize))) {
+          if (ImGui::Button(hashLabel, cell)) {
             s_editor.selectHash(item.hash);
           }
         }
@@ -1201,18 +1218,8 @@ namespace remix {
                         ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
 
       if (selectedItem) {
-        const void *view = uiTextureView(selectedItem->texture.get());
-        ImTextureRef selRef;
-        if (view) {
-          auto dIt = s_descriptorCache.find(view);
-          if (dIt == s_descriptorCache.end())
-            dIt = s_descriptorCache.emplace(view, ui::addTexture(view)).first;
-          selRef = ImTextureRef(dIt->second);
-        } else {
-          ImTextureData *thumb = getOrCreateThumbnail(selectedItem->hash, *selectedItem->texture);
-          if (thumb && thumb->TexID != ImTextureID_Invalid)
-            selRef = thumb->GetTexRef();
-        }
+        const ImTextureRef selRef =
+            thumbnailRef(uiTextureView(selectedItem->texture.get()), selectedItem->hash, *selectedItem->texture);
 
         const float panelH = 84.0f;
         const float aspect = float(std::max(1u, selectedItem->texture->pixels.width)) /
