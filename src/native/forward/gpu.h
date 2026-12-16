@@ -282,6 +282,7 @@ namespace remix::forward {
       std::unique_ptr<viewmodel::Target> viewModelTarget;
       std::array<Frame, gpuFrameCount> frames;
       VkDescriptorPool visibilityPool = VK_NULL_HANDLE;
+      VkDescriptorPool depthBatchIndirectPool = VK_NULL_HANDLE;
     };
     std::unique_ptr<View> otherView;
     uint32_t view = 0; // the selected view; 1 draws with view 0's frame work
@@ -352,6 +353,7 @@ namespace remix::forward {
     void prepareViewModelDescriptors();
     void prepareDepthBatch(std::shared_ptr<const bake::Volume> source, std::span<const DrawData> materials);
     void createDepthBatchIndirect();
+    void allocateDepthBatchIndirectSets();
     void recordDepthBatchIndirect(VkCommandBuffer command);
     void recordExposure(VkCommandBuffer command, RasterRenderer &resources, float seconds);
     void drawLocalCasters(VkCommandBuffer command, uint32_t slot, uint32_t face, bool staticCasters);

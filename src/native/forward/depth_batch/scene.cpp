@@ -78,6 +78,10 @@ namespace remix::forward {
                                                          &depthBatchIndirectPipeline);
     pipeline::destroyShaderModule(device, shader, nullptr);
     check(result);
+    allocateDepthBatchIndirectSets();
+  }
+
+  void Renderer::Gpu::allocateDepthBatchIndirectSets() {
     const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * gpuFrameCount};
     const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = gpuFrameCount, .poolSizeCount = 1, .pPoolSizes = &size};

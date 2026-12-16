@@ -350,6 +350,7 @@ namespace remix::forward {
     std::swap(viewModelTarget, o.viewModelTarget);
     std::swap(frames, o.frames);
     std::swap(visibilityPool, o.visibilityPool);
+    std::swap(depthBatchIndirectPool, o.depthBatchIndirectPool);
     view ^= 1;
   }
   void Renderer::Gpu::createOtherView() {
@@ -360,6 +361,8 @@ namespace remix::forward {
       createViewPasses();
       if (opaqueResumePass)
         allocateVisibilitySets();
+      if (depthBatchIndirectPipeline)
+        allocateDepthBatchIndirectSets();
       if (reflections)
         reflections->selectFrame(slot);
     } catch (...) {
@@ -376,6 +379,8 @@ namespace remix::forward {
     if (!selected)
       swapView();
     for (auto &frame : frames) {
+      if (frame.residentMaterialPool)
+        vkDestroyDescriptorPool(device, frame.residentMaterialPool, nullptr);
       if (frame.chartHighlightCopy) vkDestroyEvent(device, frame.chartHighlightCopy, nullptr);
       if (frame.pool) vkDestroyDescriptorPool(device, frame.pool, nullptr);
     }
@@ -394,6 +399,8 @@ namespace remix::forward {
     resolvedMeterMaterial.reset();
     if (visibilityPool) vkDestroyDescriptorPool(device, visibilityPool, nullptr);
     visibilityPool = VK_NULL_HANDLE;
+    if (depthBatchIndirectPool) vkDestroyDescriptorPool(device, depthBatchIndirectPool, nullptr);
+    depthBatchIndirectPool = VK_NULL_HANDLE;
     swapView(); // view 0's again
     otherView.reset();
   }
@@ -438,7 +445,8 @@ namespace remix::forward {
       gpu::GpuScope uploadTime(command, "Forward+ frame uploads (second view)");
       m_gpu->prepareFrame(command, resources, animationSeconds, m_gpu->techniquePlan.receiverLighting);
       uploadTime.close();
-      m_gpu->recordWorld(command);
+      Statistics::CpuRecording::OpaqueVisibility secondaryVisibility{};
+      m_gpu->recordWorld(command, secondaryVisibility);
       if (m_gpu->reflections) {
         gpu::GpuScope reflectionTime(command, "Forward+ reflection resolve and composition", m_gpu->extent);
         m_gpu->reflections->record(command, m_gpu->slot, frame.data, m_gpu->options, frame.reflectionProbes,
