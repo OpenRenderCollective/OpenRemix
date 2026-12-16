@@ -4360,6 +4360,30 @@ vec3 rasterFogGlow(vec3 origin,vec3 direction,float far,float forward,float jitt
   tint=brightest>0?tint/brightest:vec3(1);
   return glow*tint*frame.volumeMedium.w;
 }
+// Cuts t0..t1, the stretch of a ray between a shaft's caps, to the part within
+// its cone: |p+t d|<=g+t k, both across the axis in units of the near cap's half
+// extents, g+t k the cone's scale there (positive between the caps). The cone is
+// convex there, so that part is one stretch; empty, t1<t0.
+void volumeShaftCone(vec2 p,vec2 d,float g,float k,inout float t0,inout float t1) {
+  float a=dot(d,d)-k*k,b=dot(p,d)-g*k,c=dot(p,p)-g*g;
+  if(abs(a)<1e-7) {
+    // Along a side of the cone: one crossing.
+    if(abs(b)<1e-9) { if(c>0)t1=t0-1; }
+    else if(b>0)t1=min(t1,-.5*c/b);
+    else t0=max(t0,-.5*c/b);
+    return;
+  }
+  float disc=b*b-a*c;
+  if(disc<0) { if(a>0)t1=t0-1; return; }
+  // The roots without cancellation: q is never small unless both are.
+  float q=-(b+(b<0?-1.:1.)*sqrt(disc)),r0=q/a,r1=q!=0?c/q:r0;
+  float lo=min(r0,r1),hi=max(r0,r1);
+  if(a>0) { t0=max(t0,lo);t1=min(t1,hi); }
+  // Steeper than the sides: before the first root or past the second, whichever
+  // lies between the caps (the other is the cone's mirror beyond its apex).
+  else if(min(t1,lo)-t0>=t1-max(t0,hi))t1=min(t1,lo);
+  else t0=max(t0,hi);
+}
 // Whether an opaque surface lies within `maximum` along a shaft's shadow ray
 // (volumeShaftGlow): blended sheets let the light through, as raster fog's
 // shadow rays do (rasterShadowLayer); the first opaque hit ends the query.
@@ -4383,8 +4407,9 @@ bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum) {
 }
 // remixapi_DrawVolumeShaftsEXT: the light shafts' glow along a camera ray up to
 // `far` (the first surface that is not a sheet). Each shaft is clipped to its
-// tapered box (both caps, four sides), then its glow is summed at 8 points of
-// that stretch, offset by `jitter`: the sides' soft fade and the fade along the
+// tapered box (both caps, four sides), an elliptical one to its cone within
+// that box (volumeShaftCone), then its glow is summed at 8 points of that
+// stretch, offset by `jitter`: the sides' soft fade and the fade along the
 // axis. A wall inside a shaft cuts the stretch, so the glow fades with the
 // path left through it instead of ending at an edge. A shadowed shaft
 // (REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT) glows at a point only when nothing
@@ -4394,6 +4419,8 @@ bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum) {
 // window or lamp a shaft starts at, and the roof a game's shaft mesh often
 // begins above (Source maps' vol_light cones reach in through the roof), do
 // not shadow it; what stands in the room does.
+// A hollow shaft (REMIXAPI_VOLUME_SHAFT_HOLLOW_EXT) glows at its sides and fades
+// inward.
 vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
   vec3 sum=vec3(0);
   uint count=min(frame.volumeShaftConfig.x,32u);
@@ -4417,9 +4444,16 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
       else if(h.x>0)t1=min(t1,-h.y/h.x);
       else t0=max(t0,-h.y/h.x);
     }
+    uint kind=uint(farCap.w+.5);
+    bool ellipse=(kind&1u)!=0u,shadowed=(kind&2u)!=0u,hollow=(kind&4u)!=0u;
+    if(ellipse&&t1>t0) {
+      // An elliptical shaft tapers uniformly: one scale for both half extents.
+      float taper=ku/sideU.w;
+      vec2 across=vec2(1)/vec2(sideU.w,sideV.w);
+      volumeShaftCone(o.xy*across,d.xy*across,1+taper*o.z,taper*d.z,t0,t1);
+    }
     if(!(t1>t0))continue;
     float stretch=t1-t0,soft=max(farCap.z,1e-4),along=0;
-    bool ellipse=mod(farCap.w,2.)>.5,shadowed=farCap.w>1.5;
     for(int k=0;k<8;++k) {
       float t=t0+stretch*(float(k)+jitter)*.125;
       vec3 q=o+d*t;
@@ -4428,8 +4462,9 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
       vec2 across=q.xy/half_;
       float r=ellipse?length(across):max(abs(across.x),abs(across.y));
       float side=clamp((1-r)/soft,0,1);
+      side=hollow?1-side:side*side*(3-2*side);
       // Thinner as it widens: a path across it glows alike all along it.
-      float weight=side*side*(3-2*side)*mix(1,glow.w,s)*(sideU.w+sideV.w)/(half_.x+half_.y);
+      float weight=side*mix(1,glow.w,s)*(sideU.w+sideV.w)/(half_.x+half_.y);
       if(shadowed&&weight>0) {
         // The near cap's point at the same part of its width, in world space.
         vec3 toCap=sideU.xyz*(across.x*sideU.w-q.x)+sideV.xyz*(across.y*sideV.w-q.y)-axis*q.z;
