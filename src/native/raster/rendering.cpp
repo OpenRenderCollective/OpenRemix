@@ -737,6 +737,11 @@ namespace remix {
     m_profile.texturesCreated = g.texturesCreated;
   }
 
+  bool RasterRenderer::hasDraws(int firstLayer, int lastLayer) const {
+    return std::any_of(m_gpu->commands.begin(), m_gpu->commands.end(),
+                       [&](const auto &draw) { return draw.layer >= firstLayer && draw.layer <= lastLayer; });
+  }
+
   void RasterRenderer::record(VkCommandBuffer command, bool skyOnly, bool skipSky, const float *skyJitter,
                               VkExtent2D skyExtent, int firstLayer, int lastLayer, int part) {
     auto &g = *m_gpu;

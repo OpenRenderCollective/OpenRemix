@@ -1,0 +1,443 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Lens flares (postfx/lens_flare.cpp): the ghosts that light reflected between
+// a lens's surfaces leaves on the sensor. The method is that of Hullin,
+// Eisemann, Seidel and Lee 2011, "Physically-Based Real-Time Lens Flare
+// Rendering": a sparse grid of rays for every ghost is traced through the lens,
+// and drawn as a mesh where it meets the sensor.
+//   0 tiles    the frame's bright light, summed over tiles
+//   1 peaks    the tiles brighter than those around them, each a light: its
+//              flux and centroid over a smooth window, so it moves continuously
+//   2 select   the brightest ones, matched to the last frame's and faded in
+//              and out; the trace's and the draw's indirect arguments
+//   3 trace    a grid of rays for each light, ghost and wavelength
+//   4 density  how much the light entering at each ray is concentrated
+//   5 sort     the meshes bright enough to show, in as many slices of the
+//              spectrum as their dispersion spans pixels; the large ones (drawn
+//              smaller: they are the costly and the blurred ones) apart
+#if FLARE_PASS == 2 || FLARE_PASS == 5
+layout(local_size_x = 1) in;
+#elif FLARE_PASS >= 3
+layout(local_size_x = 64) in;
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+#endif
+#include "lens_flare.glsl"
+#include "glare.glsl"
+
+struct Tile {
+  vec4 flux;   // rgb, luminance
+  vec4 centre; // xy: the luminance's centroid, display pixels
+};
+layout(set = 0, binding = 0) uniform sampler2D frame;
+layout(set = 0, binding = 1, std430) readonly buffer Exposure { vec4 exposure; };
+layout(set = 0, binding = 2, std430) buffer Tiles { Tile tiles[]; };
+layout(set = 0, binding = 3, std430) buffer Lights {
+  uint candidateCount, activeCount, padding0, padding1;
+  Light slots[maxSlots];
+  Light flaring[maxSlots]; // the slots in use, packed
+  Light candidates[maxCandidates];
+};
+layout(set = 0, binding = 4, std430) buffer Arguments {
+  uint draws[2][4]; // the rest, the large: vertices, instances, first vertex, first instance
+  uint rayGroups[3];
+  uint meshGroups[3];
+};
+layout(set = 0, binding = 6, std430) buffer Rays { Ray rays[]; };
+layout(set = 0, binding = 7, std430) buffer Meshes { Mesh meshes[]; };
+
+uvec2 tileCount() { return (settings.display + settings.tile - 1) / settings.tile; }
+float luminance(vec3 color) { return dot(color, vec3(.2126, .7152, .0722)); }
+
+#if FLARE_PASS == 0
+void main() {
+  const uvec2 tile = gl_GlobalInvocationID.xy, count = tileCount();
+  if (any(greaterThanEqual(tile, count)))
+    return;
+  const float scale = settings.exposure * (settings.automatic != 0 ? exposure.x : 1);
+  const float threshold = settings.threshold / max(scale, 1e-6);
+  const uvec2 begin = tile * settings.tile, end = min(begin + settings.tile, settings.display);
+  vec3 flux = vec3(0);
+  vec2 moment = vec2(0);
+  float weight = 0;
+  // Two by two pixels a tap.
+  for (uint y = begin.y; y < end.y; y += 2)
+    for (uint x = begin.x; x < end.x; x += 2) {
+      const vec2 size = vec2(min(uvec2(2), end - uvec2(x, y)));
+      const vec2 at = vec2(x, y) + .5 * size;
+      const vec3 light = glareSource(textureLod(frame, at / vec2(settings.display), 0).rgb, threshold, settings.knee,
+                                     settings.limit) * (size.x * size.y);
+      flux += light;
+      const float l = luminance(light);
+      moment += l * (at - vec2(begin));
+      weight += l;
+    }
+  tiles[tile.y * count.x + tile.x] =
+      Tile(vec4(flux, weight), vec4(vec2(begin) + (weight > 0 ? moment / weight : vec2(.5 * settings.tile)), 0, 0));
+}
+#endif
+
+#if FLARE_PASS == 1
+float tileFlux(ivec2 at, ivec2 count) {
+  return all(greaterThanEqual(at, ivec2(0))) && all(lessThan(at, count)) ? tiles[at.y * count.x + at.x].flux.w : 0.;
+}
+// Around a tile, so a light astride two counts whole in either.
+float nearFlux(ivec2 at, ivec2 count) {
+  float sum = 0;
+  for (int y = -1; y <= 1; ++y)
+    for (int x = -1; x <= 1; ++x)
+      sum += tileFlux(at + ivec2(x, y), count);
+  return sum;
+}
+void main() {
+  const ivec2 tile = ivec2(gl_GlobalInvocationID.xy), count = ivec2(tileCount());
+  if (any(greaterThanEqual(tile, count)) || !(tileFlux(tile, count) > 0))
+    return;
+  const float mine = nearFlux(tile, count);
+  for (int y = -4; y <= 4; ++y)
+    for (int x = -4; x <= 4; ++x) {
+      const ivec2 other = tile + ivec2(x, y);
+      if ((x == 0 && y == 0) || !(tileFlux(other, count) > 0))
+        continue;
+      const float theirs = nearFlux(other, count);
+      // Of equals, the first in reading order.
+      if (theirs > mine || (theirs == mine && (y < 0 || (y == 0 && x < 0))))
+        return;
+    }
+  // The window is moved to the light's own centroid: where the tiles'
+  // borders fall stops mattering.
+  vec2 at = tiles[tile.y * count.x + tile.x].centre.xy;
+  vec4 flux = vec4(0);
+  const float unit = float(settings.tile);
+  for (int pass = 0; pass < 4; ++pass) {
+    const ivec2 middle = ivec2(at / unit);
+    vec2 moment = vec2(0);
+    flux = vec4(0);
+    for (int y = -5; y <= 5; ++y)
+      for (int x = -5; x <= 5; ++x) {
+        const ivec2 other = middle + ivec2(x, y);
+        if (!(tileFlux(other, count) > 0))
+          continue;
+        const Tile t = tiles[other.y * count.x + other.x];
+        const float w = 1 - smoothstep(2., 4.5, distance(t.centre.xy, at) / unit);
+        flux += w * t.flux;
+        moment += w * t.flux.w * t.centre.xy;
+      }
+    if (!(flux.w > 0))
+      return;
+    at = moment / flux.w;
+  }
+  // A light leaving the frame fades rather than vanishing at its edge.
+  const vec2 size = vec2(settings.display), inside = min(at, size - at);
+  flux *= smoothstep(0., .015 * max(size.x, size.y), min(inside.x, inside.y));
+  if (!(flux.w > 0) || any(isinf(flux)))
+    return;
+  const uint index = atomicAdd(candidateCount, 1);
+  if (index < maxCandidates)
+    candidates[index] = Light(vec4(at, 0, flux.w), flux);
+}
+#endif
+
+#if FLARE_PASS == 2
+void main() {
+  const uint wanted = min(settings.lights, maxSlots);
+  const float size = float(max(settings.display.x, settings.display.y));
+  const bool fresh = settings.reset != 0;
+  if (fresh)
+    for (uint i = 0; i < maxSlots; ++i)
+      slots[i] = Light(vec4(0), vec4(0));
+  // The brightest, those already flaring a little ahead of the rest.
+  uint chosen[maxSlots];
+  float best[maxSlots];
+  uint found = 0;
+  const uint count = min(candidateCount, maxCandidates);
+  for (uint c = 0; c < count; ++c) {
+    float rank = candidates[c].flux.w;
+    bool twin = false;
+    for (uint i = 0; i < maxSlots; ++i)
+      if (slots[i].flux.w > 0 && distance(slots[i].at.xy, candidates[c].at.xy) < .03 * size) {
+        rank *= 1.25;
+        break;
+      }
+    // Two tiles may have settled on one light.
+    for (uint i = 0; i < found; ++i)
+      if (distance(candidates[chosen[i]].at.xy, candidates[c].at.xy) < 2 * float(settings.tile)) {
+        twin = true;
+        if (rank > best[i]) {
+          chosen[i] = c;
+          best[i] = rank;
+        }
+        break;
+      }
+    if (twin)
+      continue;
+    uint place = found;
+    while (place > 0 && best[place - 1] < rank)
+      --place;
+    if (place >= wanted)
+      continue;
+    for (uint i = min(found, wanted - 1); i > place; --i) {
+      best[i] = best[i - 1];
+      chosen[i] = chosen[i - 1];
+    }
+    best[place] = rank;
+    chosen[place] = c;
+    found = min(found + 1, wanted);
+  }
+  // Each keeps the slot of the light it was: near it and about as bright.
+  uint owner[maxSlots];
+  for (uint i = 0; i < maxSlots; ++i)
+    owner[i] = ~0u;
+  bool placed[maxSlots];
+  for (uint n = 0; n < found; ++n) {
+    const Light light = candidates[chosen[n]];
+    uint slot = ~0u;
+    float cost = .3;
+    for (uint i = 0; i < wanted; ++i) {
+      if (owner[i] != ~0u || !(slots[i].flux.w > 0))
+        continue;
+      const float c = distance(slots[i].at.xy, light.at.xy) / size +
+                      .05 * abs(log2(max(light.flux.w, 1e-20) / max(slots[i].at.w, 1e-20)));
+      if (c < cost) {
+        cost = c;
+        slot = i;
+      }
+    }
+    placed[n] = slot != ~0u;
+    if (placed[n])
+      owner[slot] = chosen[n];
+  }
+  // New ones take the slots that are free; the others wait for one to fade.
+  for (uint n = 0; n < found; ++n)
+    for (uint i = 0; i < wanted && !placed[n]; ++i)
+      if (owner[i] == ~0u && !(slots[i].flux.w > 0)) {
+        owner[i] = chosen[n];
+        placed[n] = true;
+      }
+  activeCount = 0;
+  for (uint i = 0; i < maxSlots; ++i) {
+    Light light = slots[i];
+    vec4 goal = vec4(0);
+    if (owner[i] != ~0u) {
+      light.at = candidates[owner[i]].at;
+      goal = candidates[owner[i]].flux;
+    }
+    light.flux = i >= wanted ? vec4(0)
+                 : fresh     ? goal
+                             : mix(light.flux, goal, goal.w > light.flux.w ? settings.attack : settings.release);
+    if (owner[i] == ~0u && light.flux.w < .01 * light.at.w)
+      light = Light(vec4(0), vec4(0));
+    slots[i] = light;
+    if (light.flux.w > 0)
+      flaring[activeCount++] = light;
+  }
+  const uint perLight = ghostCount() * wavelengthCount();
+  for (int i = 0; i < 2; ++i)
+    draws[i] = uint[4](6 * (i == 0 ? settings.grid - 1 : settings.grid / 2 - 1) *
+                           (i == 0 ? settings.grid - 1 : settings.grid / 2 - 1),
+                       0, 0, 0);
+  rayGroups = uint[3](perLight * settings.grid * settings.grid / 64, activeCount, 1);
+  meshGroups = uint[3](perLight, activeCount, 1);
+}
+#endif
+
+#if FLARE_PASS == 3 || FLARE_PASS == 4
+// The grid over the entrance plane: the ghost's bounds at the light's angle.
+bool entrance(uint ghost, float tangent, out vec2 origin, out vec2 step) {
+  const uint base = lensGhosts + ghost * ghostStride + ghostBounds;
+  const float at = clamp(tangent / lens[0].z, 0., 1.) * (lens[1].w - 1);
+  const uint low = min(uint(at), uint(lens[1].w) - 2);
+  const vec4 a = lens[base + low], b = lens[base + low + 1];
+  const bool hasA = a.y > a.x, hasB = b.y > b.x;
+  if (!hasA && !hasB)
+    return false;
+  const vec4 bounds = !hasA ? b : !hasB ? a : mix(a, b, at - float(low));
+  origin = vec2(bounds.x, -bounds.z);
+  step = vec2(bounds.y - bounds.x, 2 * bounds.z) / float(settings.grid - 1);
+  return true;
+}
+#endif
+
+#if FLARE_PASS == 3
+float index(uint medium, uint wavelength) { return lens[lensMedia + 2 * medium + wavelength / 4][wavelength % 4]; }
+// postfx/lens.cpp's reflectance and trace.
+float reflectance(float from, float to, float cosine, float wavelength, float coating, float strength) {
+  cosine = clamp(cosine, 0., 1.);
+  const float sine = from * sqrt(max(1 - cosine * cosine, 0.));
+  if (sine >= to)
+    return 1;
+  const float inside = sqrt(1 - sine * sine / (to * to));
+  const float layer = max(sqrt(from * to), 1.38);
+  const float s = (from * cosine - to * inside) / (from * cosine + to * inside);
+  const float p = (to * cosine - from * inside) / (to * cosine + from * inside);
+  const float bare = .5 * (s * s + p * p);
+  if (coating <= 0 || sine >= layer)
+    return bare;
+  const float within = sqrt(1 - sine * sine / (layer * layer));
+  const float phase = cos(pi * coating / wavelength * within);
+  const vec2 a = vec2((from * cosine - layer * within) / (from * cosine + layer * within),
+                      (layer * cosine - from * within) / (layer * cosine + from * within));
+  const vec2 b = vec2((layer * within - to * inside) / (layer * within + to * inside),
+                      (to * within - layer * inside) / (to * within + layer * inside));
+  const vec2 crossed = 2 * a * b * phase, both = a * a * b * b;
+  const vec2 r = (a * a + b * b + crossed) / (1 + both + crossed);
+  return mix(bare, .5 * (r.x + r.y), strength);
+}
+Ray trace(uint first, uint second, uint wavelength, vec2 entry, float tangent) {
+  Ray ray;
+  ray.sensor = vec2(0);
+  ray.stops = uint[3](0, 0, 0);
+  ray.reflection = 1;
+  ray.clip = -1;
+  ray.density = 0;
+  const int count = int(lens[1].x), stop = int(lens[0].w);
+  const float nanometres = lens[lensColour + wavelength].w;
+  vec3 p = vec3(entry, 0), d = normalize(vec3(tangent, 0, 1));
+  int direction = 1;
+  uint passes = 0, reflections = 0;
+  float clip = 0;
+  for (int i = 0; i < count; i += direction) {
+    const vec4 s = lens[lensSurfaces + i];
+    vec3 normal = vec3(0, 0, -1);
+    if (s.y == 0) {
+      p += (s.x - p.z) / d.z * d;
+      p.z = s.x;
+    } else {
+      // From the axis plane through the vertex, which keeps the terms small.
+      p += (s.x - p.z) / d.z * d;
+      const vec3 centred = vec3(p.xy, -s.y);
+      const float b = dot(centred, d), c = dot(p.xy, p.xy), root = b * b - c;
+      if (root < 0)
+        return ray;
+      // -b -+ sqrt(b^2 - c), without cancellation.
+      const float sign = s.y * d.z > 0 ? -1 : 1;
+      const float far = -b - sign * sqrt(root);
+      const float t = abs(far) > 0 ? c / far : 0.;
+      p = vec3(p.xy, s.x) + t * d;
+      normal = vec3(p.xy, p.z - s.x - s.y) / s.y;
+    }
+    if (i == stop) {
+      for (uint k = passes; k < 3; ++k)
+        ray.stops[k] = packHalf2x16(p.xy / s.z);
+      ++passes;
+      continue;
+    }
+    clip = max(clip, length(p.xy) / s.z);
+    float cosine = -dot(d, normal);
+    if (cosine < 0) {
+      normal = -normal;
+      cosine = -cosine;
+    }
+    const bool onward = d.z > 0;
+    const float from = index(onward ? i : i + 1, wavelength), to = index(onward ? i + 1 : i, wavelength);
+    if ((reflections == 0 && i == int(second)) || (reflections == 1 && i == int(first))) {
+      ray.reflection *= reflectance(from, to, cosine, nanometres, s.w, lens[lensNormalization].y);
+      d += 2 * cosine * normal;
+      direction = -direction;
+      ++reflections;
+    } else {
+      const float eta = from / to, k = 1 - eta * eta * (1 - cosine * cosine);
+      if (k < 0)
+        return ray;
+      d = normalize(eta * d + (eta * cosine - sqrt(k)) * normal);
+    }
+    if (d.z * float(direction) <= 0)
+      return ray;
+  }
+  ray.sensor = p.xy + (lens[0].y - p.z) / d.z * d.xy;
+  ray.clip = clip;
+  return ray;
+}
+void main() {
+  const uint perGrid = settings.grid * settings.grid, mesh = gl_GlobalInvocationID.x / perGrid;
+  const uint vertex = gl_GlobalInvocationID.x % perGrid, light = gl_GlobalInvocationID.y;
+  const uint perLight = ghostCount() * wavelengthCount();
+  const uint ghost = mesh / wavelengthCount(), wavelength = mesh % wavelengthCount();
+  const float tangent = length(lightTangent(flaring[light]));
+  vec2 origin, step;
+  Ray ray = Ray(vec2(0), uint[3](0, 0, 0), 0, -1, 0);
+  if (entrance(ghost, tangent, origin, step)) {
+    const vec4 pair = lens[lensGhosts + ghost * ghostStride];
+    ray = trace(uint(pair.x), uint(pair.y), wavelength,
+                origin + step * vec2(vertex % settings.grid, vertex / settings.grid), tangent);
+  }
+  rays[(light * perLight + mesh) * perGrid + vertex] = ray;
+}
+#endif
+
+#if FLARE_PASS == 4
+void main() {
+  const uint perGrid = settings.grid * settings.grid, mesh = gl_GlobalInvocationID.x / perGrid;
+  const uint vertex = gl_GlobalInvocationID.x % perGrid, light = gl_GlobalInvocationID.y;
+  const uint base = (light * ghostCount() * wavelengthCount() + mesh) * perGrid;
+  const ivec2 at = ivec2(vertex % settings.grid, vertex / settings.grid);
+  vec2 origin, step;
+  if (!entrance(mesh / wavelengthCount(), length(lightTangent(flaring[light])), origin, step))
+    return;
+  // The cells around the ray: their area going in over their area on the sensor.
+  const int n = int(settings.grid);
+  float area = 0, cells = 0;
+  for (int y = -1; y <= 0; ++y)
+    for (int x = -1; x <= 0; ++x) {
+      const ivec2 cell = at + ivec2(x, y);
+      if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(n - 1))))
+        continue;
+      const uint corner = base + uint(cell.y * n + cell.x);
+      const Ray a = rays[corner], b = rays[corner + 1], c = rays[corner + n], d = rays[corner + n + 1];
+      if (min(min(a.clip, b.clip), min(c.clip, d.clip)) < 0)
+        continue;
+      const vec2 u = d.sensor - a.sensor, v = c.sensor - b.sensor;
+      area += .5 * abs(u.x * v.y - u.y * v.x);
+      cells += 1;
+    }
+  const vec2 texel = settings.pixel * vec2(settings.display) / settings.target;
+  rays[base + vertex].density =
+      cells > 0 ? cells * step.x * step.y / max(area, cells * 1e-5 * texel.x * texel.y) : 0.;
+}
+#endif
+
+#if FLARE_PASS == 5
+void main() {
+  const uint wavelengths = wavelengthCount(), light = gl_GlobalInvocationID.y, mesh = gl_GlobalInvocationID.x;
+  const uint index = light * ghostCount() * wavelengths + mesh, perGrid = settings.grid * settings.grid;
+  // The gap between this wavelength and the next.
+  const uint ghost = mesh / wavelengths, wavelength = mesh % wavelengths;
+  if (wavelength + 1 >= wavelengths)
+    return;
+  float peak = 0, spread = 0;
+  vec2 low = vec2(1e30), high = vec2(-1e30);
+  for (uint i = index * perGrid; i < (index + 1) * perGrid; ++i) {
+    const Ray ray = rays[i], next = rays[i + perGrid];
+    if (min(ray.clip, next.clip) < 0 || min(ray.clip, next.clip) > 1.2)
+      continue;
+    peak = max(peak, max(ray.reflection * ray.density, next.reflection * next.density));
+    spread = max(spread, distance(ray.sensor, next.sensor));
+    low = min(low, min(ray.sensor, next.sensor));
+    high = max(high, max(ray.sensor, next.sensor));
+  }
+  if (high.x < low.x)
+    return;
+  const vec3 colour =
+      max(ghostColour(flaring[light], ghost, wavelength), ghostColour(flaring[light], ghost, wavelength + 1));
+  const float brightest = peak * max(colour.r, max(colour.g, colour.b)) * (settings.automatic != 0 ? exposure.x : 1);
+  if (!(brightest > settings.faintest))
+    return;
+  // Coming into sight by degrees.
+  const float shown = settings.faintest > 0 ? smoothstep(1., 3., brightest / settings.faintest) : 1.;
+  const vec2 extent = (high - low) / settings.pixel;
+  // From one size's image to the other's by degrees too: their edges differ.
+  const float large =
+      smoothstep(.22, .28, max(extent.x, extent.y) / float(max(settings.display.x, settings.display.y)));
+  for (int i = 0; i < 2; ++i) {
+    const float part = i == 0 ? 1 - large : large;
+    if (part <= 0)
+      continue;
+    // Slices about a pixel apart; the large ghosts are soft enough for few.
+    const float most = i == 0 ? float(maxSlices) : 2.;
+    const uint slices = uint(clamp(ceil(spread / settings.pixel), 1., most));
+    const uint first = i * maxMeshes + atomicAdd(draws[i][1], slices);
+    for (uint s = 0; s < slices; ++s)
+      meshes[first + s] = Mesh(index, shown * part / float(slices), (float(s) + .5) / float(slices), 1. / float(slices));
+  }
+}
+#endif

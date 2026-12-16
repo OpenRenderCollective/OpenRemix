@@ -102,8 +102,8 @@ namespace remix::metal::post {
     const postfx::Exposure unity;
     g.exposure = buffer(device, &unity, sizeof(unity));
     for (unsigned i = 0; i < gpuFrameCount; ++i) {
-      // PostSettings: values, lens, glare, glareSource (postfx composite.glsl).
-      g.settings[i] = buffer(device, nullptr, 64);
+      // PostSettings: values, lens, glare, glareSource, flare (postfx composite.glsl).
+      g.settings[i] = buffer(device, nullptr, 80);
       g.readback[i] = buffer(device, nullptr, 16);
     }
     g.edge = sampler(device, 1, 3, 3);
@@ -216,12 +216,17 @@ namespace remix::metal::post {
       ++g.stats.bloomFrames;
     }
     // values; lens: x the chromatic aberration; glare and glareSource: the
-    // convolution bloom, which this backend does not have (postfx composite.glsl).
+    // convolution bloom, and flare: the lens flares, which this backend does not
+    // have (postfx composite.glsl).
     const float values[] = {bypass ? 1.f : options.exposure,
                             bloom ? options.bloomIntensity : 0.f,
                             float(!bypass && options.autoExposure),
                             !bypass && options.contrast ? options.contrastAmount : 0.f,
                             !bypass && options.chromaticAberration ? options.chromaticAberrationAmount : 0.f,
+                            0.f,
+                            0.f,
+                            0.f,
+                            0.f,
                             0.f,
                             0.f,
                             0.f,
