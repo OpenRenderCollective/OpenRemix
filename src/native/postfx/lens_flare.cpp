@@ -137,12 +137,18 @@ namespace remix::postfx {
       float blades{}, roundness{}, rotation{};
       float openness{}, pixel{};
       float target[2]{}, faintest{};
-      uint32_t coarse{}, padding[2]{};
+      uint32_t coarse{}, divisor{}, padding{};
       bool operator==(const Push &) const = default;
     };
     static_assert(sizeof(Push) == 96);
     constexpr uint32_t maxSlots = 8, maxCandidates = 512, maxTiles = 128 * 128;
-    constexpr uint32_t maxMeshes = maxSlots * optics::maxGhosts * optics::maxWavelengths;
+    // Rays along each side of a ghost's grid (a multiple of 8), and the
+    // wavelengths they are traced at; those between are interpolated.
+    constexpr uint32_t grid = 32, wavelengths = 5;
+    // The large ghosts' image is about this wide, whatever the display's size.
+    constexpr uint32_t largeWidth = 640;
+    constexpr uint32_t maxSlices = 16; // of the spectrum, between two wavelengths
+    constexpr uint32_t maxMeshes = maxSlots * optics::maxGhosts * (wavelengths - 1) * maxSlices;
     constexpr VkDeviceSize lightBytes = 32, tileBytes = 32, rayBytes = 32;
     constexpr VkDeviceSize lightsBytes = 16 + lightBytes * (2 * maxSlots + maxCandidates);
     // The two draws' arguments, then a dispatch over the rays and one over the meshes.
@@ -229,10 +235,6 @@ namespace remix::postfx {
         made.table = pack(model);
       return made;
     }
-    struct Quality {
-      uint32_t divisor, grid, wavelengths;
-    };
-    constexpr Quality qualities[] = {{4, 16, 3}, {2, 24, 3}, {2, 32, 5}};
     // The blades' opening as a fraction of the circle around it.
     float opening(float blades, float roundness) {
       if (blades < 3)
@@ -382,7 +384,7 @@ namespace remix::postfx {
           buffer(physical, device, lightsBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
       arguments = buffer(physical, device, argumentBytes,
                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
-      meshList = buffer(physical, device, VkDeviceSize(maxMeshes) * 2 * 8, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+      meshList = buffer(physical, device, VkDeviceSize(maxMeshes) * 2 * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
       VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, gpuFrameCount * 2},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, gpuFrameCount * (bindingCount - 2)}};
       VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -590,18 +592,17 @@ namespace remix::postfx {
     if (g.failed || slot >= gpuFrameCount || !frame.view || !frame.exposureState || !frame.display.width ||
         !frame.display.height)
       return false;
-    const auto &quality = qualities[std::min(options.quality, 2u)];
     const uint32_t larger = std::max(frame.display.width, frame.display.height);
+    const uint32_t largeDivisor = std::max((larger + largeWidth / 2) / largeWidth, 2u);
     const uint32_t lightCount = std::clamp(options.lights, 1u, maxSlots);
-    const VkExtent2D size{(frame.display.width + quality.divisor - 1) / quality.divisor,
-                          (frame.display.height + quality.divisor - 1) / quality.divisor};
+    const VkExtent2D size = frame.display;
     try {
       g.createLayout();
       const bool ready = g.createPipelines();
       // No more ghosts than one binding holds the rays of.
-      const VkDeviceSize meshBytes = rayBytes * quality.grid * quality.grid;
-      const auto fits = uint32_t(
-          std::min<VkDeviceSize>(g.maxRange / (meshBytes * lightCount * quality.wavelengths), optics::maxGhosts));
+      const VkDeviceSize meshBytes = rayBytes * grid * grid;
+      const auto fits =
+          uint32_t(std::min<VkDeviceSize>(g.maxRange / (meshBytes * lightCount * wavelengths), optics::maxGhosts));
       g.updateLens(command, {options.path.empty() ? std::min(options.lens, optics::builtinCount - 1) : 0u,
                              options.path,
                              {.coating = std::clamp(options.coating, 0.f, 1.f),
@@ -610,14 +611,16 @@ namespace remix::postfx {
                               .dispersion = std::clamp(options.dispersion, 0.f, 8.f),
                               .stop = std::clamp(options.stop, .5f, 64.f),
                               .ghosts = std::clamp(options.ghosts, 1u, std::max(fits, 1u)),
-                              .wavelengths = quality.wavelengths}});
+                              .wavelengths = wavelengths}});
       if (!ready || !g.table)
         return false;
       if (!g.image || g.image->size.width != size.width || g.image->size.height != size.height) {
         g.retire(std::move(g.image));
         g.retire(std::move(g.large));
         g.image = target(g.physical, g.device, g.pass, size);
-        g.large = target(g.physical, g.device, g.pass, {(size.width + 3) / 4, (size.height + 3) / 4});
+        g.large =
+            target(g.physical, g.device, g.pass,
+                   {(size.width + largeDivisor - 1) / largeDivisor, (size.height + largeDivisor - 1) / largeDivisor});
         g.frameValid = g.lightsValid = false;
       }
       const VkDeviceSize rayBuffer = meshBytes * g.meshes * lightCount;
@@ -636,7 +639,7 @@ namespace remix::postfx {
     const float roundness = std::clamp(options.roundness, 0.f, 1.f);
     Push push{.display = {frame.display.width, frame.display.height},
               .tile = std::max((larger + 127) / 128, 2u),
-              .grid = quality.grid,
+              .grid = grid,
               .threshold = std::max(options.threshold, 0.f),
               .knee = .5f,
               .limit = std::max(options.limit, 0.f),
@@ -650,7 +653,8 @@ namespace remix::postfx {
               .pixel = optics::sensorWidth / float(larger),
               .target = {float(size.width), float(size.height)},
               // Compared with a ghost's radiance times the automatic exposure.
-              .faintest = faintest / std::max(std::max(frame.exposure, 0.f) * options.intensity, 1e-20f)};
+              .faintest = faintest / std::max(std::max(frame.exposure, 0.f) * options.intensity, 1e-20f),
+              .divisor = largeDivisor};
     if (!changed && g.frameValid && push == g.previous && frame.view == g.previousFrame)
       return true;
     g.previous = push;
@@ -682,7 +686,7 @@ namespace remix::postfx {
       }
     }
     {
-      gpu::GpuScope scope(command, "Lens flare rays", g.meshes * lightCount, quality.grid * quality.grid);
+      gpu::GpuScope scope(command, "Lens flare rays", g.meshes * lightCount, grid * grid);
       for (const auto pass : {Trace, Density, Sort}) {
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, g.compute[pass]);
         vkCmdDispatchIndirect(command, g.arguments->handle, pass == Sort ? meshesOffset : raysOffset);
@@ -692,7 +696,7 @@ namespace remix::postfx {
     {
       gpu::GpuScope scope(command, "Lens flare ghosts", size);
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &set, 0, nullptr);
-      // The large ghosts at a quarter of the size; then the rest, over them.
+      // The large ghosts in a smaller image; then the rest, over them.
       for (const bool coarse : {true, false}) {
         const auto &into = coarse ? *g.large : *g.image;
         push.coarse = coarse;

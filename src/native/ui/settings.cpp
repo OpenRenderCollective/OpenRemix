@@ -1973,15 +1973,6 @@ namespace remix {
           ui::SliderFloat("Iris rotation", &options.lensFlareRotation, -180, 180, "%.0f deg");
         }
         ImGui::SeparatorText("Cost");
-        int quality = int(options.lensFlareQuality);
-        if (ui::Combo("Quality", &quality,
-                      "Low\0"
-                      "Medium\0"
-                      "High\0"))
-          options.lensFlareQuality = uint32_t(quality);
-        if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("Low: a quarter of the display's size. Medium: half. High: half, with finer rays and\n"
-                            "five wavelengths in place of three.");
         int lights = int(options.lensFlareLights);
         if (ui::SliderInt("Lights", &lights, 1, 8))
           options.lensFlareLights = uint32_t(std::clamp(lights, 1, 8));

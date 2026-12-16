@@ -12,9 +12,9 @@
 //              and out; the trace's and the draw's indirect arguments
 //   3 trace    a grid of rays for each light, ghost and wavelength
 //   4 density  how much the light entering at each ray is concentrated
-//   5 sort     the meshes bright enough to show, the large ones (drawn at a
-//              quarter of the size: they are the costly and the blurred ones)
-//              apart from the rest
+//   5 sort     the meshes bright enough to show, in as many slices of the
+//              spectrum as their dispersion spans pixels; the large ones (drawn
+//              smaller: they are the costly and the blurred ones) apart
 #if FLARE_PASS == 2 || FLARE_PASS == 5
 layout(local_size_x = 1) in;
 #elif FLARE_PASS >= 3
@@ -233,7 +233,9 @@ void main() {
   }
   const uint perLight = ghostCount() * wavelengthCount();
   for (int i = 0; i < 2; ++i)
-    draws[i] = uint[4](6 * (settings.grid - 1) * (settings.grid - 1), 0, 0, 0);
+    draws[i] = uint[4](6 * (i == 0 ? settings.grid - 1 : settings.grid / 2 - 1) *
+                           (i == 0 ? settings.grid - 1 : settings.grid / 2 - 1),
+                       0, 0, 0);
   rayGroups = uint[3](perLight * settings.grid * settings.grid / 64, activeCount, 1);
   meshGroups = uint[3](perLight, activeCount, 1);
 }
@@ -398,19 +400,25 @@ void main() {
 void main() {
   const uint wavelengths = wavelengthCount(), light = gl_GlobalInvocationID.y, mesh = gl_GlobalInvocationID.x;
   const uint index = light * ghostCount() * wavelengths + mesh, perGrid = settings.grid * settings.grid;
-  float peak = 0;
+  // The gap between this wavelength and the next.
+  const uint ghost = mesh / wavelengths, wavelength = mesh % wavelengths;
+  if (wavelength + 1 >= wavelengths)
+    return;
+  float peak = 0, spread = 0;
   vec2 low = vec2(1e30), high = vec2(-1e30);
   for (uint i = index * perGrid; i < (index + 1) * perGrid; ++i) {
-    const Ray ray = rays[i];
-    if (ray.clip < 0 || ray.clip > 1.2)
+    const Ray ray = rays[i], next = rays[i + perGrid];
+    if (min(ray.clip, next.clip) < 0 || min(ray.clip, next.clip) > 1.2)
       continue;
-    peak = max(peak, ray.reflection * ray.density);
-    low = min(low, ray.sensor);
-    high = max(high, ray.sensor);
+    peak = max(peak, max(ray.reflection * ray.density, next.reflection * next.density));
+    spread = max(spread, distance(ray.sensor, next.sensor));
+    low = min(low, min(ray.sensor, next.sensor));
+    high = max(high, max(ray.sensor, next.sensor));
   }
   if (high.x < low.x)
     return;
-  const vec3 colour = ghostColour(flaring[light], mesh / wavelengths, mesh % wavelengths);
+  const vec3 colour =
+      max(ghostColour(flaring[light], ghost, wavelength), ghostColour(flaring[light], ghost, wavelength + 1));
   const float brightest = peak * max(colour.r, max(colour.g, colour.b)) * (settings.automatic != 0 ? exposure.x : 1);
   if (!(brightest > settings.faintest))
     return;
@@ -420,9 +428,16 @@ void main() {
   // From one size's image to the other's by degrees too: their edges differ.
   const float large =
       smoothstep(.22, .28, max(extent.x, extent.y) / float(max(settings.display.x, settings.display.y)));
-  if (large < 1)
-    meshes[atomicAdd(draws[0][1], 1)] = Mesh(index, shown * (1 - large));
-  if (large > 0)
-    meshes[maxMeshes + atomicAdd(draws[1][1], 1)] = Mesh(index, shown * large);
+  for (int i = 0; i < 2; ++i) {
+    const float part = i == 0 ? 1 - large : large;
+    if (part <= 0)
+      continue;
+    // Slices about a pixel apart; the large ghosts are soft enough for few.
+    const float most = i == 0 ? float(maxSlices) : 2.;
+    const uint slices = uint(clamp(ceil(spread / settings.pixel), 1., most));
+    const uint first = i * maxMeshes + atomicAdd(draws[i][1], slices);
+    for (uint s = 0; s < slices; ++s)
+      meshes[first + s] = Mesh(index, shown * part / float(slices), (float(s) + .5) / float(slices), 1. / float(slices));
+  }
 }
 #endif

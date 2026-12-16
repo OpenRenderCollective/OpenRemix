@@ -18,11 +18,13 @@ layout(push_constant) uniform Settings {
   vec2 target;           // pixels of the flare image
   float faintest;        // radiance, after the automatic exposure, below which a ghost is not drawn
   uint coarse;           // drawing the large ghosts (1) or the rest (0)
-  uint padding0, padding1;
+  uint divisor;          // display pixels per texel of the large ghosts' image
+  uint padding0;
 } settings;
 
 const uint maxSlots = 8, maxCandidates = 512;
-const uint maxMeshes = 8 * 128 * 7; // lights x ghosts x wavelengths
+const uint maxSlices = 16;
+const uint maxMeshes = 8 * 128 * 4 * maxSlices; // lights x ghosts x gaps between wavelengths x slices
 struct Light {
   vec4 at;   // xy: display pixels; w: its flux when last seen
   vec4 flux; // rgb: radiance summed over its pixels; w: luminance
@@ -59,11 +61,16 @@ vec3 ghostColour(Light light, uint ghost, uint wavelength) {
   return light.flux.rgb * settings.pixel * settings.pixel * lens[lensColour + wavelength].rgb *
          (lens[lensNormalization + wavelength].x / settings.openness * transmission);
 }
-// A mesh to draw: which, and how visible it is (0..1).
+// A mesh to draw: one slice of the spectrum between two traced wavelengths.
 struct Mesh {
-  uint index;
-  float shown;
+  uint index;     // the traced mesh of the first of them; the second's follows it
+  float shown;    // how visible it is (0..1), over the slices that share the gap
+  float between;  // where it stands between them (0..1)
+  float apart;    // how far from one slice to the next, a fraction of the gap
 };
+// A traced wavelength's part in the gaps beside it: those at the ends have one
+// gap, not two, and every wavelength's parts must add up to all of it.
+float gapShare(uint wavelength) { return wavelength == 0 || wavelength + 1 == wavelengthCount() ? 2. : 1.; }
 // A light's slope through the lens: the frame is the sensor, the light where
 // its direct image falls.
 vec2 lightTangent(Light light) { return (light.at.xy - .5 * vec2(settings.display)) * settings.pixel / lens[0].x; }

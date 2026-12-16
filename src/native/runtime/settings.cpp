@@ -374,7 +374,6 @@ namespace remix::config {
         TRACE(lensFlareLimit, 0, 1e6);
         TRACE(lensFlareLights, 1, 8);
         TRACE(lensFlareGhosts, 1, 128);
-        TRACE(lensFlareQuality, 0, 2);
         TRACE(lensFlareCoating, 0, 1);
         TRACE(lensFlareCoatingWavelength, 380, 780);
         TRACE(lensFlareCoatingVariation, 0, .5);

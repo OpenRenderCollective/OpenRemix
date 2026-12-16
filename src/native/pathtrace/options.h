@@ -157,7 +157,7 @@ namespace remix {
     uint32_t lensFlareLens = 0;    // 0: double Gauss 50 mm, 1: wide angle 22 mm, 2: telephoto 250 mm
     std::string lensFlareLensPath; // a prescription in its place; empty: none
     float lensFlareThreshold = 4, lensFlareLimit = 0;
-    uint32_t lensFlareLights = 4, lensFlareGhosts = 48, lensFlareQuality = 1;
+    uint32_t lensFlareLights = 4, lensFlareGhosts = 48;
     float lensFlareCoating = 1, lensFlareCoatingWavelength = 550, lensFlareCoatingVariation = .15f;
     float lensFlareDispersion = 1, lensFlareStop = 4;
     uint32_t lensFlareBlades = 6;

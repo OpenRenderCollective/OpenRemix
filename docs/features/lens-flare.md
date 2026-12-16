@@ -27,7 +27,6 @@ The other half of a flare, the starburst around the light itself, is the
 | `lensFlareRotation` | -360 to 360 | 15 | The iris's rotation, degrees. |
 | `lensFlareLights` | 1 to 8 | 4 | The most lights that flare at once: the brightest. |
 | `lensFlareGhosts` | 1 to 128 | 48 | The most ghosts of each: the lens's brightest. |
-| `lensFlareQuality` | 0-2 | 1 | Image size, rays per ghost, wavelengths: 0 a quarter, 16 x 16, 3; 1 half, 24 x 24, 3; 2 half, 32 x 32, 5. |
 
 The developer panel has them on the Post-Process tab, under "Lens flares".
 
@@ -89,16 +88,20 @@ Each frame:
    are taken over a smooth window that follows it, so ghosts glide.
 3. Select: the brightest lights are matched to the last frame's. New ones
    brighten over 20 ms, lost ones fade over 100 ms, and a camera cut skips both.
-4. Trace: a grid of rays for each light, ghost and wavelength, with refraction
-   at every surface and the coated Fresnel reflectance at the two that reflect.
-   What the others let through is taken at normal incidence.
+4. Trace: 32 x 32 rays for each light, ghost and one of five wavelengths, with
+   refraction at every surface and the coated Fresnel reflectance at the two that
+   reflect. What the others let through is taken at normal incidence.
 5. Density: the area each cell of rays covers going in, over the area it covers
    on the sensor: the light's concentration, which draws the caustics.
-6. Sort: ghosts too faint to show are dropped, and the large ones set apart.
-7. Draw: the grids, added up where they land, cut by the iris's blades and the
-   surfaces' rims. Ghosts wider than about a quarter of the frame go to an image
-   a quarter of the size and are smoothed over the rest's. Cells smaller than
-   three texels are widened to that, keeping their light, so that ghosts in
+6. Sort: ghosts too faint to show are dropped, and the large ones set apart. Each
+   gap between two wavelengths is cut into slices about a pixel apart (at most
+   16), so that colours run into each other.
+7. Draw: the grids at the display's resolution, each slice's rays interpolated
+   between the traced wavelengths, added up where they land and cut by the
+   iris's blades and the surfaces' rims. Ghosts wider than about a quarter of
+   the frame are soft and cover much of it: they go to an image about 640 pixels
+   wide, in two slices a gap, and are smoothed over the rest's. Cells smaller
+   than three texels are widened to that, keeping their light, so that ghosts in
    focus do not flicker.
 
 Lights come from the image, so whatever hides one hides its flare, and a light
@@ -107,18 +110,18 @@ off the screen has none.
 GPU time on an RTX 5070, every ghost bright enough to be drawn (the worst case;
 for dimmer lights most are dropped):
 
-| Display | Lights | Low | Medium | High |
-| --- | --- | --- | --- | --- |
-| 1920 x 1080 | 1 | 0.19 ms | 0.32 ms | 0.56 ms |
-| | 4 | 0.26 ms | 0.52 ms | 1.11 ms |
-| 2560 x 1440 | 1 | 0.24 ms | 0.41 ms | 0.70 ms |
-| | 4 | 0.34 ms | 0.70 ms | 1.34 ms |
-| 3840 x 2160 | 1 | 0.50 ms | 0.75 ms | 1.14 ms |
-| | 4 | 0.64 ms | 1.26 ms | 2.18 ms |
+| Display | 1 light | 4 lights |
+| --- | --- | --- |
+| 1920 x 1080 | 1.98 ms | 4.04 ms |
+| 2560 x 1440 | 2.35 ms | 4.81 ms |
+| 3840 x 2160 | 3.77 ms | 7.27 ms |
 
-Memory, allocated once the pass first runs: about 11 MiB for the rays and tables
-at the default settings, and the images. The GPU timers list "Lens flare
-lights", "Lens flare rays" and "Lens flare ghosts".
+Fewer `lensFlareGhosts` or `lensFlareLights` cost less.
+
+Memory, allocated once the pass first runs: about 33 MiB for the rays and tables
+at the default settings, and an image of the display's size (8 bytes a pixel).
+The GPU timers list "Lens flare lights", "Lens flare rays" and "Lens flare
+ghosts".
 
 ## Not covered
 

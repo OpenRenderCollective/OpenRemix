@@ -47,7 +47,6 @@ namespace remix::postfx {
     // at limit (before exposure; 0: no cap).
     float threshold = 4, limit = 0;
     uint32_t lights = 4, ghosts = 48; // the most at once, of each
-    uint32_t quality = 1;             // 0: a quarter of the display's size, 1: half, 2: half, finer rays and colours
     // The surfaces' anti-reflection coating (0: bare glass), the wavelength it
     // is made for (nm), and how much that differs between surfaces.
     float coating = 1, coatingWavelength = 550, coatingVariation = .15f;
@@ -132,7 +131,6 @@ namespace remix::postfx {
       f.limit = source.lensFlareLimit;
       f.lights = source.lensFlareLights;
       f.ghosts = source.lensFlareGhosts;
-      f.quality = source.lensFlareQuality;
       f.coating = source.lensFlareCoating;
       f.coatingWavelength = source.lensFlareCoatingWavelength;
       f.coatingVariation = source.lensFlareCoatingVariation;

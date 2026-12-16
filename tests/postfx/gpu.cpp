@@ -575,7 +575,7 @@ void lensFlareTests(Fixture &f) {
     t.options.lens = lens;
     t.changeLens();
     std::string error;
-    const auto model = optics::build(optics::builtin(lens), {}, error);
+    const auto model = optics::build(optics::builtin(lens), {.wavelengths = 5}, error);
     for (const auto &at : {std::array<float, 2>{320, 180}, std::array<float, 2>{410, 130}}) {
       pixels = t.black();
       t.light(pixels, at[0], at[1], {1000, 1000, 1000});
@@ -602,13 +602,11 @@ void lensFlareTests(Fixture &f) {
                 expected[c] += ray.reflection * ghost.transmission[k] * model.normalization[k] *
                                model.colour[k][size_t(c)] * cell * cell;
             }
-      // The flare's pixels are 2 x 2 of the display's.
       double worst = 0;
       for (int c = 0; c < 3; ++c)
-        worst = std::max(worst, std::abs(flareSum(image, c) * 4 / 16000 / expected[c] - 1));
+        worst = std::max(worst, std::abs(flareSum(image, c) / 16000 / expected[c] - 1));
       std::printf("Lens flare, %s, light at %.0f,%.0f: %.5f of its flux (CPU %.5f), off by %.1f%%\n",
-                  optics::builtin(lens).name.c_str(), at[0], at[1], flareSum(image) * 4 / 16000, expected[1],
-                  100 * worst);
+                  optics::builtin(lens).name.c_str(), at[0], at[1], flareSum(image) / 16000, expected[1], 100 * worst);
       require(worst < .1, "A lens flare's light is not what the lens reflects");
     }
   }
@@ -958,22 +956,18 @@ int main() {
             pixels[(size.height * (2 + i) / 8 + y) * size.width + size.width * (1 + 2 * i) / 10 + x] = {30000, 27000,
                                                                                                         24000, 1};
       hdr.upload(pixels);
-      double flares[3]{};
+      double flares = 0;
       o.lensFlare = true;
       o.lensFlareIntensity = 1000;
-      for (uint32_t quality = 0; quality < 3; ++quality) {
-        o.lensFlareQuality = quality;
-        for (unsigned i = 0; i < 60 || !r->statistics().lensFlareFrames; ++i) {
-          run(true);
-          std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        for (unsigned i = 0; i < 30; ++i) {
-          run(true);
-          flares[quality] += r->statistics().milliseconds;
-        }
+      for (unsigned i = 0; i < 60 || !r->statistics().lensFlareFrames; ++i) {
+        run(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
       }
-      std::printf("BENCH %ux%u lens flares, %u lights: low=%.4fms medium=%.4fms high=%.4fms\n", size.width, size.height,
-                  lights, flares[0] / 30, flares[1] / 30, flares[2] / 30);
+      for (unsigned i = 0; i < 30; ++i) {
+        run(true);
+        flares += r->statistics().milliseconds;
+      }
+      std::printf("BENCH %ux%u lens flares, %u lights: %.4fms\n", size.width, size.height, lights, flares / 30);
     }
     o.lensFlare = false;
     o.autoExposure = o.bloom = false;
