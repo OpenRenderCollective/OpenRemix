@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 #if !defined(REMIX_METAL)
@@ -71,6 +72,15 @@ namespace remix {
     void record(VkCommandBuffer command, uint32_t slot, VkImage image, VkFormat format, VkExtent2D extent,
                 VkImageLayout imageLayout, const ViewImages &view, VkDescriptorImageInfo sceneDepth = {},
                 const float *sceneDepthTerms = nullptr);
+    // The passes on REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT, which run within
+    // the tracer's frame. beginPaint, before the tracer prepares its frame:
+    // the paint image at its render extent (GENERAL layout, sampled in the
+    // frame's command buffer only after recordPaint), or null when no pending
+    // pass paints. recordPaint, once the opaque surfaces' depth is known:
+    // clears the image and draws them; false: nothing drew (their pipelines
+    // are compiling). record then runs the rest of the same list.
+    VkImageView beginPaint(VkCommandBuffer command, uint32_t slot, VkExtent2D extent);
+    bool recordPaint(VkCommandBuffer command, VkImageView opaqueDepth, const float jitter[2]);
     // A pending pass samples REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT: the frame
     // captures the scene's depth for record's `sceneDepth` (its view and layout).
     bool wantsSceneDepth();
@@ -179,6 +189,29 @@ namespace remix {
     const Layout &layout(const Shader &vertex, const Shader &fragment);
     VkPipeline pipeline(const Pass &pass, const Shader &vertex, const Shader &fragment, const Layout &layout,
                         VkRenderPass renderPass, bool depthOnly);
+    // The list a frame replays, taken once: its passes, after the uploads are
+    // recorded and the slot's staging and descriptors made ready for them.
+    struct Frame {
+      uint32_t slot = 0;
+      std::vector<Pass> passes; // without those that paint
+      std::vector<Pass> paint;  // on REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT
+    };
+    Frame begin(VkCommandBuffer command, uint32_t slot);
+    // What a run of passes draws on and samples.
+    struct Replay {
+      Target *frame = nullptr; // the frame's copy; null while painting
+      VkFormat frameFormat = VK_FORMAT_UNDEFINED;
+      VkExtent2D extent{};
+      ViewImages view;
+      VkDescriptorImageInfo sceneDepth{};
+      const float *sceneDepthTerms = nullptr;
+      const float *jitter = nullptr; // painting: the tracer's, in pixels
+    };
+    struct Replayed {
+      bool frameWritten = false;
+      uint32_t draws = 0;
+    };
+    Replayed replay(VkCommandBuffer command, Slot &slot, const std::vector<Pass> &passes, const Replay &target);
     // Edge smoothing: the runtime's passes around each run of the host's
     // depth-tested draws on the frame (a copy of the frame before, then the
     // mask of what changed, the smoothed frame and its copy back).
@@ -199,6 +232,7 @@ namespace remix {
     std::map<std::string, VkPipeline> m_pipelines;
     Slot m_slots[gpuFrameCount];
     std::vector<std::pair<uint64_t, Target>> m_retired; // the frame each was replaced in
+    std::optional<Frame> m_begun;                       // by beginPaint, for this frame's record
     // Edge smoothing's stages (the upscaler's fullscreen triangle, the mask
     // and the resolve), made on first use; m_edgeFailed if they could not be.
     std::shared_ptr<Shader> m_edgeVertex, m_edgeMask, m_edgeResolve;

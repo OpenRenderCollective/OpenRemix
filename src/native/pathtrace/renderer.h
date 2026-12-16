@@ -13,6 +13,7 @@
 #include <remix/remix_native_ext.h>
 #include "pathtrace/block_costs.h"
 #include <array>
+#include <functional>
 #include <vector>
 #include <vulkan/vulkan.h>
 
@@ -116,6 +117,19 @@ namespace remix {
     // REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT and _VIEW_TRANSMITTANCE_EXT.
     VkImageView viewOpaqueDepth() const;
     VkImageView viewTransmittance() const;
+    // Paint on the next prepared frame's surfaces
+    // (REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT): an image of renderExtent()
+    // (GENERAL layout) whose rgb multiplies each pixel's first surface that is
+    // not a sheet, under the sheets and media composed over it. `draw` fills
+    // it, recorded once the opaque pass has left that surface's view depth (R32
+    // float, GENERAL layout), given the camera's jitter in pixels; false: no
+    // paint this frame. A null view: none. Taken by that prepare; ignored
+    // without a denoiser or upscaler.
+    struct SurfacePaint {
+      VkImageView view = VK_NULL_HANDLE;
+      std::function<bool(VkCommandBuffer, VkImageView opaqueDepth, const float jitter[2])> draw;
+    };
+    void setSurfacePaint(SurfacePaint paint);
     // What lit the frame last prepared, for effects drawn over it (particles):
     // the sun (propagation direction, radiance), the sky (radiance; w above
     // zero with an environment, which `environment` samples through

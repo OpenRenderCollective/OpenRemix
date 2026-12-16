@@ -134,6 +134,9 @@ layout(constant_id=19) const bool displacementCapable=true;
 // surface's, and the finish kernel leaves it for the sheet lighting pass
 // (packSheetPath), which is pushed the bit too and then traces none itself.
 #define sheetRound ((features.bits&16384u)!=0u)
+// The host painted this frame's opaque surfaces (PathTracer::SurfacePaint):
+// its image is the texture table's last (Gpu::record).
+#define surfacePaint ((features.bits&32768u)!=0u)
 // rtx.native.pathtrace.shadowEarlyOut: boolean visibility layers stop at the
 // first blocker (visibility.glsl). A setting, so it stays a variant: both
 // implementations in one binary push the stage to 255 registers.
@@ -5891,6 +5894,16 @@ void main() {
     if(front.a>0)imageStore(frontAlbedo,pixel,vec4(front.rgb,front.a*fogTransmittance));
   }
 #endif
+#ifdef TEMPORAL
+  // The host's paint (REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT) on the surface
+  // behind all that: what passes is the painted surface's light, its albedo
+  // guides painted alike. The sheets' own transmittance stays theirs.
+  const vec3 sheetTint=guideTint;
+  if(surfacePaint) {
+    vec3 paint=texelFetch(textures[4095],pixel,0).rgb;
+    tint*=paint;guideTint*=paint;
+  }
+#endif
   vec3 color=transparent+tint*uintBitsToFloat(background.rgb);
 #ifdef TEMPORAL
   vec3 foreground=transparent;
@@ -5912,7 +5925,7 @@ void main() {
   // the guide's (what a ray portal or a mirror shows); the guides and the raster
   // depth are the front sheet's otherwise, so the centre ray is followed past
   // the sheets to the surface behind them.
-  imageStore(sheetTransmittance,pixel,vec4(signedCount<0?vec3(0):guideTint,1));
+  imageStore(sheetTransmittance,pixel,vec4(signedCount<0?vec3(0):sheetTint,1));
   float opaqueZ=imageLoad(guideDepth,pixel).x;
   // The raster depth is that surface's (blended draws write none: compositionDepth).
   if(sheetCount!=0&&frame.target.w!=0&&depth<1) {
