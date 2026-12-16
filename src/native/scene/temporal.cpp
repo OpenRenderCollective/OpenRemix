@@ -44,6 +44,23 @@ namespace remix::scene {
     add(m.iridescence.flowSpeed);
     add(m.iridescence.structural);
     add(m.iridescence.fromAlpha);
+    if (m.openPbr.enabled) {
+      const auto &l = m.openPbr;
+      add(l.baseWeight);
+      add(l.diffuseRoughness);
+      add(l.specularWeight);
+      add(l.specularColor);
+      add(l.specularIor);
+      add(l.anisotropy);
+      add(l.coatWeight);
+      add(l.coatColor);
+      add(l.coatRoughness);
+      add(l.coatIor);
+      add(l.coatDarkening);
+      add(l.fuzzWeight);
+      add(l.fuzzColor);
+      add(l.fuzzRoughness);
+    }
     add(m.subsurface.weight);
     add(m.subsurface.diffusionProfile);
     add(m.subsurface.radius);
