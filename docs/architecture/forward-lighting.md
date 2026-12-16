@@ -57,13 +57,15 @@ compatibility input; it is not the shader authoring contract.
 The standard surface decoder applies normal-derivative specular antialiasing:
 it adds bounded screen-space normal variance to squared material roughness.
 This suppresses highlights narrower than the pixel footprint; it is not a
-fixed distance fade. SSR independently selects a colour mip using squared
-roughness, receiver-to-hit pixel separation and grazing-angle stretch
-(`shaders/radiance-filter.glsl`). Parallax cubemaps use GGX-prefiltered levels
-with roughness-based trilinear selection (`shaders/probes.glsl`). Their box
-projection corrects direction, but their mip choice currently has no
-receiver-to-proxy-hit distance correction. Keep that remaining quality study
-separate from claims of exact Source 2 filtering parity.
+fixed distance fade. SSR selects a colour mip using perceptual roughness,
+receiver-to-hit pixel separation and grazing-angle stretch
+(`shaders/radiance-filter.glsl`). Parallax cubemaps start with a roughness
+level in the GGX-prefiltered chain (`shaders/probes.glsl`). When the receiver
+is closer to the projected hit than the capture is, each halving of that
+distance ratio sharpens the reflection by one mip before clamping. The
+correction fades with squared roughness. Misses, degenerate projections and
+fully rough surfaces retain the original level. Each probe in a blend uses
+its own capture position and proxy.
 
 `shadeSurface(Surface, ShadingReceiver)` is the selected world/viewmodel model
 entry point. `shading-model.glsl` binds the default to `shadeStandardSurface` at
