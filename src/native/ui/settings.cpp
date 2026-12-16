@@ -1908,6 +1908,92 @@ namespace remix {
         }
       }
     }
+    if (ui::Panel panel{"Lens flares"}) {
+      const auto post = uiPost();
+      if (!post.lensFlare)
+        ImGui::TextDisabled("%s", "Lens flares are not available on this backend.");
+      ui::Checkbox("Lens flares", &options.lensFlare);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The ghosts that bright lights leave by reflecting between a lens's surfaces, traced\n"
+                          "through a real lens. The starburst around a light is the convolution bloom's: the two\n"
+                          "go together.");
+      if (options.lensFlare) {
+        ui::SliderFloat("Flare intensity", &options.lensFlareIntensity, 0, 1000, "%.2f", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("1: what the lens really reflects, which a good coating keeps faint for all but the\n"
+                            "sun. Raise it for lamps, or lower the coating.");
+        ui::SliderFloat("Light threshold", &options.lensFlareThreshold, 0, 64, "%.2f", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Luminance after exposure above which a pixel belongs to a light.");
+        ui::SliderFloat("Light cap", &options.lensFlareLimit, 0, 10000, "%.0f", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Each pixel's light is capped at this luminance, before exposure (0: no cap), so a\n"
+                            "single firefly does not flare.");
+        ImGui::SeparatorText("Lens");
+        int lens = int(options.lensFlareLens);
+        if (ui::Combo("Lens", &lens,
+                      "Double Gauss 50 mm\0"
+                      "Wide angle 22 mm\0"
+                      "Telephoto 250 mm\0"))
+          options.lensFlareLens = uint32_t(lens);
+        std::array<char, 512> path{};
+        std::snprintf(path.data(), path.size(), "%s", options.lensFlareLensPath.c_str());
+        if (ui::InputText("Prescription (optional)", path.data(), path.size(), ImGuiInputTextFlags_EnterReturnsTrue))
+          options.lensFlareLensPath = path.data();
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("A text file in the lens's place, applied on Enter: a line per surface, \"radius\n"
+                            "thickness index abbe diameter\" in millimetres, and one \"stop thickness diameter\".");
+        if (!post.lensFlareFailure.empty())
+          ImGui::TextWrapped("%s", post.lensFlareFailure.c_str());
+        ui::SliderFloat("Coating", &options.lensFlareCoating, 0, 1, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The surfaces' anti-reflection coating. 0: bare glass, as in old lenses: far brighter,\n"
+                            "colourless ghosts.");
+        if (options.lensFlareCoating > 0) {
+          ui::SliderFloat("Coating wavelength", &options.lensFlareCoatingWavelength, 380, 780, "%.0f nm");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The colour that the coating lets through best; ghosts take on the others.");
+          ui::SliderFloat("Coating variation", &options.lensFlareCoatingVariation, 0, .5f, "%.2f");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How much that wavelength differs from surface to surface: more, more varied colours.");
+        }
+        ui::SliderFloat("Glass dispersion", &options.lensFlareDispersion, 0, 4, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("How far the glasses spread colours apart: 1 their own, 0 not at all.");
+        ImGui::SeparatorText("Iris");
+        ui::SliderFloat("f-number", &options.lensFlareStop, 1, 22, "f/%.1f", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("A higher one closes the iris: smaller ghosts in its shape. Never wider than the lens\n"
+                            "opens.");
+        int blades = int(options.lensFlareBlades);
+        if (ui::SliderInt("Iris blades", &blades, 0, 16, blades < 3 ? "circle" : "%d"))
+          options.lensFlareBlades = uint32_t(std::clamp(blades, 0, 16));
+        if (options.lensFlareBlades >= 3) {
+          ui::SliderFloat("Iris roundness", &options.lensFlareRoundness, 0, 1, "%.2f");
+          ui::SliderFloat("Iris rotation", &options.lensFlareRotation, -180, 180, "%.0f deg");
+        }
+        ImGui::SeparatorText("Cost");
+        int quality = int(options.lensFlareQuality);
+        if (ui::Combo("Quality", &quality,
+                      "Low\0"
+                      "Medium\0"
+                      "High\0"))
+          options.lensFlareQuality = uint32_t(quality);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Low: a quarter of the display's size. Medium: half. High: half, with finer rays and\n"
+                            "five wavelengths in place of three.");
+        int lights = int(options.lensFlareLights);
+        if (ui::SliderInt("Lights", &lights, 1, 8))
+          options.lensFlareLights = uint32_t(std::clamp(lights, 1, 8));
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The most lights that flare at once: the brightest on the screen.");
+        int ghosts = int(options.lensFlareGhosts);
+        if (ui::SliderInt("Ghosts", &ghosts, 1, 128))
+          options.lensFlareGhosts = uint32_t(std::clamp(ghosts, 1, 128));
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The most ghosts of each light: the brightest of the lens's.");
+      }
+    }
     if (ui::Panel panel{"Contrast"}) {
       ui::Checkbox("Contrast before tonemapping", &options.contrast);
       if (ImGui::IsItemHovered())
