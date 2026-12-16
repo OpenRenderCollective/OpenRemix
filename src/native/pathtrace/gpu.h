@@ -310,8 +310,8 @@ namespace remix::trace::detail {
     // through a pair that moved is reprojected through its previous map.
     alignas(16) float previousRayPortals[scene::rayPortalSlots][4][4] = {};
     // remixapi_DrawVolumeShaftsEXT: the shafts drawn (volumeShaftConfig[0]),
-    // 5 vec4 each (volume_policy.h packVolumeShaft).
-    alignas(16) float volumeShafts[volumeShaftSlots][5][4] = {};
+    // 7 vec4 each (volume_policy.h packVolumeShaft).
+    alignas(16) float volumeShafts[volumeShaftSlots][7][4] = {};
     uint32_t volumeShaftConfig[4] = {};
     // Raster fog's density noise (volume.cpp, pathtrace.comp rasterFogDensity):
     // strength (0: none), cells per world unit, reach (world units), the fog
@@ -333,9 +333,9 @@ namespace remix::trace::detail {
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
-                offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
-                offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 144);
+                offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 112 + 16 &&
+                offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 112 + 80 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 112 + 144);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&

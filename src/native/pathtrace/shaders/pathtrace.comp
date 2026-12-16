@@ -4360,6 +4360,47 @@ vec3 rasterFogGlow(vec3 origin,vec3 direction,float far,float forward,float jitt
   tint=brightest>0?tint/brightest:vec3(1);
   return glow*tint*frame.volumeMedium.w;
 }
+// The air's mean density along a shaft's span of a camera ray, [t,t+span]: the
+// sun glow's noise (its own size, else the fog's), 1 without it. A span is often
+// longer than the noise's cells (an eighth of the way through a shaft), so it
+// takes up to 4 samples, about two a cell; what stays finer than half their
+// spacing fades to its mean (rasterFogNoise). Only the noise is sampled more
+// often, not the shaft's shadow ray.
+float volumeShaftDensity(vec3 origin,vec3 direction,float t,float span,float jitter) {
+  if(frame.volumeNoise.x<=0)return 1;
+  bool sun=frame.volumeNoiseSun.w>0;
+  float perUnit=sun?frame.volumeNoiseSun.w:frame.volumeNoise.y;
+  vec3 wind=sun?frame.volumeNoiseSun.xyz:frame.volumeNoiseOffset.xyz;
+  uint samples=uint(clamp(ceil(span*perUnit*2),1,4));
+  float each_=span/float(samples),sum=0;
+  for(uint i=0u;i<samples;++i)
+    sum+=rasterFogNoise(origin+direction*(t+each_*(float(i)+jitter)),perUnit,wind,each_*.5);
+  return sum/float(samples);
+}
+// Cuts t0..t1, the stretch of a ray between a shaft's caps, to the part within
+// its cone: |p+t d|<=g+t k, both across the axis in units of the near cap's half
+// extents, g+t k the cone's scale there (positive between the caps). The cone is
+// convex there, so that part is one stretch; empty, t1<t0.
+void volumeShaftCone(vec2 p,vec2 d,float g,float k,inout float t0,inout float t1) {
+  float a=dot(d,d)-k*k,b=dot(p,d)-g*k,c=dot(p,p)-g*g;
+  if(abs(a)<1e-7) {
+    // Along a side of the cone: one crossing.
+    if(abs(b)<1e-9) { if(c>0)t1=t0-1; }
+    else if(b>0)t1=min(t1,-.5*c/b);
+    else t0=max(t0,-.5*c/b);
+    return;
+  }
+  float disc=b*b-a*c;
+  if(disc<0) { if(a>0)t1=t0-1; return; }
+  // The roots without cancellation: q is never small unless both are.
+  float q=-(b+(b<0?-1.:1.)*sqrt(disc)),r0=q/a,r1=q!=0?c/q:r0;
+  float lo=min(r0,r1),hi=max(r0,r1);
+  if(a>0) { t0=max(t0,lo);t1=min(t1,hi); }
+  // Steeper than the sides: before the first root or past the second, whichever
+  // lies between the caps (the other is the cone's mirror beyond its apex).
+  else if(min(t1,lo)-t0>=t1-max(t0,hi))t1=min(t1,lo);
+  else t0=max(t0,hi);
+}
 // Whether an opaque surface lies within `maximum` along a shaft's shadow ray
 // (volumeShaftGlow): blended sheets let the light through, as raster fog's
 // shadow rays do (rasterShadowLayer); the first opaque hit ends the query.
@@ -4383,43 +4424,59 @@ bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum) {
 }
 // remixapi_DrawVolumeShaftsEXT: the light shafts' glow along a camera ray up to
 // `far` (the first surface that is not a sheet). Each shaft is clipped to its
-// tapered box (both caps, four sides), then its glow is summed at 8 points of
-// that stretch, offset by `jitter`: the sides' soft fade and the fade along the
+// tapered box (both caps, the planes its ends are cut by
+// (remixapi_VolumeShaftEndsEXT), four sides), an elliptical one to its cone within
+// that box (volumeShaftCone), then its glow is summed at 8 points of that
+// stretch, offset by `jitter`: the sides' soft fade and the fade along the
 // axis. A wall inside a shaft cuts the stretch, so the glow fades with the
 // path left through it instead of ending at an edge. A shadowed shaft
 // (REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT) glows at a point only when nothing
-// opaque stands between it and the near cap, along the shaft's lines: to the
+// opaque stands between it and the near end, along the shaft's lines: to the
 // place on the cap at the same part of its width (at the point its sides meet,
 // for a taper). That ray covers only the 65% of the way nearest the point: the
 // window or lamp a shaft starts at, and the roof a game's shaft mesh often
 // begins above (Source maps' vol_light cones reach in through the roof), do
 // not shadow it; what stands in the room does.
+// A hollow shaft (REMIXAPI_VOLUME_SHAFT_HOLLOW_EXT) glows at its sides and fades
+// inward. With raster fog's noise on, the air is as uneven as the fog's
+// (volumeShaftDensity), whether or not the game has fog.
 vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
   vec3 sum=vec3(0);
   uint count=min(frame.volumeShaftConfig.x,32u);
   for(uint i=0;i<count;++i) {
-    vec4 place=frame.volumeShafts[i*5],sideU=frame.volumeShafts[i*5+1],sideV=frame.volumeShafts[i*5+2];
-    vec4 glow=frame.volumeShafts[i*5+3],farCap=frame.volumeShafts[i*5+4];
+    vec4 place=frame.volumeShafts[i*7],sideU=frame.volumeShafts[i*7+1],sideV=frame.volumeShafts[i*7+2];
+    vec4 glow=frame.volumeShafts[i*7+3],farCap=frame.volumeShafts[i*7+4];
+    // The ends' planes: z = x + y*(across u) + z*(across v).
+    vec3 nearEnd=frame.volumeShafts[i*7+5].xyz,farEnd=frame.volumeShafts[i*7+6].xyz;
     float len=place.w;
     vec3 axis=cross(sideU.xyz,sideV.xyz);
     vec3 p=origin-place.xyz;
     vec3 o=vec3(dot(p,sideU.xyz),dot(p,sideV.xyz),dot(p,axis));
     vec3 d=vec3(dot(direction,sideU.xyz),dot(direction,sideV.xyz),dot(direction,axis));
     float ku=(farCap.x-sideU.w)/len,kv=(farCap.y-sideV.w)/len;
-    // Half-spaces a t + b <= 0: the caps, then |x| <= half u (z), |y| <= half v (z).
-    vec2 planes[6]=vec2[6](vec2(-d.z,-o.z),vec2(d.z,o.z-len),
+    // Half-spaces a t + b <= 0: the caps, the ends' planes, then |x| <= half u (z), |y| <= half v (z).
+    vec2 planes[8]=vec2[8](vec2(-d.z,-o.z),vec2(d.z,o.z-len),
+                           vec2(dot(nearEnd.yz,d.xy)-d.z,nearEnd.x+dot(nearEnd.yz,o.xy)-o.z),
+                           vec2(d.z-dot(farEnd.yz,d.xy),o.z-farEnd.x-dot(farEnd.yz,o.xy)),
                            vec2(d.x-ku*d.z,o.x-sideU.w-ku*o.z),vec2(-d.x-ku*d.z,-o.x-sideU.w-ku*o.z),
                            vec2(d.y-kv*d.z,o.y-sideV.w-kv*o.z),vec2(-d.y-kv*d.z,-o.y-sideV.w-kv*o.z));
     float t0=0,t1=far;
-    for(int k=0;k<6;++k) {
+    for(int k=0;k<8;++k) {
       vec2 h=planes[k];
       if(abs(h.x)<1e-8) { if(h.y>0)t1=-1; }
       else if(h.x>0)t1=min(t1,-h.y/h.x);
       else t0=max(t0,-h.y/h.x);
     }
+    uint kind=uint(farCap.w+.5);
+    bool ellipse=(kind&1u)!=0u,shadowed=(kind&2u)!=0u,hollow=(kind&4u)!=0u;
+    if(ellipse&&t1>t0) {
+      // An elliptical shaft tapers uniformly: one scale for both half extents.
+      float taper=ku/sideU.w;
+      vec2 across=vec2(1)/vec2(sideU.w,sideV.w);
+      volumeShaftCone(o.xy*across,d.xy*across,1+taper*o.z,taper*d.z,t0,t1);
+    }
     if(!(t1>t0))continue;
     float stretch=t1-t0,soft=max(farCap.z,1e-4),along=0;
-    bool ellipse=mod(farCap.w,2.)>.5,shadowed=farCap.w>1.5;
     for(int k=0;k<8;++k) {
       float t=t0+stretch*(float(k)+jitter)*.125;
       vec3 q=o+d*t;
@@ -4428,14 +4485,23 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
       vec2 across=q.xy/half_;
       float r=ellipse?length(across):max(abs(across.x),abs(across.y));
       float side=clamp((1-r)/soft,0,1);
+      side=hollow?1-side:side*side*(3-2*side);
+      // Faded from end to end, where this line along the shaft meets them.
+      float from=max(nearEnd.x+dot(nearEnd.yz,q.xy),0),to=min(farEnd.x+dot(farEnd.yz,q.xy),len);
+      float fade=clamp((q.z-from)/max(to-from,1e-5),0,1);
       // Thinner as it widens: a path across it glows alike all along it.
-      float weight=side*side*(3-2*side)*mix(1,glow.w,s)*(sideU.w+sideV.w)/(half_.x+half_.y);
+      float weight=side*mix(1,glow.w,fade)*(sideU.w+sideV.w)/(half_.x+half_.y);
       if(shadowed&&weight>0) {
         // The near cap's point at the same part of its width, in world space.
         vec3 toCap=sideU.xyz*(across.x*sideU.w-q.x)+sideV.xyz*(across.y*sideV.w-q.y)-axis*q.z;
         float reach=length(toCap);
-        if(reach>1e-4&&volumeShaftBlocked(origin+direction*t,toCap/reach,reach*.65))weight=0;
+        // Only as far as the near end's plane, where it is cut before the cap.
+        float above=q.z-nearEnd.x-dot(nearEnd.yz,q.xy);
+        float beyond=-nearEnd.x-dot(nearEnd.yz,across*vec2(sideU.w,sideV.w));
+        float toEnd=beyond<0?clamp(above/max(above-beyond,1e-6),0,1):1;
+        if(reach>1e-4&&volumeShaftBlocked(origin+direction*t,toCap/reach,reach*toEnd*.65))weight=0;
       }
+      if(weight>0)weight*=volumeShaftDensity(origin,direction,t0+stretch*float(k)*.125,stretch*.125,jitter);
       along+=weight;
     }
     sum+=glow.rgb*(along*stretch*.125);

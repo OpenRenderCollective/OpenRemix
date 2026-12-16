@@ -15,22 +15,29 @@ namespace remix::trace {
   // remixapi_DrawVolumeShaftsEXT: the shafts the traced view draws at most.
   inline constexpr uint32_t volumeShaftSlots = 32;
 
-  // A shaft as the compose pass reads it (pathtrace.comp volumeShaftGlow), 5
+  // A shaft as the compose pass reads it (pathtrace.comp volumeShaftGlow), 7
   // vec4: origin and length; u and the near half extent along it; v and the
   // near half extent along it (oriented so cross(u, v) is the axis); radiance
-  // and the far fade; the far half extents, softness, and shape + 2 x flags.
-  inline void packVolumeShaft(const VolumeShaft &s, float (&out)[5][4]) {
+  // and the far fade; the far half extents, softness, and shape + 2 x flags
+  // (bit 0 elliptical, 1 shadowed, 2 hollow); the planes of the near and the
+  // far end (VolumeShaft::nearEnd, farEnd), for the oriented v.
+  inline void packVolumeShaft(const VolumeShaft &s, float (&out)[7][4]) {
     const auto &u = s.u, &a = s.axis;
     std::array<float, 3> v = s.v;
+    float side = 1;
     const float cross[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
-    if (cross[0] * a[0] + cross[1] * a[1] + cross[2] * a[2] < 0)
+    if (cross[0] * a[0] + cross[1] * a[1] + cross[2] * a[2] < 0) {
       v = {-v[0], -v[1], -v[2]};
-    const float rows[5][4] = {{s.origin[0], s.origin[1], s.origin[2], s.length},
+      side = -1;
+    }
+    const float rows[7][4] = {{s.origin[0], s.origin[1], s.origin[2], s.length},
                               {u[0], u[1], u[2], s.nearHalf[0]},
                               {v[0], v[1], v[2], s.nearHalf[1]},
                               {s.radiance[0], s.radiance[1], s.radiance[2], s.farFade},
-                              {s.farHalf[0], s.farHalf[1], s.softness, float(s.shape + 2 * s.flags)}};
-    std::copy(&rows[0][0], &rows[0][0] + 20, &out[0][0]);
+                              {s.farHalf[0], s.farHalf[1], s.softness, float(s.shape + 2 * s.flags)},
+                              {s.nearEnd[0], s.nearEnd[1], s.nearEnd[2] * side, 0},
+                              {s.farEnd[0], s.farEnd[1], s.farEnd[2] * side, 0}};
+    std::copy(&rows[0][0], &rows[0][0] + 28, &out[0][0]);
   }
 
   // The shafts drawn this frame: those not wholly behind the eye (along

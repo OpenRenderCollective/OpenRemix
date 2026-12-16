@@ -930,7 +930,7 @@ namespace remix {
       for (uint32_t slot = 0; slot < chosen.size(); ++slot)
         trace::packVolumeShaft(shafts[chosen[slot]], frame.volumeShafts[slot]);
       frame.volumeShaftConfig[0] = uint32_t(chosen.size());
-      append(frame.volumeShafts, sizeof(float) * 20 * chosen.size());
+      append(frame.volumeShafts, sizeof(frame.volumeShafts[0]) * chosen.size());
       append(frame.volumeShaftConfig, sizeof(frame.volumeShaftConfig));
     }
     frame.upAxis = float(std::min(options.volumetricUpAxis, 2u));

@@ -83,7 +83,7 @@ int main() {
   require(refused, "A negative fade is refused");
   refused = false;
   auto unknown = shaft(0);
-  unknown.flags = 2;
+  unknown.flags = 4;
   try {
     api.drawVolumeShafts(&unknown, 1);
   } catch (...) {
@@ -124,9 +124,67 @@ int main() {
   packed.v = {0, -1, 0};
   packed.shape = REMIXAPI_VOLUME_SHAFT_ELLIPSE_EXT;
   packed.flags = REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT;
-  float out[5][4];
+  float out[7][4];
   trace::packVolumeShaft(packed, out);
   require(close(out[0][3], 1) && close(out[2][1], 1) && close(out[1][3], .5f), "Packed with cross(u, v) the axis");
   require(close(out[4][3], 3), "Shape and flags packed as shape + 2 x flags");
+
+  // A hollow shaft (a pipe's glowing wall) is accepted and packed.
+  auto pipe = shaft(0);
+  pipe.shape = REMIXAPI_VOLUME_SHAFT_ELLIPSE_EXT;
+  pipe.flags = REMIXAPI_VOLUME_SHAFT_HOLLOW_EXT;
+  api.drawVolumeShafts(&pipe, 1);
+  require(api.volumeShafts().size() == 1, "A hollow shaft is drawn");
+  trace::packVolumeShaft(api.volumeShafts()[0], out);
+  require(close(out[4][3], 5), "Hollow packed as bit 2");
+
+  // Ends cut by planes (remixapi_VolumeShaftEndsEXT): a light shaft from a
+  // window in the wall x = 0 slanting down to the floor z = 0, its caps square
+  // to its axis and past both.
+  remixapi_VolumeShaftEndsEXT ends = {};
+  ends.sType = REMIXAPI_STRUCT_TYPE_VOLUME_SHAFT_ENDS_EXT;
+  ends.nearPoint = {0, 7, 10};
+  ends.nearNormal = {-2, 0, 0}; // neither its sign nor its length matters
+  ends.farPoint = {3, 0, 0};
+  ends.farNormal = {0, 0, 1};
+  auto slanted = shaft(0);
+  slanted.pNext = &ends;
+  slanted.origin = {-2, 0, 12};
+  slanted.axis = {14, 0, -14};
+  slanted.halfU = {1, 0, 1};
+  slanted.halfV = {0, 2, 0};
+  api.drawVolumeShafts(&slanted, 1);
+  require(api.volumeShafts().size() == 1, "A shaft with cut ends is drawn");
+  const auto &window = api.volumeShafts()[0];
+  // Where a line along the shaft, x along u and y along v, meets its ends.
+  auto meets = [&](const std::array<float, 3> &end, float x, float y) {
+    const float z = end[0] + end[1] * x + end[2] * y;
+    std::array<float, 3> p;
+    for (int c = 0; c < 3; ++c)
+      p[c] = window.origin[c] + window.axis[c] * z + window.u[c] * x + window.v[c] * y;
+    return p;
+  };
+  for (const float x : {-1.f, 0.f, 1.f})
+    for (const float y : {-2.f, 2.f})
+      require(std::abs(meets(window.nearEnd, x, y)[0]) < 1e-4f && std::abs(meets(window.farEnd, x, y)[2]) < 1e-4f,
+              "Every line along it starts on the wall and ends on the floor");
+  trace::packVolumeShaft(window, out);
+  const float turned =
+      out[2][0] * window.v[0] + out[2][1] * window.v[1] + out[2][2] * window.v[2]; // 1, or -1: v flipped
+  require(close(out[5][0], window.nearEnd[0]) && close(out[5][1], window.nearEnd[1]) &&
+              close(out[5][2], window.nearEnd[2] * turned) && close(out[6][0], window.farEnd[0]),
+          "The ends are packed for the v packed");
+
+  // Without them, and with a plane along the axis, the caps are the ends.
+  api.drawVolumeShafts(shafts, 1);
+  const std::array<float, 3> nearCap = {0, 0, 0}, farCap = {10, 0, 0};
+  require(api.volumeShafts()[0].nearEnd == nearCap && api.volumeShafts()[0].farEnd == farCap,
+          "Without planes a shaft ends at its caps");
+  ends.nearNormal = {1, 0, 1};
+  ends.farNormal = {0, 0, 0};
+  api.drawVolumeShafts(&slanted, 1);
+  require(api.volumeShafts().size() == 1 && api.volumeShafts()[0].nearEnd == nearCap &&
+              close(api.volumeShafts()[0].farEnd[0], 14 * std::sqrt(2.f)),
+          "A plane along the axis, or without a normal, cuts nothing");
   return 0;
 }
