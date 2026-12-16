@@ -118,6 +118,35 @@ int main() {
             "An open partition cannot discard terrain samples");
   }
   {
+    scene::BakeScene source;
+    auto partition = std::make_shared<scene::VisibilityPartition>();
+    partition->closed = true;
+    partition->clusterCount = 1;
+    partition->nodes = {{{1, 0, 0, .05f}, {1, -1}, {}},
+                        {{1, 0, 0, .10f}, {-3, -2}, {}}};
+    partition->leafClusters = {0, -1, 0};
+    source.partition = partition;
+    forward::bake::Point centre{};
+    centre.normal[2] = 1;
+    std::array sites{centre, centre, centre};
+    sites[0].position[0] = -.2f;
+    sites[1].position[0] = .08f;
+    sites[2].position[0] = .2f;
+    const auto original = sites;
+    require(lm::buriedReceiverSample(source, sites[1], .01f) &&
+                !lm::buriedReceiverSample(source, sites[2], .01f),
+            "The thin-wall fixture has both a buried site and a playable site across the wall");
+    lm::constrainReceiverSites(source, centre, sites, .01f);
+    require(sites[0].position == original[0].position && sites[1].position == centre.position &&
+                sites[2].position == centre.position,
+            "Sunlight jitter stays on the receiver side even when both playable leaves share a cluster");
+    partition->closed = false;
+    sites = original;
+    lm::constrainReceiverSites(source, centre, sites, .01f);
+    require(std::memcmp(sites.data(), original.data(), sizeof(sites)) == 0,
+            "An open partition cannot exclude sunlight jitter sites");
+  }
+  {
     lm::Mesh mesh;
     mesh.vertices.resize(4);
     mesh.indices = {0, 1, 2};
@@ -351,6 +380,27 @@ int main() {
       require(std::memcmp(one.data(), all.data() + i * edges.siteCount(), one.size() * sizeof(one[0])) == 0,
               "Adaptive sunlight sites retain identity across batch boundaries");
     }
+    // Put a solid slab between an existing planar quadrature site and its centre.
+    const auto &centre = layout.points[edges.receiver(0)];
+    const auto first = edges.sites(0, 1);
+    const auto away = std::find_if(first.begin(), first.end(), [&](const auto &site) {
+      return std::abs(site.position[0] - centre.position[0]) > .01f;
+    });
+    require(away != first.end(), "Sunlight fixture exercises off-centre samples");
+    const float delta = away->position[0] - centre.position[0];
+    const float a = centre.position[0] + delta * .4f, b = centre.position[0] + delta * .6f;
+    auto partition = std::make_shared<scene::VisibilityPartition>();
+    partition->closed = true;
+    partition->clusterCount = 1;
+    partition->leafClusters = {0, -1, 0};
+    partition->nodes = {{{1, 0, 0, std::min(a, b)}, {1, -1}, {}},
+                        {{1, 0, 0, std::max(a, b)}, {-3, -2}, {}}};
+    auto partitionedScene = scene;
+    partitionedScene.partition = partition;
+    remix::forward::bake::SunAntialiasing partitionedEdges(partitionedScene, layout, clear);
+    const auto constrained = partitionedEdges.sites(0, 1);
+    require(constrained[away - first.begin()].position == centre.position,
+            "Adaptive sunlight uses the centre for a ray origin across a thin wall");
     refused([&] { edges.sites(edges.count(), 1); });
     std::stop_source cancelled;
     cancelled.request_stop();
