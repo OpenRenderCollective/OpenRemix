@@ -60,6 +60,8 @@ namespace remix::scene {
       add(l.fuzzWeight);
       add(l.fuzzColor);
       add(l.fuzzRoughness);
+      if (l.weightTexture)
+        add(l.weightTexture->fingerprint());
     }
     add(m.subsurface.weight);
     add(m.subsurface.diffusionProfile);

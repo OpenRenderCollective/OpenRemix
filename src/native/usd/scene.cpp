@@ -186,7 +186,8 @@ namespace remix::usd {
               {"coat_darkening", number("coatDarkening", 1.f)},
               {"fuzz_weight", number("fuzzWeight", 0.f)},
               {"fuzz_color", colour("fuzzColor")},
-              {"fuzz_roughness", number("fuzzRoughness", .5f)}};
+              {"fuzz_roughness", number("fuzzRoughness", .5f)},
+              {"weight_texture", ""}};
     }
     // The image file an OpenPBR Surface input is connected to: through node
     // graph outputs and a normal map node to a MaterialX image node (or a
@@ -255,7 +256,16 @@ namespace remix::usd {
         if (number(unread, 0.f) > 0)
           warnings.push_back(std::string("Ignored ") + (unread + 7) + " on " + prim.GetPath().GetString() +
                              ": OpenPBR's transmission and subsurface are not rendered");
-      result["extensions"]["openpbr"] = openpbr_layers(shader, "inputs:", true);
+      auto &layers = result["extensions"]["openpbr"] = openpbr_layers(shader, "inputs:", true);
+      // One map holds both weights (coat in red, fuzz in green): a connected
+      // coat_weight image, else fuzz_weight's.
+      const auto coat = connected_image(shader, "inputs:coat_weight", warnings);
+      const auto fuzz = connected_image(shader, "inputs:fuzz_weight", warnings);
+      layers["weight_texture"] = coat.empty() ? fuzz : coat;
+      const bool coated = layers.value("coat_weight", 0.f) > 0, fuzzed = layers.value("fuzz_weight", 0.f) > 0;
+      if (coat.empty() ? !fuzz.empty() && coated : fuzzed && fuzz != coat)
+        warnings.push_back("The coat and fuzz weights of " + prim.GetPath().GetString() +
+                           " share one map (coat in red, fuzz in green): " + (coat.empty() ? fuzz : coat));
       return result;
     }
     Json material_json(const UsdPrim &prim, Json &warnings) {
@@ -408,6 +418,7 @@ namespace remix::usd {
         for (const auto &attr : shader.GetAttributes())
           if (attr.GetName().GetString().rfind("openremix:openpbr:", 0) == 0 && attr.HasAuthoredValue()) {
             extensions["openpbr"] = openpbr_layers(shader, "openremix:openpbr:", false);
+            extensions["openpbr"]["weight_texture"] = texture(shader, "openremix:openpbr:weightTexture", warnings);
             break;
           }
         if (authored("openremix:roughness:blurLod"))

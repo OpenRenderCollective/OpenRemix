@@ -112,7 +112,7 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   bool stack=hit.layers!=0u&&hit.sheetIndex==0u;
   uvec4 open=stack?surfaces[hit.layers-1u].layers0:uvec4(0);
   // The coat's weight, roughness and reflectance (a quarter); the diffuse roughness.
-  vec4 coat=unpackUnorm4x8(open.z);
+  vec4 coat=unpackUnorm4x8(open.z);coat.x*=hit.mask.x;
   diffuse=eonBrdfCosines(hit.color.rgb,stack?coat.a:hit.rm.x,ni,no,dot(wi,hit.wo));
   vec3 h=normalize(wi+hit.wo),f0=materialF0(hit);
   float vh=max(0,dot(hit.wo,h));
@@ -147,7 +147,7 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
 float coatShare(Hit hit,out float coatAlpha) {
   coatAlpha=0;
   if(hit.layers==0u||hit.sheetIndex!=0u)return 0;
-  vec4 coat=unpackUnorm4x8(surfaces[hit.layers-1u].layers0.z);
+  vec4 coat=unpackUnorm4x8(surfaces[hit.layers-1u].layers0.z);coat.x*=hit.mask.x;
   if(coat.x<=0)return 0;
   coatAlpha=max(.001,coat.y*coat.y);
   float reflected=coat.x*openSchlick(coat.z*.25,max(0,dot(hit.n,hit.wo)));

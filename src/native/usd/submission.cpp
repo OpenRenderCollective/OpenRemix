@@ -957,6 +957,7 @@ namespace remix::usd {
     remixapi_MaterialPbrRemapEXT remap{};
     remixapi_MaterialPbrBlurEXT pbr_blur{};
     remixapi_MaterialOpenPbrEXT open_pbr{};
+    NativePath open_pbr_texture;
     remixapi_MaterialInfoPaintFinishEXT paint_finish{};
     remixapi_MaterialDirectSpecularEXT direct_specular{};
     remixapi_MaterialGradientMapEXT gradient{};
@@ -1026,6 +1027,8 @@ namespace remix::usd {
           open_pbr.fuzzWeight = range("fuzz_weight", 0, 0, 1);
           open_pbr.fuzzColor = colour("fuzz_color");
           open_pbr.fuzzRoughness = range("fuzz_roughness", .5f, 0, 1);
+          open_pbr_texture = native_path(o->value("weight_texture", std::string()));
+          open_pbr.weightTexture = open_pbr_texture.c_str();
           chain(open_pbr, REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT);
         }
         if (const auto b = x.find("pbr_blur"); b != x.end()) {

@@ -45,6 +45,13 @@ field.
 | `fuzzWeight` | `fuzz_weight` | 0–1 | 0 |
 | `fuzzColor` | `fuzz_color` | 0–1 | 1, 1, 1 |
 | `fuzzRoughness` | `fuzz_roughness` | 0–1 | 0.5 |
+| `weightTexture` | a map for `coat_weight` and `fuzz_weight` | a texture, or none | none |
+
+`weightTexture` scales the two weights per texel: `coatWeight` by the map's
+red channel, `fuzzWeight` by its green one (a worn lacquer, the nap of a
+cloth in patches). It is named and sampled as the material's other maps are.
+With a map the weights are its ceiling, so leave them at 1 for the map alone
+to decide.
 
 With the defaults the surface is the one every PBR material is, with one
 difference: its diffuse lobe has its own roughness (`baseDiffuseRoughness`),
@@ -90,8 +97,9 @@ in the diffuse signal.
 
 - The coat and the fuzz lie on the material's shading normal: there is no
   `geometry_coat_normal`, and no `coat_roughness_anisotropy`.
-- Weights and colours are constants over a surface: there are no maps for the
-  struct's fields yet.
+- But for the coat's and the fuzz's weights (`weightTexture`), the struct's
+  fields are constants over a surface: there are no maps for the colours,
+  the roughnesses or the other weights.
 - The transmission group. Translucent materials
   (`remixapi_MaterialInfoTranslucentEXT`) are not OpenPBR surfaces, and the
   struct is invalid on them.
@@ -111,7 +119,7 @@ A mod authors the layers in either of two ways (`usd/scene.cpp`):
   `baseWeight`, `baseDiffuseRoughness`, `specularWeight`, `specularColor`,
   `specularIor`, `specularRoughnessAnisotropy`, `coatWeight`, `coatColor`,
   `coatRoughness`, `coatIor`, `coatDarkening`, `fuzzWeight`, `fuzzColor`,
-  `fuzzRoughness` (floats and color3f). Where any is authored the material is
+  `fuzzRoughness` (floats and color3f), `weightTexture` (asset). Where any is authored the material is
   an OpenPBR surface, the others at OpenPBR's defaults. On an `over` of a
   captured material they are a part of their own: the game's surface keeps its
   textures and gains the layers.
@@ -123,8 +131,11 @@ A mod authors the layers in either of two ways (`usd/scene.cpp`):
   evaluated and are warned about), `geometry_opacity`, `emission_luminance`
   (taken as the runtime's emissive intensity, which has no unit), the
   `thin_film_*` inputs as the [iridescence](iridescence.md), and the layers
-  above under OpenPBR's names (`coat_weight`, ...). The material is opaque,
-  with linear filtering and repeating coordinates.
+  above under OpenPBR's names (`coat_weight`, ...). An image connected to
+  `coat_weight` is the weight map (else one connected to `fuzz_weight`): one
+  map holds both, coat in red and fuzz in green, and a warning says so where
+  the shader's two weights do not share it. The material is opaque, with
+  linear filtering and repeating coordinates.
 
 Values outside the struct's ranges are clamped.
 
@@ -134,7 +145,8 @@ The material editor (the Textures tab, a selected material) has a "Layers
 (OpenPBR)" section: "Override layers" gives an opaque material the layers,
 over its own textures, and its sliders are the struct's fields. The override
 is saved with the mod's other material overrides, as the `openremix:openpbr:*`
-attributes above (`usd/material_overrides_usd.cpp`).
+attributes above (`usd/material_overrides_usd.cpp`). The editor does not set
+the weight map; a material that has one keeps it under an override.
 
 ## Implementation
 
@@ -151,6 +163,7 @@ with the equations of `openpbr.glsl`), into fields a hit already carries:
 - `hit.rm.x`: the specular roughness as the coat widens it;
 - `hit.sheen`: the fuzz's reflection;
 - `hit.tangent`: the anisotropy's tangent, its length the anisotropy;
+- `hit.mask`: the weight map's texel (coat, fuzz), read once at the hit;
 - `hit.layers`: the surface's index, for what remains.
 
 `brdf.glsl` `materialLobes` then adds only the diffuse roughness, the grazing

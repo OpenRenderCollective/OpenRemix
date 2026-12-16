@@ -2185,14 +2185,14 @@ typedef struct remixapi_MaterialSubsurfaceWeightEXT {
 //   coatIor 1..3 (1.6), coatDarkening 0..1 (1)
 //   fuzzWeight 0..1 (0), fuzzColor 0..1 (1, 1, 1), fuzzRoughness 0..1 (0.5)
 // The coat and the fuzz lie on the material's shading normal
-// (geometry_coat_normal is not a parameter). specularRoughnessAnisotropy is
-// validated and kept, but not rendered yet: reflections stay isotropic.
-// Weights and colours are constants over the surface (no maps yet).
-// Approximations (docs/features/openpbr.md): a metal's reflection tends to
-// specularColor at grazing angles by Schlick's curve, not the F82-tint
-// model's; the fuzz has OpenPBR's strength by angle and roughness but
-// spreads its light as a diffuse surface does; the coat's tint deepens by
-// the angle the surface is seen at, not the light's.
+// (geometry_coat_normal is not a parameter); the anisotropy stretches
+// reflections along texture U (geometry_tangent is not a parameter).
+// weightTexture (optional; named as material textures are, null or empty for
+// none) scales, per texel, coatWeight by its red channel and fuzzWeight by
+// its green one, sampled as the material's other maps are. The other
+// weights and the colours are constants over the surface.
+// Approximations (docs/features/openpbr.md): the coat's tint deepens by the
+// angle the surface is seen at, not the light's.
 #define REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT ((remixapi_StructType)0x7fff107c)
 typedef struct remixapi_MaterialOpenPbrEXT {
   remixapi_StructType sType;
@@ -2207,6 +2207,7 @@ typedef struct remixapi_MaterialOpenPbrEXT {
   float fuzzWeight;
   remixapi_Float3D fuzzColor;
   float fuzzRoughness;
+  remixapi_Path weightTexture;
 } remixapi_MaterialOpenPbrEXT;
 
 // Optional pNext on LightInfo (sphere, rect, disk and cylinder lights): an IES

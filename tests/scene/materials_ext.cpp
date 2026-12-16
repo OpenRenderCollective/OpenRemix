@@ -1086,7 +1086,7 @@ namespace {
     require(material->pbr && p.enabled && p.baseWeight == .5f && p.diffuseRoughness == .25f && p.specularWeight == 2 &&
                 p.specularColor[1] == .5f && p.coatWeight == 1 && p.coatColor[0] == 1 && p.coatColor[1] == 0 &&
                 p.coatRoughness == .1f && p.coatIor == 1.6f && p.fuzzWeight == .75f && p.fuzzColor[2] == 1 &&
-                p.fuzzRoughness == .5f,
+                p.fuzzRoughness == .5f && !p.weightTexture,
             "OpenPBR: the parameters are the material's, which shades as PBR");
     // Without it a material has none.
     info.pNext = &opaque;

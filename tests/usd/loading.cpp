@@ -125,7 +125,8 @@ int main(int argc, char **argv) {
                                  "\nfloat openremix:openpbr:coatIor = 9"
                                  "\nfloat openremix:openpbr:fuzzWeight = 0.5");
         const auto &open = layered.scene["materials"].at(0).at("extensions").at("openpbr");
-        require(open["coat_weight"] == .75 && open["coat_darkening"] == 1 && open["specular_ior"] == 1.5,
+        require(open["coat_weight"] == .75 && open["coat_darkening"] == 1 && open["specular_ior"] == 1.5 &&
+                    open["weight_texture"] == "",
                 "OpenPBR layers in the material JSON");
         NativeResources layeredResources;
         usd::Submission layeredSubmission(layeredResources, layered, 1);
@@ -152,6 +153,7 @@ int main(int argc, char **argv) {
                                           "\nfloat inputs:specular_roughness = 0.125"
                                           "\nfloat inputs:specular_ior = 1.8"
                                           "\nfloat inputs:coat_weight = 1"
+                                          "\nfloat inputs:coat_weight.connect = </OpenPbrImage.outputs:out>"
                                           "\nfloat inputs:coat_roughness = 0.5"
                                           "\ncolor3f inputs:fuzz_color = (0.5, 0.25, 1)"
                                           "\nfloat inputs:fuzz_weight = 0.5"
@@ -171,7 +173,8 @@ int main(int argc, char **argv) {
         const auto &open = json.at("extensions").at("openpbr");
         require(json["roughness"] == .125 && json["metallic"] == .25 && !json["albedo_texture"].get<std::string>().empty() &&
                     json["normal_encoding"] == 1 && std::abs(json["iridescence"]["thickness"].get<float>() - 300) < 1e-3f &&
-                    open["coat_weight"] == 1 && open["coat_roughness"] == .5 && open["fuzz_color"][1] == .25 &&
+                    open["coat_weight"] == 1 && open["coat_roughness"] == .5 &&
+                    open["weight_texture"] == json["albedo_texture"] && open["fuzz_color"][1] == .25 &&
                     std::abs(open["specular_ior"].get<float>() - 1.8f) < 1e-6f,
                 "an OpenPBR Surface shader in the material JSON");
         bool warned = false;

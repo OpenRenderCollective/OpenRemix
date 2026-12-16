@@ -344,6 +344,8 @@ namespace remix {
         float specularWeight = 1, specularColor[3] = {1, 1, 1}, specularIor = 1.5f, anisotropy = 0;
         float coatWeight = 0, coatColor[3] = {1, 1, 1}, coatRoughness = 0, coatIor = 1.6f, coatDarkening = 1;
         float fuzzWeight = 0, fuzzColor[3] = {1, 1, 1}, fuzzRoughness = .5f;
+        // Scales the coat's weight by its red and the fuzz's by its green, per texel.
+        std::shared_ptr<Texture> weightTexture;
         bool operator==(const OpenPbr &) const = default;
       } openPbr;
       float emission[3] = {};

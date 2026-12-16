@@ -286,6 +286,39 @@ int main(int argc, char **argv) {
   expect(fuzzy.rim[2] > dark.rim[2] + .01 && fuzzy.rim[2] - dark.rim[2] > 2 * (fuzzy.centre[2] - dark.centre[2]) &&
               fuzzy.rim[2] - dark.rim[2] > 2 * (fuzzy.rim[0] - dark.rim[0]),
           "Fuzz is not a tinted sheen at grazing angles");
+  // The weight map: the coat's weight by its red, the fuzz's by its green.
+  {
+    auto texture = [&](uint64_t id, std::array<uint8_t, 4> pixel) {
+      remixapi_TextureInfo info{};
+      info.sType = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO;
+      info.hash = id;
+      info.width = info.height = info.depth = info.mipLevels = 1;
+      info.format = REMIXAPI_FORMAT_R8G8B8A8_SRGB;
+      info.data = pixel.data();
+      info.dataSize = 4;
+      remixapi_TextureHandle handle;
+      ok(api.CreateTexture(&info, &handle));
+    };
+    texture(0xa, {255, 0, 0, 255});
+    texture(0xb, {0, 255, 0, 255});
+    const std::filesystem::path coatOnly("0xa"), fuzzOnly("0xb");
+    open.weightTexture = coatOnly.c_str();
+    const auto fuzzMasked = capture("fuzz-masked");
+    open.weightTexture = fuzzOnly.c_str();
+    const auto fuzzKept = capture("fuzz-kept");
+    const double sheen = fuzzy.rim[2] - dark.rim[2];
+    expect(fuzzMasked.rim[2] < dark.rim[2] + .25 * sheen && fuzzKept.rim[2] > dark.rim[2] + .75 * sheen,
+           "The weight map's green does not scale the fuzz");
+    open = defaults;
+    open.coatWeight = 1;
+    open.coatRoughness = .05f;
+    open.weightTexture = fuzzOnly.c_str();
+    const auto coatMasked = capture("coat-masked");
+    open.weightTexture = coatOnly.c_str();
+    const auto coatKept = capture("coat-kept");
+    expect(coatMasked.peak < .5 && coatKept.peak > .9, "The weight map's red does not scale the coat");
+    expect(close(coatMasked.centre, dark.centre, .1), "A coat masked away still darkens the base");
+  }
   // A metal's edge tint: specular_color darkens its rim, not its centre.
   open = defaults;
   opaque.albedoConstant = {.9f, .6f, .2f};
