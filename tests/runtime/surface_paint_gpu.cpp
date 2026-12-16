@@ -251,11 +251,14 @@ int main(int argc, char **argv) {
     ok(api.RequestPresentedScreenshot(path.c_str()));
     for (int i = 0; i < 300 && !std::filesystem::exists(path); ++i)
       frame();
-    for (int i = 0; i < 5; ++i)
-      frame();
     Image image;
     int channels = 0;
-    auto *pixels = stbi_load(path.c_str(), &image.width, &image.height, &channels, 4);
+    stbi_uc *pixels = nullptr; // null while the file is still being written
+    for (int i = 0; i < 500 && !pixels; ++i) {
+      frame();
+      if (!(pixels = stbi_load(path.c_str(), &image.width, &image.height, &channels, 4)))
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     require(pixels && image.width > 64 && image.height > 64, "Missing captured image");
     image.pixels.assign(pixels, pixels + size_t(image.width) * image.height * 4);
     stbi_image_free(pixels);
