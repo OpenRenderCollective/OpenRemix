@@ -253,6 +253,19 @@ namespace remix::trace::detail {
     maps[1] = pair(c.scroll[0], c.scroll[1]);
     maps[2] = maps[3] = 0;
   }
+  // Both modulations (the second texture's alpha the coverage the blend
+  // shapes; no scroll): colorModulationFields, then maps[0] the second
+  // texture's slot | the mask's << 16 and maps[1..3] the mask's transform as
+  // half floats, packed as the second texture's (scene.glsl blendModulation).
+  inline void layerModulationFields(const scene::ColorModulation &c, uint32_t slot, const scene::BlendModulation &b,
+                                    uint32_t mask, float film[4], uint32_t maps[4]) {
+    colorModulationFields(c, slot, film, maps);
+    auto pair = [](float x, float y) { return halfBits(x) | halfBits(y) << 16; };
+    maps[0] = slot | mask << 16;
+    maps[1] = pair(b.transform[0][0], b.transform[0][1]);
+    maps[2] = pair(b.transform[0][2], b.transform[1][2]);
+    maps[3] = pair(b.transform[1][0], b.transform[1][1]);
+  }
   // remixapi_MaterialSolidEnergyEXT (MaterialDecode::solidEnergy) in the
   // film's fields, which such a material lacks (film[0] stays 0), as half
   // floats: film[1] the intensity and the sway's period, film[2] the base's
@@ -1038,12 +1051,18 @@ namespace remix::trace {
         std::copy_n(material.refractTint, 3, value.film + 1);
         std::memcpy(&value.filmMaps[0], &material.fogStart, sizeof(float));
       }
-      if (material.blendModulation)
+      if (material.blendModulation && material.colorModulation) {
+        const uint32_t second = sampled(material.colorModulation->sampler);
+        const uint32_t mask = sampled(material.blendModulation->sampler);
+        detail::layerModulationFields(*material.colorModulation, second, *material.blendModulation, mask, value.film,
+                                      value.filmMaps);
+      } else if (material.blendModulation) {
         detail::blendModulationFields(*material.blendModulation, sampled(material.blendModulation->sampler),
                                       value.film, value.filmMaps);
-      if (material.colorModulation)
+      } else if (material.colorModulation) {
         detail::colorModulationFields(*material.colorModulation, sampled(material.colorModulation->sampler),
                                       value.film, value.filmMaps);
+      }
       if (material.gradient) {
         const auto &g = *material.gradient;
         const uint32_t gradient = sampled(g.gradientSampler);

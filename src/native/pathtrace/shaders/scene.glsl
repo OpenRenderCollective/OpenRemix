@@ -622,10 +622,30 @@ vec3 sheetTransmission(Surface s, vec4 color, uint triangle, vec2 bary, float co
 // WorldVertexTransition with a $blendmodulatetexture, by the mask's red (half
 // width) and green (centre) at the mesh coordinates through its transform.
 bool blendModulated(Surface s) { return (s.material.x&8192u)!=0u; }
+// With colour modulation as well (a terrain layer: frame_tables.h
+// layerModulationFields), the second texture's alpha multiplies the coverage
+// first, and the fields are packed as the second texture's.
+bool layerModulated(Surface s) { return (s.material.x&(8192u|65536u))==(8192u|65536u); }
+vec2 colorModulationAt(Surface s, vec2 uv) {
+  vec2 u=unpackHalf2x16(floatBitsToUint(s.film.y)),o=unpackHalf2x16(floatBitsToUint(s.film.z));
+  vec2 v=unpackHalf2x16(floatBitsToUint(s.film.w));
+  return vec2(dot(u,uv),dot(v,uv))+o;
+}
 float blendModulation(Surface s, vec2 uv, float alpha) {
   if(!blendModulated(s))return alpha;
-  vec2 at=vec2(dot(s.film.yz,uv)+s.film.w,dot(uintBitsToFloat(s.filmMaps.yz),uv)+uintBitsToFloat(s.filmMaps.w));
-  vec2 m=textureLod(textures[nonuniformEXT(s.filmMaps.x)],at,0).rg;
+  vec2 at;
+  uint maskSlot;
+  if(layerModulated(s)) {
+    uint second=s.filmMaps.x&0xffffu;
+    alpha*=slotTexel(second,textureLod(textures[nonuniformEXT(second)],colorModulationAt(s,uv),0)).a;
+    vec2 u=unpackHalf2x16(s.filmMaps.y),o=unpackHalf2x16(s.filmMaps.z),v=unpackHalf2x16(s.filmMaps.w);
+    at=vec2(dot(u,uv),dot(v,uv))+o;
+    maskSlot=s.filmMaps.x>>16;
+  } else {
+    at=vec2(dot(s.film.yz,uv)+s.film.w,dot(uintBitsToFloat(s.filmMaps.yz),uv)+uintBitsToFloat(s.filmMaps.w));
+    maskSlot=s.filmMaps.x;
+  }
+  vec2 m=textureLod(textures[nonuniformEXT(maskSlot)],at,0).rg;
   float low=clamp(m.y-m.x,0,1),high=clamp(m.y+m.x,0,1);
   return high>low?smoothstep(low,high,alpha):step(low,alpha);
 }
@@ -635,10 +655,10 @@ float blendModulation(Surface s, vec2 uv, float alpha) {
 // scroll (the offset taken modulo 1: the texture repeats).
 vec3 colorModulation(Surface s, vec2 uv) {
   if((s.material.x&65536u)==0u)return vec3(1);
-  vec2 u=unpackHalf2x16(floatBitsToUint(s.film.y)),o=unpackHalf2x16(floatBitsToUint(s.film.z));
-  vec2 v=unpackHalf2x16(floatBitsToUint(s.film.w));
-  vec2 at=vec2(dot(u,uv),dot(v,uv))+o+fract(unpackHalf2x16(s.filmMaps.y)*frame.animationTime);
-  uint slot=s.filmMaps.x;
+  vec2 u=unpackHalf2x16(floatBitsToUint(s.film.y)),v=unpackHalf2x16(floatBitsToUint(s.film.w));
+  bool layer=layerModulated(s);
+  vec2 at=colorModulationAt(s,uv)+(layer?vec2(0):fract(unpackHalf2x16(s.filmMaps.y)*frame.animationTime));
+  uint slot=layer?s.filmMaps.x&0xffffu:s.filmMaps.x;
   return slotTexel(slot,textureGrad(textures[nonuniformEXT(slot)],at,vec2(dot(u,uvGradX),dot(v,uvGradX)),
       vec2(dot(u,uvGradY),dot(v,uvGradY)))).rgb;
 }
