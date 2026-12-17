@@ -1,3 +1,4 @@
+#include "pathtrace/block_costs.h"
 #include "pathtrace/gpu.h"
 #include "pathtrace/shader_code.h"
 #include "runtime/pipelines.h"
@@ -376,6 +377,31 @@ namespace remix {
         }
         return outside != 0;
       };
+      // Diagnostics (timings.request): the G-buffer's draws by kind, every
+      // 30th frame.
+      if (!pass && !geometryPass) {
+        static uint32_t sampled = 0;
+        if (sampled++ % 30 == 0) {
+          trace::PrimaryState state;
+          for (size_t i = 0, all = primaryCount(); i < all; ++i) {
+            const auto &draw = primaryDraw(i);
+            if (draw.reflectionOnly)
+              continue;
+            if (outsideView(draw)) {
+              ++state.culled;
+              continue;
+            }
+            const uint64_t triangles = draw.count / 3;
+            ++state.draws;
+            state.triangles += triangles;
+            if (draw.solid)
+              ++state.solid, state.solidTriangles += triangles;
+            if (draw.blended)
+              ++state.blended, state.blendedTriangles += triangles;
+          }
+          trace::g_primaryState = state;
+        }
+      }
       static const bool earlyDepth = [] {
         const char *value = std::getenv("REMIX_PRIMARY_EARLY_DEPTH");
         return !value || value[0] != '0';
