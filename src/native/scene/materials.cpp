@@ -560,6 +560,9 @@ namespace remix {
       out.fuzzWeight = open->fuzzWeight;
       out.fuzzRoughness = open->fuzzRoughness;
       out.weightTexture = dataTexturePath(open->weightTexture);
+      // (A colour: as the texture is encoded, where the weights are data.)
+      if (open->tintTexture && *open->tintTexture)
+        out.tintTexture = texturePath(open->tintTexture);
       const remixapi_Float3D *colors[] = {&open->specularColor, &open->coatColor, &open->fuzzColor};
       float *outs[] = {out.specularColor, out.coatColor, out.fuzzColor};
       for (int i = 0; i < 3; ++i) {

@@ -62,6 +62,8 @@ namespace remix::scene {
       add(l.fuzzRoughness);
       if (l.weightTexture)
         add(l.weightTexture->fingerprint());
+      if (l.tintTexture)
+        add(l.tintTexture->fingerprint());
     }
     add(m.subsurface.weight);
     add(m.subsurface.diffusionProfile);

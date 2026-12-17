@@ -19,7 +19,7 @@ scene's warnings; the material itself still loads.
 | `MaterialMetalColorEXT`: the colour metal reflects, in place of the albedo | `openremix:metal:color` | color3f | (1, 1, 1) |
 | `MaterialPbrRemapEXT`: how roughness map texels become roughness | `openremix:remap:roughness:channel` (0 red, 1 green, 2 blue, 3 alpha), `…:invert`, `…:curve` (0 linear, 1 Blinn-Phong exponent), `…:exponent` (0–15), `…:bias`, `…:scale` | int, bool, int, float, float, float | 0, false, 0, 1, 0, 1 |
 | the same for the metallic map | `openremix:remap:metallic:*` | as above | as above |
-| `MaterialOpenPbrEXT`: OpenPBR's base, specular, coat and fuzz layers ([OpenPBR](openpbr.md)) | `openremix:openpbr:baseWeight`, `…:coatWeight`, `…:fuzzColor`, `…:weightTexture`, … (the struct's fields) | float, color3f, asset | OpenPBR's |
+| `MaterialOpenPbrEXT`: OpenPBR's base, specular, coat and fuzz layers ([OpenPBR](openpbr.md)) | `openremix:openpbr:baseWeight`, `…:coatWeight`, `…:fuzzColor`, `…:weightTexture`, `…:tintTexture`, … (the struct's fields) | float, color3f, asset | OpenPBR's |
 | `MaterialPbrBlurEXT`: the finest roughness mip read (0–15) | `openremix:roughness:blurLod` | float | 0 |
 | `MaterialInfoPaintFinishEXT`: as multiplicative paint, its roughness and metalness replace its receiver's | `openremix:paint:finish` | bool | false |
 | `MaterialDirectSpecularEXT`: analytic direct highlights in Forward+ | `openremix:directSpecular` | bool | true |

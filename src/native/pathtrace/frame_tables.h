@@ -192,8 +192,8 @@ namespace remix::trace::detail {
   //   [3] coat colour RGB | coat darkening << 24
   //   [4] fuzz colour RGB | fuzz weight << 24
   //   [5] fuzz roughness | base weight << 8 | anisotropy << 16
-  //   [6] half2(coat index, specular index); [7] the weight map's slot + 1 (set by assign;
-  //       coat weight in its red, fuzz weight in its green)
+  //   [6] half2(coat index, specular index); [7] the weight map's slot + 1 | the tint
+  //       map's << 16 (set by assign)
   // brdf.glsl reads [0] and [2] at each evaluation, surfaceHit all of it.
   inline void layerFields(const scene::Material &material, uint32_t layers[8]) {
     std::fill_n(layers, 8, 0u);
@@ -1017,15 +1017,17 @@ namespace remix::trace {
                                                            sss.diffusionProfile ? &sss.radiusTexture
                                                                                 : &sss.singleScatteringAlbedoTexture,
                                                            &material.reliefField,
-                                                           &material.openPbr.weightTexture};
-      uint32_t filmMap = 0, reliefMap = 0, layerMap = 0;
+                                                           &material.openPbr.weightTexture,
+                                                           &material.openPbr.tintTexture};
+      uint32_t filmMap = 0, reliefMap = 0, layerMap = 0, tintMap = 0;
       uint32_t *slotsOut[] = {&value.pbrTextures[0],    &value.pbrTextures[1],    &value.pbrTextures[2],
                               &filmMap,                 &value.subsurfaceMaps[0], &value.subsurfaceMaps[1],
-                              &value.subsurfaceMaps[2], &reliefMap,               &layerMap};
-      for (unsigned i = 0; i < 9; ++i) {
+                              &value.subsurfaceMaps[2], &reliefMap,               &layerMap,
+                              &tintMap};
+      for (unsigned i = 0; i < 10; ++i) {
         const auto &map = *textures[i];
         if (!map || (i == 3 && value.film[0] <= 0) || (i > 3 && i < 7 && value.subsurface[3] <= 0) ||
-            (i == 7 && !value.relief[1] && !value.relief[2]) || (i == 8 && !material.openPbr.enabled))
+            (i == 7 && !value.relief[1] && !value.relief[2]) || (i >= 8 && !material.openPbr.enabled))
           continue;
         const MapKey key{map.get(), material.filter, material.wrapU, material.wrapV};
         if (prefixMaps)
@@ -1124,7 +1126,8 @@ namespace remix::trace {
       entry.pbrSurface[3] = material.normalStrength;
       std::copy_n(value.relief, 4, entry.relief);
       detail::layerFields(material, entry.layers);
-      entry.layers[7] = layerMap;
+      // (Each slot + 1 fits 16 bits, as the relief map's; beyond, no map.)
+      entry.layers[7] = (layerMap < 0x10000u ? layerMap : 0) | (tintMap < 0x10000u ? tintMap : 0) << 16;
       append(entry.pbrScaleBias, sizeof(entry.pbrScaleBias));
       append(entry.pbrSurface, sizeof(entry.pbrSurface));
       append(entry.relief, sizeof(entry.relief));

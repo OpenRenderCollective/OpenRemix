@@ -318,6 +318,31 @@ int main(int argc, char **argv) {
     const auto coatKept = capture("coat-kept");
     expect(coatMasked.peak < .5 && coatKept.peak > .9, "The weight map's red does not scale the coat");
     expect(close(coatMasked.centre, dark.centre, .1), "A coat masked away still darkens the base");
+    // The tint map: its alpha scales the coat's roughness (a rough coat made smooth), its colour the fuzz's.
+    texture(0xc, {255, 255, 255, 13});
+    texture(0xd, {0, 0, 255, 255});
+    texture(0xe, {255, 255, 255, 0});
+    const std::filesystem::path smooth("0xc"), blue("0xd"), bare("0xe");
+    open.weightTexture = nullptr;
+    open.coatRoughness = 1;
+    const auto coatRough = capture("coat-rough");
+    open.tintTexture = smooth.c_str();
+    const auto coatSmoothed = capture("coat-smoothed");
+    expect(coatRough.peak < .5 && coatSmoothed.peak > .9, "The tint map's alpha does not scale the coat's roughness");
+    open = defaults;
+    open.fuzzWeight = 1;
+    open.tintTexture = blue.c_str();
+    const auto fuzzTinted = capture("fuzz-tinted");
+    expect(fuzzTinted.rim[2] > dark.rim[2] + .01 && fuzzTinted.rim[0] < dark.rim[0] + .005,
+           "The tint map's colour does not tint the fuzz");
+    // The weight map's alpha scales the base's weight.
+    open = defaults;
+    opaque.albedoConstant = {.6f, .6f, .6f};
+    const auto lit = capture("base-lit");
+    open.weightTexture = bare.c_str();
+    const auto unlit = capture("base-masked");
+    expect(unlit.centre[1] < .5 * lit.centre[1], "The weight map's alpha does not scale the base's weight");
+    opaque.albedoConstant = {.05f, .05f, .05f};
   }
   // A metal's edge tint: specular_color darkens its rim, not its centre.
   open = defaults;
