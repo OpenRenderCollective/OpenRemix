@@ -267,7 +267,7 @@ bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
 }
 // color: what the surface reflects. self: the part of its colour that emits
 // instead (remixapi_MaterialInfoSelfIlluminationEXT), set with the emission.
-struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; vec2 reliefUv; uvec2 relief; uint layers; vec3 sheen; vec2 mask; vec3 fuzzTint; vec3 tangent; };
+struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; vec2 reliefUv; uvec2 relief; uint layers; vec3 sheen; vec4 coat; vec3 coatN; vec3 specularColor; vec3 shape; vec3 tangent; };
 // An additively blended layer (scene.glsl additiveHit): zero coverage, its
 // emission added whole and everything behind it passed. A coverage layer
 // never has zero coverage (visibleAlpha; the G-buffer keeps at least 1/255).
@@ -280,6 +280,35 @@ bool additiveLayer(Hit hit) { return hit.blended&&!hit.tinted&&hit.sheetIndex==0
 // An OpenPBR surface (remixapi_MaterialOpenPbrEXT): surfaceHit's, whole
 // (hit.metal, w 2).
 vec3 hitF0(Hit hit) { return hit.metal.w>1?hit.metal.rgb:mix(vec3(.04),hit.metal.w>0?hit.metal.rgb:hit.color.rgb,hit.rm.y); }
+// An OpenPBR glass (remixapi_MaterialOpenPbrEXT on a translucent material;
+// frame_tables.h layerFields, layers2.w on). glassWeight: transmission_weight,
+// the share of the surface that transmits. glassCover: its coverage with the
+// share that does not. glassColor: the body's transmission colour (the
+// table's where the hit's colour is the lit one: part transmission, scatter).
+// glassUnder: what its coat and fuzz pass (surfaceHit leaves it as a depth).
+bool glassLayers(Hit hit) { return hit.layers!=0u&&hit.tinted&&hit.sheetIndex==0u; }
+float glassWeight(Hit hit) { return glassLayers(hit)?unpackUnorm4x8(surfaces[hit.layers-1u].layers2.w).x:1.; }
+float glassCover(Hit hit) { return 1-(1-hit.color.a)*glassWeight(hit); }
+vec3 glassColor(Hit hit) {
+  if(!glassLayers(hit)||(surfaces[hit.layers-1u].layers2.w&256u)==0u)return hit.color.rgb;
+  return vec3(unpackHalf2x16(surfaces[hit.layers-1u].layers3.y),unpackHalf2x16(surfaces[hit.layers-1u].layers3.z).x);
+}
+vec3 glassUnder(Hit hit) { return glassLayers(hit)?exp(-hit.sheetDepth):vec3(1); }
+// transmission_dispersion: the index a camera ray is bent by at a body's
+// surface. With dispersion (layers3.z's high half: the index's spread, scale
+// times (index - 1) over the Abbe number) each pixel takes one colour's index
+// a frame, the pixels and the frames in turn, and passes that colour alone,
+// threefold (only): the frames' mean is the three colours each bent its way.
+float dispersedIndex(float ior,int surface,ivec2 pixel,out vec3 only) {
+  only=vec3(1);
+  if(surface<0)return ior;
+  float spread=unpackHalf2x16(surfaces[surface].layers3.z).y;
+  if(spread<=0)return ior;
+  uint colour=uint(pixel.x+2*pixel.y+int(frame.config.z&0xffffu))%3u;
+  only=vec3(0);only[colour]=3;
+  // (Cauchy's curve through the d, F and C lines, at 610, 550 and 465 nm.)
+  return max(ior+spread*vec3(-.109,.215,.905)[colour],1.0001);
+}
 // Every query rejects back faces of one-sided surfaces ((state.w&4)==0 below).
 // With hardware face culling (target.z bit 2) one-sided instances enable
 // facing culling in the TLAS and this flag culls exactly those back faces in
@@ -641,7 +670,7 @@ bool reliefTraced(Surface s,uint surface,uint tri,vec3 w,mat4x3 model,vec3 direc
 void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   profileRay(5);
   hit.t=x.t;
-  hit.surface=int(x.surface);hit.primitive=x.primitive;hit.layers=0u;hit.mask=vec2(1);hit.fuzzTint=vec3(1);hit.sheen=vec3(0);hit.tangent=vec3(0);
+  hit.surface=int(x.surface);hit.primitive=x.primitive;hit.layers=0u;hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);hit.sheen=vec3(0);hit.tangent=vec3(0);
   Surface s=surfaces[x.surface];
   s.indices=s.traceIndices;
   uint tri=x.primitive*3;
@@ -671,12 +700,13 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   }
   hit.lift=0;
   hit.identity=motion&&frame.splitLocal.w==3?debugTriangle(s.debugIdentity,originalTriangle(s,tri/3)):0;
+  vec3 glassDepth=vec3(0); // an OpenPBR glass's layers, in the place of a measured sheet's depth (loadSheet)
   {
     hit.ng=hit.n;hit.horizon=hit.ng;hit.wo=-direction;hit.rm=materialParameters(s,uv,hit.color.rgb);hit.pbr=s.pbr.z!=0;hit.metal=materialMetal(s);
     vec2 ua=s.vertices.v[s.indices.i[tri]].uv.xy;
     vec2 ub=s.vertices.v[s.indices.i[tri+1]].uv.xy;
     vec2 uc=s.vertices.v[s.indices.i[tri+2]].uv.xy;
-    vec3 tangentU; // the direction texture U runs in: an OpenPBR surface's anisotropy
+    mat3 uvBasis; // texture U, V and the normal under the normal map: an OpenPBR surface's tangent and coat normal
     vec3 normal=vertexNormal(s.vertices.v[s.indices.i[tri]])*w.x+
       vertexNormal(s.vertices.v[s.indices.i[tri+1]])*w.y+vertexNormal(s.vertices.v[s.indices.i[tri+2]])*w.z;
     mat3 toWorld=transpose(inverse(mat3(model)));
@@ -697,14 +727,14 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
       t=normalize(t);
       vec3 bt=cross(normal,t);
       hit.n=materialNormal(s,uv,mat3(t,dot(bt,basis[1])<0?-bt:bt,normal),hit.wo);
-      tangentU=t;
+      uvBasis=mat3(t,dot(bt,basis[1])<0?-bt:bt,normal);
     } else
 #endif
     {
     normal=shadingNormal(toWorld*normal,hit.ng,hit.wo);
     mat3 basis=materialBasis(normal,model*vec4(b-a,0),model*vec4(c-a,0),ub-ua,uc-ua);
     hit.n=materialNormal(s,uv,basis,hit.wo);
-    tangentU=basis[0];
+    uvBasis=basis;
     }
     // An OpenPBR surface (remixapi_MaterialOpenPbrEXT; brdf.glsl
     // materialLobes): what the view alone decides, once here. The colour is
@@ -712,47 +742,100 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
     // the coat's surface reflects, darkened) and the fuzz leaves it; the
     // reflectance at normal incidence, whole, likewise (hit.metal, w 2:
     // hitF0); the fuzz's own reflection (hit.sheen); the coat widens the
-    // base's reflections and tints its emission.
+    // base's reflections and tints its emission. What the lobes read at each
+    // evaluation is put in the hit too, as this texel has it: the coat
+    // (hit.coat: weight, roughness, reflectance at normal incidence,
+    // anisotropy; hit.coatN its normal), the specular colour, hit.shape (the
+    // diffuse roughness, the fuzz's, the anisotropy) and hit.tangent.
     if(layered(s)) {
       Layers l=surfaceLayers(s);
-      // The weight map (layers1.w's low half its slot + 1): the coat's weight times its red, the fuzz's times
-      // its green, the base's times its alpha. The tint map (the high half): the fuzz's colour times its
-      // colour, the coat's roughness times its alpha.
-      if(s.layers1.w!=0u) {
-        uint weights=s.layers1.w&0xffffu,tints=s.layers1.w>>16;
+      vec3 coatLocal=vec3(0);
+      vec2 turn=vec2(1,0); // the tangent in the texture's plane
+      // The maps (layers1.w, layers2: each slot + 1). Weight: the coat's weight times its red, the fuzz's times
+      // its green, the base's times its alpha. Tint: the fuzz's colour, the coat's roughness times its alpha.
+      // Specular: the specular colour, the weight times its alpha. Coat: its colour, its anisotropy times its
+      // alpha. Roughness: the diffuse one times its red, the fuzz's its green, the anisotropy its blue. The
+      // coat's normal map and the tangent's (red and green about .5).
+      if((s.layers1.w|s.layers2.x|s.layers2.y|(s.layers2.z&0xffffu))!=0u) {
+        uint weights=s.layers1.w&0xffffu,tints=s.layers1.w>>16,speculars=s.layers2.x&0xffffu,coats=s.layers2.x>>16;
+        uint roughs=s.layers2.y&0xffffu,coatNormals=s.layers2.y>>16,tangents=s.layers2.z&0xffffu;
         if(weights!=0u) {
-          vec4 w=materialTexel(s,weights-1u,uv);
-          hit.mask.x=w.r;hit.fuzzTint=vec3(w.g);l.fuzz*=w.g;l.baseWeight*=w.a;
+          vec4 t=materialTexel(s,weights-1u,uv);
+          l.coat*=t.r;l.fuzz*=t.g;l.baseWeight*=t.a;
         }
         if(tints!=0u) {
           vec4 t=materialTexel(s,tints-1u,uv);
-          hit.fuzzTint*=t.rgb;l.fuzzColor*=t.rgb;hit.mask.y=t.a;
+          l.fuzzColor*=t.rgb;l.coatRoughness*=t.a;
         }
-        l.coat*=hit.mask.x;l.coatRoughness*=hit.mask.y;
+        if(speculars!=0u) {
+          vec4 t=materialTexel(s,speculars-1u,uv);
+          l.specularColor*=t.rgb;l.specularWeight*=t.a;
+        }
+        if(coats!=0u) {
+          vec4 t=materialTexel(s,coats-1u,uv);
+          l.coatColor*=t.rgb;l.coatAnisotropy*=t.a;
+        }
+        if(roughs!=0u) {
+          vec4 t=materialTexel(s,roughs-1u,uv);
+          l.diffuseRoughness*=t.r;l.fuzzRoughness*=t.g;l.anisotropy*=t.b;
+        }
+        if(coatNormals!=0u) {
+          coatLocal=materialTexel(s,coatNormals-1u,uv).xyz*2-1;
+          if((s.pbrTextures.w&4)!=0)coatLocal.y=-coatLocal.y;
+        }
+        if(tangents!=0u) {
+          vec2 d=materialTexel(s,tangents-1u,uv).rg*2-1;
+          if(dot(d,d)>1e-4)turn=normalize(d);
+        }
         // The base's reflectance, by its index relative to this texel's coat (as layerFields for the whole weight).
         float ior=unpackHalf2x16(s.layers1.z).y;
         l.specularF0=min(l.specularWeight*openF0(ior+(ior/l.coatIor-ior)*l.coat),.99999);
       }
+      // A glass (a translucent material's layers): its coat and fuzz over the body; no darkening by the base.
+      bool glass=(s.layers2.w&512u)!=0u;
+      if(glass)l.coatDarkening=0;
       float no=clamp(dot(hit.n,hit.wo),0.,1.);
       vec3 base=hit.color.rgb*l.baseWeight;
       vec3 metal=min(l.specularWeight*(hit.metal.w>0?hit.metal.rgb:base),vec3(1));
       vec3 under=vec3(1);
+      hit.coatN=hit.n;
       if(l.coat>0) {
-        under=openCoatUnder(l,openSchlick(openF0(l.coatIor),no),no,mix(base,metal,hit.rm.y));
+        // geometry_coat_normal: the coat's own normal map, else the base's normal.
+        if(dot(coatLocal,coatLocal)>1e-8) {
+          vec3 n=normalize(uvBasis*vec3(coatLocal.xy,max(coatLocal.z,.001)));
+          hit.coatN=dot(n,hit.wo)>1e-4?n:uvBasis[2];
+        }
+        float coatNo=clamp(dot(hit.coatN,hit.wo),0.,1.);
+        under=openCoatUnder(l,openSchlick(openF0(l.coatIor),coatNo),coatNo,mix(base,metal,hit.rm.y));
         hit.rm.x=openCoatedRoughness(hit.rm.x,l);
         hit.emission*=mix(vec3(1),l.coatColor,l.coat);
+        hit.coat=vec4(l.coat,l.coatRoughness,openF0(l.coatIor),l.coatAnisotropy);
       }
       float fuzz=l.fuzz*openFuzzAlbedo(no,l.fuzzRoughness);
       under*=1-fuzz;
       hit.layers=x.surface+1u;hit.sheen=l.fuzzColor*fuzz;
-      // specular_roughness_anisotropy: the tangent about the shading normal,
-      // its length the anisotropy (brdf.glsl baseAlphas).
-      if(l.anisotropy>0) {
-        vec3 t=tangentU-hit.n*dot(hit.n,tangentU);
-        hit.tangent=dot(t,t)>1e-8?normalize(t)*l.anisotropy:vec3(0);
+      hit.specularColor=l.specularColor;hit.shape=vec3(l.diffuseRoughness,l.fuzzRoughness,l.anisotropy);
+      // geometry_tangent: texture U, or the tangent map's direction, turned by the rotation (layers2.z's high
+      // half, turns) about the shading normal (brdf.glsl baseAlphas, coatBasis).
+      if(l.anisotropy>0||hit.coat.w>0) {
+        vec3 t=uvBasis[0]*turn.x+uvBasis[1]*turn.y;
+        t-=hit.n*dot(hit.n,t);
+        if(dot(t,t)>1e-8) {
+          t=normalize(t);
+          float angle=float(s.layers2.z>>16)*(6.2831853/65535.);
+          hit.tangent=cos(angle)*t+sin(angle)*cross(hit.n,t);
+        }
       }
-      hit.color.rgb=base*under;
-      hit.metal=vec4(mix(l.specularColor*l.specularF0,metal,hit.rm.y)*under,2);
+      if(glass) {
+        // What the layers pass, as a depth (glassUnder); the hit's colour stays the body's, or is the lit
+        // colour of the share that does not transmit and of the body's scattering (layers3.x).
+        glassDepth=-log(max(under,vec3(1e-6)));
+        if((s.layers2.w&256u)!=0u)hit.color.rgb=unpackUnorm4x8(s.layers3.x).rgb*under;
+        hit.metal=vec4(l.specularColor*l.specularF0*under,2);
+      } else {
+        hit.color.rgb=base*under;
+        hit.metal=vec4(mix(l.specularColor*l.specularF0,metal,hit.rm.y)*under,2);
+      }
     }
     // A thin film, its structural colour in the albedo (iridescence.glsl).
     hit.film=surfaceFilm(s,uv,a+bary.x*(b-a)+bary.y*(c-a),hit.color.a);
@@ -765,6 +848,7 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   // A translucent body: refractive index, measurement distance (frame_tables.h materialFields).
   hit.thick=(s.state.w&8)!=0&&s.pbr.w!=0?unpackHalf2x16(floatBitsToUint(s.pbr.w)):vec2(0);
   loadSheet(hit, s, uv);
+  if(hit.sheetIndex==0u)hit.sheetDepth=glassDepth;
   hit.previousPosition=hit.p;hit.previousNormal=hit.n;hit.historyValid=false;
 // The visibility pass captures foreground and background motion before shading.
 #if defined(TEMPORAL) && !defined(TRANSPARENCY_PASS)
@@ -798,7 +882,7 @@ Hit missedHit(vec3 direction,float maximum) {
   Hit hit; hit.t=maximum; hit.p=vec3(0);hit.n=vec3(0);hit.color=vec4(0);hit.blended=false;hit.blendedDraw=false;hit.decal=false;hit.decalMode=0u;hit.cacheable=false;hit.previousPosition=vec3(0);hit.previousNormal=vec3(0);hit.historyValid=false;
   hit.sheetIndex=0u;hit.sheetDepth=vec3(0);
   hit.emission=vec3(0);hit.self=vec3(0);hit.tinted=false;hit.thick=vec2(0);hit.film=vec4(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
-  hit.identity=0;hit.ng=vec3(0);hit.wo=-direction;hit.rm=vec2(1,0);hit.pbr=false;hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.layers=0u;hit.mask=vec2(1);hit.fuzzTint=vec3(1);hit.sheen=vec3(0);hit.tangent=vec3(0);
+  hit.identity=0;hit.ng=vec3(0);hit.wo=-direction;hit.rm=vec2(1,0);hit.pbr=false;hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.layers=0u;hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);hit.sheen=vec3(0);hit.tangent=vec3(0);
   return hit;
 }
 Hit closestGeometry(vec3 origin,vec3 direction,float maximum,bool motion,float minimum) {
@@ -1228,7 +1312,7 @@ Hit rasterSurface(ivec2 pixel, vec3 origin, bool traceCamera) {
   // which the G-buffer does not hold: film.x -1 has its ray traced again
   // (gbuffer.frag); plus 32: a screen camera's surface (the PSR pass
   // replaces it; replaceMirror).
-  Hit hit;hit.film=vec4(0);hit.metal=vec4(0);hit.layers=0u;hit.mask=vec2(1);hit.fuzzTint=vec3(1);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
+  Hit hit;hit.film=vec4(0);hit.metal=vec4(0);hit.layers=0u;hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   if(normal.w>=32)normal.w-=32;
   if(normal.w>=16){normal.w-=16;hit.film.x=-1;}
   if(normal.w>=8){normal.w-=8;viewModelPath=true;}
@@ -1567,7 +1651,9 @@ bool loadSheetBody(ivec2 pixel,out vec2 body,out int surface,out float behind) {
 // A camera ray's direction past a translucent body's surface: refracted by
 // Snell's law (entering, or leaving when the camera is inside a body:
 // remixapi_CameraMediumEXT); total internal reflection keeps it as it was.
-vec3 bodyDirection(Hit hit,vec3 direction,float ior) {
+vec3 bodyDirection(Hit hit,vec3 direction,float ior,int surface,ivec2 pixel) {
+  vec3 only;
+  ior=dispersedIndex(ior,surface,pixel,only);
   vec3 n=dot(hit.n,direction)<0?hit.n:-hit.n;
   vec3 r=refract(direction,n,frame.cameraMedium.w>0?ior:1/ior);
   return dot(r,r)>0?normalize(r):direction;
@@ -1640,7 +1726,7 @@ bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
   vec2 er=unpackHalf2x16(r4.x),eb=unpackHalf2x16(r4.y),sg=unpackHalf2x16(r4.z);
   hit.emission=vec3(er,eb.x);hit.self=vec3(eb.y,sg);hit.previousNormal=unpackOctahedral(r4.w);
   hit.blended=false;hit.decal=false;hit.decalMode=0u;hit.tinted=false;hit.identity=0;hit.thick=vec2(0);
-  hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.metal=vec4(0);hit.layers=0u;hit.mask=vec2(1);hit.fuzzTint=vec3(1);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.sss=vec4(0);hit.surface=-1;hit.primitive=0u;
+  hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.metal=vec4(0);hit.layers=0u;hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.sss=vec4(0);hit.surface=-1;hit.primitive=0u;
   hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   return true;
 }
@@ -1714,7 +1800,7 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
         body=false;
         vec2 thick=traced.t<1e30&&traced.blended?traced.thick:vec2(0);
         if(layers==0u){noteBehind=true;noteBody=thick;noteSurface=traced.t<1e30&&traced.blended?traced.surface:-1;}
-        if(thick.x>=1){direction=bodyDirection(hit,direction,thick.x);bent=true;}
+        if(thick.x>=1){direction=bodyDirection(hit,direction,thick.x,traced.t<1e30&&traced.blended?traced.surface:-1,pixel);bent=true;}
         origin=offsetRay(hit.p,-hit.ng);traceOrigin=origin;traceDirection=direction;trace=true;++layers;
         continue;
       }
@@ -1748,7 +1834,7 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
         continue;
       }
       if(layers==0u&&raster){noteBehind=true;noteBody=hit.thick;noteSurface=hit.surface;}
-      if(hit.thick.x>=1){direction=bodyDirection(hit,direction,hit.thick.x);bent=true;}
+      if(hit.thick.x>=1){direction=bodyDirection(hit,direction,hit.thick.x,hit.surface,pixel);bent=true;}
     }
     // The layer behind: along the same ray past this one (nextLayer), unless
     // the ray was bent or the sheet is a dielectric one.
@@ -2418,13 +2504,14 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
       s.going=true;break;
 #endif
       continue;
-    } else if(hit.blended&&random()>=hit.color.a) {
+    } else if(hit.blended&&random()>=glassCover(hit)) {
       if(++s.layers>=32){profilePath(9u);break;}
       // A translucent body: its depth absorption over the segment, per pass taken.
       vec3 passed;
       if(hit.thick.y!=0){float f0=(hit.thick.x-1)/(hit.thick.x+1);
-        passed=(1-f0*f0)*(hit.thick.y<0?vec3(1):bodyTransmittance(hit.color.rgb,hit.t,hit.thick.y))/max(1-hit.color.a,1e-3);}
-      else passed=transmissionColor(hit.color.rgb,hit.tinted);
+        passed=(1-f0*f0)*(hit.thick.y<0?vec3(1):bodyTransmittance(glassColor(hit),hit.t,hit.thick.y))/max(1-hit.color.a,1e-3);}
+      else passed=transmissionColor(glassColor(hit),hit.tinted);
+      passed*=glassUnder(hit);
       s.throughput*=passed;s.emissiveWeight*=passed;
       s.origin=offsetRay(hit.p,-hit.ng);leavingNormal=vec3(0);
 #if WAVEFRONT_PASS==3
@@ -2726,9 +2813,9 @@ void updateCache(ivec2 pixel) {
         origin=sheetOrigin(hit,direction);continue;
       }
       if(bounce!=0)SharcSetThroughput(state,vec3(1/max(reflected,1e-20)));
-    } else if(hit.blended&&((frame.pathConfig.z&1u)==0||random()>=hit.color.a)) {
+    } else if(hit.blended&&((frame.pathConfig.z&1u)==0||random()>=glassCover(hit))) {
       if(++layers>=32)break;
-      if(bounce!=0)SharcSetThroughput(state,transmissionColor(hit.color.rgb,hit.tinted)*((frame.pathConfig.z&1u)==0?1-hit.color.a:1.));
+      if(bounce!=0)SharcSetThroughput(state,transmissionColor(glassColor(hit),hit.tinted)*glassUnder(hit)*((frame.pathConfig.z&1u)==0?1-glassCover(hit):1.));
       origin=offsetRay(hit.p,-hit.ng);leavingNormal=vec3(0);continue;
     }
     bool store=cacheSurface(hit);
@@ -3047,7 +3134,7 @@ PathState loadPath(uint index,out bool traced) {
 bool wavefrontSteps(PathState s) { return s.going&&s.bounce<frame.config.y; }
 // The path's first vertex as its steps use it: its material factor.
 Hit wavefrontPrimary(PathState s) {
-  Hit hit;hit.pbr=false;hit.color=vec4(s.factor,1);hit.sheetIndex=0u;hit.layers=0u;hit.mask=vec2(1);hit.fuzzTint=vec3(1);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.sheetDepth=vec3(0);
+  Hit hit;hit.pbr=false;hit.color=vec4(s.factor,1);hit.sheetIndex=0u;hit.layers=0u;hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.sheetDepth=vec3(0);
   hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   return hit;
 }
@@ -3182,7 +3269,7 @@ WavefrontShadows wavefrontTrains() {
   uint skyRays=max(1u,(frame.pathConfig.z>>8)&31u);
   return WavefrontShadows(frame.wavefrontPaths+uint64_t(wavefrontPlaneCount)*frame.wavefrontStride*16u+
                           wavefrontHeaderWords*4u+((uint64_t(frame.wavefrontStride)*wavefrontLists*4u+15u)&~uint64_t(15u))+
-                          uint64_t(max(3u,skyRays)+((frame.wavefrontFlags&2u)!=0u?7u:0u)+((frame.wavefrontFlags&4u)!=0u?3u:0u))*
+                          uint64_t(max(3u,skyRays)+((frame.wavefrontFlags&2u)!=0u?8u:0u)+((frame.wavefrontFlags&4u)!=0u?3u:0u))*
                           frame.wavefrontStride*16u);
 }
 #ifdef WAVEFRONT_DEFER_SHADOWS
@@ -3277,7 +3364,7 @@ void wavefrontShadow() {
     wavefrontStore(3u,index,wavefrontPack(uintBitsToFloat(result.xyz)+light,result.w));
   }
 }
-// The local light queue's vertex records (wavefrontLocalQueue): seven
+// The local light queue's vertex records (wavefrontLocalQueue): eight
 // planes after the shadow rays' region, by path. 0: the point and the random
 // state the sample is drawn with (exact); 1: the normal, the geometric
 // normal, the view direction and the horizon (octahedral, 16 bits a
@@ -3287,9 +3374,11 @@ void wavefrontShadow() {
 // the sheet index << 8); 5: the throughput the vertex was reached with
 // (exact), the motion before it and the motion's likeness (halves; below 0:
 // not applied); 6: the unshadowed sun and sky, and the sampled direction's
-// motion (all ones: none sampled). (The vertex's own light is none while its
+// motion (all ones: none sampled); 7: an OpenPBR surface's specular colour,
+// fuzz roughness, fuzz reflection and anisotropy (plane 4 then holds its
+// tangent, coat normal and coat in the depth's place). (The vertex's own light is none while its
 // local sample waits: reuse declined, sun and sky deferred.)
-const uint wavefrontLocalPlanes=7u;
+const uint wavefrontLocalPlanes=8u;
 layout(buffer_reference,std430,buffer_reference_align=16) buffer WavefrontLocals { uvec4 v[]; };
 WavefrontLocals wavefrontLocals() {
   uint skyRays=max(1u,(frame.pathConfig.z>>8)&31u);
@@ -3301,10 +3390,10 @@ WavefrontLocals wavefrontLocals() {
 void wavefrontLocalVertex(Hit hit) {
   WavefrontLocals records=wavefrontLocals();
   const uint index=uint(shadingPixel.x)+uint(shadingPixel.y)*frame.target.x,stride=frame.wavefrontStride;
-  // (Bits 8 up: the sheet's index, or with bit 3 an OpenPBR surface's hit.layers, its hit.tangent in the depth's
-  // place as halves, with its hit.mask; the local kernel works its hit.sheen out again.)
+  // (Bits 8 up: the sheet's index, or with bit 3 an OpenPBR surface's hit.layers, whose tangent (bit 4: it has
+  // one), coat normal and coat take the depth's place and whose other fields plane 7.)
   uint flags=(hit.pbr?1u:0u)|(emissiveSpecularFromPaths?2u:0u)|(hit.blended?4u:0u)|
-             (hit.sheetIndex!=0u||hit.layers==0u?hit.sheetIndex<<8:8u|hit.layers<<8);
+             (hit.sheetIndex!=0u||hit.layers==0u?hit.sheetIndex<<8:8u|(hit.tangent!=vec3(0)?16u:0u)|hit.layers<<8);
   records.v[index]=wavefrontPack(hit.p,rng);
   records.v[stride+index]=uvec4(packSnorm2x16(encodeGeometricNormal(hit.n)),packSnorm2x16(encodeGeometricNormal(hit.ng)),
                                 packSnorm2x16(encodeGeometricNormal(hit.wo)),
@@ -3313,8 +3402,13 @@ void wavefrontLocalVertex(Hit hit) {
                                    packHalves(hit.rm.x,hit.rm.y),floatBitsToUint(hit.lift));
   records.v[3u*stride+index]=uvec4(packHalves(hit.film.x,hit.film.y),packHalves(hit.film.z,hit.film.w),
                                    packHalves(hit.metal.r,hit.metal.g),packHalves(hit.metal.b,hit.metal.a));
-  records.v[4u*stride+index]=(flags&8u)!=0u?uvec4(packHalves(hit.tangent.x,hit.tangent.y),packHalves(hit.tangent.z,hit.mask.y),packUnorm4x8(vec4(hit.fuzzTint,hit.mask.x)),flags)
-                                           :wavefrontPack(hit.sheetDepth,flags);
+  if((flags&8u)!=0u) {
+    records.v[4u*stride+index]=uvec4(packSnorm2x16(encodeGeometricNormal(hit.tangent!=vec3(0)?hit.tangent:hit.n)),
+                                     packSnorm2x16(encodeGeometricNormal(hit.coatN)),
+                                     packUnorm4x8(vec4(hit.coat.xyw,hit.shape.x)),flags);
+    records.v[7u*stride+index]=uvec4(packUnorm4x8(vec4(hit.specularColor,hit.shape.y)),packHalves(hit.sheen.r,hit.sheen.g),
+                                     packHalves(hit.sheen.b,hit.shape.z),0u);
+  } else records.v[4u*stride+index]=wavefrontPack(hit.sheetDepth,flags);
   wavefrontLocalPending=true;
 }
 void wavefrontLocalMotion(Hit hit,vec3 throughput,float motion,vec3 lighting,vec3 sunSky,float like) {
@@ -3358,15 +3452,19 @@ void wavefrontLocalKernel() {
   hit.wo=decodeGeometricNormal(unpackSnorm2x16(r1.z));hit.horizon=decodeGeometricNormal(unpackSnorm2x16(r1.w));
   hit.color=vec4(unpackHalf2x16(r2.x),unpackHalf2x16(r2.y));hit.rm=unpackHalf2x16(r2.z);hit.lift=uintBitsToFloat(r2.w);
   hit.film=vec4(unpackHalf2x16(r3.x),unpackHalf2x16(r3.y));hit.metal=vec4(unpackHalf2x16(r3.z),unpackHalf2x16(r3.w));
-  hit.sheetDepth=(r4.w&8u)!=0u?vec3(0):uintBitsToFloat(r4.xyz);hit.tangent=(r4.w&8u)!=0u?vec3(unpackHalf2x16(r4.x),unpackHalf2x16(r4.y).x):vec3(0);hit.sheen=vec3(0);
-  hit.mask=vec2(1);hit.fuzzTint=vec3(1);
-  if((r4.w&8u)!=0u){vec4 texel=unpackUnorm4x8(r4.z);hit.fuzzTint=texel.rgb;hit.mask=vec2(texel.a,unpackHalf2x16(r4.y).y);}
+  hit.sheetDepth=(r4.w&8u)!=0u?vec3(0):uintBitsToFloat(r4.xyz);hit.tangent=vec3(0);hit.sheen=vec3(0);
+  hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);
   hit.pbr=(r4.w&1u)!=0u;hit.blended=(r4.w&4u)!=0u;hit.blendedDraw=hit.blended;
   hit.sheetIndex=(r4.w&8u)!=0u?0u:r4.w>>8;hit.layers=(r4.w&8u)!=0u?r4.w>>8:0u;
   if(hit.layers!=0u) {
-    // As surfaceHit: the fuzz's reflection seen along the view.
-    vec4 fuzz=unpackUnorm4x8(surfaces[hit.layers-1u].layers1.x);
-    hit.sheen=fuzz.rgb*hit.fuzzTint*(fuzz.a*openFuzzAlbedo(clamp(dot(hit.n,hit.wo),0.,1.),unpackUnorm4x8(surfaces[hit.layers-1u].layers1.y).x));
+    // An OpenPBR surface as surfaceHit made it (the coat's reflectance by its index, a constant of the surface).
+    uvec4 r7=records.v[7u*stride+index];
+    if((r4.w&16u)!=0u)hit.tangent=decodeGeometricNormal(unpackSnorm2x16(r4.x));
+    hit.coatN=decodeGeometricNormal(unpackSnorm2x16(r4.y));
+    vec4 coat=unpackUnorm4x8(r4.z),specular=unpackUnorm4x8(r7.x);
+    vec2 green=unpackHalf2x16(r7.y),blue=unpackHalf2x16(r7.z);
+    if(coat.x>0)hit.coat=vec4(coat.xy,openF0(unpackHalf2x16(surfaces[hit.layers-1u].layers1.z).x),coat.z);
+    hit.specularColor=specular.rgb;hit.shape=vec3(coat.w,specular.a,blue.y);hit.sheen=vec3(green,blue.x);
   }
   hit.decal=false;hit.decalMode=0u;hit.tinted=false;hit.cacheable=false;hit.previousPosition=hit.p;
   hit.previousNormal=hit.n;hit.historyValid=false;hit.emission=vec3(0);hit.identity=0;hit.self=vec3(0);
@@ -3558,7 +3656,7 @@ WavefrontPeels wavefrontPeels() {
   uint skyRays=max(1u,(frame.pathConfig.z>>8)&31u);
   return WavefrontPeels(frame.wavefrontPaths+uint64_t(wavefrontPlaneCount)*frame.wavefrontStride*16u+
                         wavefrontHeaderWords*4u+((uint64_t(frame.wavefrontStride)*wavefrontLists*4u+15u)&~uint64_t(15u))+
-                        uint64_t(max(3u,skyRays)+((frame.wavefrontFlags&2u)!=0u?7u:0u))*frame.wavefrontStride*16u);
+                        uint64_t(max(3u,skyRays)+((frame.wavefrontFlags&2u)!=0u?8u:0u))*frame.wavefrontStride*16u);
 }
 // The receiver the trace kernel found for the path at place `id` of the
 // bounce's list, along the path's ray.
@@ -4094,6 +4192,8 @@ vec3 sheetFilm(Hit hit,float ior) {
 // sheetBodyAt: the pixel whose front sheet this is (an earlier pass's record
 // of it, loadSheetBody, in place of the two rays), or -1.
 ivec2 sheetBodyAt=ivec2(-1);
+// The pixel composed (dispersedIndex).
+ivec2 bodyPixel=ivec2(0);
 bool thickSheet(Hit hit,inout vec3 direction,inout float alpha,inout vec3 through) {
   vec4 refractTint;
   vec2 body;int knownSurface;float knownBehind;
@@ -4105,7 +4205,9 @@ bool thickSheet(Hit hit,inout vec3 direction,inout float alpha,inout vec3 throug
   float f0=(body.x-1)/(body.x+1);f0*=f0;
   vec3 fresnel=hit.film.x>0?sheetFilm(hit,body.x):vec3(f0+(1-f0)*pow(1-clamp(abs(dot(hit.n,hit.wo)),0,1),5));
   vec3 n=dot(hit.n,direction)<0?hit.n:-hit.n;
-  vec3 bent=refract(direction,n,inside?body.x:1/body.x);
+  vec3 only;
+  float index=dispersedIndex(body.x,known?knownSurface:hit.surface,bodyPixel,only);
+  vec3 bent=refract(direction,n,inside?index:1/index);
   if(dot(bent,bent)==0){fresnel=vec3(1);bent=direction;}
   else bent=normalize(bent);
   vec3 passed=vec3(1);
@@ -4119,10 +4221,13 @@ bool thickSheet(Hit hit,inout vec3 direction,inout float alpha,inout vec3 throug
     if(body.y<0)t*=abs(dot(bent,n))/max(abs(dot(direction,n)),.05);
     // A fog start (refractTint.w) moves where the fog begins: (t - start) / (end - start).
     if(body.y<0)passed=behindT<1e30?vec3(clamp((-body.y-t)/(-body.y-refractTint.w),0,1))*refractTint.rgb:vec3(0);
-    else passed=behindT<1e30?bodyTransmittance(hit.color.rgb,t,body.y):vec3(0);
+    else passed=behindT<1e30?bodyTransmittance(glassColor(hit),t,body.y):vec3(0);
   }
-  through=(1-fresnel)*passed;
+  // (An OpenPBR glass: the share that does not transmit counts as the body's own colour does; what its coat
+  // and fuzz take is lost, and a dispersed colour is one of three.)
+  through=(1-fresnel)*passed*glassWeight(hit);
   alpha=1-dot(through,vec3(.2126,.7152,.0722));
+  through*=glassUnder(hit)*only;
   direction=bent;
   return true;
 }
@@ -4742,7 +4847,7 @@ float sheetPathChance(Hit hit,ivec2 pixel) {
     vec3 passed=vec3(0);
     if(behind<1e30) {
       if(body.y<0){vec4 tint=bodyTint(body,surface);passed=clamp((-body.y-behind)/max(-body.y-tint.w,1e-6),0,1)*tint.rgb;}
-      else passed=bodyTransmittance(hit.color.rgb,behind,body.y);
+      else passed=bodyTransmittance(glassColor(hit),behind,body.y);
     }
     alpha=clamp(1-(1-f)*dot(passed,luma),0,1);
   }
@@ -4954,7 +5059,7 @@ void main() {
   if(sheet.surface==~0u||(surfaces[sheet.surface].state.w&10)!=10||surfaces[sheet.surface].pbr.w==0)return;
   const vec2 body=unpackHalf2x16(floatBitsToUint(surfaces[sheet.surface].pbr.w));
   if(body.x<1)return;
-  const vec3 bent=bodyDirection(primary,direction,body.x);
+  const vec3 bent=bodyDirection(primary,direction,body.x,int(sheet.surface),pixel);
   const Hit behind=cameraHit(offsetRay(primary.p,-primary.ng),bent);
   // (A ray portal's opening behind it: the walk goes on from its partner.)
   vec3 portalOrigin=behind.p,portalDirection=bent;uint portals=0u,chain=0u;
@@ -4982,7 +5087,7 @@ void main() {
   bool front=abs(signedCount)==1||(abs(signedCount)>1&&multiSheetFallback);
   vec3 origin,direction;
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
-  Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.layers=0u;hit.mask=vec2(1);hit.fuzzTint=vec3(1);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
+  Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.layers=0u;hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   uint passed;
   // The layers past the front one are walked only past additive layers in front.
   primaryLayerKeys=abs(signedCount)>1;
@@ -5726,7 +5831,7 @@ void main() {
   if(sheetCount>1)return;
 #endif
   if(layeredComposition&&sheetCount<=1)return; // the front composition's
-  Hit primary;primary.p=vec3(0);primary.n=vec3(0);primary.blended=false;primary.pbr=false;primary.thick=vec2(0);primary.sheetIndex=0u;primary.sheetDepth=vec3(0);primary.film=vec4(0);primary.lift=0;primary.horizon=vec3(0);primary.metal=vec4(0);primary.layers=0u;primary.mask=vec2(1);primary.fuzzTint=vec3(1);primary.sheen=vec3(0);primary.tangent=vec3(0);primary.sss=vec4(0);primary.surface=-1;primary.reliefUv=vec2(0);primary.relief=uvec2(0);
+  Hit primary;primary.p=vec3(0);primary.n=vec3(0);primary.blended=false;primary.pbr=false;primary.thick=vec2(0);primary.sheetIndex=0u;primary.sheetDepth=vec3(0);primary.film=vec4(0);primary.lift=0;primary.horizon=vec3(0);primary.metal=vec4(0);primary.layers=0u;primary.coat=vec4(0);primary.coatN=vec3(0);primary.specularColor=vec3(1);primary.shape=vec3(0);primary.sheen=vec3(0);primary.tangent=vec3(0);primary.sss=vec4(0);primary.surface=-1;primary.reliefUv=vec2(0);primary.relief=uvec2(0);
   if(sheetCount!=0
 #ifdef SINGLE_SHEET_PASS
       &&(sheetCount==1||multiSheetFallback)
@@ -5822,14 +5927,17 @@ void main() {
       if((frame.pathConfig.z&4u)!=0&&reusedLight.x<0&&all(greaterThan(factor,vec3(1e-3))))reusedLight=surfaceLight/factor;
       surfaceLight+=hit.emission;
 #endif
-      vec3 through=transmissionColor(hit.color.rgb,hit.tinted)*(1-hit.color.a);
+      // (An OpenPBR glass: its coverage with the share that does not transmit, less what its layers take.)
+      vec3 through=transmissionColor(glassColor(hit),hit.tinted)*(1-glassCover(hit))*glassUnder(hit);
+      hit.color.a=glassCover(hit);
       // A translucent sheet with a thin film reflects by the film whatever
       // its coverage: its specular light counts whole, and alpha weighs the
       // rest of its light.
-      bool filmSheet=hit.tinted&&hit.film.x>0;
+      // (So does an OpenPBR glass, whose coat reflects over it.)
+      bool filmSheet=hit.tinted&&(hit.film.x>0||glassLayers(hit));
       vec3 sheetSpecular=filmSheet?min(surfaceSpecular,max(surfaceLight-hit.emission,vec3(0))):vec3(0);
-      if(filmSheet&&hit.thick.x<1)through*=1-sheetFilm(hit,1.5);
-      sheetBodyAt=layer==0u?pixel:ivec2(-1);
+      if(filmSheet&&hit.film.x>0&&hit.thick.x<1)through*=1-sheetFilm(hit,1.5);
+      sheetBodyAt=layer==0u?pixel:ivec2(-1);bodyPixel=pixel;
       if(hit.sheetIndex!=0u)through=sheetOptics(hit,abs(dot(hit.n,layerDirection))).transmission;
       else if(hit.tinted&&thickSheet(hit,layerDirection,hit.color.a,through)) {
 #if defined(TEMPORAL) && defined(SINGLE_SHEET_PASS)

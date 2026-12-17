@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <limits>
 #include <numeric>
+#include <tuple>
 
 namespace remix {
   using namespace scene;
@@ -217,15 +218,22 @@ namespace remix {
       const auto path = [](const std::string &text) {
         return std::filesystem::path(std::u8string(text.begin(), text.end()));
       };
-      if (!found->layerWeightMap.empty()) {
+      // (Weights, roughnesses and directions are data; colours as their texture is encoded.)
+      auto &open = merged->openPbr;
+      const std::tuple<const std::string *, std::shared_ptr<scene::Texture> *, bool> maps[] = {
+          {&found->layerWeightMap, &open.weightTexture, true},
+          {&found->layerTintMap, &open.tintTexture, false},
+          {&found->layerSpecularMap, &open.specularTexture, false},
+          {&found->layerCoatMap, &open.coatTexture, false},
+          {&found->layerRoughnessMap, &open.roughnessTexture, true},
+          {&found->layerCoatNormalMap, &open.coatNormalTexture, true},
+          {&found->layerTangentMap, &open.tangentTexture, true}};
+      for (const auto &[text, texture, data] : maps) {
+        if (text->empty())
+          continue;
         try {
-          merged->openPbr.weightTexture = dataTexturePath(path(found->layerWeightMap).c_str());
-        } catch (...) {
-        }
-      }
-      if (!found->layerTintMap.empty()) {
-        try {
-          merged->openPbr.tintTexture = texturePath(path(found->layerTintMap).c_str());
+          const auto file = path(*text);
+          *texture = data ? dataTexturePath(file.c_str()) : texturePath(file.c_str());
         } catch (...) {
         }
       }

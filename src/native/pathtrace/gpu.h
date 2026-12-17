@@ -503,7 +503,7 @@ namespace remix {
       // records (wavefrontPeelPlanes of 16 bytes a pixel) follow those. (The
       // shadow rays' region is at least three planes: the records' places.)
       static constexpr size_t wavefrontKernels = 13;
-      static constexpr uint32_t wavefrontLocalPlanes = 7, wavefrontPeelPlanes = 3;
+      static constexpr uint32_t wavefrontLocalPlanes = 8, wavefrontPeelPlanes = 3;
       static VkDeviceSize wavefrontBytes(VkDeviceSize pixels, bool shadows, uint32_t skyRays, bool locals,
                                          bool peels) {
         return pixels * wavefrontPlanes * 16 + wavefrontQueueHeader + (pixels * 3 * 4 + 15) / 16 * 16 +

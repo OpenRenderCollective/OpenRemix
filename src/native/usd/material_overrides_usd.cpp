@@ -13,6 +13,7 @@
 #include <pxr/usd/sdf/types.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -173,8 +174,20 @@ namespace remix::usd {
         "openremix:openpbr:specularColor",
         "openremix:openpbr:coatColor",
         "openremix:openpbr:fuzzColor",
+        "openremix:openpbr:coatRoughnessAnisotropy",
+        "openremix:openpbr:tangentRotation",
+        "openremix:openpbr:transmissionWeight",
+        "openremix:openpbr:transmissionScatter",
+        "openremix:openpbr:transmissionDispersionScale",
+        "openremix:openpbr:transmissionDispersionAbbeNumber",
+        "openremix:openpbr:baseColor",
         "openremix:openpbr:weightTexture",
         "openremix:openpbr:tintTexture",
+        "openremix:openpbr:specularTexture",
+        "openremix:openpbr:coatTexture",
+        "openremix:openpbr:roughnessTexture",
+        "openremix:openpbr:coatNormalTexture",
+        "openremix:openpbr:tangentTexture",
         "inputs:subsurface_diffusion_profile",
         "inputs:subsurface_radius",
         "inputs:subsurface_radius_scale",
@@ -208,6 +221,17 @@ namespace remix::usd {
         return asset;
       const fs::path file = utf8Path(asset);
       return utf8((file.is_absolute() ? file : modDir / file).lexically_normal());
+    }
+
+    // The override's layer maps and their attributes.
+    template <typename Override> auto layerMaps(Override &ov) {
+      return std::array{std::pair{"openremix:openpbr:weightTexture", &ov.layerWeightMap},
+                        std::pair{"openremix:openpbr:tintTexture", &ov.layerTintMap},
+                        std::pair{"openremix:openpbr:specularTexture", &ov.layerSpecularMap},
+                        std::pair{"openremix:openpbr:coatTexture", &ov.layerCoatMap},
+                        std::pair{"openremix:openpbr:roughnessTexture", &ov.layerRoughnessMap},
+                        std::pair{"openremix:openpbr:coatNormalTexture", &ov.layerCoatNormalMap},
+                        std::pair{"openremix:openpbr:tangentTexture", &ov.layerTangentMap}};
     }
 
     void clearManagedAttrs(const SdfPrimSpecHandle &shader) {
@@ -359,12 +383,23 @@ namespace remix::usd {
                 VtValue(GfVec3f(ov.layers.coatColor[0], ov.layers.coatColor[1], ov.layers.coatColor[2])), true);
         setAttr(shader, "openremix:openpbr:fuzzColor", SdfValueTypeNames->Color3f,
                 VtValue(GfVec3f(ov.layers.fuzzColor[0], ov.layers.fuzzColor[1], ov.layers.fuzzColor[2])), true);
-        if (!ov.layerWeightMap.empty())
-          setAttr(shader, "openremix:openpbr:weightTexture", SdfValueTypeNames->Asset,
-                  VtValue(SdfAssetPath(mapAsset(ov.layerWeightMap, modDir))), true);
-        if (!ov.layerTintMap.empty())
-          setAttr(shader, "openremix:openpbr:tintTexture", SdfValueTypeNames->Asset,
-                  VtValue(SdfAssetPath(mapAsset(ov.layerTintMap, modDir))), true);
+        setAttr(shader, "openremix:openpbr:coatRoughnessAnisotropy", SdfValueTypeNames->Float,
+                VtValue(ov.layers.coatAnisotropy), true);
+        setAttr(shader, "openremix:openpbr:tangentRotation", SdfValueTypeNames->Float, VtValue(ov.layers.tangentRotation),
+                true);
+        setAttr(shader, "openremix:openpbr:transmissionWeight", SdfValueTypeNames->Float,
+                VtValue(ov.layers.transmissionWeight), true);
+        setAttr(shader, "openremix:openpbr:transmissionScatter", SdfValueTypeNames->Color3f,
+                VtValue(GfVec3f(ov.layers.scatter[0], ov.layers.scatter[1], ov.layers.scatter[2])), true);
+        setAttr(shader, "openremix:openpbr:transmissionDispersionScale", SdfValueTypeNames->Float,
+                VtValue(ov.layers.dispersionScale), true);
+        setAttr(shader, "openremix:openpbr:transmissionDispersionAbbeNumber", SdfValueTypeNames->Float,
+                VtValue(ov.layers.dispersionAbbe), true);
+        setAttr(shader, "openremix:openpbr:baseColor", SdfValueTypeNames->Color3f,
+                VtValue(GfVec3f(ov.layers.baseColor[0], ov.layers.baseColor[1], ov.layers.baseColor[2])), true);
+        for (const auto &[name, map] : layerMaps(ov))
+          if (!map->empty())
+            setAttr(shader, name, SdfValueTypeNames->Asset, VtValue(SdfAssetPath(mapAsset(*map, modDir))), true);
       }
 
       // Iridescence (Thin Film)
@@ -581,8 +616,14 @@ namespace remix::usd {
       gotLayers |= readVec3(shader, "openremix:openpbr:specularColor", ov.layers.specularColor);
       gotLayers |= readVec3(shader, "openremix:openpbr:coatColor", ov.layers.coatColor);
       gotLayers |= readVec3(shader, "openremix:openpbr:fuzzColor", ov.layers.fuzzColor);
-      for (const auto &[name, map] : {std::pair{"openremix:openpbr:weightTexture", &ov.layerWeightMap},
-                                      std::pair{"openremix:openpbr:tintTexture", &ov.layerTintMap}}) {
+      gotLayers |= readAttr(shader, "openremix:openpbr:coatRoughnessAnisotropy", ov.layers.coatAnisotropy);
+      gotLayers |= readAttr(shader, "openremix:openpbr:tangentRotation", ov.layers.tangentRotation);
+      gotLayers |= readAttr(shader, "openremix:openpbr:transmissionWeight", ov.layers.transmissionWeight);
+      gotLayers |= readVec3(shader, "openremix:openpbr:transmissionScatter", ov.layers.scatter);
+      gotLayers |= readAttr(shader, "openremix:openpbr:transmissionDispersionScale", ov.layers.dispersionScale);
+      gotLayers |= readAttr(shader, "openremix:openpbr:transmissionDispersionAbbeNumber", ov.layers.dispersionAbbe);
+      gotLayers |= readVec3(shader, "openremix:openpbr:baseColor", ov.layers.baseColor);
+      for (const auto &[name, map] : layerMaps(ov)) {
         SdfAssetPath asset;
         if (readAttr(shader, name, asset) && !asset.GetAssetPath().empty()) {
           *map = assetMap(asset.GetAssetPath(), modDir);

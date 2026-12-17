@@ -187,8 +187,8 @@ namespace remix::scene {
       film.fromAlpha = ov.iridescenceFromAlpha;
     }
 
-    // --- OpenPBR's layers (materials.cpp refuses them on a translucent material) ---
-    if (ov.overrideLayers && !m->translucent && !m->transmission) {
+    // --- OpenPBR's layers (on a translucent material: one that transmits) ---
+    if (ov.overrideLayers && (m->transmission || !m->translucent)) {
       const auto &in = ov.layers;
       auto &out = m->openPbr;
       out.enabled = true;
@@ -203,6 +203,15 @@ namespace remix::scene {
       out.coatDarkening = clampFinite(in.coatDarkening, 0.0f, 1.0f, 1.0f);
       out.fuzzWeight = clampFinite(in.fuzzWeight, 0.0f, 1.0f, 0.0f);
       out.fuzzRoughness = clampFinite(in.fuzzRoughness, 0.0f, 1.0f, 0.5f);
+      out.coatAnisotropy = clampFinite(in.coatAnisotropy, 0.0f, 1.0f, 0.0f);
+      out.tangentRotation = clampFinite(in.tangentRotation, 0.0f, 1.0f, 0.0f);
+      out.transmissionWeight = clampFinite(in.transmissionWeight, 0.0f, 1.0f, 1.0f);
+      out.dispersionScale = clampFinite(in.dispersionScale, 0.0f, 1.0f, 0.0f);
+      out.dispersionAbbe = clampFinite(in.dispersionAbbe, 1e-3f, 1e6f, 20.0f);
+      for (int c = 0; c < 3; ++c) {
+        out.scatter[c] = clampFinite(in.scatter[c], 0.f, 1.f, 0.f);
+        out.baseColor[c] = clampFinite(in.baseColor[c], 0.f, 1.f, .8f);
+      }
       for (int c = 0; c < 3; ++c) {
         out.specularColor[c] = clampFinite(in.specularColor[c], 0.f, 1.f, 1.f);
         out.coatColor[c] = clampFinite(in.coatColor[c], 0.f, 1.f, 1.f);

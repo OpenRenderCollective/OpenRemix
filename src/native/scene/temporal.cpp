@@ -64,6 +64,17 @@ namespace remix::scene {
         add(l.weightTexture->fingerprint());
       if (l.tintTexture)
         add(l.tintTexture->fingerprint());
+      add(l.coatAnisotropy);
+      add(l.tangentRotation);
+      add(l.transmissionWeight);
+      add(l.scatter);
+      add(l.baseColor);
+      add(l.dispersionScale);
+      add(l.dispersionAbbe);
+      for (const auto *map : {&l.specularTexture, &l.coatTexture, &l.roughnessTexture, &l.coatNormalTexture,
+                              &l.tangentTexture})
+        if (*map)
+          add((*map)->fingerprint());
     }
     add(m.subsurface.weight);
     add(m.subsurface.diffusionProfile);

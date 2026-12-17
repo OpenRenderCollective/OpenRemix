@@ -536,15 +536,19 @@ namespace remix {
             extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT))) {
       // (The struct's floats are contiguous from baseWeight to fuzzRoughness.)
       finite(&open->baseWeight, 20);
+      finite(&open->coatRoughnessAnisotropy, 11);
       const auto unit = [](float v) { return v >= 0 && v <= 1; };
       const auto color = [&](const remixapi_Float3D &c) { return unit(c.x) && unit(c.y) && unit(c.z); };
       const auto index = [](float v) { return v >= 1 && v <= 3; };
-      if (!opaque || (pbr && !pbr->enabled) || !unit(open->baseWeight) || !unit(open->baseDiffuseRoughness) ||
+      // (On a translucent material: one that transmits; a decal's or a portal's has no layers.)
+      if (!(opaque || (translucent && material->transmission)) || (pbr && !pbr->enabled) || !unit(open->baseWeight) || !unit(open->baseDiffuseRoughness) ||
           open->specularWeight < 0 || open->specularWeight > 8 || !color(open->specularColor) ||
           !index(open->specularIor) || !unit(open->specularRoughnessAnisotropy) || !unit(open->coatWeight) ||
           !color(open->coatColor) || !unit(open->coatRoughness) || !index(open->coatIor) ||
           !unit(open->coatDarkening) || !unit(open->fuzzWeight) || !color(open->fuzzColor) ||
-          !unit(open->fuzzRoughness))
+          !unit(open->fuzzRoughness) || !unit(open->coatRoughnessAnisotropy) || !unit(open->tangentRotation) ||
+          !unit(open->transmissionWeight) || !color(open->transmissionScatter) || !color(open->baseColor) ||
+          !unit(open->transmissionDispersionScale) || open->transmissionDispersionAbbeNumber < 0)
         throw invalid;
       auto &out = material->openPbr;
       out.enabled = true;
@@ -563,6 +567,30 @@ namespace remix {
       // (A colour: as the texture is encoded, where the weights are data.)
       if (open->tintTexture && *open->tintTexture)
         out.tintTexture = texturePath(open->tintTexture);
+      out.coatAnisotropy = open->coatRoughnessAnisotropy;
+      out.tangentRotation = open->tangentRotation;
+      out.transmissionWeight = open->transmissionWeight;
+      out.scatter[0] = open->transmissionScatter.x;
+      out.scatter[1] = open->transmissionScatter.y;
+      out.scatter[2] = open->transmissionScatter.z;
+      out.baseColor[0] = open->baseColor.x;
+      out.baseColor[1] = open->baseColor.y;
+      out.baseColor[2] = open->baseColor.z;
+      // A glass under layers reflects as a smooth dielectric, as a body does.
+      if (material->transmission && material->transmittanceDistance <= 0) {
+        material->roughness = .04f;
+        material->metallic = 0;
+      }
+      out.dispersionScale = open->transmissionDispersionScale;
+      // (An Abbe number of 0, as a zero-initialized struct has, is OpenPBR's default.)
+      out.dispersionAbbe = open->transmissionDispersionAbbeNumber > 0 ? open->transmissionDispersionAbbeNumber : 20;
+      if (open->specularTexture && *open->specularTexture)
+        out.specularTexture = texturePath(open->specularTexture);
+      if (open->coatTexture && *open->coatTexture)
+        out.coatTexture = texturePath(open->coatTexture);
+      out.roughnessTexture = dataTexturePath(open->roughnessTexture);
+      out.coatNormalTexture = dataTexturePath(open->coatNormalTexture);
+      out.tangentTexture = dataTexturePath(info.tangentTexture);
       const remixapi_Float3D *colors[] = {&open->specularColor, &open->coatColor, &open->fuzzColor};
       float *outs[] = {out.specularColor, out.coatColor, out.fuzzColor};
       for (int i = 0; i < 3; ++i) {

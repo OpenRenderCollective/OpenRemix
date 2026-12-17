@@ -1106,7 +1106,11 @@ namespace {
     invalid([&] { open.coatColor.y = 2; });
     invalid([&] { open.fuzzRoughness = std::numeric_limits<float>::quiet_NaN(); });
     invalid([&] { open.specularRoughnessAnisotropy = -.1f; });
-    // Not with PBR shading switched off, nor on a translucent material.
+    invalid([&] { open.coatRoughnessAnisotropy = 2; });
+    invalid([&] { open.tangentRotation = -1; });
+    invalid([&] { open.transmissionWeight = 2; });
+    invalid([&] { open.transmissionDispersionAbbeNumber = -1; });
+    // Not with PBR shading switched off.
     remixapi_MaterialInfoPbrEXT pbr{};
     pbr.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_EXT;
     pbr.pNext = &opaque;
@@ -1119,8 +1123,20 @@ namespace {
     translucent.refractiveIndex = 1.5f;
     translucent.transmittanceColor = {1, 1, 1};
     translucent.transmittanceMeasurementDistance = 1;
+    // On a translucent material: a glass's coat, fuzz and transmission.
     open.pNext = &translucent;
-    rejected([&] { r.createMaterial(info, handle); });
+    open.transmissionWeight = .5f;
+    open.baseColor = {.25f, .5f, .75f};
+    open.transmissionScatter = {.5f, 0, 0};
+    open.transmissionDispersionScale = 1;
+    info.pNext = &open;
+    r.createMaterial(info, handle);
+    const auto glass = drawn(r, quad(r, 0xc2, handle));
+    require(glass->transmission && glass->openPbr.enabled && glass->openPbr.transmissionWeight == .5f &&
+                glass->openPbr.baseColor[2] == .75f && glass->openPbr.scatter[0] == .5f &&
+                glass->openPbr.dispersionScale == 1 && glass->openPbr.dispersionAbbe == 20 &&
+                glass->openPbr.coatWeight == 1,
+            "OpenPBR: a glass's layers and transmission");
   }
 
   // Subsurface scattering: RTX Remix's controls, and OpenRemix's weight.

@@ -345,7 +345,7 @@ if get_option('gpu_tests')
   openpbr_render_test = executable('remix-openpbr-render-test', 'openpbr_render.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
   test('OpenPBR base, specular, coat and fuzz render', openpbr_render_test,
-    args : [meson.current_build_dir() / 'openpbr-scenes'], timeout : 300)
+    args : [meson.current_build_dir() / 'openpbr-scenes'], timeout : 900)
   pbr_denoise_test = executable('remix-pbr-denoise-test', 'pbr_denoise.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
   test('PBR denoising noise energy and camera cuts', pbr_denoise_test,

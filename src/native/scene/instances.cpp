@@ -642,9 +642,8 @@ namespace remix {
                 merged->iridescence = mod->iridescence;
               if (p & ModParts::subsurface)
                 merged->subsurface = mod->subsurface;
-              // OpenPBR's layers over the game's surface, opaque ones only
-              // (materials.cpp refuses them on a translucent material).
-              if ((p & ModParts::layers) && !merged->translucent)
+              // OpenPBR's layers over the game's surface.
+              if (p & ModParts::layers)
                 merged->openPbr = mod->openPbr;
               if (p & ModParts::alpha) {
                 merged->compare = mod->compare;

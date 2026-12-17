@@ -80,29 +80,44 @@ vec3 ggxMultiScatter(vec3 f0,float roughness,float no) {
 // The diffuse lobe ends at the lighting horizon (terminatorLift: the smooth
 // surface's on lifted triangles, else the triangle's), the specular one at
 // the triangle's.
-// An OpenPBR surface (remixapi_MaterialOpenPbrEXT; hit.layers, scene.glsl
-// surfaceLayers): surfaceHit has put what the view alone decides into the
-// hit (its colour and reflectance as the coat and fuzz leave them, the
-// fuzz's reflection in hit.sheen), so that here it costs little: the diffuse
-// lobe's own roughness, the base's Fresnel with the specular colour
-// (openFresnel), the coat's lobe (a second GGX, in the specular signal) and
-// the fuzz's (openFuzzLobe, in the diffuse signal: its light is sampled with
-// the diffuse lobe's cosine).
+// An OpenPBR surface (remixapi_MaterialOpenPbrEXT; hit.layers): surfaceHit
+// has put what the view alone decides into the hit (its colour and
+// reflectance as the coat and fuzz leave them, the fuzz's reflection in
+// hit.sheen) and this texel's layer fields beside them, so that here it
+// costs little: the diffuse lobe's own roughness (hit.shape.x), the base's
+// Fresnel with the specular colour (openFresnel), the coat's lobe (a second
+// GGX about the coat's own normal, in the specular signal) and the fuzz's
+// (openFuzzLobe, in the diffuse signal: its light is sampled with the
+// diffuse lobe's cosine).
 // The base reflection's GGX alphas along hit.tangent and across it: equal but
-// on an OpenPBR surface with specular_roughness_anisotropy (surfaceHit).
+// on an OpenPBR surface with specular_roughness_anisotropy (hit.shape.z).
 vec2 baseAlphas(Hit hit) {
-  float alpha=max(.001,hit.rm.x*hit.rm.x),anisotropy=length(hit.tangent);
-  if(anisotropy<=0||hit.sheetIndex!=0u)return vec2(alpha);
-  float along=openTangentAlpha(alpha,anisotropy);
-  return vec2(along,max(.001,(1-anisotropy)*along));
+  float alpha=max(.001,hit.rm.x*hit.rm.x);
+  if(hit.shape.z<=0||hit.tangent==vec3(0)||hit.sheetIndex!=0u)return vec2(alpha);
+  float along=openTangentAlpha(alpha,hit.shape.z);
+  return vec2(along,max(.001,(1-hit.shape.z)*along));
 }
 // The frame directions are sampled in: about the shading normal, its x along
-// hit.tangent where the surface has one.
+// hit.tangent where the base is anisotropic.
 mat3 hitBasis(Hit hit) {
-  float anisotropy=length(hit.tangent);
-  if(anisotropy<=0)return shadingBasis(hit.n);
-  vec3 t=hit.tangent/anisotropy;
-  return mat3(t,cross(hit.n,t),hit.n);
+  if(hit.shape.z<=0||hit.tangent==vec3(0))return shadingBasis(hit.n);
+  return mat3(hit.tangent,cross(hit.n,hit.tangent),hit.n);
+}
+// The coat's lobe (hit.coat: weight, roughness, reflectance at normal
+// incidence, anisotropy): its alphas, and its frame about hit.coatN, x along
+// the tangent where the coat is anisotropic (geometry_coat_tangent is
+// geometry_tangent).
+vec2 coatAlphas(Hit hit) {
+  float alpha=max(.001,hit.coat.y*hit.coat.y);
+  if(hit.coat.w<=0||hit.tangent==vec3(0))return vec2(alpha);
+  float along=openTangentAlpha(alpha,hit.coat.w);
+  return vec2(along,max(.001,(1-hit.coat.w)*along));
+}
+mat3 coatBasis(Hit hit) {
+  vec3 t=hit.tangent-hit.coatN*dot(hit.coatN,hit.tangent);
+  if(hit.coat.w<=0||dot(t,t)<1e-8)return shadingBasis(hit.coatN);
+  t=normalize(t);
+  return mat3(t,cross(hit.coatN,t),hit.coatN);
 }
 void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   diffuse=specular=vec3(0);
@@ -110,14 +125,11 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   if(ni<=0||no<=0||dot(hit.horizon,wi)<=0)return;
   if(!hit.pbr){diffuse=hit.color.rgb/eonPi;return;}
   bool stack=hit.layers!=0u&&hit.sheetIndex==0u;
-  uvec4 open=stack?surfaces[hit.layers-1u].layers0:uvec4(0);
-  // The coat's weight, roughness and reflectance (a quarter); the diffuse roughness.
-  vec4 coat=unpackUnorm4x8(open.z);coat.xy*=hit.mask;
-  diffuse=eonBrdfCosines(hit.color.rgb,stack?coat.a:hit.rm.x,ni,no,dot(wi,hit.wo));
+  diffuse=eonBrdfCosines(hit.color.rgb,stack?hit.shape.x:hit.rm.x,ni,no,dot(wi,hit.wo));
   vec3 h=normalize(wi+hit.wo),f0=materialF0(hit);
   float vh=max(0,dot(hit.wo,h));
   vec3 f=hit.sheetIndex!=0u?sheetOptics(hit,vh).reflection:surfaceFresnel(hit,f0,vh);
-  if(stack&&hit.film.x<=0)f=openFresnel(f0,unpackUnorm4x8(open.x).rgb,hit.rm.y,vh);
+  if(stack&&hit.film.x<=0)f=openFresnel(f0,hit.specularColor,hit.rm.y,vh);
   float alpha=max(.001,hit.rm.x*hit.rm.x);
   if(dot(hit.ng,wi)>0) {
     float nh=max(0,dot(hit.n,h));
@@ -128,9 +140,14 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
       lobe=ggxD(toTangent*h,alphas)*ggxG2(toTangent*wi,toTangent*hit.wo,alphas);
     } else lobe=ggxD(nh,alpha)*ggxG2(ni,no,alpha);
     specular=f*ggxMultiScatter(f0,hit.rm.x,no)*(lobe/(4*ni*no));
-    if(coat.x>0) {
-      float coatAlpha=max(.001,coat.y*coat.y);
-      specular+=vec3(coat.x*openSchlick(coat.z*.25,vh)*ggxD(nh,coatAlpha)*ggxG2(ni,no,coatAlpha)/(4*ni*no));
+    if(stack&&hit.coat.x>0) {
+      // About the coat's normal: its own cosines (the callers weigh by the base's, ni).
+      mat3 toCoat=transpose(coatBasis(hit));
+      vec3 ci=toCoat*wi,co=toCoat*hit.wo;
+      if(ci.z>0&&co.z>0) {
+        vec2 coatAlpha=coatAlphas(hit);
+        specular+=vec3(hit.coat.x*openSchlick(hit.coat.z,vh)*ggxD(toCoat*h,coatAlpha)*ggxG2(ci,co,coatAlpha)/(4*co.z*ni));
+      }
     }
   }
   diffuse*=hit.sheetIndex!=0u?vec3(0):(1-hit.rm.y)*(1-f);
@@ -138,19 +155,16 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
     // The fuzz's lobe, about the view's tangent.
     vec3 x=hit.wo-hit.n*no;float lengthSquared=dot(x,x);
     x=lengthSquared>1e-8?x*inversesqrt(lengthSquared):shadingBasis(hit.n)[0];
-    float roughness=unpackUnorm4x8(surfaces[hit.layers-1u].layers1.y).x;
-    diffuse+=hit.sheen*(openFuzzLobe(vec3(dot(wi,x),dot(wi,cross(hit.n,x)),ni),no,roughness)/ni);
+    diffuse+=hit.sheen*(openFuzzLobe(vec3(dot(wi,x),dot(wi,cross(hit.n,x)),ni),no,hit.shape.y)/ni);
   }
 }
 // The share of an OpenPBR surface's specular samples drawn from its coat's
-// lobe (0: no coat), and that lobe's GGX alpha.
-float coatShare(Hit hit,out float coatAlpha) {
-  coatAlpha=0;
-  if(hit.layers==0u||hit.sheetIndex!=0u)return 0;
-  vec4 coat=unpackUnorm4x8(surfaces[hit.layers-1u].layers0.z);coat.xy*=hit.mask;
-  if(coat.x<=0)return 0;
-  coatAlpha=max(.001,coat.y*coat.y);
-  float reflected=coat.x*openSchlick(coat.z*.25,max(0,dot(hit.n,hit.wo)));
+// lobe (0: no coat, or one the view is behind).
+float coatShare(Hit hit) {
+  if(hit.coat.x<=0||hit.sheetIndex!=0u)return 0;
+  float no=dot(hit.coatN,hit.wo);
+  if(no<=0)return 0;
+  float reflected=hit.coat.x*openSchlick(hit.coat.z,no);
   return clamp(reflected/max(reflected+dot(hitF0(hit),vec3(.2126,.7152,.0722)),1e-6),.1,.9);
 }
 vec3 materialBrdf(Hit hit,vec3 wi) {
@@ -270,13 +284,17 @@ vec3 materialSample(Hit hit,out vec3 direction,out vec3 specularWeight) {
   if(wo.z<=0){direction=hit.n;return vec3(0);}
   float p=specularProbability(hit),choice=random();
   vec2 u=directionRandom();
-  float coatAlpha,coat=coatShare(hit,coatAlpha);
-  vec2 alpha=baseAlphas(hit);
-  vec3 wi=choice<p?sampleGgx(wo,choice<p*coat?vec2(coatAlpha):alpha,u):eonSample(wo,hit.rm.x,u.x,u.y).xyz;
+  float coat=coatShare(hit);
+  vec2 alpha=baseAlphas(hit),coatAlpha=coatAlphas(hit);
+  // (The coat's lobe is drawn and weighed in its own frame.)
+  mat3 coatFrame=coatBasis(hit);
+  vec3 coatWo=transpose(coatFrame)*hit.wo;
+  vec3 wi=choice<p*coat?transpose(basis)*(coatFrame*sampleGgx(coatWo,coatAlpha,u)):
+          choice<p?sampleGgx(wo,alpha,u):eonSample(wo,hit.rm.x,u.x,u.y).xyz;
   direction=aboveSurface(basis*wi,hit.ng);
   if(wi.z<=0||dot(direction,hit.ng)<=0)return vec3(0);
   float specPdf=ggxPdf(wo,wi,alpha);
-  if(coat>0)specPdf=mix(specPdf,ggxPdf(wo,wi,vec2(coatAlpha)),coat);
+  if(coat>0)specPdf=mix(specPdf,ggxPdf(coatWo,transpose(coatFrame)*(basis*wi),coatAlpha),coat);
   float pdf=p*specPdf+(1-p)*eonPdf(wo,wi,hit.rm.x);
   samplePdf=pdf;
   vec3 diffuse,specular;materialLobes(hit,direction,diffuse,specular);
@@ -298,15 +316,18 @@ vec3 lobeSample(Hit hit,bool diffuseLobe,out vec3 direction) {
   vec3 wo=transpose(basis)*hit.wo;
   if(wo.z<=0){direction=hit.n;return vec3(0);}
   vec2 u=directionRandom();
-  float coatAlpha=0,coat=diffuseLobe?0:coatShare(hit,coatAlpha);
-  vec2 alpha=baseAlphas(hit);
-  vec3 wi=diffuseLobe?eonSample(wo,hit.rm.x,u.x,u.y).xyz:sampleGgx(wo,coat>0&&random()<coat?vec2(coatAlpha):alpha,u);
+  float coat=diffuseLobe?0:coatShare(hit);
+  vec2 alpha=baseAlphas(hit),coatAlpha=coatAlphas(hit);
+  mat3 coatFrame=coatBasis(hit);
+  vec3 coatWo=transpose(coatFrame)*hit.wo;
+  vec3 wi=diffuseLobe?eonSample(wo,hit.rm.x,u.x,u.y).xyz:
+          coat>0&&random()<coat?transpose(basis)*(coatFrame*sampleGgx(coatWo,coatAlpha,u)):sampleGgx(wo,alpha,u);
   direction=aboveSurface(basis*wi,hit.ng);
   if(wi.z<=0||dot(direction,hit.ng)<=0)return vec3(0);
   vec3 diffuse,specular;materialLobes(hit,direction,diffuse,specular);
   if(diffuseLobe){samplePdf=eonPdf(wo,wi,hit.rm.x);return diffuse*(wi.z/max(samplePdf,1e-20));}
   float pdf=ggxPdf(wo,wi,alpha);
-  if(coat>0)pdf=mix(pdf,ggxPdf(wo,wi,vec2(coatAlpha)),coat);
+  if(coat>0)pdf=mix(pdf,ggxPdf(coatWo,transpose(coatFrame)*(basis*wi),coatAlpha),coat);
   samplePdf=pdf;
   return specular*(wi.z/max(pdf,1e-20));
 }

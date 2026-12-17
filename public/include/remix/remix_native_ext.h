@@ -2174,8 +2174,10 @@ typedef struct remixapi_MaterialSubsurfaceWeightEXT {
 //   emission_*              emissive colour, intensity and texture
 //   thin_film_*             remixapi_MaterialIridescenceEXT
 //   subsurface_*            remixapi_MaterialInfoOpaqueSubsurfaceEXT
-// The transmission group is not rendered: translucent materials
-// (remixapi_MaterialInfoTranslucentEXT) are not OpenPBR surfaces.
+// On a translucent material (remixapi_MaterialInfoTranslucentEXT) the struct
+// gives the glass its coat and fuzz and the transmission fields below. Its
+// index is the translucent material's (specularIor is not read), and it has
+// no diffuse roughness or anisotropy of the base.
 // Each field is its OpenPBR parameter, with OpenPBR's range; the defaults
 // are OpenPBR's (a zero-initialized struct is not: set every field).
 //   baseWeight 0..1 (1), baseDiffuseRoughness 0..1 (0)
@@ -2184,15 +2186,36 @@ typedef struct remixapi_MaterialSubsurfaceWeightEXT {
 //   coatWeight 0..1 (0), coatColor 0..1 (1, 1, 1), coatRoughness 0..1 (0),
 //   coatIor 1..3 (1.6), coatDarkening 0..1 (1)
 //   fuzzWeight 0..1 (0), fuzzColor 0..1 (1, 1, 1), fuzzRoughness 0..1 (0.5)
-// The coat and the fuzz lie on the material's shading normal
-// (geometry_coat_normal is not a parameter); the anisotropy stretches
-// reflections along texture U (geometry_tangent is not a parameter).
-// Two optional maps (named as material textures are, null or empty for
-// none; sampled as the material's other maps are) scale fields per texel:
-//   weightTexture  coatWeight by its red channel, fuzzWeight by its green
-//                  one, baseWeight by its alpha (its blue is not read)
-//   tintTexture    fuzzColor by its colour, coatRoughness by its alpha
-// The other fields are constants over the surface.
+//   coatRoughnessAnisotropy 0..1 (0)
+//   tangentRotation 0..1 (0): geometry_tangent turned about the normal, in
+//     turns, counterclockwise seen from outside
+// Read on a translucent material only:
+//   transmissionWeight 0..1 (1): the share of the surface that transmits;
+//     the rest is the opaque base, of baseColor times baseWeight
+//   baseColor 0..1 (0.8, 0.8, 0.8): base_color (an opaque material's is its
+//     albedo; a translucent one's albedo is its transmission colour)
+//   transmissionScatter 0..1 (0, 0, 0): the body's scattering over the
+//     material's transmittance measurement distance
+//   transmissionDispersionScale 0..1 (0), transmissionDispersionAbbeNumber
+//     above 0 (20; 0 is taken as 20): the index by wavelength
+// geometry_tangent is the direction texture U runs in, turned by
+// tangentRotation, or by the material's tangentTexture (remixapi_MaterialInfo;
+// its red and green the direction in the texture's plane, 0.5 the zero) and
+// then by tangentRotation. geometry_coat_tangent is the same direction about
+// the coat's normal.
+// Optional maps (named as material textures are, null or empty for none;
+// sampled as the material's other maps are) scale fields per texel:
+//   weightTexture     coatWeight by its red channel, fuzzWeight by its green
+//                     one, baseWeight by its alpha (its blue is not read)
+//   tintTexture       fuzzColor by its colour, coatRoughness by its alpha
+//   specularTexture   specularColor by its colour, specularWeight by its alpha
+//   coatTexture       coatColor by its colour, coatRoughnessAnisotropy by its
+//                     alpha
+//   roughnessTexture  baseDiffuseRoughness by its red channel, fuzzRoughness
+//                     by its green one, specularRoughnessAnisotropy by its
+//                     blue one
+// and coatNormalTexture is geometry_coat_normal, a normal map read as the
+// material's own is (none: the coat lies on the base's normal).
 // Approximations (docs/features/openpbr.md): the coat's tint deepens by the
 // angle the surface is seen at, not the light's.
 #define REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT ((remixapi_StructType)0x7fff107c)
@@ -2210,6 +2233,12 @@ typedef struct remixapi_MaterialOpenPbrEXT {
   remixapi_Float3D fuzzColor;
   float fuzzRoughness;
   remixapi_Path weightTexture, tintTexture;
+  float coatRoughnessAnisotropy, tangentRotation;
+  float transmissionWeight;
+  remixapi_Float3D transmissionScatter;
+  float transmissionDispersionScale, transmissionDispersionAbbeNumber;
+  remixapi_Float3D baseColor;
+  remixapi_Path specularTexture, coatTexture, roughnessTexture, coatNormalTexture;
 } remixapi_MaterialOpenPbrEXT;
 
 // Optional pNext on LightInfo (sphere, rect, disk and cylinder lights): an IES

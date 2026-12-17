@@ -348,6 +348,17 @@ namespace remix {
         // fuzz's by its green and the base's by its alpha; tintTexture the
         // fuzz's colour by its colour and the coat's roughness by its alpha.
         std::shared_ptr<Texture> weightTexture, tintTexture;
+        float coatAnisotropy = 0, tangentRotation = 0;
+        // On a translucent material: the share that transmits, the body's
+        // scattering and its dispersion.
+        float transmissionWeight = 1, scatter[3] = {}, baseColor[3] = {.8f, .8f, .8f};
+        float dispersionScale = 0, dispersionAbbe = 20;
+        // specularTexture: the specular colour by its colour, the weight by
+        // its alpha; coatTexture: the coat's colour, its anisotropy by its
+        // alpha; roughnessTexture: the diffuse roughness by its red, the
+        // fuzz's by its green, the anisotropy by its blue; coatNormalTexture:
+        // the coat's normal map; tangentTexture: the tangent's direction.
+        std::shared_ptr<Texture> specularTexture, coatTexture, roughnessTexture, coatNormalTexture, tangentTexture;
         bool operator==(const OpenPbr &) const = default;
       } openPbr;
       float emission[3] = {};

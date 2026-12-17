@@ -957,7 +957,7 @@ namespace remix::usd {
     remixapi_MaterialPbrRemapEXT remap{};
     remixapi_MaterialPbrBlurEXT pbr_blur{};
     remixapi_MaterialOpenPbrEXT open_pbr{};
-    NativePath open_pbr_texture, open_pbr_tint;
+    NativePath open_pbr_texture, open_pbr_tint, open_pbr_maps[5];
     remixapi_MaterialInfoPaintFinishEXT paint_finish{};
     remixapi_MaterialDirectSpecularEXT direct_specular{};
     remixapi_MaterialGradientMapEXT gradient{};
@@ -1003,6 +1003,9 @@ namespace remix::usd {
           }
           chain(remap, REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_REMAP_EXT);
         }
+      }
+      // (Opaque materials' layers, and a glass's.)
+      {
         if (const auto o = x.find("openpbr"); o != x.end() && o->is_object()) {
           const auto range = [&](const char *key, float fallback, float low, float high) {
             const float v = o->value(key, fallback);
@@ -1031,8 +1034,34 @@ namespace remix::usd {
           open_pbr.weightTexture = open_pbr_texture.c_str();
           open_pbr_tint = native_path(o->value("tint_texture", std::string()));
           open_pbr.tintTexture = open_pbr_tint.c_str();
+          open_pbr.coatRoughnessAnisotropy = range("coat_roughness_anisotropy", 0, 0, 1);
+          const float turns = range("tangent_rotation", 0, -1e6f, 1e6f);
+          open_pbr.tangentRotation = turns - std::floor(turns);
+          open_pbr.transmissionWeight = range("transmission_weight", 1, 0, 1);
+          const auto scatter = o->value("transmission_scatter", Json::array({0, 0, 0}));
+          if (scatter.is_array() && scatter.size() == 3)
+            open_pbr.transmissionScatter = {unit(scatter[0]), unit(scatter[1]), unit(scatter[2])};
+          const auto base = o->value("base_color", Json::array({.8f, .8f, .8f}));
+          open_pbr.baseColor = base.is_array() && base.size() == 3
+                                   ? remixapi_Float3D{unit(base[0]), unit(base[1]), unit(base[2])}
+                                   : remixapi_Float3D{.8f, .8f, .8f};
+          open_pbr.transmissionDispersionScale = range("transmission_dispersion_scale", 0, 0, 1);
+          open_pbr.transmissionDispersionAbbeNumber = range("transmission_dispersion_abbe_number", 20, 1e-3f, 1e6f);
+          const char *keys[] = {"specular_texture", "coat_texture", "roughness_texture", "coat_normal_texture",
+                                "tangent_texture"};
+          for (int i = 0; i < 5; ++i)
+            open_pbr_maps[i] = native_path(o->value(keys[i], std::string()));
+          open_pbr.specularTexture = open_pbr_maps[0].c_str();
+          open_pbr.coatTexture = open_pbr_maps[1].c_str();
+          open_pbr.roughnessTexture = open_pbr_maps[2].c_str();
+          open_pbr.coatNormalTexture = open_pbr_maps[3].c_str();
+          // geometry_tangent's map is the material's tangent texture.
+          if (!open_pbr_maps[4].empty())
+            info.tangentTexture = open_pbr_maps[4].c_str();
           chain(open_pbr, REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT);
         }
+      }
+      if (is_opaque) {
         if (const auto b = x.find("pbr_blur"); b != x.end()) {
           const float lod = b->get<float>();
           pbr_blur.roughnessMinimumLod = std::isfinite(lod) ? std::clamp(lod, 0.f, 15.f) : 0.f;

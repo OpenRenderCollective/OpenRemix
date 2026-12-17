@@ -58,7 +58,7 @@ struct Surface {
   // The draw's object-to-world transform this frame (frame_tables.h).
   mat4 model;
   // remixapi_MaterialOpenPbrEXT (frame_tables.h layerFields; zero without it).
-  uvec4 layers0,layers1;
+  uvec4 layers0,layers1,layers2,layers3;
 };
 // Shading reads the AS index order directly. Only debug identity needs the
 // original triangle mapping; motion still addresses the original vertex array.
@@ -610,12 +610,20 @@ vec3 sheetTransmission(Surface s, vec4 color, uint triangle, vec2 bary, float co
     vec3 depth = min(sheet.depth.rgb - log(clamp(tint, vec3(1e-6), vec3(1))) * sheet.parameters.z, vec3(80));
     return dielectricSheet(depth, 1, cosine, 1, sheet.parameters.x).transmission;
   }
+  // An OpenPBR glass (frame_tables.h layerFields): the share that transmits, through its coat's tint (the
+  // constants: a shadow reads no layer maps).
+  vec3 layers=vec3(1);
+  if ((s.layers2.w&512u)!=0u) {
+    vec4 coat=unpackUnorm4x8(s.layers0.z);
+    layers=unpackUnorm4x8(s.layers2.w).x*mix(vec3(1),unpackUnorm4x8(s.layers0.w).rgb*(1-coat.z*.25),coat.x);
+    if ((s.layers2.w&256u)!=0u) color.rgb=vec3(unpackHalf2x16(s.layers3.y),unpackHalf2x16(s.layers3.z).x);
+  }
   if ((s.state.w&8)!=0 && s.pbr.w!=0) {
     vec2 body=unpackHalf2x16(floatBitsToUint(s.pbr.w));
     float f0=(body.x-1)/(body.x+1);
-    return (1-f0*f0)*(body.y<0?vec3(1):bodyTransmittance(color.rgb,t,body.y));
+    return layers*(1-f0*f0)*(body.y<0?vec3(1):bodyTransmittance(color.rgb,t,body.y));
   }
-  return transmissionColor(color.rgb,(s.state.w&32)!=0)*(1-color.a);
+  return layers*transmissionColor(color.rgb,(s.state.w&32)!=0)*(1-color.a);
 }
 // Candidate intersections need opacity only. In particular, do not linearize
 // vertex RGB or evaluate the color combiner before knowing the closest hit.
@@ -767,7 +775,7 @@ bool visibleAlpha(Surface s,float a) {
 // (frame.pathConfig.w bit 9 clear; iridescence.glsl).
 // remixapi_MaterialOpenPbrEXT: the surface's OpenPBR parameters
 // (frame_tables.h layerFields), read whole where a hit is made
-// (pathtrace.comp surfaceHit); brdf.glsl reads layers0 alone.
+// (pathtrace.comp surfaceHit), into the hit.
 bool layered(Surface s) { return (s.layers0.x>>24)!=0u; }
 Layers surfaceLayers(Surface s) {
   Layers l;
@@ -778,6 +786,7 @@ Layers surfaceLayers(Surface s) {
   l.coatIor=unpackHalf2x16(s.layers1.z).x;
   vec4 fuzz=unpackUnorm4x8(s.layers1.x),rest=unpackUnorm4x8(s.layers1.y);
   l.fuzzColor=fuzz.rgb;l.fuzz=fuzz.a;l.fuzzRoughness=rest.r;l.baseWeight=rest.g;l.anisotropy=rest.b;
+  l.diffuseRoughness=coat.a;l.coatAnisotropy=rest.a;
   return l;
 }
 bool filmed(Surface s) { return s.film.x>0&&(frame.pathConfig.w&0x200u)==0u; }

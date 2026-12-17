@@ -687,13 +687,10 @@ namespace {
       }
     }
 
-    // OpenPBR's layers over the surface: opaque materials only.
+    // OpenPBR's layers over the surface (on a translucent one: its coat, fuzz and transmission).
     {
       const ImGuiTreeNodeFlags layerFlags = ov.overrideLayers ? ImGuiTreeNodeFlags_DefaultOpen : 0;
       if (remix::ui::Panel panel{"Layers (OpenPBR)", layerFlags}) {
-        if (effectiveTranslucent)
-          ImGui::TextDisabled("Not available on translucent materials.");
-        ImGui::BeginDisabled(effectiveTranslucent);
         changed |= remix::ui::Checkbox("Override layers", &ov.overrideLayers);
         if (ov.overrideLayers) {
           auto &l = ov.layers;
@@ -709,12 +706,19 @@ namespace {
           changed |= remix::ui::SliderFloat("Specular IOR", &l.specularIor, 1.f, 3.f, "%.2f");
           changed |= remix::ui::SliderFloat("Anisotropy", &l.anisotropy, 0.f, 1.f, "%.2f");
           if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Reflections rougher along texture U than across it (path tracer).");
+            ImGui::SetTooltip("Reflections rougher along the tangent than across it (path tracer).");
+          if (l.anisotropy > 0.f || (l.coatWeight > 0.f && l.coatAnisotropy > 0.f)) {
+            changed |= remix::ui::SliderFloat("Tangent rotation", &l.tangentRotation, 0.f, 1.f, "%.3f");
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("Turns the tangent (texture U, or the tangent map's direction) about the normal:\n"
+                                "0.25 is a quarter turn. The coat's anisotropy follows it too.");
+          }
           ImGui::SeparatorText("Coat");
           changed |= remix::ui::SliderFloat("Coat weight", &l.coatWeight, 0.f, 1.f, "%.2f");
           if (l.coatWeight > 0.f) {
             changed |= remix::ui::ColorEdit3("Coat color", l.coatColor);
             changed |= remix::ui::SliderFloat("Coat roughness", &l.coatRoughness, 0.f, 1.f, "%.2f");
+            changed |= remix::ui::SliderFloat("Coat anisotropy", &l.coatAnisotropy, 0.f, 1.f, "%.2f");
             changed |= remix::ui::SliderFloat("Coat IOR", &l.coatIor, 1.f, 3.f, "%.2f");
             changed |= remix::ui::SliderFloat("Coat darkening", &l.coatDarkening, 0.f, 1.f, "%.2f");
           }
@@ -723,6 +727,21 @@ namespace {
           if (l.fuzzWeight > 0.f) {
             changed |= remix::ui::ColorEdit3("Fuzz color", l.fuzzColor);
             changed |= remix::ui::SliderFloat("Fuzz roughness", &l.fuzzRoughness, 0.f, 1.f, "%.2f");
+          }
+          if (effectiveTranslucent) {
+            ImGui::SeparatorText("Transmission");
+            changed |= remix::ui::SliderFloat("Transmission weight", &l.transmissionWeight, 0.f, 1.f, "%.2f");
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("The share of the surface that transmits; the rest is opaque, of the base colour.");
+            if (l.transmissionWeight < 1.f)
+              changed |= remix::ui::ColorEdit3("Base color", l.baseColor);
+            changed |= remix::ui::ColorEdit3("Scatter", l.scatter);
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("The body's scattering over its transmittance distance: a murky body, lit in this\n"
+                                "colour's light. Bodies only (not thin walls or fog bodies).");
+            changed |= remix::ui::SliderFloat("Dispersion", &l.dispersionScale, 0.f, 1.f, "%.2f");
+            if (l.dispersionScale > 0.f)
+              changed |= remix::ui::SliderFloat("Abbe number", &l.dispersionAbbe, 5.f, 90.f, "%.0f");
           }
           ImGui::SeparatorText("Maps");
           const auto mapField = [&](const char *label, std::string &map, const char *tip) {
@@ -752,9 +771,17 @@ namespace {
           mapField("Weight map", ov.layerWeightMap,
                    "Red scales coat weight, green fuzz weight, alpha base weight; blue is not read.");
           mapField("Tint map", ov.layerTintMap, "Colour scales fuzz colour, alpha scales coat roughness.");
+          mapField("Specular map", ov.layerSpecularMap, "Colour scales specular colour, alpha scales specular weight.");
+          mapField("Coat map", ov.layerCoatMap, "Colour scales coat colour, alpha scales coat anisotropy.");
+          mapField("Roughness map", ov.layerRoughnessMap,
+                   "Red scales diffuse roughness, green fuzz roughness, blue anisotropy.");
+          mapField("Coat normal map", ov.layerCoatNormalMap,
+                   "The coat's own normal map, read as the material's normal map is. Empty: the coat\n"
+                   "follows the base's normal.");
+          mapField("Tangent map", ov.layerTangentMap,
+                   "The anisotropy's direction in the texture's plane: red along U, green along V, 0.5 is zero.");
           ImGui::Unindent();
         }
-        ImGui::EndDisabled();
       }
     }
 

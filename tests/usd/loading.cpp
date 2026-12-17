@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
                                           "\nfloat inputs:subsurface_radius = 0.002"
                                           "\ncolor3f inputs:subsurface_radius_scale = (1, 0.5, 0.25)"
                                           "\nfloat inputs:subsurface_scatter_anisotropy = 2"
-                                          "\nfloat inputs:transmission_weight = 0.25");
+                                          "\nfloat inputs:transmission_weight = 0");
         edited += "\ndef Shader \"OpenPbrImage\"\n{\n    uniform token info:id = \"ND_image_color3\"\n"
                   "    asset inputs:file = @" +
                   image.generic_string() + "@\n    color3f outputs:out\n}\n";
@@ -181,22 +181,24 @@ int main(int argc, char **argv) {
                     open["weight_texture"] == json["albedo_texture"] && open["fuzz_color"][1] == .25 &&
                     std::abs(open["specular_ior"].get<float>() - 1.8f) < 1e-6f,
                 "an OpenPBR Surface shader in the material JSON");
-        bool warned = false;
-        for (const auto &warning : surface.scene["warnings"])
-          warned |= warning.get<std::string>().find("transmission_weight") != std::string::npos;
-        require(warned && json["kind"] == "opaque", "a part transmission is opaque, and warned about");
+        require(json["kind"] == "opaque" && open["coat_roughness_anisotropy"] == 0 &&
+                    open["coat_normal_texture"].get<std::string>().empty(),
+                "an OpenPBR Surface shader without transmission is opaque");
         // Its subsurface is a diffusion profile, the radius a real size.
         const auto &sss = json.at("subsurface");
         require(sss["diffusion_profile"] == true && sss["weight"] == .5 && sss["radius"][1] == .5 &&
                     std::abs(sss["radius_scale"].get<float>() - 20) < 1e-3f && // the fixture's unit is a metre
                     std::abs(sss["anisotropy"].get<float>() - .9f) < 1e-6f,
                 "an OpenPBR Surface shader's subsurface in the material JSON");
-        // A transmissive one is a translucent material: no layers.
+        // A transmissive one is a translucent material, an OpenPBR glass:
+        // its coat, the share that transmits, its scattering and dispersion.
         auto glass = edited;
-        const std::string part = "inputs:transmission_weight = 0.25";
+        const std::string part = "inputs:transmission_weight = 0";
         glass.replace(glass.find(part), part.size(),
-                      "inputs:transmission_weight = 1\ncolor3f inputs:transmission_color = (0.5, 0.75, 1)"
-                      "\nfloat inputs:transmission_depth = 4");
+                      "inputs:transmission_weight = 0.75\ncolor3f inputs:transmission_color = (0.5, 0.75, 1)"
+                      "\nfloat inputs:transmission_depth = 4\ncolor3f inputs:transmission_scatter = (0.25, 0, 0)"
+                      "\nfloat inputs:transmission_dispersion_scale = 0.5"
+                      "\nfloat inputs:transmission_dispersion_abbe_number = 30");
         std::ofstream(image) << "image";
         std::ofstream(path) << glass;
         auto window = usd::load({path.string()});
@@ -204,9 +206,14 @@ int main(int argc, char **argv) {
         std::filesystem::remove(image);
         const auto &pane = window.scene["materials"].at(0);
         require(pane["kind"] == "translucent" && pane["transmittance"][1] == .75 && pane["transmittance_distance"] == 4 &&
-                    std::abs(pane["ior"].get<float>() - 1.8f) < 1e-6f && !pane.contains("subsurface") &&
-                    !(pane.contains("extensions") && pane["extensions"].contains("openpbr")),
+                    std::abs(pane["ior"].get<float>() - 1.8f) < 1e-6f && !pane.contains("subsurface"),
                 "a transmissive OpenPBR Surface shader in the material JSON");
+        const auto &layers = pane.at("extensions").at("openpbr");
+        require(layers["transmission_weight"] == .75 && layers["coat_weight"] == 1 &&
+                    layers["transmission_scatter"][0] == .25 && layers["transmission_dispersion_scale"] == .5 &&
+                    layers["transmission_dispersion_abbe_number"] == 30 &&
+                    !layers["weight_texture"].get<std::string>().empty(),
+                "a transmissive OpenPBR Surface shader's layers in the material JSON");
       }
       // A gradient map cannot share a material with a thin film.
       const auto ramp =

@@ -16,6 +16,7 @@ struct Layers {
   vec3 coatColor; float coat; float coatRoughness; float coatIor; float coatDarkening;
   vec3 fuzzColor; float fuzz; float fuzzRoughness;
   float baseWeight; float anisotropy;
+  float diffuseRoughness; float coatAnisotropy;
 };
 float openSquare(float v) { return v*v; }
 // A dielectric's reflectance at normal incidence, by its index over the

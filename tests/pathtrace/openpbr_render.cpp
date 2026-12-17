@@ -140,6 +140,9 @@ int main(int argc, char **argv) {
   defaults.coatDarkening = 1;
   defaults.fuzzColor = {1, 1, 1};
   defaults.fuzzRoughness = .5f;
+  defaults.transmissionWeight = 1;
+  defaults.transmissionDispersionAbbeNumber = 20;
+  defaults.baseColor = {.8f, .8f, .8f};
   remixapi_MaterialOpenPbrEXT open = defaults;
   remixapi_MaterialInfo material{};
   material.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
@@ -166,19 +169,89 @@ int main(int argc, char **argv) {
   instance.doubleSided = 1;
   for (int i = 0; i < 3; ++i)
     instance.transform.matrix[i][i] = 1;
+  // A checkered wall behind the dome, drawn for the glass captures.
+  bool walled = false;
+  remixapi_InstanceInfo wall{};
+  {
+    std::array<uint8_t, 8 * 8 * 4> checks;
+    for (int i = 0; i < 64; ++i) {
+      const uint8_t v = ((i % 8) + (i / 8)) % 2 ? 255 : 20;
+      checks[i * 4] = checks[i * 4 + 1] = checks[i * 4 + 2] = v;
+      checks[i * 4 + 3] = 255;
+    }
+    remixapi_TextureInfo image{};
+    image.sType = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO;
+    image.hash = 0x20;
+    image.width = image.height = 8;
+    image.depth = image.mipLevels = 1;
+    image.format = REMIXAPI_FORMAT_R8G8B8A8_SRGB;
+    image.data = checks.data();
+    image.dataSize = checks.size();
+    remixapi_TextureHandle handle;
+    ok(api.CreateTexture(&image, &handle));
+    const std::filesystem::path checker("0x20");
+    remixapi_MaterialInfoOpaqueEXT flat{};
+    flat.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
+    flat.albedoConstant = {1, 1, 1};
+    flat.opacityConstant = 1;
+    flat.alphaTestType = 7;
+    flat.roughnessConstant = 1;
+    remixapi_MaterialInfo paint{};
+    paint.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+    paint.pNext = &flat;
+    paint.hash = 21;
+    paint.albedoTexture = checker.c_str();
+    remixapi_MaterialHandle painted;
+    ok(api.CreateMaterial(&paint, &painted));
+    static remixapi_HardcodedVertex corners[4];
+    const float at[4][2] = {{-6, -6}, {6, -6}, {6, 6}, {-6, 6}};
+    for (int i = 0; i < 4; ++i) {
+      corners[i].position[0] = at[i][0];
+      corners[i].position[1] = at[i][1];
+      corners[i].position[2] = 2.5f;
+      corners[i].normal[2] = -1;
+      corners[i].texcoord[0] = at[i][0] * .5f;
+      corners[i].texcoord[1] = at[i][1] * .5f;
+      corners[i].color = 0xffffffff;
+    }
+    static const uint32_t order[] = {0, 1, 2, 0, 2, 3};
+    remixapi_MeshInfoSurfaceTriangles side{};
+    side.vertices_values = corners;
+    side.vertices_count = 4;
+    side.indices_values = order;
+    side.indices_count = 6;
+    side.material = painted;
+    remixapi_MeshInfo flatMesh{};
+    flatMesh.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO;
+    flatMesh.hash = 31;
+    flatMesh.surfaces_values = &side;
+    flatMesh.surfaces_count = 1;
+    remixapi_MeshHandle flatGeometry;
+    ok(api.CreateMesh(&flatMesh, &flatGeometry));
+    wall.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+    wall.mesh = flatGeometry;
+    wall.doubleSided = 1;
+    for (int i = 0; i < 3; ++i)
+      wall.transform.matrix[i][i] = 1;
+  }
   auto frame = remix::test::preparedFrame([&] {
     ok(api.PumpEvents());
     ok(api.SetupCamera(&camera));
     ok(api.DrawLightInstance(sun));
     ok(api.DrawInstance(&instance));
+    if (walled)
+      ok(api.DrawInstance(&wall));
     ok(api.Present(nullptr));
   });
   // The mean linear colour of the dome's centre (seen head-on) and of its
   // rim (seen at grazing angles).
   struct Result {
     std::array<double, 3> centre{}, rim{};
+    std::array<double, 3> corner{}; // the flat corners of the mesh, outside the dome
     double peak = 0; // the brightest pixel's green: the sun's highlight
     double stretch = 0; // the highlight's extent along x over its extent along y
+    double at = 0; // the highlight's place along x, -1 to 1
+    double fringed = 0; // the share of pixels whose red and blue differ by more than a third of their sum
   };
   auto capture = [&](const char *name) {
     ok(api.CreateMaterial(&material, &mat));
@@ -191,7 +264,13 @@ int main(int argc, char **argv) {
     frame();
     int w, h, c;
     ok(remix::test::waitForScreenshot(api, file.c_str(), previous));
-    auto *bytes = stbi_load(file.c_str(), &w, &h, &c, 4);
+    // (A file seen for the first time may still be being written.)
+    stbi_uc *bytes = nullptr;
+    for (int attempt = 0; attempt < 200 && !bytes; ++attempt) {
+      bytes = stbi_load(file.c_str(), &w, &h, &c, 4);
+      if (!bytes)
+        SDL_Delay(10);
+    }
     require(bytes, "Missing OpenPBR screenshot");
     Result result;
     int counts[2] = {};
@@ -210,12 +289,32 @@ int main(int argc, char **argv) {
     // The highlight: the columns and the rows with several pixels above
     // half the peak (a stray bright sample is not the highlight).
     std::vector<int> columns(w), rows(h);
+    double placed = 0, bright = 0;
     for (int y = 0; y < h; ++y)
       for (int x = 0; x < w; ++x)
         if (std::pow(bytes[(y * w + x) * 4 + 1] / 255., 2.2) > .5 * result.peak) {
           ++columns[x];
           ++rows[y];
+          placed += 2. * (x + .5) / w - 1;
+          ++bright;
         }
+    result.at = placed / std::max(bright, 1.);
+    int corners = 0;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        if (std::abs(2. * (x + .5) / w - 1) > .85 && std::abs(2. * (y + .5) / h - 1) > .8) {
+          ++corners;
+          for (int channel = 0; channel < 3; ++channel)
+            result.corner[channel] += std::pow(bytes[(y * w + x) * 4 + channel] / 255., 2.2);
+        }
+    for (double &channel : result.corner)
+      channel /= std::max(corners, 1);
+    int coloured = 0;
+    for (int i = 0; i < w * h; ++i) {
+      const double r = std::pow(bytes[i * 4] / 255., 2.2), b = std::pow(bytes[i * 4 + 2] / 255., 2.2);
+      coloured += std::abs(r - b) > (r + b) / 3 + .01;
+    }
+    result.fringed = double(coloured) / (w * h);
     const auto wide = [](const std::vector<int> &counts) {
       return double(std::count_if(counts.begin(), counts.end(), [](int count) { return count >= 4; }));
     };
@@ -227,6 +326,8 @@ int main(int argc, char **argv) {
     }
     std::printf("%-18s centre %.4f %.4f %.4f  rim %.4f %.4f %.4f  peak %.3f  stretch %.2f\n", name, result.centre[0], result.centre[1],
                 result.centre[2], result.rim[0], result.rim[1], result.rim[2], result.peak, result.stretch);
+    std::printf("%-18s highlight at %.3f  fringed %.4f  corner %.4f %.4f %.4f\n", name, result.at, result.fringed,
+                result.corner[0], result.corner[1], result.corner[2]);
     std::fflush(stdout);
     return result;
   };
@@ -360,6 +461,128 @@ int main(int argc, char **argv) {
   open.specularRoughnessAnisotropy = .8f;
   const auto brushed = capture("metal-anisotropic");
   expect(brushed.stretch > 1.5 * metal.stretch, "Anisotropy does not draw the highlight out along the tangent");
+  // The tangent: a quarter turn, or a tangent map pointing along texture V,
+  // draws the highlight out the other way; the roughness map's blue scales
+  // the anisotropy away.
+  {
+    auto texture = [&](uint64_t id, std::array<uint8_t, 4> pixel) {
+      remixapi_TextureInfo info{};
+      info.sType = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO;
+      info.hash = id;
+      info.width = info.height = info.depth = info.mipLevels = 1;
+      info.format = REMIXAPI_FORMAT_R8G8B8A8_SRGB;
+      info.data = pixel.data();
+      info.dataSize = 4;
+      remixapi_TextureHandle handle;
+      ok(api.CreateTexture(&info, &handle));
+    };
+    open.tangentRotation = .25f;
+    const auto turned = capture("metal-turned");
+    expect(turned.stretch < brushed.stretch / 1.5, "tangentRotation does not turn the anisotropy");
+    open.tangentRotation = 0;
+    texture(0x10, {128, 255, 0, 255});
+    const std::filesystem::path alongV("0x10");
+    material.tangentTexture = alongV.c_str();
+    const auto mapped = capture("metal-tangent-map");
+    expect(mapped.stretch < brushed.stretch / 1.5, "The tangent map does not turn the anisotropy");
+    material.tangentTexture = nullptr;
+    texture(0x11, {255, 255, 0, 255});
+    const std::filesystem::path noBlue("0x11");
+    open.roughnessTexture = noBlue.c_str();
+    const auto unbrushed = capture("metal-roughness-map");
+    expect(unbrushed.stretch < brushed.stretch / 1.5, "The roughness map's blue does not scale the anisotropy");
+    // The coat: its own anisotropy, its own normal (the highlight moves),
+    // its colour map; the specular map's alpha scales the reflection away.
+    open = defaults;
+    opaque.albedoConstant = {.05f, .05f, .05f};
+    opaque.metallicConstant = 0;
+    opaque.roughnessConstant = .5f;
+    open.coatWeight = 1;
+    open.coatRoughness = .3f;
+    const auto coatRound = capture("coat-round");
+    open.coatRoughnessAnisotropy = .8f;
+    const auto coatBrushed = capture("coat-anisotropic");
+    expect(coatBrushed.stretch > 1.5 * coatRound.stretch, "coat_roughness_anisotropy does not draw the coat's highlight out");
+    open.coatRoughnessAnisotropy = 0;
+    open.coatRoughness = .1f;
+    const auto coatFlat = capture("coat-flat");
+    texture(0x12, {64, 128, 220, 255});
+    const std::filesystem::path tilted("0x12");
+    open.coatNormalTexture = tilted.c_str();
+    const auto coatTilted = capture("coat-normal");
+    expect(std::abs(coatTilted.at - coatFlat.at) > .1, "The coat's normal map does not move its highlight");
+    expect(close(coatTilted.rim, coatFlat.rim, .5), "The coat's normal map changed the base");
+    open = defaults;
+    opaque.albedoConstant = {.6f, .6f, .6f};
+    open.coatWeight = 1;
+    texture(0x13, {255, 51, 51, 255});
+    const std::filesystem::path redCoat("0x13");
+    const auto coatWhite = capture("coat-white");
+    open.coatTexture = redCoat.c_str();
+    const auto coatMapped = capture("coat-map");
+    expect(coatMapped.centre[1] < .6 * coatWhite.centre[1] && coatMapped.centre[0] > .7 * coatWhite.centre[0],
+           "The coat map's colour does not tint the base");
+    open = defaults;
+    const auto shiny = capture("specular-on");
+    texture(0x14, {255, 255, 255, 0});
+    const std::filesystem::path noSpecular("0x14");
+    open.specularTexture = noSpecular.c_str();
+    const auto dull = capture("specular-map");
+    expect(dull.centre[0] < shiny.centre[0] * .98, "The specular map's alpha does not scale the reflection");
+    opaque.metallicConstant = 0;
+  }
+  // An OpenPBR glass: the struct on a translucent body, the checkered wall
+  // seen through the mesh's flat corners (the dome bends the view away).
+  {
+    remixapi_MaterialInfoTranslucentEXT body{};
+    body.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
+    body.refractiveIndex = 1.5f;
+    body.transmittanceColor = {.9f, .9f, .9f};
+    body.transmittanceMeasurementDistance = 2;
+    walled = true;
+    open = defaults;
+    open.pNext = &body;
+    open.transmissionWeight = 1;
+    open.baseColor = {.8f, .8f, .8f};
+    const auto glass = capture("glass");
+    // A red coat tints what is seen through it.
+    open.coatWeight = 1;
+    open.coatColor = {1, .2f, .2f};
+    const auto glassCoat = capture("glass-coat");
+    expect(glassCoat.corner[1] < .7 * glass.corner[1] && glassCoat.corner[0] > .6 * glass.corner[0],
+           "A coat's colour does not tint what a glass transmits");
+    // Part transmission: the rest is the base's colour, lit.
+    open = defaults;
+    open.pNext = &body;
+    open.transmissionWeight = .2f;
+    open.baseColor = {1, .05f, .05f};
+    const auto glassPart = capture("glass-part");
+    expect(glassPart.corner[2] < .6 * glass.corner[2] && glassPart.corner[0] > 1.5 * glassPart.corner[2],
+           "transmission_weight does not leave an opaque share of the base's colour");
+    // Scatter: the body lit in the scattered colour.
+    open = defaults;
+    open.pNext = &body;
+    open.transmissionWeight = 1;
+    open.baseColor = {.8f, .8f, .8f};
+    body.transmittanceColor = {.5f, .5f, .5f};
+    body.transmittanceMeasurementDistance = 1;
+    const auto glassGrey = capture("glass-grey");
+    open.transmissionScatter = {0, .9f, 0};
+    const auto glassScatter = capture("glass-scatter");
+    expect(glassScatter.corner[1] / glassScatter.corner[0] > 1.3 * glassGrey.corner[1] / glassGrey.corner[0],
+           "transmission_scatter does not light the body in its colour");
+    // Dispersion: the wall's checks seen through the dome get coloured edges.
+    open.transmissionScatter = {0, 0, 0};
+    body.transmittanceColor = {.95f, .95f, .95f};
+    body.transmittanceMeasurementDistance = 4;
+    const auto glassSharp = capture("glass-sharp");
+    open.transmissionDispersionScale = 1;
+    open.transmissionDispersionAbbeNumber = 4;
+    const auto glassDispersed = capture("glass-dispersed");
+    expect(glassDispersed.fringed > glassSharp.fringed + .005, "transmission_dispersion draws no coloured edges");
+    walled = false;
+    open = defaults;
+  }
   // Traced primary rays agree with the rasterized ones.
   opaque.albedoConstant = {.6f, .6f, .6f};
   opaque.metallicConstant = 0;
