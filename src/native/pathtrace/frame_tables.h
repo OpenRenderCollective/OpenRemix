@@ -514,7 +514,8 @@ namespace remix::trace {
   };
   // Byte layouts of the SHARC geometry and scene signatures.
   constexpr size_t staticInstanceBytes = 8 + 4 + sizeof(scene::Matrix) + sizeof(uintptr_t) + 8 + 8;
-  constexpr size_t staticSurfaceBytes = 4 * 4 * 4 + 2 * 4 * 4 + 8 * 4 + sizeof(SheetMaterial);
+  constexpr size_t staticSurfaceBytes =
+      4 * 4 * 4 + 2 * 4 * 4 + sizeof(TraceSurface::layers) + sizeof(SheetMaterial);
   constexpr size_t dynamicInstanceBytes = 8 + 4 + sizeof(scene::Matrix) + 8 + 8;
   constexpr size_t sceneInstanceBytes = sizeof(scene::Matrix) + 8 + 8 + 4 + 4;
   constexpr size_t sceneSurfaceBytes = offsetof(TraceSurface, previousVertices);
