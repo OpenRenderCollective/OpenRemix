@@ -21,6 +21,7 @@
  */
 
 #include "runtime/runtime.h"
+#include "runtime/memory_priority.h"
 #include "forward/probes/cube_storage.h"
 #include "upscale/ngx.h"
 #include "upscale/xess.h"
@@ -385,6 +386,42 @@ namespace remix {
                      supportsDeviceExtension(selection.physicalDevice, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (!m_traceSupported)
       features.pNext = nullptr;
+    // Residency priorities (see runtime/memory_priority.h): render targets stay
+    // in video memory while the process is over budget. Pageable device-local
+    // memory lets the driver page by those priorities instead of failing or
+    // placing new allocations in system memory.
+    VkPhysicalDeviceMemoryPriorityFeaturesEXT memoryPriority = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
+    VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
+    memory::g_priorityEnabled = false;
+    if (m_instanceApiVersion >= VK_API_VERSION_1_1 &&
+        supportsDeviceExtension(selection.physicalDevice, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME)) {
+      const bool pageableSupported =
+          supportsDeviceExtension(selection.physicalDevice, VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
+      if (pageableSupported)
+        memoryPriority.pNext = &pageable;
+      VkPhysicalDeviceFeatures2 available = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                             .pNext = &memoryPriority};
+      vkGetPhysicalDeviceFeatures2(selection.physicalDevice, &available);
+      if (memoryPriority.memoryPriority) {
+        memory::g_priorityEnabled = true;
+        auto enable = [&](const char *name) {
+          if (std::none_of(extensions.begin(), extensions.end(), [&](auto p) { return std::strcmp(p, name) == 0; }))
+            extensions.push_back(name);
+        };
+        enable(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
+        memoryPriority.pNext = nullptr;
+        if (pageableSupported && pageable.pageableDeviceLocalMemory) {
+          enable(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
+          pageable.pNext = features.pNext;
+          memoryPriority.pNext = &pageable;
+        } else {
+          memoryPriority.pNext = features.pNext;
+        }
+        features.pNext = &memoryPriority;
+      }
+    }
     const auto ngxExtensions = m_ngx->deviceExtensions(m_instance, selection.physicalDevice);
     if (m_ngx->capabilities().sdk) {
       // NGX initialization can create its own shaders even when the renderer's

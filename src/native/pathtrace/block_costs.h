@@ -17,6 +17,14 @@ namespace remix::trace {
     const char *reason = "";
   };
   inline SparseState g_sparseState;
+  // The raster G-buffer's draws in the last frame (diagnostics; recordPrimary):
+  // recorded (in view), of them solid (early depth before shading) and with
+  // a relief field, and their triangles; and the draws frustum culling left out.
+  struct PrimaryState {
+    uint64_t draws = 0, solid = 0, blended = 0, culled = 0;
+    uint64_t triangles = 0, solidTriangles = 0, blendedTriangles = 0;
+  };
+  inline PrimaryState g_primaryState;
   // Sheet tiles (sheet_tiles.cpp) in the last traced frame (diagnostics):
   // whether the sheet passes launched over their tiles, otherwise why not (a
   // string literal), and the error their pipelines failed with (0: none).

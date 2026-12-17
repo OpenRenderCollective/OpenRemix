@@ -1,5 +1,6 @@
 #include "denoise/gpu.h"
 #include "denoise/shaders/embedded.h"
+#include "runtime/memory_priority.h"
 #include "runtime/pipelines.h"
 #include <algorithm>
 #include <cstring>
@@ -112,7 +113,9 @@ namespace remix::denoise {
     check(vkCreateImage(device, &ci, nullptr, &t->image));
     VkMemoryRequirements r;
     vkGetImageMemoryRequirements(device, t->image, &r);
+    memory::RenderTargetPriority priority;
     VkMemoryAllocateInfo ai{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                            .pNext = priority.chain(nullptr),
                             .allocationSize = r.size,
                             .memoryTypeIndex = memoryType(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
     check(vkAllocateMemory(device, &ai, nullptr, &t->memory));

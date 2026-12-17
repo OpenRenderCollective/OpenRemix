@@ -3,6 +3,7 @@
 #include "sky/renderer.h"
 #endif
 #include "pathtrace/shader_code.h"
+#include "runtime/memory_priority.h"
 #include "runtime/pipelines.h"
 #include "upscale/ngx.h"
 #include "upscale/shaders/blit_frag.h"
@@ -270,8 +271,10 @@ namespace remix {
     check(vkCreateImage(device, &info, nullptr, &out->handle));
     VkMemoryRequirements requirements;
     vkGetImageMemoryRequirements(device, out->handle, &requirements);
+    memory::RenderTargetPriority priority;
     VkMemoryAllocateInfo allocate = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
+                                     .pNext = priority.chain(nullptr),
+                                     .allocationSize = requirements.size,
                                      .memoryTypeIndex =
                                          memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
     check(vkAllocateMemory(device, &allocate, nullptr, &out->memory));
@@ -303,8 +306,10 @@ namespace remix {
     check(vkCreateImage(device, &info, nullptr, &out->handle));
     VkMemoryRequirements requirements;
     vkGetImageMemoryRequirements(device, out->handle, &requirements);
+    memory::RenderTargetPriority priority;
     VkMemoryAllocateInfo allocate = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
+                                     .pNext = priority.chain(nullptr),
+                                     .allocationSize = requirements.size,
                                      .memoryTypeIndex =
                                          memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
     check(vkAllocateMemory(device, &allocate, nullptr, &out->memory));

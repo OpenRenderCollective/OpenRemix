@@ -262,6 +262,17 @@ namespace {
               std::snprintf(line, sizeof(line), "# sparse rendering: off (%s)\n", sparse.reason);
             text += line;
           }
+          {
+            const auto p = remix::trace::g_primaryState;
+            std::snprintf(line, sizeof(line),
+                          "# G-buffer draws in view %llu (%llu triangles): solid %llu (%llu triangles), blended %llu "
+                          "(%llu triangles); culled %llu\n",
+                          (unsigned long long)p.draws, (unsigned long long)p.triangles, (unsigned long long)p.solid,
+                          (unsigned long long)p.solidTriangles, (unsigned long long)p.blended,
+                          (unsigned long long)p.blendedTriangles,
+                          (unsigned long long)p.culled);
+            text += line;
+          }
           if (const auto tiles = remix::trace::g_sheetTileState; tiles.requested) {
             if (tiles.active)
               std::snprintf(line, sizeof(line), "# sheet tiles: on\n");
