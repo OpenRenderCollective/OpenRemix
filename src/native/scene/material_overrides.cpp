@@ -208,6 +208,8 @@ namespace remix::scene {
       out.transmissionWeight = clampFinite(in.transmissionWeight, 0.0f, 1.0f, 1.0f);
       out.dispersionScale = clampFinite(in.dispersionScale, 0.0f, 1.0f, 0.0f);
       out.dispersionAbbe = clampFinite(in.dispersionAbbe, 1e-3f, 1e6f, 20.0f);
+      out.coatTangentRotation = clampFinite(in.coatTangentRotation, 0.0f, 1.0f, 0.0f);
+      out.scatterAnisotropy = clampFinite(in.scatterAnisotropy, -.95f, .95f, 0.0f);
       for (int c = 0; c < 3; ++c) {
         out.scatter[c] = clampFinite(in.scatter[c], 0.f, 1.f, 0.f);
         out.baseColor[c] = clampFinite(in.baseColor[c], 0.f, 1.f, .8f);
@@ -220,7 +222,8 @@ namespace remix::scene {
     }
 
     // --- Subsurface scattering ---
-    if (ov.overrideSubsurface && !m->transmission) {
+    // (On a glass: with OpenPBR's layers, the subsurface of its share that does not transmit.)
+    if (ov.overrideSubsurface && (!m->transmission || m->openPbr.enabled)) {
       auto &sss = m->subsurface;
       sss.weight = clampFinite(ov.sssWeight, 0.f, 1.f, 0.f);
       sss.diffusionProfile = ov.sssDiffusionProfile;

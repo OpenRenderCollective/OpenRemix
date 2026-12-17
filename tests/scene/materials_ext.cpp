@@ -1110,6 +1110,8 @@ namespace {
     invalid([&] { open.tangentRotation = -1; });
     invalid([&] { open.transmissionWeight = 2; });
     invalid([&] { open.transmissionDispersionAbbeNumber = -1; });
+    invalid([&] { open.coatTangentRotation = 2; });
+    invalid([&] { open.transmissionScatterAnisotropy = -2; });
     // Not with PBR shading switched off.
     remixapi_MaterialInfoPbrEXT pbr{};
     pbr.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_EXT;
@@ -1137,6 +1139,25 @@ namespace {
                 glass->openPbr.dispersionScale == 1 && glass->openPbr.dispersionAbbe == 20 &&
                 glass->openPbr.coatWeight == 1,
             "OpenPBR: a glass's layers and transmission");
+    // A glass's subsurface: of its share that does not transmit.
+    remixapi_MaterialInfoOpaqueSubsurfaceEXT under{};
+    under.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SUBSURFACE_EXT;
+    under.pNext = &translucent;
+    under.subsurfaceDiffusionProfile = 1;
+    under.subsurfaceRadius = {1, 1, 1};
+    under.subsurfaceRadiusScale = 1;
+    under.subsurfaceTransmittanceColor = {1, 1, 1};
+    open.pNext = &under;
+    open.transmissionScatterAnisotropy = .5f;
+    r.createMaterial(info, handle);
+    const auto scattering = drawn(r, quad(r, 0xc3, handle));
+    require(scattering->openPbr.enabled && scattering->subsurface.weight > 0 &&
+                scattering->openPbr.scatterAnisotropy == .5f,
+            "OpenPBR: a glass's subsurface and scatter anisotropy");
+    // On a glass without the layers it is not read.
+    info.pNext = &under;
+    r.createMaterial(info, handle);
+    require(drawn(r, quad(r, 0xc4, handle))->subsurface.weight == 0, "OpenPBR: a plain glass has no subsurface");
   }
 
   // Subsurface scattering: RTX Remix's controls, and OpenRemix's weight.

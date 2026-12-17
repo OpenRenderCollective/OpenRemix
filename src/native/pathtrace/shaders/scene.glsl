@@ -58,7 +58,7 @@ struct Surface {
   // The draw's object-to-world transform this frame (frame_tables.h).
   mat4 model;
   // remixapi_MaterialOpenPbrEXT (frame_tables.h layerFields; zero without it).
-  uvec4 layers0,layers1,layers2,layers3;
+  uvec4 layers0,layers1,layers2,layers3,layers4;
 };
 // Shading reads the AS index order directly. Only debug identity needs the
 // original triangle mapping; motion still addresses the original vertex array.
@@ -601,6 +601,14 @@ vec2 sheetTintUv(SheetMaterial sheet, vec2 uv) {
   return uv + vec2(sheet.depth.w, sheet.parameters.w) * frame.animationTime;
 }
 vec3 sheetTransmission(Surface s, vec4 color, uint triangle, vec2 bary, float cosine, float t) {
+  // An OpenPBR glass (frame_tables.h layerFields): the share that transmits, through its coat's tint (the
+  // constants: a shadow reads no layer maps), and a scattering body's extinction.
+  vec3 layers=vec3(1);
+  if ((s.layers2.w&512u)!=0u) {
+    vec4 coat=unpackUnorm4x8(s.layers0.z);
+    layers=unpackUnorm4x8(s.layers2.w).x*mix(vec3(1),unpackUnorm4x8(s.layers0.w).rgb*(1-coat.z*.25),coat.x);
+    color.rgb=min(color.rgb,exp(-unpackUnorm4x8(s.layers3.y).rgb));
+  }
   if ((s.material.x & measuredSheetMaterialFlag) != 0u && frame.sheetMaterials != 0) {
     SheetMaterial sheet = SheetMaterials(frame.sheetMaterials).data[s.textureState.x];
     // Light visibility has no camera footprint. Do not inherit UV gradients
@@ -608,15 +616,7 @@ vec3 sheetTransmission(Surface s, vec4 color, uint triangle, vec2 bary, float co
     vec2 uv = sheetTintUv(sheet, intersectionUV(s, triangle, bary)) * s.uv.xy + s.uv.zw;
     vec3 tint = textureLod(textures[nonuniformEXT(s.textureState.x)], uv, 0).rgb;
     vec3 depth = min(sheet.depth.rgb - log(clamp(tint, vec3(1e-6), vec3(1))) * sheet.parameters.z, vec3(80));
-    return dielectricSheet(depth, 1, cosine, 1, sheet.parameters.x).transmission;
-  }
-  // An OpenPBR glass (frame_tables.h layerFields): the share that transmits, through its coat's tint (the
-  // constants: a shadow reads no layer maps).
-  vec3 layers=vec3(1);
-  if ((s.layers2.w&512u)!=0u) {
-    vec4 coat=unpackUnorm4x8(s.layers0.z);
-    layers=unpackUnorm4x8(s.layers2.w).x*mix(vec3(1),unpackUnorm4x8(s.layers0.w).rgb*(1-coat.z*.25),coat.x);
-    if ((s.layers2.w&256u)!=0u) color.rgb=vec3(unpackHalf2x16(s.layers3.y),unpackHalf2x16(s.layers3.z).x);
+    return layers*dielectricSheet(depth, 1, cosine, 1, sheet.parameters.x).transmission;
   }
   if ((s.state.w&8)!=0 && s.pbr.w!=0) {
     vec2 body=unpackHalf2x16(floatBitsToUint(s.pbr.w));

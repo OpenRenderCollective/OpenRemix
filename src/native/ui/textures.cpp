@@ -713,6 +713,12 @@ namespace {
               ImGui::SetTooltip("Turns the tangent (texture U, or the tangent map's direction) about the normal:\n"
                                 "0.25 is a quarter turn. The coat's anisotropy follows it too.");
           }
+          if (l.coatWeight > 0.f && l.coatAnisotropy > 0.f) {
+            changed |= remix::ui::SliderFloat("Coat tangent rotation", &l.coatTangentRotation, 0.f, 1.f, "%.3f");
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("Turns the coat's own tangent (the coat tangent map's direction, else the base's\n"
+                                "tangent) about the coat's normal.");
+          }
           ImGui::SeparatorText("Coat");
           changed |= remix::ui::SliderFloat("Coat weight", &l.coatWeight, 0.f, 1.f, "%.2f");
           if (l.coatWeight > 0.f) {
@@ -739,6 +745,12 @@ namespace {
             if (ImGui::IsItemHovered())
               ImGui::SetTooltip("The body's scattering over its transmittance distance: a murky body, lit in this\n"
                                 "colour's light. Bodies only (not thin walls or fog bodies).");
+            if (l.scatter[0] > 0.f || l.scatter[1] > 0.f || l.scatter[2] > 0.f) {
+              changed |= remix::ui::SliderFloat("Scatter anisotropy", &l.scatterAnisotropy, -.95f, .95f, "%.2f");
+              if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Above 0 the body scatters light on along its way (it glows lit from behind);\n"
+                                  "below, back toward where it came from.");
+            }
             changed |= remix::ui::SliderFloat("Dispersion", &l.dispersionScale, 0.f, 1.f, "%.2f");
             if (l.dispersionScale > 0.f)
               changed |= remix::ui::SliderFloat("Abbe number", &l.dispersionAbbe, 5.f, 90.f, "%.0f");
@@ -776,17 +788,26 @@ namespace {
           mapField("Roughness map", ov.layerRoughnessMap,
                    "Red scales diffuse roughness, green fuzz roughness, blue anisotropy.");
           mapField("Coat normal map", ov.layerCoatNormalMap,
-                   "The coat's own normal map, read as the material's normal map is. Empty: the coat\n"
-                   "follows the base's normal.");
+                   "The coat's own normal map, read as the material's normal map is. Empty: a smooth\n"
+                   "coat, whatever the base's normal map (give that map here for a coat that follows it).");
           mapField("Tangent map", ov.layerTangentMap,
                    "The anisotropy's direction in the texture's plane: red along U, green along V, 0.5 is zero.");
+          mapField("Coat tangent map", ov.layerCoatTangentMap,
+                   "The coat's own anisotropy direction, read as the tangent map is. Empty: the base's tangent.");
+          mapField("Index map", ov.layerIndexMap,
+                   "Red scales specular IOR above 1, green coat IOR above 1, blue coat darkening.");
+          if (effectiveTranslucent) {
+            mapField("Transmission map", ov.layerTransmissionMap,
+                     "Red scales transmission weight, green dispersion.");
+            mapField("Scatter map", ov.layerScatterMap, "Colour scales the body's scattering.");
+          }
           ImGui::Unindent();
         }
       }
     }
 
-    // 7. Subsurface Scattering
-    if (!effectiveTranslucent) {
+    // 7. Subsurface Scattering (a glass's: with OpenPBR's layers, of its share that does not transmit)
+    if (!effectiveTranslucent || ov.overrideLayers) {
       const ImGuiTreeNodeFlags sssFlags = ov.overrideSubsurface ? ImGuiTreeNodeFlags_DefaultOpen : 0;
       if (remix::ui::Panel panel{"Subsurface Scattering", sssFlags}) {
         if (remix::ui::Checkbox("Override subsurface", &ov.overrideSubsurface)) {

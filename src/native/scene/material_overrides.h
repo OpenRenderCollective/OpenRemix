@@ -97,7 +97,7 @@ namespace remix::scene {
     // the hash of a texture the game uploaded. Empty keeps the material's own
     // map. NativeResources loads them; layers' own texture pointers stay empty.
     std::string layerWeightMap, layerTintMap, layerSpecularMap, layerCoatMap, layerRoughnessMap, layerCoatNormalMap,
-        layerTangentMap;
+        layerTangentMap, layerCoatTangentMap, layerIndexMap, layerTransmissionMap, layerScatterMap;
 
     // Subsurface scattering
     bool overrideSubsurface = false;

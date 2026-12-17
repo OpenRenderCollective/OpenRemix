@@ -71,8 +71,11 @@ namespace remix::scene {
       add(l.baseColor);
       add(l.dispersionScale);
       add(l.dispersionAbbe);
+      add(l.coatTangentRotation);
+      add(l.scatterAnisotropy);
       for (const auto *map : {&l.specularTexture, &l.coatTexture, &l.roughnessTexture, &l.coatNormalTexture,
-                              &l.tangentTexture})
+                              &l.tangentTexture, &l.coatTangentTexture, &l.indexTexture, &l.transmissionTexture,
+                              &l.scatterTexture})
         if (*map)
           add((*map)->fingerprint());
     }

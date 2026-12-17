@@ -2161,7 +2161,7 @@ typedef struct remixapi_MaterialSubsurfaceWeightEXT {
   float weight;
 } remixapi_MaterialSubsurfaceWeightEXT;
 
-// Optional pNext on an opaque MaterialInfo: the surface as an OpenPBR Surface
+// Optional pNext on a MaterialInfo: the surface as an OpenPBR Surface
 // (Academy Software Foundation, specification 1.1), the parameters the
 // material's other structs lack. Path tracing only; other renderers shade
 // the material as without it. It enables PBR shading
@@ -2201,8 +2201,9 @@ typedef struct remixapi_MaterialSubsurfaceWeightEXT {
 // geometry_tangent is the direction texture U runs in, turned by
 // tangentRotation, or by the material's tangentTexture (remixapi_MaterialInfo;
 // its red and green the direction in the texture's plane, 0.5 the zero) and
-// then by tangentRotation. geometry_coat_tangent is the same direction about
-// the coat's normal.
+// then by tangentRotation. geometry_coat_tangent is that direction, or
+// coatTangentTexture's (read the same way), turned by coatTangentRotation
+// about the coat's normal.
 // Optional maps (named as material textures are, null or empty for none;
 // sampled as the material's other maps are) scale fields per texel:
 //   weightTexture     coatWeight by its red channel, fuzzWeight by its green
@@ -2215,7 +2216,10 @@ typedef struct remixapi_MaterialSubsurfaceWeightEXT {
 //                     by its green one, specularRoughnessAnisotropy by its
 //                     blue one
 // and coatNormalTexture is geometry_coat_normal, a normal map read as the
-// material's own is (none: the coat lies on the base's normal).
+// material's own is (none: a smooth coat, on the surface's normal whatever
+// the base's normal map; give that map here for a coat that follows it).
+// On a translucent material, remixapi_MaterialInfoOpaqueSubsurfaceEXT in the
+// chain is the subsurface of the share that does not transmit.
 // Approximations (docs/features/openpbr.md): the coat's tint deepens by the
 // angle the surface is seen at, not the light's.
 #define REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT ((remixapi_StructType)0x7fff107c)
@@ -2239,6 +2243,16 @@ typedef struct remixapi_MaterialOpenPbrEXT {
   float transmissionDispersionScale, transmissionDispersionAbbeNumber;
   remixapi_Float3D baseColor;
   remixapi_Path specularTexture, coatTexture, roughnessTexture, coatNormalTexture;
+  // coatTangentRotation 0..1 (0): geometry_coat_tangent, the coat's tangent
+  // (coatTangentTexture's direction, else the base's tangent as turned) turned
+  // about the coat's normal, in turns. transmissionScatterAnisotropy -1..1
+  // (0): transmission_scatter_anisotropy. indexTexture (data): specularIor
+  // less one times its red, coatIor less one times its green, coatDarkening
+  // times its blue. transmissionTexture (data): transmissionWeight times its
+  // red, transmissionDispersionScale times its green. scatterTexture (data):
+  // transmissionScatter times its colour.
+  float coatTangentRotation, transmissionScatterAnisotropy;
+  remixapi_Path coatTangentTexture, indexTexture, transmissionTexture, scatterTexture;
 } remixapi_MaterialOpenPbrEXT;
 
 // Optional pNext on LightInfo (sphere, rect, disk and cylinder lights): an IES

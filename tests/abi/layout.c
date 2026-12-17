@@ -60,7 +60,7 @@ _Static_assert(sizeof(remixapi_MaterialNormalScrollEXT) == 48, "Normal scroll AB
 _Static_assert(sizeof(remixapi_MaterialIridescenceEXT) == 64, "Iridescence ABI");
 _Static_assert(sizeof(remixapi_MaterialSubsurfaceWeightEXT) == 24, "Subsurface weight ABI");
 _Static_assert(offsetof(remixapi_MaterialSubsurfaceWeightEXT, weight) == 16, "Subsurface weight");
-_Static_assert(sizeof(remixapi_MaterialOpenPbrEXT) == 192, "OpenPBR ABI");
+_Static_assert(sizeof(remixapi_MaterialOpenPbrEXT) == 232, "OpenPBR ABI");
 _Static_assert(offsetof(remixapi_MaterialOpenPbrEXT, baseWeight) == 16 &&
                    offsetof(remixapi_MaterialOpenPbrEXT, coatWeight) == 48 &&
                    offsetof(remixapi_MaterialOpenPbrEXT, fuzzRoughness) == 92 &&
@@ -70,7 +70,10 @@ _Static_assert(offsetof(remixapi_MaterialOpenPbrEXT, baseWeight) == 16 &&
                    offsetof(remixapi_MaterialOpenPbrEXT, transmissionDispersionAbbeNumber) == 140 &&
                    offsetof(remixapi_MaterialOpenPbrEXT, baseColor) == 144 &&
                    offsetof(remixapi_MaterialOpenPbrEXT, specularTexture) == 160 &&
-                   offsetof(remixapi_MaterialOpenPbrEXT, coatNormalTexture) == 184,
+                   offsetof(remixapi_MaterialOpenPbrEXT, coatNormalTexture) == 184 &&
+                   offsetof(remixapi_MaterialOpenPbrEXT, coatTangentRotation) == 192 &&
+                   offsetof(remixapi_MaterialOpenPbrEXT, coatTangentTexture) == 200 &&
+                   offsetof(remixapi_MaterialOpenPbrEXT, scatterTexture) == 224,
                "OpenPBR fields");
 _Static_assert(sizeof(remixapi_CameraMediumEXT) == 40, "Camera medium ABI");
 _Static_assert(sizeof(remixapi_USDLoadOptionsEXT) == 32, "USD load version 1 ABI");

@@ -200,7 +200,13 @@ namespace remix::usd {
               {"coat_texture", ""},
               {"roughness_texture", ""},
               {"coat_normal_texture", ""},
-              {"tangent_texture", ""}};
+              {"tangent_texture", ""},
+              {"coat_tangent_rotation", number("coatTangentRotation", 0.f)},
+              {"transmission_scatter_anisotropy", number("transmissionScatterAnisotropy", 0.f)},
+              {"coat_tangent_texture", ""},
+              {"index_texture", ""},
+              {"transmission_texture", ""},
+              {"scatter_texture", ""}};
     }
     // The image file an OpenPBR Surface input is connected to: through node
     // graph outputs and a normal map node to a MaterialX image node (or a
@@ -281,34 +287,20 @@ namespace remix::usd {
                                  {"strength", film},
                                  {"ior", number("inputs:thin_film_ior", 1.4f)},
                                  {"texture", ""}};
-      if (glass) {
-        if (number("inputs:subsurface_weight", 0.f) > 0)
-          warnings.push_back("Ignored the subsurface of " + where + ": a transmissive surface has none");
-        if (number("inputs:transmission_scatter_anisotropy", 0.f) != 0)
-          warnings.push_back("Ignored transmission_scatter_anisotropy on " + where +
-                             ": a body's scattered light has no direction");
-        if (attribute(shader, "inputs:geometry_thin_walled", false))
-          warnings.push_back("The coat, fuzz and transmission weight of " + where +
-                             " are not rendered: a thin wall is a measured sheet");
-        auto &layers = result["extensions"]["openpbr"] = openpbr_layers(shader, "inputs:", true);
-        layers["transmission_weight"] = std::clamp(transmission, 0.f, 1.f);
-        const auto coat = connected_image(shader, "inputs:coat_weight", warnings);
-        layers["weight_texture"] = coat.empty() ? connected_image(shader, "inputs:fuzz_weight", warnings) : coat;
-        layers["tint_texture"] = connected_image(shader, "inputs:fuzz_color", warnings);
-        layers["coat_texture"] = connected_image(shader, "inputs:coat_color", warnings);
-        layers["coat_normal_texture"] = connected_image(shader, "inputs:geometry_coat_normal", warnings);
-        return result;
-      }
       // OpenPBR's subsurface as a diffusion profile: the radius (a length in
       // the stage's units) times its scale per channel, the runtime's scale
       // counting tenths of a millimetre. Its colour is the surface's: a
       // connected image replaces the albedo, a constant takes the base
       // colour's place by the weight where no image gives the albedo.
-      if (const float weight = std::clamp(number("inputs:subsurface_weight", 0.f), 0.f, 1.f); weight > 0) {
+      // (On a glass: of the share that does not transmit, whose colour is the layers' base colour.)
+      const auto subsurface = [&](bool glass) {
+        const float weight = std::clamp(number("inputs:subsurface_weight", 0.f), 0.f, 1.f);
+        if (weight <= 0)
+          return;
         const auto scale = attribute(shader, "inputs:subsurface_radius_scale", GfVec3f(1.f, .5f, .25f));
         const auto inside = attribute(shader, "inputs:subsurface_color", GfVec3f(.8f));
         const auto image = connected_image(shader, "inputs:subsurface_color", warnings);
-        if (image.empty() && result["albedo_texture"].get<std::string>().empty())
+        if (!glass && image.empty() && result["albedo_texture"].get<std::string>().empty())
           result["albedo"] = {color[0] + (inside[0] - color[0]) * weight, color[1] + (inside[1] - color[1]) * weight,
                               color[2] + (inside[2] - color[2]) * weight};
         const double metres = UsdGeomGetStageMetersPerUnit(prim.GetStage());
@@ -322,11 +314,33 @@ namespace remix::usd {
             {"transmittance", {1.f, 1.f, 1.f}},
             {"measurement_distance", 0.f},
             {"single_scattering_albedo", {.5f, .5f, .5f}},
-            {"transmittance_texture", image},
+            {"transmittance_texture", glass ? std::string() : image},
             {"thickness_texture", ""},
             {"single_scattering_texture", ""},
             {"radius_texture", ""}};
+      };
+      if (glass) {
+        subsurface(true);
+        auto &layers = result["extensions"]["openpbr"] = openpbr_layers(shader, "inputs:", true);
+        layers["transmission_weight"] = std::clamp(transmission, 0.f, 1.f);
+        const auto coat = connected_image(shader, "inputs:coat_weight", warnings);
+        layers["weight_texture"] = coat.empty() ? connected_image(shader, "inputs:fuzz_weight", warnings) : coat;
+        layers["tint_texture"] = connected_image(shader, "inputs:fuzz_color", warnings);
+        layers["coat_texture"] = connected_image(shader, "inputs:coat_color", warnings);
+        layers["coat_normal_texture"] = connected_image(shader, "inputs:geometry_coat_normal", warnings);
+        layers["coat_tangent_texture"] = connected_image(shader, "inputs:geometry_coat_tangent", warnings);
+        // A connected transmission_weight or transmission_scatter image is the map, its constant then one.
+        if (const auto map = connected_image(shader, "inputs:transmission_weight", warnings); !map.empty()) {
+          layers["transmission_texture"] = map;
+          layers["transmission_weight"] = 1.f;
+        }
+        if (const auto map = connected_image(shader, "inputs:transmission_scatter", warnings); !map.empty()) {
+          layers["scatter_texture"] = map;
+          layers["transmission_scatter"] = {1.f, 1.f, 1.f};
+        }
+        return result;
       }
+      subsurface(false);
       auto &layers = result["extensions"]["openpbr"] = openpbr_layers(shader, "inputs:", true);
       // One map holds both weights (coat in red, fuzz in green): a connected
       // coat_weight image, else fuzz_weight's.
@@ -343,6 +357,7 @@ namespace remix::usd {
       layers["coat_texture"] = connected_image(shader, "inputs:coat_color", warnings);
       layers["coat_normal_texture"] = connected_image(shader, "inputs:geometry_coat_normal", warnings);
       layers["tangent_texture"] = connected_image(shader, "inputs:geometry_tangent", warnings);
+      layers["coat_tangent_texture"] = connected_image(shader, "inputs:geometry_coat_tangent", warnings);
       const bool coated = layers.value("coat_weight", 0.f) > 0, fuzzed = layers.value("fuzz_weight", 0.f) > 0;
       if (coat.empty() ? !fuzz.empty() && coated : fuzzed && fuzz != coat)
         warnings.push_back("The coat and fuzz weights of " + prim.GetPath().GetString() +
@@ -506,7 +521,11 @@ namespace remix::usd {
                   std::pair{"coat_texture", "openremix:openpbr:coatTexture"},
                   std::pair{"roughness_texture", "openremix:openpbr:roughnessTexture"},
                   std::pair{"coat_normal_texture", "openremix:openpbr:coatNormalTexture"},
-                  std::pair{"tangent_texture", "openremix:openpbr:tangentTexture"}})
+                  std::pair{"tangent_texture", "openremix:openpbr:tangentTexture"},
+                  std::pair{"coat_tangent_texture", "openremix:openpbr:coatTangentTexture"},
+                  std::pair{"index_texture", "openremix:openpbr:indexTexture"},
+                  std::pair{"transmission_texture", "openremix:openpbr:transmissionTexture"},
+                  std::pair{"scatter_texture", "openremix:openpbr:scatterTexture"}})
               extensions["openpbr"][key] = texture(shader, name, warnings);
             break;
           }

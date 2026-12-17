@@ -198,7 +198,8 @@ int main(int argc, char **argv) {
                       "inputs:transmission_weight = 0.75\ncolor3f inputs:transmission_color = (0.5, 0.75, 1)"
                       "\nfloat inputs:transmission_depth = 4\ncolor3f inputs:transmission_scatter = (0.25, 0, 0)"
                       "\nfloat inputs:transmission_dispersion_scale = 0.5"
-                      "\nfloat inputs:transmission_dispersion_abbe_number = 30");
+                      "\nfloat inputs:transmission_dispersion_abbe_number = 30"
+                      "\nfloat inputs:transmission_scatter_anisotropy = 0.5");
         std::ofstream(image) << "image";
         std::ofstream(path) << glass;
         auto window = usd::load({path.string()});
@@ -206,12 +207,13 @@ int main(int argc, char **argv) {
         std::filesystem::remove(image);
         const auto &pane = window.scene["materials"].at(0);
         require(pane["kind"] == "translucent" && pane["transmittance"][1] == .75 && pane["transmittance_distance"] == 4 &&
-                    std::abs(pane["ior"].get<float>() - 1.8f) < 1e-6f && !pane.contains("subsurface"),
+                    std::abs(pane["ior"].get<float>() - 1.8f) < 1e-6f && pane.at("subsurface")["weight"] == .5,
                 "a transmissive OpenPBR Surface shader in the material JSON");
         const auto &layers = pane.at("extensions").at("openpbr");
         require(layers["transmission_weight"] == .75 && layers["coat_weight"] == 1 &&
                     layers["transmission_scatter"][0] == .25 && layers["transmission_dispersion_scale"] == .5 &&
                     layers["transmission_dispersion_abbe_number"] == 30 &&
+                    layers["transmission_scatter_anisotropy"] == .5 &&
                     !layers["weight_texture"].get<std::string>().empty(),
                 "a transmissive OpenPBR Surface shader's layers in the material JSON");
       }

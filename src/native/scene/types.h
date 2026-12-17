@@ -359,6 +359,14 @@ namespace remix {
         // fuzz's by its green, the anisotropy by its blue; coatNormalTexture:
         // the coat's normal map; tangentTexture: the tangent's direction.
         std::shared_ptr<Texture> specularTexture, coatTexture, roughnessTexture, coatNormalTexture, tangentTexture;
+        // The coat's tangent: coatTangentTexture's direction (else the
+        // base's tangent), turned by coatTangentRotation. indexTexture: the
+        // specular index less one by its red, the coat's by its green, the
+        // darkening by its blue; transmissionTexture: the transmission
+        // weight by its red, the dispersion by its green; scatterTexture:
+        // the scattering by its colour.
+        float coatTangentRotation = 0, scatterAnisotropy = 0;
+        std::shared_ptr<Texture> coatTangentTexture, indexTexture, transmissionTexture, scatterTexture;
         bool operator==(const OpenPbr &) const = default;
       } openPbr;
       float emission[3] = {};

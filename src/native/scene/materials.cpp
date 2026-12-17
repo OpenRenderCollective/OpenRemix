@@ -480,11 +480,14 @@ namespace remix {
     }
     const auto *sssWeight = static_cast<const remixapi_MaterialSubsurfaceWeightEXT *>(
         extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_SUBSURFACE_WEIGHT_EXT));
-    if (sssWeight && (!opaque || !std::isfinite(sssWeight->weight) || sssWeight->weight < 0 || sssWeight->weight > 1))
+    // (Also on an OpenPBR glass: the subsurface of its share that does not transmit.)
+    const bool layeredGlass = translucent && material->transmission &&
+                              extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_OPENPBR_EXT);
+    if (sssWeight && (!(opaque || layeredGlass) || !std::isfinite(sssWeight->weight) || sssWeight->weight < 0 || sssWeight->weight > 1))
       throw invalid;
     if (const auto *sss = static_cast<const remixapi_MaterialInfoOpaqueSubsurfaceEXT *>(
             extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SUBSURFACE_EXT));
-        sss && opaque) {
+        sss && (opaque || layeredGlass)) {
       finite(&sss->subsurfaceTransmittanceColor.x, 3);
       finite(&sss->subsurfaceSingleScatteringAlbedo.x, 3);
       finite(&sss->subsurfaceRadius.x, 3);
@@ -537,6 +540,7 @@ namespace remix {
       // (The struct's floats are contiguous from baseWeight to fuzzRoughness.)
       finite(&open->baseWeight, 20);
       finite(&open->coatRoughnessAnisotropy, 11);
+      finite(&open->coatTangentRotation, 2);
       const auto unit = [](float v) { return v >= 0 && v <= 1; };
       const auto color = [&](const remixapi_Float3D &c) { return unit(c.x) && unit(c.y) && unit(c.z); };
       const auto index = [](float v) { return v >= 1 && v <= 3; };
@@ -548,7 +552,8 @@ namespace remix {
           !unit(open->coatDarkening) || !unit(open->fuzzWeight) || !color(open->fuzzColor) ||
           !unit(open->fuzzRoughness) || !unit(open->coatRoughnessAnisotropy) || !unit(open->tangentRotation) ||
           !unit(open->transmissionWeight) || !color(open->transmissionScatter) || !color(open->baseColor) ||
-          !unit(open->transmissionDispersionScale) || open->transmissionDispersionAbbeNumber < 0)
+          !unit(open->transmissionDispersionScale) || open->transmissionDispersionAbbeNumber < 0 ||
+          !unit(open->coatTangentRotation) || std::abs(open->transmissionScatterAnisotropy) > 1)
         throw invalid;
       auto &out = material->openPbr;
       out.enabled = true;
@@ -591,6 +596,12 @@ namespace remix {
       out.roughnessTexture = dataTexturePath(open->roughnessTexture);
       out.coatNormalTexture = dataTexturePath(open->coatNormalTexture);
       out.tangentTexture = dataTexturePath(info.tangentTexture);
+      out.coatTangentRotation = open->coatTangentRotation;
+      out.scatterAnisotropy = std::clamp(open->transmissionScatterAnisotropy, -.95f, .95f);
+      out.coatTangentTexture = dataTexturePath(open->coatTangentTexture);
+      out.indexTexture = dataTexturePath(open->indexTexture);
+      out.transmissionTexture = dataTexturePath(open->transmissionTexture);
+      out.scatterTexture = dataTexturePath(open->scatterTexture);
       const remixapi_Float3D *colors[] = {&open->specularColor, &open->coatColor, &open->fuzzColor};
       float *outs[] = {out.specularColor, out.coatColor, out.fuzzColor};
       for (int i = 0; i < 3; ++i) {

@@ -503,6 +503,11 @@ int main(int argc, char **argv) {
     open.coatRoughnessAnisotropy = .8f;
     const auto coatBrushed = capture("coat-anisotropic");
     expect(coatBrushed.stretch > 1.5 * coatRound.stretch, "coat_roughness_anisotropy does not draw the coat's highlight out");
+    // geometry_coat_tangent: the coat's own tangent, turned a quarter.
+    open.coatTangentRotation = .25f;
+    const auto coatTurned = capture("coat-turned");
+    expect(coatTurned.stretch < coatBrushed.stretch / 1.5, "coatTangentRotation does not turn the coat's anisotropy");
+    open.coatTangentRotation = 0;
     open.coatRoughnessAnisotropy = 0;
     open.coatRoughness = .1f;
     const auto coatFlat = capture("coat-flat");
@@ -512,6 +517,20 @@ int main(int argc, char **argv) {
     const auto coatTilted = capture("coat-normal");
     expect(std::abs(coatTilted.at - coatFlat.at) > .1, "The coat's normal map does not move its highlight");
     expect(close(coatTilted.rim, coatFlat.rim, .5), "The coat's normal map changed the base");
+    // Without its own map the coat is smooth, whatever the base's normal map.
+    open.coatNormalTexture = nullptr;
+    material.normalTexture = tilted.c_str();
+    const auto coatSmooth = capture("coat-smooth");
+    expect(std::abs(coatSmooth.at - coatFlat.at) < .5 * std::abs(coatTilted.at - coatFlat.at),
+           "A coat without a normal map follows the base's");
+    material.normalTexture = nullptr;
+    // The index map's green takes the coat's index to one: no coat reflection.
+    const auto coatOn = capture("coat-on");
+    texture(0x15, {255, 0, 255, 255});
+    const std::filesystem::path noCoatIndex("0x15");
+    open.indexTexture = noCoatIndex.c_str();
+    const auto coatIndexed = capture("coat-index-map");
+    expect(coatIndexed.peak < .5 * coatOn.peak, "The index map's green does not scale the coat's index");
     open = defaults;
     opaque.albedoConstant = {.6f, .6f, .6f};
     open.coatWeight = 1;
@@ -580,6 +599,60 @@ int main(int argc, char **argv) {
     open.transmissionDispersionAbbeNumber = 4;
     const auto glassDispersed = capture("glass-dispersed");
     expect(glassDispersed.fringed > glassSharp.fringed + .005, "transmission_dispersion draws no coloured edges");
+    auto texture = [&](uint64_t id, std::array<uint8_t, 4> pixel) {
+      remixapi_TextureInfo info{};
+      info.sType = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO;
+      info.hash = id;
+      info.width = info.height = info.depth = info.mipLevels = 1;
+      info.format = REMIXAPI_FORMAT_R8G8B8A8_SRGB;
+      info.data = pixel.data();
+      info.dataSize = 4;
+      remixapi_TextureHandle handle;
+      ok(api.CreateTexture(&info, &handle));
+    };
+    // The transmission map's red takes the weight to nothing: the base's colour.
+    open = defaults;
+    open.pNext = &body;
+    open.transmissionWeight = 1;
+    open.baseColor = {1, .05f, .05f};
+    texture(0x16, {0, 0, 0, 255});
+    const std::filesystem::path black("0x16");
+    open.transmissionTexture = black.c_str();
+    const auto glassMapped = capture("glass-weight-map");
+    expect(glassMapped.corner[2] < .6 * glass.corner[2] && glassMapped.corner[0] > 1.5 * glassMapped.corner[2],
+           "The transmission map's red does not scale the transmission weight");
+    // Scatter: its anisotropy changes the body's light, and the scatter map's black takes it away.
+    open = defaults;
+    open.pNext = &body;
+    open.transmissionWeight = 1;
+    open.baseColor = {.8f, .8f, .8f};
+    body.transmittanceColor = {.5f, .5f, .5f};
+    body.transmittanceMeasurementDistance = 1;
+    open.transmissionScatter = {0, .9f, 0};
+    open.transmissionScatterAnisotropy = .9f;
+    const auto scatterOn = capture("glass-scatter-forward");
+    open.transmissionScatterAnisotropy = -.9f;
+    const auto scatterBack = capture("glass-scatter-back");
+    expect(std::abs(scatterOn.centre[1] - scatterBack.centre[1]) > .05 * std::max(scatterOn.centre[1], scatterBack.centre[1]),
+           "transmission_scatter_anisotropy does not change the body's light");
+    open.transmissionScatterAnisotropy = 0;
+    open.scatterTexture = black.c_str();
+    const auto scatterOff = capture("glass-scatter-map");
+    expect(scatterOff.corner[1] / scatterOff.corner[0] < 1.3 * glassGrey.corner[1] / glassGrey.corner[0],
+           "The scatter map does not scale the scattering");
+    // A thin wall with a thickness: its coat tints what it passes too.
+    open = defaults;
+    open.pNext = &body;
+    open.transmissionWeight = 1;
+    body.transmittanceColor = {.9f, .9f, .9f};
+    body.thinWallThickness_hasvalue = 1;
+    body.thinWallThickness_value = .05f;
+    const auto sheet = capture("sheet");
+    open.coatWeight = 1;
+    open.coatColor = {1, .2f, .2f};
+    const auto sheetCoat = capture("sheet-coat");
+    expect(sheetCoat.corner[1] < .7 * sheet.corner[1] && sheetCoat.corner[0] > .6 * sheet.corner[0],
+           "A coat's colour does not tint what a thin wall passes");
     walled = false;
     open = defaults;
   }

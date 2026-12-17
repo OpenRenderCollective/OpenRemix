@@ -105,16 +105,17 @@ mat3 hitBasis(Hit hit) {
 }
 // The coat's lobe (hit.coat: weight, roughness, reflectance at normal
 // incidence, anisotropy): its alphas, and its frame about hit.coatN, x along
-// the tangent where the coat is anisotropic (geometry_coat_tangent is
-// geometry_tangent).
+// geometry_coat_tangent where the coat is anisotropic (hit.coatT, else the
+// base's tangent).
 vec2 coatAlphas(Hit hit) {
   float alpha=max(.001,hit.coat.y*hit.coat.y);
-  if(hit.coat.w<=0||hit.tangent==vec3(0))return vec2(alpha);
+  if(hit.coat.w<=0||(hit.tangent==vec3(0)&&hit.coatT==vec3(0)))return vec2(alpha);
   float along=openTangentAlpha(alpha,hit.coat.w);
   return vec2(along,max(.001,(1-hit.coat.w)*along));
 }
 mat3 coatBasis(Hit hit) {
-  vec3 t=hit.tangent-hit.coatN*dot(hit.coatN,hit.tangent);
+  vec3 t=hit.coatT!=vec3(0)?hit.coatT:hit.tangent;
+  t-=hit.coatN*dot(hit.coatN,t);
   if(hit.coat.w<=0||dot(t,t)<1e-8)return shadingBasis(hit.coatN);
   t=normalize(t);
   return mat3(t,cross(hit.coatN,t),hit.coatN);
@@ -140,7 +141,8 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
       lobe=ggxD(toTangent*h,alphas)*ggxG2(toTangent*wi,toTangent*hit.wo,alphas);
     } else lobe=ggxD(nh,alpha)*ggxG2(ni,no,alpha);
     specular=f*ggxMultiScatter(f0,hit.rm.x,no)*(lobe/(4*ni*no));
-    if(stack&&hit.coat.x>0) {
+    // (Also over a thin wall with a thickness, a measured sheet.)
+    if(hit.layers!=0u&&hit.coat.x>0) {
       // About the coat's normal: its own cosines (the callers weigh by the base's, ni).
       mat3 toCoat=transpose(coatBasis(hit));
       vec3 ci=toCoat*wi,co=toCoat*hit.wo;
@@ -150,7 +152,8 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
       }
     }
   }
-  diffuse*=hit.sheetIndex!=0u?vec3(0):(1-hit.rm.y)*(1-f);
+  // (A measured sheet has no diffuse lobe, but an OpenPBR glass's share that does not transmit.)
+  diffuse*=hit.sheetIndex!=0u?vec3(hit.layers!=0u?1-hit.glass.a:0.)*(1-f):(1-hit.rm.y)*(1-f);
   if(stack&&dot(hit.sheen,vec3(1))>0) {
     // The fuzz's lobe, about the view's tangent.
     vec3 x=hit.wo-hit.n*no;float lengthSquared=dot(x,x);
@@ -161,11 +164,11 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
 // The share of an OpenPBR surface's specular samples drawn from its coat's
 // lobe (0: no coat, or one the view is behind).
 float coatShare(Hit hit) {
-  if(hit.coat.x<=0||hit.sheetIndex!=0u)return 0;
+  if(hit.coat.x<=0||hit.layers==0u)return 0;
   float no=dot(hit.coatN,hit.wo);
   if(no<=0)return 0;
   float reflected=hit.coat.x*openSchlick(hit.coat.z,no);
-  return clamp(reflected/max(reflected+dot(hitF0(hit),vec3(.2126,.7152,.0722)),1e-6),.1,.9);
+  return clamp(reflected/max(reflected+dot(materialF0(hit),vec3(.2126,.7152,.0722)),1e-6),.1,.9);
 }
 vec3 materialBrdf(Hit hit,vec3 wi) {
   vec3 diffuse,specular;materialLobes(hit,wi,diffuse,specular);
@@ -218,11 +221,15 @@ vec3 materialResponse(Hit hit,vec3 wi) {
 // of a metal) gets exactly zero: its samples would all be black, which reads
 // as grain on mirrors.
 float diffuseShare(Hit hit) {
-  if(hit.sheetIndex!=0u)return 0;
+  bool sheet=hit.sheetIndex!=0u;
+  if(sheet&&(hit.layers==0u||hit.glass.a>=1))return 0;
   if(!hit.pbr)return 1;
-  vec3 f0=hitF0(hit);
+  vec3 f0=materialF0(hit);
   float specular=dot(surfaceFresnel(hit,f0,max(0,dot(hit.n,hit.wo))),vec3(.2126,.7152,.0722));
-  float diffuse=dot(hit.color.rgb,vec3(.2126,.7152,.0722))*(1-hit.rm.y)*(1-specular);
+  // An OpenPBR surface's coat reflects over it.
+  if(hit.layers!=0u&&hit.coat.x>0)
+    specular=min(specular+hit.coat.x*openSchlick(hit.coat.z,max(0,dot(hit.coatN,hit.wo))),1.);
+  float diffuse=dot(hit.color.rgb,vec3(.2126,.7152,.0722))*(sheet?1-hit.glass.a:1-hit.rm.y)*(1-specular);
   if(hit.layers!=0u)diffuse+=dot(hit.sheen,vec3(.2126,.7152,.0722)); // an OpenPBR surface's fuzz
   float share=diffuse/max(diffuse+specular,1e-6);
   return share<.005?0:share>.995?1:share;

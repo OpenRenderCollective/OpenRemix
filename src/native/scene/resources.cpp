@@ -227,7 +227,11 @@ namespace remix {
           {&found->layerCoatMap, &open.coatTexture, false},
           {&found->layerRoughnessMap, &open.roughnessTexture, true},
           {&found->layerCoatNormalMap, &open.coatNormalTexture, true},
-          {&found->layerTangentMap, &open.tangentTexture, true}};
+          {&found->layerTangentMap, &open.tangentTexture, true},
+          {&found->layerCoatTangentMap, &open.coatTangentTexture, true},
+          {&found->layerIndexMap, &open.indexTexture, true},
+          {&found->layerTransmissionMap, &open.transmissionTexture, true},
+          {&found->layerScatterMap, &open.scatterTexture, true}};
       for (const auto &[text, texture, data] : maps) {
         if (text->empty())
           continue;

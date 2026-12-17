@@ -188,6 +188,12 @@ namespace remix::usd {
         "openremix:openpbr:roughnessTexture",
         "openremix:openpbr:coatNormalTexture",
         "openremix:openpbr:tangentTexture",
+        "openremix:openpbr:coatTangentRotation",
+        "openremix:openpbr:transmissionScatterAnisotropy",
+        "openremix:openpbr:coatTangentTexture",
+        "openremix:openpbr:indexTexture",
+        "openremix:openpbr:transmissionTexture",
+        "openremix:openpbr:scatterTexture",
         "inputs:subsurface_diffusion_profile",
         "inputs:subsurface_radius",
         "inputs:subsurface_radius_scale",
@@ -231,7 +237,11 @@ namespace remix::usd {
                         std::pair{"openremix:openpbr:coatTexture", &ov.layerCoatMap},
                         std::pair{"openremix:openpbr:roughnessTexture", &ov.layerRoughnessMap},
                         std::pair{"openremix:openpbr:coatNormalTexture", &ov.layerCoatNormalMap},
-                        std::pair{"openremix:openpbr:tangentTexture", &ov.layerTangentMap}};
+                        std::pair{"openremix:openpbr:tangentTexture", &ov.layerTangentMap},
+                        std::pair{"openremix:openpbr:coatTangentTexture", &ov.layerCoatTangentMap},
+                        std::pair{"openremix:openpbr:indexTexture", &ov.layerIndexMap},
+                        std::pair{"openremix:openpbr:transmissionTexture", &ov.layerTransmissionMap},
+                        std::pair{"openremix:openpbr:scatterTexture", &ov.layerScatterMap}};
     }
 
     void clearManagedAttrs(const SdfPrimSpecHandle &shader) {
@@ -397,6 +407,10 @@ namespace remix::usd {
                 VtValue(ov.layers.dispersionAbbe), true);
         setAttr(shader, "openremix:openpbr:baseColor", SdfValueTypeNames->Color3f,
                 VtValue(GfVec3f(ov.layers.baseColor[0], ov.layers.baseColor[1], ov.layers.baseColor[2])), true);
+        setAttr(shader, "openremix:openpbr:coatTangentRotation", SdfValueTypeNames->Float,
+                VtValue(ov.layers.coatTangentRotation), true);
+        setAttr(shader, "openremix:openpbr:transmissionScatterAnisotropy", SdfValueTypeNames->Float,
+                VtValue(ov.layers.scatterAnisotropy), true);
         for (const auto &[name, map] : layerMaps(ov))
           if (!map->empty())
             setAttr(shader, name, SdfValueTypeNames->Asset, VtValue(SdfAssetPath(mapAsset(*map, modDir))), true);
@@ -623,6 +637,8 @@ namespace remix::usd {
       gotLayers |= readAttr(shader, "openremix:openpbr:transmissionDispersionScale", ov.layers.dispersionScale);
       gotLayers |= readAttr(shader, "openremix:openpbr:transmissionDispersionAbbeNumber", ov.layers.dispersionAbbe);
       gotLayers |= readVec3(shader, "openremix:openpbr:baseColor", ov.layers.baseColor);
+      gotLayers |= readAttr(shader, "openremix:openpbr:coatTangentRotation", ov.layers.coatTangentRotation);
+      gotLayers |= readAttr(shader, "openremix:openpbr:transmissionScatterAnisotropy", ov.layers.scatterAnisotropy);
       for (const auto &[name, map] : layerMaps(ov)) {
         SdfAssetPath asset;
         if (readAttr(shader, name, asset) && !asset.GetAssetPath().empty()) {
