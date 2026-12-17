@@ -58,6 +58,8 @@ int main() {
   op.layers.coatWeight = 0.6f;
   op.layers.coatColor[1] = 0.5f;
   op.layers.anisotropy = 0.3f;
+  op.layerWeightMap = (dir / "maps" / "weights.png").string();
+  op.layerTintMap = "0x1A2B";
   op.albedoBias = 0.05f;
   op.roughnessScale = 0.4f;
   op.roughnessBias = 0.12f;
@@ -123,6 +125,11 @@ int main() {
   check(lop.overrideLayers && approx(lop.layers.coatWeight, 0.6f) && approx(lop.layers.coatColor[1], 0.5f) &&
             approx(lop.layers.anisotropy, 0.3f) && approx(lop.layers.coatIor, 1.6f),
         "OpenPBR layers round-trip");
+  check(fs::path(lop.layerWeightMap) == (dir / "maps" / "weights.png").lexically_normal() &&
+            lop.layerTintMap == "0x1A2B",
+        "OpenPBR layer maps round-trip");
+  check(readAll(modPath).find("@./maps/weights.png@") != std::string::npos,
+        "a map below the mod is written relative to it");
   const auto &lgl = loaded.at(kGlassHash);
   check(!lgl.overrideLayers, "no layers read where none were written");
   check(lgl.surfaceMode == remix::scene::MaterialOverride::SurfaceMode::Translucent, "glass surfaceMode round-trip");

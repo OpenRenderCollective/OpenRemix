@@ -173,6 +173,8 @@ namespace remix::usd {
         "openremix:openpbr:specularColor",
         "openremix:openpbr:coatColor",
         "openremix:openpbr:fuzzColor",
+        "openremix:openpbr:weightTexture",
+        "openremix:openpbr:tintTexture",
         "inputs:subsurface_diffusion_profile",
         "inputs:subsurface_radius",
         "inputs:subsurface_radius_scale",
@@ -183,12 +185,38 @@ namespace remix::usd {
         "inputs:subsurface_single_scattering_albedo",
         "openremix:subsurface:weight"};
 
+    bool hashName(const std::string &text) {
+      return text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+    }
+    // A layer map as the mod file names it: beside or below the mod, relative
+    // to it; a texture's hash and any other file, as given.
+    std::string mapAsset(const std::string &map, const fs::path &modDir) {
+      if (hashName(map))
+        return map;
+      const fs::path file = utf8Path(map).lexically_normal();
+      const fs::path relative = file.lexically_relative(modDir);
+      const auto generic = [](const fs::path &p) {
+        const auto s = p.generic_u8string();
+        return std::string(s.begin(), s.end());
+      };
+      if (relative.empty() || *relative.begin() == "..")
+        return generic(file);
+      return "./" + generic(relative);
+    }
+    std::string assetMap(const std::string &asset, const fs::path &modDir) {
+      if (asset.empty() || hashName(asset))
+        return asset;
+      const fs::path file = utf8Path(asset);
+      return utf8((file.is_absolute() ? file : modDir / file).lexically_normal());
+    }
+
     void clearManagedAttrs(const SdfPrimSpecHandle &shader) {
       for (const char *name : kManagedAttrs)
         removeAttr(shader, name);
     }
 
-    void writeOverrideToShader(const SdfPrimSpecHandle &shader, const scene::MaterialOverride &ov) {
+    void writeOverrideToShader(const SdfPrimSpecHandle &shader, const scene::MaterialOverride &ov,
+                               const fs::path &modDir) {
       clearManagedAttrs(shader);
       setAttr(shader, "openremix:materialOverride", SdfValueTypeNames->Bool, VtValue(true), true);
       if (!ov.enabled)
@@ -331,6 +359,12 @@ namespace remix::usd {
                 VtValue(GfVec3f(ov.layers.coatColor[0], ov.layers.coatColor[1], ov.layers.coatColor[2])), true);
         setAttr(shader, "openremix:openpbr:fuzzColor", SdfValueTypeNames->Color3f,
                 VtValue(GfVec3f(ov.layers.fuzzColor[0], ov.layers.fuzzColor[1], ov.layers.fuzzColor[2])), true);
+        if (!ov.layerWeightMap.empty())
+          setAttr(shader, "openremix:openpbr:weightTexture", SdfValueTypeNames->Asset,
+                  VtValue(SdfAssetPath(mapAsset(ov.layerWeightMap, modDir))), true);
+        if (!ov.layerTintMap.empty())
+          setAttr(shader, "openremix:openpbr:tintTexture", SdfValueTypeNames->Asset,
+                  VtValue(SdfAssetPath(mapAsset(ov.layerTintMap, modDir))), true);
       }
 
       // Iridescence (Thin Film)
@@ -380,7 +414,7 @@ namespace remix::usd {
       }
     }
 
-    bool readOverrideFromShader(const SdfPrimSpecHandle &shader, scene::MaterialOverride &ov) {
+    bool readOverrideFromShader(const SdfPrimSpecHandle &shader, scene::MaterialOverride &ov, const fs::path &modDir) {
       if (!shader)
         return false;
       bool marker = false;
@@ -547,6 +581,14 @@ namespace remix::usd {
       gotLayers |= readVec3(shader, "openremix:openpbr:specularColor", ov.layers.specularColor);
       gotLayers |= readVec3(shader, "openremix:openpbr:coatColor", ov.layers.coatColor);
       gotLayers |= readVec3(shader, "openremix:openpbr:fuzzColor", ov.layers.fuzzColor);
+      for (const auto &[name, map] : {std::pair{"openremix:openpbr:weightTexture", &ov.layerWeightMap},
+                                      std::pair{"openremix:openpbr:tintTexture", &ov.layerTintMap}}) {
+        SdfAssetPath asset;
+        if (readAttr(shader, name, asset) && !asset.GetAssetPath().empty()) {
+          *map = assetMap(asset.GetAssetPath(), modDir);
+          gotLayers = true;
+        }
+      }
       ov.overrideLayers = gotLayers;
 
       // Iridescence
@@ -664,7 +706,7 @@ namespace remix::usd {
         if (!shader)
           shader = matPrim;
         scene::MaterialOverride ov;
-        if (readOverrideFromShader(shader, ov)) {
+        if (readOverrideFromShader(shader, ov, fs::absolute(utf8Path(modPath)).parent_path())) {
           out[hash] = ov;
           if (editorOnlyHashes) {
             bool marker = false;
@@ -731,7 +773,7 @@ namespace remix::usd {
             *error = "Could not create prim " + shaderPath.GetString();
           return false;
         }
-        writeOverrideToShader(shader, ov);
+        writeOverrideToShader(shader, ov, fs::absolute(utf8Path(modPath)).parent_path());
       }
 
       const fs::path target = utf8Path(modPath);

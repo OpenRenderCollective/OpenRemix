@@ -106,6 +106,8 @@ int main() {
   ovA.layers.coatWeight = 0.75f;
   ovA.layers.coatIor = 9.f; // clamped to the layers' range
   ovA.layers.fuzzColor[2] = 0.25f;
+  ovA.layerWeightMap = "0x202"; // a texture the game uploaded
+  ovA.layerTintMap = "no-such-file.png"; // unreadable: the material keeps none
   ovA.overrideIridescence = true;
   ovA.iridescenceStrength = 0.6f;
   ovA.iridescenceThickness = 350.f;
@@ -139,6 +141,9 @@ int main() {
   require(layersA.enabled && drawA.material->pbr && approx(layersA.coatWeight, 0.75f) && layersA.coatIor == 3.f &&
               approx(layersA.fuzzColor[2], 0.25f) && layersA.baseWeight == 1.f,
           "OpenPBR layers override mismatch");
+  require(layersA.weightTexture && layersA.weightTexture->getHash() == 0x202 && !layersA.weightTexture->pixels.srgb &&
+              !layersA.tintTexture,
+          "OpenPBR layer maps override mismatch");
   require(remix::scene::TemporalHistory::materialSignature(drawA) != origSigA,
           "temporal material signature must reflect PBR override");
   resources.finishFrame();

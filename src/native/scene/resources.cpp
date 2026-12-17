@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <numeric>
 
@@ -209,7 +210,27 @@ namespace remix {
     entry.base = base;
     entry.hash = matchedHash;
     entry.revision = rev;
-    entry.merged = scene::applyMaterialOverride(base, *found);
+    auto merged = scene::applyMaterialOverride(base, *found);
+    // The layers' maps, read before the last merged material lets go of them.
+    // One that cannot be read leaves the material's own map.
+    if (merged != base && found->overrideLayers && merged->openPbr.enabled) {
+      const auto path = [](const std::string &text) {
+        return std::filesystem::path(std::u8string(text.begin(), text.end()));
+      };
+      if (!found->layerWeightMap.empty()) {
+        try {
+          merged->openPbr.weightTexture = dataTexturePath(path(found->layerWeightMap).c_str());
+        } catch (...) {
+        }
+      }
+      if (!found->layerTintMap.empty()) {
+        try {
+          merged->openPbr.tintTexture = texturePath(path(found->layerTintMap).c_str());
+        } catch (...) {
+        }
+      }
+    }
+    entry.merged = std::move(merged);
     return entry.merged;
   }
 

@@ -92,6 +92,11 @@ namespace remix::scene {
     // OpenPBR's layers (scene::Material::openPbr; opaque materials only)
     bool overrideLayers = false;
     Material::OpenPbr layers;
+    // The layers' maps (remixapi_MaterialOpenPbrEXT's weightTexture and
+    // tintTexture) as UTF-8: a file's absolute path, or 0x and the hash of a
+    // texture the game uploaded. Empty keeps the material's own map.
+    // NativeResources loads them; layers' own texture pointers stay empty.
+    std::string layerWeightMap, layerTintMap;
 
     // Subsurface scattering
     bool overrideSubsurface = false;

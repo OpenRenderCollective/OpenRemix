@@ -173,8 +173,12 @@ The material editor (the Textures tab, a selected material) has a "Layers
 (OpenPBR)" section: "Override layers" gives an opaque material the layers,
 over its own textures, and its sliders are the struct's fields. The override
 is saved with the mod's other material overrides, as the `openremix:openpbr:*`
-attributes above (`usd/material_overrides_usd.cpp`). The editor does not set
-the maps; a material that has them keeps them under an override.
+attributes above (`usd/material_overrides_usd.cpp`).
+
+"Weight map" and "Tint map" under "Maps" take a file's full path, or `0x` and
+the hash of a texture the game uploaded, applied on Enter. A file beside or
+below the mod is saved relative to it. An empty field, or a file that cannot
+be read, leaves the material's own map.
 
 ## Implementation
 

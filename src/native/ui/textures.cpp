@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cinttypes>
 #include <cmath>
@@ -723,6 +724,34 @@ namespace {
             changed |= remix::ui::ColorEdit3("Fuzz color", l.fuzzColor);
             changed |= remix::ui::SliderFloat("Fuzz roughness", &l.fuzzRoughness, 0.f, 1.f, "%.2f");
           }
+          ImGui::SeparatorText("Maps");
+          const auto mapField = [&](const char *label, std::string &map, const char *tip) {
+            std::array<char, 512> text{};
+            std::snprintf(text.data(), text.size(), "%s", map.c_str());
+            if (remix::ui::InputText(label, text.data(), text.size(), ImGuiInputTextFlags_EnterReturnsTrue)) {
+              // Explorer's "Copy as path" quotes the path.
+              std::string entered = text.data();
+              const auto first = entered.find_first_not_of(" \t\"");
+              const auto last = entered.find_last_not_of(" \t\"");
+              entered = first == std::string::npos ? std::string{} : entered.substr(first, last - first + 1);
+              if (entered != map) {
+                map = std::move(entered);
+                changed = true;
+              }
+            }
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("%s\nA PNG, JPEG, TGA, BMP or DDS file's full path, or 0x and the hash of a game\n"
+                                "texture; applied on Enter. Empty: the material's own map, if it has one.",
+                                tip);
+            if (map.empty() || (map.size() > 2 && map[0] == '0' && (map[1] == 'x' || map[1] == 'X')))
+              return;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(std::filesystem::path(std::u8string(map.begin(), map.end())), ec))
+              ImGui::TextDisabled("File not found.");
+          };
+          mapField("Weight map", ov.layerWeightMap,
+                   "Red scales coat weight, green fuzz weight, alpha base weight; blue is not read.");
+          mapField("Tint map", ov.layerTintMap, "Colour scales fuzz colour, alpha scales coat roughness.");
           ImGui::Unindent();
         }
         ImGui::EndDisabled();
