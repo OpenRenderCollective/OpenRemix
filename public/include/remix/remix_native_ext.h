@@ -2103,12 +2103,18 @@ typedef struct remixapi_MaterialBlendModulationEXT {
 // alone) through `transform` (rows u and v of (u, v, 1)) plus scroll x t, t
 // the runtime's clock in seconds; the texture repeats. Both textures are
 // sampled as material textures are, with their mips, so nothing is made per
-// frame for either to move. Its alpha is not used. The light a material casts
-// is estimated without it (as if white).
-// Not with a gradient map, a portal rim, SolidEnergy, blend modulation, a
-// thin film or a portal; the texture is named as material textures are and
-// required; every value finite and at most 65504 in magnitude (kept as half
-// floats). Path tracing backend.
+// frame for either to move. Its alpha is not used, except with
+// remixapi_MaterialBlendModulationEXT: then it multiplies the coverage before
+// the blend shapes it (a terrain layer drawn as a sheet over the layers below
+// it: the second texture covers the terrain once, its colour the terrain's
+// colour map and its alpha where the layer is; the mask the layer's own detail
+// at the mesh's coordinates). With blend modulation the scroll must be 0 and
+// the mask's transform is kept as half floats too (each value at most 65504).
+// The light a material casts is estimated without it (as if white).
+// Not with a gradient map, a portal rim, SolidEnergy, a thin film or a
+// portal; the texture is named as material textures are and required; every
+// value finite and at most 65504 in magnitude (kept as half floats). Path
+// tracing backend.
 #define REMIXAPI_STRUCT_TYPE_MATERIAL_COLOR_MODULATION_EXT ((remixapi_StructType)0x7fff107b)
 typedef struct remixapi_MaterialColorModulationEXT {
   remixapi_StructType sType;

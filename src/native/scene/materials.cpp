@@ -358,17 +358,23 @@ namespace remix {
     if (const auto *second = static_cast<const remixapi_MaterialColorModulationEXT *>(
             extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_COLOR_MODULATION_EXT))) {
       // The texture, its transform and scroll take the film's fields
-      // (frame_tables.h colorModulationFields): half floats.
-      if (!opaque || gradient || rim || portal || material->solidEnergy || material->blendModulation ||
-          opaque->thinFilmThickness_hasvalue || opaque->alphaIsThinFilmThickness ||
-          extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_IRIDESCENCE_EXT) || !second->texture || !*second->texture)
+      // (frame_tables.h colorModulationFields): half floats. With blend
+      // modulation (its alpha the coverage the blend shapes) both share them:
+      // no scroll, the mask's transform as half floats too.
+      const bool blended = material->blendModulation != nullptr;
+      if (!opaque || gradient || rim || portal || material->solidEnergy ||
+          (blended && (second->scroll[0] != 0 || second->scroll[1] != 0)) || opaque->thinFilmThickness_hasvalue ||
+          opaque->alphaIsThinFilmThickness || extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_IRIDESCENCE_EXT) ||
+          !second->texture || !*second->texture)
         throw invalid;
-      float values[8];
+      float values[14];
       std::copy_n(&second->transform[0][0], 6, values);
       std::copy_n(second->scroll, 2, values + 6);
+      if (blended)
+        std::copy_n(&material->blendModulation->transform[0][0], 6, values + 8);
       finite(values, 8);
-      for (const float v : values)
-        if (std::fabs(v) > 65504)
+      for (unsigned i = 0; i < (blended ? 14u : 8u); ++i)
+        if (std::fabs(values[i]) > 65504)
           throw invalid;
       auto out = std::make_shared<ColorModulation>();
       out->texture = texturePath(second->texture);
