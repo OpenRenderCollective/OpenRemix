@@ -3,6 +3,7 @@
 #include "platform/utf8_path.h"
 #include <algorithm>
 #include <atomic>
+#include <compare>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,6 +54,8 @@ namespace remix::pipeline {
       VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup{
           .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
       bool hasSubgroup = false;
+      // Keeps the module alive until the pipeline has compiled (stageKey).
+      mutable std::shared_ptr<void> hold;
       explicit Stage(const VkPipelineShaderStageCreateInfo &source) : info(source), name(source.pName) {
         if (source.pNext) {
           auto *next = static_cast<const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo *>(source.pNext);
@@ -218,6 +221,90 @@ namespace remix::pipeline {
     std::map<std::string, Object> objects;
     std::map<std::pair<uint32_t, uint64_t>, std::string> definitions;
     uint64_t interned = 0; // long definitions named by number (intern)
+    // Shader modules are counted, not retained: one reference a create call,
+    // one a pipeline still to compile, and the module is destroyed with the
+    // last. The driver keeps a copy of a module's code for as long as it
+    // exists (99 of them in a Garry's Mod session), and a key holding the
+    // code was another. A module is known by a hash of its code, and keeps
+    // its number when it is created again, so the pipelines made from it are
+    // found again.
+    struct ModuleKey {
+      uint64_t first = 0, second = 0, bytes = 0;
+      uint32_t flags = 0;
+      auto operator<=>(const ModuleKey &) const = default;
+    };
+    struct Module {
+      VkShaderModule handle{};
+      uint32_t references = 0;
+    };
+    std::map<ModuleKey, uint64_t> moduleNumbers;
+    std::map<ModuleKey, Module> modules;
+    std::map<uint64_t, ModuleKey> moduleKeys; // by handle
+    std::mutex releaseMutex;
+    static inline thread_local bool enqueuing = false; // this thread is inside enqueue's locked part
+    std::vector<uint64_t> released; // holds dropped while the mutex was taken (releaseMutex)
+    static ModuleKey moduleKey(const VkShaderModuleCreateInfo &info) {
+      const auto mix = [](uint64_t h) {
+        h ^= h >> 33;
+        h *= 0xff51afd7ed558ccdull;
+        h ^= h >> 33;
+        h *= 0xc4ceb9fe1a85ec53ull;
+        return h ^ (h >> 33);
+      };
+      ModuleKey key{0x9e3779b97f4a7c15ull, 0xc2b2ae3d27d4eb4full, info.codeSize, uint32_t(info.flags)};
+      const size_t words = info.codeSize / sizeof(uint32_t);
+      for (size_t i = 0; i < words; ++i) {
+        const uint64_t word = info.pCode[i];
+        key.first = (key.first ^ word) * 0x100000001b3ull;
+        key.second = mix(key.second + word + i);
+      }
+      key.first = mix(key.first);
+      return key;
+    }
+    // Caller holds mutex.
+    void releaseModule(uint64_t handle) {
+      const auto key = moduleKeys.find(handle);
+      if (key == moduleKeys.end())
+        return;
+      const auto module = modules.find(key->second);
+      if (module->second.references > 1) {
+        --module->second.references;
+        return;
+      }
+      vkDestroyShaderModule(device, module->second.handle, nullptr);
+      definitions.erase({uint32_t(VK_OBJECT_TYPE_SHADER_MODULE), handle});
+      moduleNames.erase(handle);
+      modules.erase(module);
+      moduleKeys.erase(key);
+    }
+    void releaseDeferred() { // caller holds mutex
+      std::vector<uint64_t> handles;
+      {
+        std::lock_guard lock(releaseMutex);
+        handles.swap(released);
+      }
+      for (const uint64_t handle : handles)
+        releaseModule(handle);
+    }
+    // A reference for a pipeline's compile, dropped with the recipe. Caller
+    // holds mutex; the drop may come on any thread.
+    std::shared_ptr<void> holdModule(VkShaderModule module) {
+      const auto key = moduleKeys.find(uint64_t(module));
+      if (key == moduleKeys.end())
+        return {};
+      ++modules.at(key->second).references;
+      return std::shared_ptr<void>(nullptr, [this, handle = uint64_t(module)](void *) {
+        // The queue drops a compile it will not run while enqueue holds the
+        // mutex on this thread: released at the next call instead.
+        if (enqueuing) {
+          std::lock_guard lock(releaseMutex);
+          released.push_back(handle);
+        } else {
+          std::lock_guard lock(mutex);
+          releaseModule(handle);
+        }
+      });
+    }
     std::map<VkRenderPass, std::string> compatiblePasses;
     struct Pipeline {
       VkPipeline handle{};
@@ -270,7 +357,12 @@ namespace remix::pipeline {
       return std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
     }
     std::string definition(uint32_t type, uint64_t handle) {
-      return definitions.at({type, handle}); // caller holds mutex
+      // Caller holds mutex. An object used after its release is the caller's
+      // error: refused, as an invalid one is.
+      const auto found = definitions.find({type, handle});
+      if (found == definitions.end())
+        throw VK_ERROR_FEATURE_NOT_PRESENT;
+      return found->second;
     }
     template <class Handle, class Create, class Destroy, class Info>
     VkResult intern(uint32_t type, Key key, const Info *info, Handle *out, Create create, Destroy destroy) {
@@ -312,6 +404,8 @@ namespace remix::pipeline {
       key.add(stage.info.flags);
       key.add(stage.info.stage);
       key.add(definition(VK_OBJECT_TYPE_SHADER_MODULE, uint64_t(stage.info.module)));
+      if (!stage.hold)
+        stage.hold = holdModule(stage.info.module);
       key.add(stage.name);
       key.add(stage.hasSubgroup);
       if (stage.hasSubgroup)
@@ -334,6 +428,11 @@ namespace remix::pipeline {
       std::shared_ptr<Pipeline> result;
       {
         std::lock_guard lock(mutex);
+        releaseDeferred();
+        struct Enqueuing {
+          Enqueuing() { enqueuing = true; }
+          ~Enqueuing() { enqueuing = false; }
+        } inside;
         auto found = pipelines.find(key);
         if (found != pipelines.end()) {
           result = found->second;
@@ -526,6 +625,14 @@ namespace remix::pipeline {
     for (auto &[key, p] : g.pipelines)
       if (p->handle)
         vkDestroyPipeline(g.device, p->handle, nullptr);
+    {
+      // Modules still referenced (a caller that kept one, a compile never run).
+      std::lock_guard lock(g.mutex);
+      for (auto &[key, module] : g.modules)
+        vkDestroyShaderModule(g.device, module.handle, nullptr);
+      g.modules.clear();
+      g.moduleKeys.clear();
+    }
     // Layouts referencing immutable samplers are destroyed before the samplers.
     for (auto type : {VK_OBJECT_TYPE_PIPELINE_LAYOUT, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT,
                       VK_OBJECT_TYPE_SHADER_MODULE, VK_OBJECT_TYPE_RENDER_PASS, VK_OBJECT_TYPE_SAMPLER})
@@ -593,19 +700,38 @@ namespace remix::pipeline {
 
   VKAPI_ATTR VkResult VKAPI_CALL createShaderModule(VkDevice d, const VkShaderModuleCreateInfo *i,
                                                     const VkAllocationCallbacks *a, VkShaderModule *out) {
-    require(!a && !i->pNext);
-    Key k;
-    k.add(i->flags);
-    k.blob(i->pCode, i->codeSize);
+    require(!a && !i->pNext && i->codeSize % sizeof(uint32_t) == 0);
     auto &g = service(d);
-    const auto result =
-        g.intern(VK_OBJECT_TYPE_SHADER_MODULE, std::move(k), i, out, vkCreateShaderModule, vkDestroyShaderModule);
-    if (result == VK_SUCCESS) {
-      auto name = codeName(i->pCode, i->codeSize);
-      std::lock_guard lock(g.mutex);
-      g.moduleNames.emplace(uint64_t(*out), std::move(name));
+    const auto key = Service::Impl::moduleKey(*i);
+    auto name = codeName(i->pCode, i->codeSize);
+    std::lock_guard lock(g.mutex);
+    g.releaseDeferred();
+    if (const auto found = g.modules.find(key); found != g.modules.end()) {
+      ++found->second.references;
+      *out = found->second.handle;
+      return VK_SUCCESS;
     }
-    return result;
+    const auto result = vkCreateShaderModule(d, i, nullptr, out);
+    if (result != VK_SUCCESS)
+      return result;
+    auto &number = g.moduleNumbers[key];
+    if (!number)
+      number = ++g.interned;
+    std::string definition("shader module ");
+    definition.append(reinterpret_cast<const char *>(&number), sizeof(number));
+    g.modules[key] = {*out, 1};
+    g.moduleKeys[uint64_t(*out)] = key;
+    g.definitions[{uint32_t(VK_OBJECT_TYPE_SHADER_MODULE), uint64_t(*out)}] = std::move(definition);
+    g.moduleNames[uint64_t(*out)] = std::move(name);
+    return VK_SUCCESS;
+  }
+  VKAPI_ATTR void VKAPI_CALL destroyShaderModule(VkDevice d, VkShaderModule module, const VkAllocationCallbacks *) {
+    if (!module)
+      return;
+    auto &g = service(d);
+    std::lock_guard lock(g.mutex);
+    g.releaseDeferred();
+    g.releaseModule(uint64_t(module));
   }
   VKAPI_ATTR VkResult VKAPI_CALL createSampler(VkDevice d, const VkSamplerCreateInfo *i, const VkAllocationCallbacks *a,
                                                VkSampler *out) {
@@ -770,7 +896,6 @@ namespace remix::pipeline {
   }
 #define RETAIN(Name, Handle)                                                                                           \
   VKAPI_ATTR void VKAPI_CALL destroy##Name(VkDevice, Handle, const VkAllocationCallbacks *) {}
-  RETAIN(ShaderModule, VkShaderModule)
   RETAIN(Sampler, VkSampler)
   RETAIN(DescriptorSetLayout, VkDescriptorSetLayout)
   RETAIN(PipelineLayout, VkPipelineLayout)
