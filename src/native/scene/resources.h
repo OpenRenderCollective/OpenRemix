@@ -140,6 +140,7 @@ namespace remix {
                        remixapi_Format format, const void *pixels, uint32_t rowPitch);
     void destroyTexture(remixapi_TextureHandle handle);
     const std::unordered_map<uint64_t, std::shared_ptr<scene::Texture>> &textures() const { return m_textures; }
+    const std::unordered_map<uint64_t, std::shared_ptr<scene::Texture>> &uiTextures() const { return m_uiTextures; }
     const std::unordered_map<std::filesystem::path, std::weak_ptr<scene::Texture>> &paths() const { return m_paths; }
     const std::unordered_set<uint64_t> &hiddenTextures() const { return m_hiddenTextures; }
     bool isTextureHidden(uint64_t hash) const { return hash && m_hiddenTextures.find(hash) != m_hiddenTextures.end(); }

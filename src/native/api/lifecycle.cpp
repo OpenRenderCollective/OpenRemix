@@ -10,6 +10,8 @@
 #include "pathtrace/volume_policy.h"
 #include "platform/gpu_timings.h"
 #include "runtime/profiles.h"
+#include <map>
+#include <tuple>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -254,6 +256,47 @@ namespace {
           std::snprintf(line, sizeof(line), "# sharc update paths %u, query attempts %u, hits %u, entries %u\n",
                         cache.updatePaths, cache.queryAttempts, cache.queryHits, cache.occupiedEntries);
           text += line;
+          {
+            // Texels kept on the CPU, and the largest textures by size: `held`
+            // counts the other holders of a texture (materials, draws).
+            struct Row {
+              uint32_t count = 0, held = 0;
+              uint64_t bytes = 0;
+            };
+            std::map<std::tuple<bool, uint32_t, uint32_t, bool>, Row> large;
+            uint64_t all[2] = {}, counts[2] = {};
+            const std::unordered_map<uint64_t, std::shared_ptr<remix::scene::Texture>> *sets[] = {
+                &g_runtime.raster().textures(), &g_runtime.raster().uiTextures()};
+            for (int ui = 0; ui < 2; ++ui)
+              for (const auto &[id, texture] : *sets[ui]) {
+                if (!texture)
+                  continue;
+                uint64_t bytes = 0;
+                for (const auto &mip : texture->pixels.mips)
+                  bytes += mip.size();
+                for (const auto &mip : texture->pixels.hdrMips)
+                  bytes += mip.size() * sizeof(float);
+                all[ui] += bytes;
+                ++counts[ui];
+                if (bytes < (8u << 20))
+                  continue;
+                auto &row = large[{ui != 0, texture->pixels.width, texture->pixels.height, texture->dynamic}];
+                ++row.count;
+                row.held += texture.use_count() > 1;
+                row.bytes += bytes;
+              }
+            std::snprintf(line, sizeof(line),
+                          "# texels kept on the CPU: scene textures %llu, %.1f MiB | UI textures %llu, %.1f MiB\n",
+                          (unsigned long long)counts[0], all[0] / 1048576.0, (unsigned long long)counts[1],
+                          all[1] / 1048576.0);
+            text += line;
+            for (const auto &[key, row] : large) {
+              std::snprintf(line, sizeof(line), "#   %s %ux%u%s: %u, %.1f MiB, held elsewhere %u\n",
+                            std::get<0>(key) ? "UI" : "scene", std::get<1>(key), std::get<2>(key),
+                            std::get<3>(key) ? " (dynamic)" : "", row.count, row.bytes / 1048576.0, row.held);
+              text += line;
+            }
+          }
           if (const auto sparse = remix::trace::g_sparseState; sparse.requested) {
             if (sparse.launched)
               std::snprintf(line, sizeof(line), "# sparse rendering: on, %.1f%% of the pixels lit each frame\n",
