@@ -213,9 +213,11 @@ namespace remix::pipeline {
     struct Object {
       uint64_t handle;
       std::function<void()> destroy;
+      uint32_t type = 0;
     };
     std::map<std::string, Object> objects;
     std::map<std::pair<uint32_t, uint64_t>, std::string> definitions;
+    uint64_t interned = 0; // long definitions named by number (intern)
     std::map<VkRenderPass, std::string> compatiblePasses;
     struct Pipeline {
       VkPipeline handle{};
@@ -283,8 +285,21 @@ namespace remix::pipeline {
         return result;
       const auto value = *out;
       try {
-        definitions.emplace(std::make_pair(type, uint64_t(value)), key.bytes);
-        objects.emplace(std::move(key.bytes), Object{uint64_t(value), [=, this] { destroy(device, value, nullptr); }});
+        // What other keys name this object by. A long definition (a shader
+        // module's is its code, megabytes of it) is named by its number
+        // instead: equal definitions are one object here, so the number says
+        // as much, and every pipeline's key (kept twice, here and by the
+        // queue) no longer holds a copy of its module (600 MiB of them in a
+        // session, each module 7 to 17 times).
+        std::string name = key.bytes;
+        if (name.size() > 1024) {
+          const uint64_t serial = ++interned;
+          name.assign("interned object ");
+          name.append(reinterpret_cast<const char *>(&serial), sizeof(serial));
+          name.append(reinterpret_cast<const char *>(&type), sizeof(type));
+        }
+        definitions.emplace(std::make_pair(type, uint64_t(value)), std::move(name));
+        objects.emplace(std::move(key.bytes), Object{uint64_t(value), [=, this] { destroy(device, value, nullptr); }, type});
       } catch (...) {
         definitions.erase({type, uint64_t(value)});
         destroy(device, value, nullptr);
@@ -514,9 +529,9 @@ namespace remix::pipeline {
     // Layouts referencing immutable samplers are destroyed before the samplers.
     for (auto type : {VK_OBJECT_TYPE_PIPELINE_LAYOUT, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT,
                       VK_OBJECT_TYPE_SHADER_MODULE, VK_OBJECT_TYPE_RENDER_PASS, VK_OBJECT_TYPE_SAMPLER})
-      for (auto &[id, key] : g.definitions)
-        if (id.first == uint32_t(type))
-          g.objects.at(key).destroy();
+      for (auto &[key, object] : g.objects)
+        if (object.type == uint32_t(type))
+          object.destroy();
     if (g.cache)
       vkDestroyPipelineCache(g.device, g.cache, nullptr);
     std::lock_guard lock(registryMutex);
