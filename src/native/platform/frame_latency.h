@@ -139,6 +139,34 @@ namespace remix::latency {
       std::lock_guard lock(m_mutex);
       m_ring = {};
     }
+    // What the frames just before `newest` took: the GPU's time for one, and
+    // the host's and the render thread's own work on one (the handoff's
+    // smallest value: the rest of it is waiting for the frame before). Zero
+    // frames without GPU times. Cheap enough for every frame.
+    struct Recent {
+      double gpu = 0, work = 0; // milliseconds
+      uint32_t frames = 0;
+    };
+    Recent recent(uint64_t newest, uint32_t window = 24) const {
+      Recent out;
+      double handoff = 1e30, steady = 0;
+      std::lock_guard lock(m_mutex);
+      for (const auto &record : m_ring) {
+        const auto &t = record.at;
+        if (!record.frame || record.frame > newest || record.frame + window < newest || !t[FrameStart] ||
+            !t[PresentCall] || !t[SubmitStart] || !t[SubmitEnd] || !t[GpuStart] || !t[GpuEnd])
+          continue;
+        out.gpu += milliseconds(t[GpuStart], t[GpuEnd]);
+        steady += milliseconds(t[FrameStart], t[PresentCall]) + milliseconds(t[SubmitStart], t[SubmitEnd]);
+        handoff = std::min(handoff, milliseconds(t[PresentCall], t[SubmitStart]));
+        ++out.frames;
+      }
+      if (out.frames) {
+        out.gpu /= out.frames;
+        out.work = steady / out.frames + handoff;
+      }
+      return out;
+    }
     // The newest historyFrames complete frames.
     Summary summary() const {
       std::vector<FrameRecord> complete;

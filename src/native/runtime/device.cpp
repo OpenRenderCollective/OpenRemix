@@ -420,12 +420,26 @@ namespace remix {
     }
     // NVIDIA Reflex. Its sleep is signalled on a timeline semaphore (core in
     // Vulkan 1.2, enabled through the 1.2 features the tracer's chain holds).
+    VkPhysicalDevicePresentIdFeaturesKHR presentId = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+    m_presentIdSupported = false;
     m_lowLatencySupported = !m_headless && m_traceSupported && m_instanceApiVersion >= VK_API_VERSION_1_2 &&
                             supportsDeviceExtension(selection.physicalDevice, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
                             supportsDeviceExtension(selection.physicalDevice, VK_KHR_PRESENT_ID_EXTENSION_NAME);
     if (m_lowLatencySupported) {
       // low_latency2 depends on present_id even when this frame's Reflex mode
-      // is off. Enabling the extension does not enable the optional ID feature.
+      // is off. The ID feature is what ties a frame's markers to its present
+      // (presentImages): without it the driver paced the host on markers it
+      // could match to no present, and held it for longer than the GPU needed.
+      {
+        VkPhysicalDeviceFeatures2 available = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                               .pNext = &presentId};
+        vkGetPhysicalDeviceFeatures2(selection.physicalDevice, &available);
+        if (presentId.presentId) {
+          m_presentIdSupported = true;
+          presentId.pNext = features.pNext;
+          features.pNext = &presentId;
+        }
+      }
       if (std::none_of(extensions.begin(), extensions.end(),
                        [](auto p) { return std::strcmp(p, VK_KHR_PRESENT_ID_EXTENSION_NAME) == 0; }))
         extensions.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);

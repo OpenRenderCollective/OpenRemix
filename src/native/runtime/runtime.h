@@ -750,6 +750,10 @@ namespace remix {
     static constexpr auto presentConfigType = VkStructureType(1000613000);
     static constexpr auto presentMeteringFeaturesType = VkStructureType(1000613001);
     bool m_presentMeteringSupported = false;
+    // VK_KHR_present_id's feature: each rendered frame's present carries the
+    // frame number its latency markers were given.
+    bool m_presentIdSupported = false;
+    uint64_t m_lastPresentId = 0; // presenting thread, under m_queueMutex
     std::atomic<uint32_t> m_meteredFrames{0}, m_meteringRefused{0};
     // AMD Anti-Lag: active is written by applyLatencyMode (render thread idle).
     bool m_antiLagSupported = false, m_antiLagActive = false;

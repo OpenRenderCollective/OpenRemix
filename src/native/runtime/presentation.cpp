@@ -402,7 +402,18 @@ namespace remix {
           m_latencyIntervalMilliseconds > 0 ? m_latencyIntervalMilliseconds * .9 + sample * .1 : interval;
     }
     m_latencySleptAt = now;
-    const double bound = std::clamp(m_latencyIntervalMilliseconds > 0 ? m_latencyIntervalMilliseconds : 100., 8., 100.);
+    double bound = std::clamp(m_latencyIntervalMilliseconds > 0 ? m_latencyIntervalMilliseconds : 100., 8., 100.);
+    // That bound follows the driver: the interval it is taken from includes
+    // the hold, so a driver holding too long (seen from launch, and after
+    // settings changes: half the frame rate with the GPU half idle, until the
+    // mode was switched off and on) raised its own limit. A hold is of use
+    // only while the GPU is still busy with the frame before: the GPU's time
+    // for a frame, less the work that comes before the next submission. Held
+    // longer, the GPU waits for the host.
+    if (const auto recent = m_latencyRecorder.recent(m_latencyFrame); recent.frames >= 8)
+      bound = std::min(bound, std::max(recent.gpu - recent.work, 0.));
+    if (bound < 0.25)
+      return;
     const uint64_t value = ++m_latencyValue;
     m_latencySleeper.run(
         [this, value] {
@@ -1313,7 +1324,17 @@ namespace remix {
 
   VkResult RemixNativeRuntime::presentImages(uint32_t realIndex, const GeneratedImages &generated) {
     using Clock = std::chrono::steady_clock;
-    auto presentOne = [this](uint32_t index, const void *next = nullptr) {
+    // The rendered image's present carries its frame's marker number (Reflex
+    // matches the two); generated images carry none. Numbers only ever rise.
+    const uint64_t frame = m_lowLatencyActive && m_presentIdSupported ? m_latencyRenderFrame : 0;
+    auto presentOne = [this, realIndex, frame](uint32_t index, const void *next = nullptr) {
+      std::lock_guard lock(m_queueMutex);
+      VkPresentIdKHR id = {
+          .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .pNext = next, .swapchainCount = 1, .pPresentIds = &frame};
+      if (index == realIndex && frame > m_lastPresentId) {
+        m_lastPresentId = frame;
+        next = &id;
+      }
       const VkPresentInfoKHR present = {
           .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
           .pNext = next,
@@ -1323,7 +1344,6 @@ namespace remix {
           .pSwapchains = &m_swapchain,
           .pImageIndices = &index,
       };
-      std::lock_guard lock(m_queueMutex);
       return vkQueuePresentKHR(m_queue, &present);
     };
     // The pace of rendered frames, for spreading a frame's images over it.
