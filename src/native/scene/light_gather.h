@@ -5,6 +5,7 @@
 #include "scene/trace_frame.h"
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace remix::scene {
@@ -12,7 +13,7 @@ namespace remix::scene {
   // static set's emitters (StaticScene::emitting), then the frame's emitter
   // runs, each light once, leaving out those without size (and every emitter
   // when emissive lights are off). Kept from frame to frame with the sources
-  // its parts came from: a part whose source is last frame's (the same build
+  // its parts came from (a run keeps its place while it is not drawn: Run): a part whose source is last frame's (the same build
   // of a static unit, the same immutable run) is not gathered again unless
   // its emission is filtered (EmissionHistory). When every part kept its place
   // and size the input keeps its layout, and the gather names the ranges of it
@@ -47,6 +48,25 @@ namespace remix::scene {
       bool animated = false, dynamic = false;
     };
     std::vector<Segment> m_segments, m_next;
+    // A run keeps the place it took when first seen (by its surface: its
+    // first light's group), also while the host does not draw it: its lights
+    // stay in the input, unlit, and light up in place when it returns. Props
+    // going in and out of the host's view changed the layout several times a
+    // second in a large Portal 2 map, and each change made the light tree
+    // match, order and upload all of its 125,000 lights again: 20 ms. Runs
+    // not seen for kForget gathers are dropped, together.
+    struct Run {
+      uint64_t key = 0, seen = 0;
+      uint32_t first = 0, count = 0; // its segment's, in m_lights
+      uint32_t pending = ~0u;        // its run in the frame being gathered (~0u: absent)
+    };
+    static constexpr uint64_t kForget = 36000;
+    std::vector<Run> m_runs;
+    std::unordered_map<uint64_t, uint32_t> m_runIndex;
+    std::vector<uint32_t> m_nextRun; // per next segment: its run in m_runs, ~0u: none
+    std::vector<uint32_t> m_unheld;  // the frame's runs without a place
+    uint64_t m_oldestAbsent = ~0ull;
+    void forgetRuns();
     std::vector<std::shared_ptr<const std::vector<SphereLight>>> m_held, m_nextHeld;
     // Per next segment: where its lights start in m_staging, ~0u: kept.
     std::vector<uint32_t> m_fresh;

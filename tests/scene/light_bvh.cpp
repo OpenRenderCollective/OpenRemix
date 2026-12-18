@@ -939,19 +939,42 @@ int main() {
         const size_t i = random() % pool.size();
         present[i] = !present[i];
       }
+      // A dynamic instance drawn for the first time: its triangles are the
+      // input's end (InputChanges::appended), unless the input is shuffled.
+      uint32_t appended = 0;
+      if (frame % 61 == 30) {
+        const uint32_t surface = 100 + frame;
+        appended = 5 + frame % 9;
+        for (uint32_t t = 0; t < appended; ++t) {
+          SphereLight light;
+          light.id = 900000 + surface * 100 + t;
+          light.triangle = 1 + surface % 2;
+          light.group = 5000 + surface;
+          light.rank = t;
+          light.dynamic = true;
+          place(light);
+          for (auto &channel : light.radiance)
+            channel = float(1 + random() % 50);
+          pool.push_back(light);
+          present.push_back(1);
+        }
+      }
       input.clear();
       for (size_t i = 0; i < pool.size(); ++i)
         if (present[i])
           input.push_back(pool[i]);
-      if (frame % 211 == 0)
+      if (frame % 211 == 0) {
         std::shuffle(input.begin(), input.end(), random);
+        appended = 0;
+      }
       // What changed since the last input, as a gather would say it (whole
       // when the size changed: then no hint).
       changes.serial = ++serial;
-      changes.previous = input.size() == previous.size() ? previousSerial : 0;
+      changes.previous = input.size() == previous.size() + appended ? previousSerial : 0;
+      changes.appended = changes.previous ? appended : 0;
       changes.ranges.clear();
       if (changes.previous)
-        for (uint32_t i = 0; i < input.size(); ++i)
+        for (uint32_t i = 0; i < previous.size(); ++i)
           if (!(input[i] == previous[i])) {
             if (!changes.ranges.empty() && changes.ranges.back().second == i)
               ++changes.ranges.back().second;
@@ -989,8 +1012,10 @@ int main() {
     }
     hintedUpdates = hinted.changedOnly;
     require(hintedUpdates > 1000 && compared.changedOnly == 0, "Hinted light updates rarely took the changed lights alone");
-    std::printf("Hinted updates: %llu of 2400 updates read only their changes; the same hierarchy as comparing all\n",
-                (unsigned long long)hintedUpdates);
+    require(hinted.appendedOnly > 20, "Appended lights rarely joined the dynamic part alone");
+    std::printf("Hinted updates: %llu of 2400 updates read only their changes (%llu with appended lights); the "
+                "same hierarchy as comparing all\n",
+                (unsigned long long)hintedUpdates, (unsigned long long)hinted.appendedOnly);
   }
   // Orientation cone bounds: bright narrow spotlights pointing away must be
   // culled conservatively while wide fill lights at the same fixture keep high

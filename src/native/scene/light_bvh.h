@@ -97,6 +97,11 @@ namespace remix::scene {
     struct InputChanges {
       uint64_t serial = 0, previous = 0; // this input's number, and the one it is relative to
       std::vector<std::pair<uint32_t, uint32_t>> ranges;
+      // Lights at the end of this input that `previous` did not have (the
+      // ranges are of the lights before them, which keep their places): the
+      // emitters of dynamic instances drawn for the first time. They join the
+      // dynamic part, which alone is built again (appendDynamic).
+      uint32_t appended = 0;
     };
     bool update(std::span<const SphereLight> lights, const InputChanges *changes);
     bool update(const std::vector<SphereLight> &lights, const InputChanges *changes = nullptr) {
@@ -143,6 +148,7 @@ namespace remix::scene {
     // that kept them. dynamicBuilds: refits that rebuilt the dynamic part.
     uint64_t generation = 0, builds = 0, refits = 0, dynamicBuilds = 0;
     uint64_t changedOnly = 0; // updates that read only the changes they were told of (InputChanges)
+    uint64_t appendedOnly = 0; // of them, those that also took appended lights (InputChanges::appended)
     uint64_t sorts = 0; // updates whose input came in a new order
     enum Reason : uint32_t { None, Initial, FirstDynamic, Settled, Retired, Cleared, ReasonCount };
     uint64_t buildReasons[ReasonCount] = {};
@@ -186,7 +192,9 @@ namespace remix::scene {
     void build(std::vector<SphereLight> statics, std::vector<uint64_t> staticStamps, std::vector<uint64_t> staticSeen,
                std::vector<SphereLight> dynamics, std::vector<uint64_t> dynamicStamps,
                std::vector<uint64_t> dynamicSeen, Reason reason);
-    void buildDynamic();
+    // structure: the whole hierarchy counts as rewritten (changedSince); else
+    // only what bounds() writes, the dynamic part's nodes and emitters.
+    void buildDynamic(bool structure = true);
     // Leaves over the emitters [begin, end) (m_clusters, m_centers).
     void makeClusters(uint32_t begin, uint32_t end);
     // A subtree over the leaves order[begin, end).
@@ -197,6 +205,17 @@ namespace remix::scene {
     // InputChanges): false, having changed nothing, when it does not apply
     // and everything must be compared. `result` is update's.
     bool updateChanged(std::span<const SphereLight> input, const InputChanges &changes, bool &result);
+    // updateChanged for the lights that were there, then the appended ones
+    // into the dynamic part: what a light arriving cost before was a pass
+    // over every light of the level for each of the update's steps and the
+    // whole hierarchy uploaded again, 20 ms with 125,000 emitters, each time
+    // a prop with emissive triangles came into view. The sorted input then
+    // ends with the appended lights, in their own key order, until the next
+    // update that compares everything sorts it again (m_orderAppended).
+    bool appendDynamic(std::span<const SphereLight> input, const InputChanges &changes, bool &result);
+    // The snapshot is replaced once the change outweighs a quarter of the light.
+    void snapshotIfChanged();
+    void snapshot();
     // After an update that compared everything: which slot holds each sorted
     // input light (m_slotOf), which dynamic slots have one, and the absent
     // static slots' retirement.
@@ -220,6 +239,7 @@ namespace remix::scene {
     std::vector<uint32_t> m_leafRemap;
     // Input identity order survives radiance animation.
     std::vector<std::pair<uint64_t, uint32_t>> m_sourceKeys;
+    bool m_orderAppended = false; // m_order and m_sorted are not in key order throughout (appendDynamic)
     std::vector<uint32_t> m_order, m_parents, m_leaves;
     std::vector<uint8_t> m_dirty;
     std::vector<SphereLight> m_sorted; // the last input, by type and identity

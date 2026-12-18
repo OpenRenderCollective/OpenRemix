@@ -2482,6 +2482,7 @@ namespace remix {
       const auto family = [&](uint32_t begin, uint32_t end) {
         part.serial = changes.serial;
         part.previous = changes.previous;
+        part.appended = end == lightCount ? changes.appended : 0; // the appended lights are emitters, at the end
         part.ranges.clear();
         for (const auto &[first, last] : changes.ranges)
           if (first < end && last > begin)

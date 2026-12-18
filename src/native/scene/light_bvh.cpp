@@ -378,8 +378,10 @@ namespace remix::scene {
     ++m_update;
     m_changing = generation + 1;
     ++g_lightChurn.updates;
-    if (bool result; changes && updateChanged(input, *changes, result)) {
+    if (bool result; changes && changes->appended ? appendDynamic(input, *changes, result)
+                                                  : changes && updateChanged(input, *changes, result)) {
       ++changedOnly;
+      appendedOnly += changes->appended != 0;
       finish();
       return result;
     }
@@ -392,7 +394,8 @@ namespace remix::scene {
       g_lightChurn.phases[phase] += std::chrono::duration<double, std::milli>(now - phaseStart).count();
       phaseStart = now;
     };
-    bool orderChanged = input.size() != m_sourceKeys.size();
+    bool orderChanged = m_orderAppended || input.size() != m_sourceKeys.size();
+    m_orderAppended = false;
     for (size_t i = 0; !orderChanged && i < input.size(); ++i)
       orderChanged = m_sourceKeys[i] != std::pair{input[i].id, input[i].triangle};
     if (orderChanged) {
@@ -924,19 +927,170 @@ namespace remix::scene {
       m_inputEnergy += newEnergy - m_lightEnergies[p];
       m_lightEnergies[p] = newEnergy;
     }
-    if (m_changedEnergy > .25 * std::max(m_snapshotEnergy, m_inputEnergy)) {
-      ++lightingGeneration;
-      ++g_lightChurn.snapshots;
-      m_temporalLights = m_sorted;
-      m_temporalEnergies = m_lightEnergies;
-      std::fill(m_lightChanges.begin(), m_lightChanges.end(), 0.);
-      std::iota(m_snapshotOf.begin(), m_snapshotOf.end(), 0u);
-      m_changedEnergy = 0;
-      m_snapshotEnergy = m_inputEnergy;
-    }
+    snapshotIfChanged();
     tagMovedLeaves();
     mark(9);
     ++generation;
+    result = true;
+    return true;
+  }
+
+  void LightBvh::snapshotIfChanged() {
+    if (m_changedEnergy <= .25 * std::max(m_snapshotEnergy, m_inputEnergy))
+      return;
+    ++lightingGeneration;
+    ++g_lightChurn.snapshots;
+    snapshot();
+  }
+
+  void LightBvh::snapshot() {
+    m_temporalLights = m_sorted;
+    m_temporalEnergies = m_lightEnergies;
+    std::fill(m_lightChanges.begin(), m_lightChanges.end(), 0.);
+    std::iota(m_snapshotOf.begin(), m_snapshotOf.end(), 0u);
+    m_changedEnergy = 0;
+    m_snapshotEnergy = m_inputEnergy;
+  }
+
+  bool LightBvh::appendDynamic(std::span<const SphereLight> input, const InputChanges &changes, bool &result) {
+    const size_t prefix = m_sorted.size();
+    const uint32_t count = changes.appended;
+    if (!m_inputSerial || changes.previous != m_inputSerial || input.size() != prefix + count || !m_split ||
+        m_nodes.empty() || m_order.size() != prefix || m_sourceKeys.size() != prefix ||
+        m_dynamicPresent.size() != m_dynamicReal || m_dynamicSeen.size() != m_dynamicReal)
+      return false;
+    // Lights of dynamic instances with keys of their own: none takes a static
+    // slot now or at a later build, none returns to a slot it left.
+    const auto appended = input.subspan(prefix);
+    auto &order = m_extraIndex;
+    order.resize(count);
+    std::iota(order.begin(), order.end(), 0u);
+    for (const auto &light : appended)
+      if (!light.dynamic || !light.triangle || !light.group)
+        return false;
+    std::sort(order.begin(), order.end(),
+              [&](uint32_t a, uint32_t b) { return keyOf(appended[a]) < keyOf(appended[b]); });
+    const SphereLight *heldDynamic = m_lights.data() + m_staticCount;
+    for (uint32_t k = 0, d = 0; k < count; ++k) {
+      const auto key = keyOf(appended[order[k]]);
+      if (k && keyOf(appended[order[k - 1]]) == key)
+        return false;
+      const auto slot = std::lower_bound(m_lights.begin(), m_lights.begin() + m_staticReal, key,
+                                         [](const SphereLight &light, const Key &k) { return keyOf(light) < k; });
+      if (slot != m_lights.begin() + m_staticReal && keyOf(*slot) == key)
+        return false;
+      while (d < m_dynamicReal && keyOf(heldDynamic[d]) < key)
+        ++d;
+      if (d < m_dynamicReal && keyOf(heldDynamic[d]) == key)
+        return false;
+    }
+    // The lights that were there (declines before changing anything).
+    bool changed = false;
+    const uint64_t refitsBefore = refits, visibilityBefore = visibilityGeneration;
+    const uint64_t lightingBefore = lightingGeneration;
+    if (!updateChanged(input.first(prefix), changes, changed))
+      return false;
+
+    // The dynamic part with the appended lights, in key order. As a rebuild
+    // by the full update does, it lets go of slots gone kRebuildRetain updates.
+    std::vector<SphereLight> merged;
+    std::vector<uint64_t> stamps, seen;
+    std::vector<uint8_t> present;
+    std::vector<uint32_t> movedTo(m_dynamicReal, ~0u), slotOfAppended(count);
+    merged.reserve(m_dynamicReal + count);
+    uint32_t next = 0, removed = 0, unlit = 0;
+    uint64_t addedSurfaces = 0, addedGroup = 0;
+    const auto take = [&](uint32_t limit, const Key *before) {
+      for (; next < limit && (!before || keyOf(appended[order[next]]) < *before); ++next) {
+        const auto &light = appended[order[next]];
+        slotOfAppended[order[next]] = uint32_t(merged.size());
+        merged.push_back(light);
+        stamps.push_back(m_update);
+        seen.push_back(m_update);
+        present.push_back(1);
+        addedSurfaces += light.group != addedGroup;
+        addedGroup = light.group;
+      }
+    };
+    for (uint32_t d = 0; d < m_dynamicReal; ++d) {
+      const auto key = keyOf(heldDynamic[d]);
+      take(count, &key);
+      if (!m_dynamicPresent[d] && m_update - m_dynamicSeen[d] >= kRebuildRetain) {
+        ++removed;
+        continue;
+      }
+      movedTo[d] = uint32_t(merged.size());
+      merged.push_back(heldDynamic[d]);
+      stamps.push_back(m_stamps[m_staticCount + d]);
+      seen.push_back(m_dynamicPresent[d] ? m_update : m_dynamicSeen[d]);
+      present.push_back(m_dynamicPresent[d]);
+      unlit += !m_dynamicPresent[d];
+    }
+    take(count, nullptr);
+    m_lights.resize(m_staticCount);
+    m_stamps.resize(m_staticCount);
+    m_lights.insert(m_lights.end(), merged.begin(), merged.end());
+    m_stamps.insert(m_stamps.end(), stamps.begin(), stamps.end());
+    m_dynamicReal = uint32_t(merged.size());
+    m_dynamicSeen.swap(seen);
+    m_dynamicPresent.swap(present);
+    m_dirty.assign(m_nodes.size(), 0);
+    buildDynamic(false);
+    bounds(0);
+    ++dynamicBuilds;
+    // One refit and one change of geometry, as the full update counts them.
+    refits = refitsBefore + 1;
+    visibilityGeneration = visibilityBefore + 1;
+    {
+      uint64_t oldest = ~0ull, newest = 0;
+      for (uint32_t d = 0; d < m_dynamicReal; ++d)
+        if (!m_lights[m_staticCount + d].dynamic) {
+          oldest = std::min(oldest, m_stamps[m_staticCount + d]);
+          newest = std::max(newest, m_stamps[m_staticCount + d]);
+        }
+      m_due = std::min(due(oldest, newest, m_stale), m_nextStale);
+    }
+    ++g_lightChurn.rebuilds;
+    g_lightChurn.added += count;
+    g_lightChurn.addedSurfaces += addedSurfaces;
+    g_lightChurn.removed += removed;
+    for (auto &slot : m_slotOf)
+      if (slot != ~0u && slot >= m_staticCount)
+        slot = m_staticCount + movedTo[slot - m_staticCount];
+
+    // The sorted input, the significance and the counts, by the appended lights.
+    m_position.resize(input.size());
+    for (uint32_t k = 0; k < count; ++k) {
+      const uint32_t index = uint32_t(prefix) + order[k];
+      const auto &light = input[index];
+      m_position[index] = uint32_t(m_sorted.size());
+      m_sorted.push_back(light);
+      m_order.push_back(index);
+      m_slotOf.push_back(m_staticCount + slotOfAppended[order[k]]);
+      const double energy = lightEnergy(light);
+      m_lightEnergies.push_back(energy);
+      m_lightChanges.push_back(energy);
+      m_snapshotOf.push_back(~0u);
+      m_changedEnergy += energy;
+      m_inputEnergy += energy;
+      active += lit(light);
+    }
+    for (const auto &light : appended)
+      m_sourceKeys.push_back({light.id, light.triangle});
+    m_orderAppended = true;
+    m_lastMatched = m_update;
+    instanceLights += count;
+    unlitDynamicSlots = unlit;
+    g_lightChurn.unlit = unlit;
+    dynamicLights = m_dynamicReal - unlit;
+    // One comparison with the snapshot for the whole update: a snapshot the
+    // lights that were there already made is of the appended ones too.
+    if (lightingGeneration != lightingBefore)
+      snapshot();
+    else
+      snapshotIfChanged();
+    if (!changed)
+      ++generation;
     result = true;
     return true;
   }
@@ -999,6 +1153,23 @@ namespace remix::scene {
   // reset the local denoiser every frame, while a dominant one still does.
   // This is a scene-wide fast-response switch, not a per-emitter filter.
   void LightBvh::significance(const std::vector<SphereLight> &sorted) {
+    // (A snapshot taken of an input with appended lights is not in key order.)
+    if (!std::is_sorted(m_temporalLights.begin(), m_temporalLights.end(),
+                        [](const SphereLight &a, const SphereLight &b) { return keyOf(a) < keyOf(b); })) {
+      std::vector<uint32_t> byKey(m_temporalLights.size());
+      std::iota(byKey.begin(), byKey.end(), 0u);
+      std::sort(byKey.begin(), byKey.end(), [&](uint32_t a, uint32_t b) {
+        return keyOf(m_temporalLights[a]) < keyOf(m_temporalLights[b]);
+      });
+      std::vector<SphereLight> lights(byKey.size());
+      std::vector<double> energies(byKey.size());
+      for (size_t i = 0; i < byKey.size(); ++i) {
+        lights[i] = m_temporalLights[byKey[i]];
+        energies[i] = m_temporalEnergies[byKey[i]];
+      }
+      m_temporalLights.swap(lights);
+      m_temporalEnergies.swap(energies);
+    }
     const auto &before = m_temporalLights;
     double changed = 0, totalOld = 0, totalNew = 0;
     // Energies of the input (kept with it if it becomes the snapshot) and of
@@ -1150,8 +1321,9 @@ namespace remix::scene {
 
   // The dynamic part again, from m_lights behind the static emitters. Static
   // nodes, emitters and leaf ranks stay as they are.
-  void LightBvh::buildDynamic() {
-    m_structure = m_changing;
+  void LightBvh::buildDynamic(bool structure) {
+    if (structure)
+      m_structure = m_changing;
     if (m_lights.size() == m_staticCount) {
       m_lights.emplace_back();
       m_stamps.push_back(0);

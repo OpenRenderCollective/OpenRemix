@@ -1,4 +1,5 @@
 #include "scene/light_gather.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -12,8 +13,8 @@ namespace {
   }
 } // namespace
 
-// The gathered input must be exactly what gathering everything gives (spheres,
-// then the runs' lights with their dynamic flag, none without size), and the
+// The gathered input must be what gathering everything gives (the spheres and
+// the runs' lights with their dynamic flag, none without size), and the
 // changes it names must cover every light that differs from last frame's.
 int main() {
   using namespace remix::scene;
@@ -57,6 +58,7 @@ int main() {
   std::vector<SphereLight> previous, expected;
   EmissionHistory history, expectedHistory;
   uint64_t hinted = 0;
+  size_t removed = 0, appendedLights = 0;
   for (uint32_t frame = 0; frame < 600; ++frame) {
     // A sphere moves; now and then a run's list is replaced (an instance that
     // moved), by an equal one or a changed one; runs come and go.
@@ -70,8 +72,20 @@ int main() {
     }
     if (frame % 53 == 0)
       std::swap(sources[random() % sources.size()], sources[random() % sources.size()]);
-    if (frame == 300)
-      sources.pop_back();
+    if (frame == 300) {
+      // A dynamic run leaves for good (its lights with size stay, unlit).
+      const auto last = std::find_if(sources.rbegin(), sources.rend(), [](const Source &s) { return s.dynamic; });
+      for (const auto &light : *last->lights)
+        removed += light.radius > 1e-8f;
+      sources.erase(std::next(last).base());
+    }
+    if (frame == 200 || frame == 250) {
+      // A dynamic run drawn for the first time: appended.
+      Source source{list(40 + frame, 9)};
+      source.reduction = std::make_shared<std::vector<SurfaceEmissionCache::Triangle>>(source.lights->size());
+      source.dynamic = true;
+      sources.push_back(source);
+    }
     if (frame % 61 == 0) {
       auto added = spheres.back();
       added.id += 100;
@@ -98,14 +112,33 @@ int main() {
             expected.push_back(light);
         }
     expectedHistory.end();
-    require(lights == expected, "The gathered lights are not those of gathering everything");
+    // In any order; a dynamic run keeps its place while it is not drawn, and
+    // its lights are then unlit (the run removed at frame 300 is one).
+    auto order = [](std::vector<SphereLight> list) {
+      std::sort(list.begin(), list.end(), [](const SphereLight &a, const SphereLight &b) {
+        return std::pair(a.group, a.id) < std::pair(b.group, b.id);
+      });
+      return list;
+    };
+    std::vector<SphereLight> lit;
+    size_t unlit = 0;
+    for (const auto &light : lights)
+      if (light.radiance[0] != 0 || light.group == 0)
+        lit.push_back(light);
+      else
+        ++unlit, require(light.dynamic, "An unlit light that is not a dynamic run's");
+    require(order(lit) == order(expected), "The gathered lights are not those of gathering everything");
+    require(unlit == (frame >= 300 && frame < 500 ? removed : 0), "The run that left is not kept unlit");
     require(gather.sphereCount() == spheres.size(), "The gather lost the sphere count");
     if (changes.previous) {
       ++hinted;
-      require(changes.previous + 1 == changes.serial && lights.size() == previous.size(),
+      require(changes.previous + 1 == changes.serial && lights.size() == previous.size() + changes.appended,
               "A hint for another input or size");
+      appendedLights += changes.appended;
+      for (size_t i = previous.size(); i < lights.size(); ++i)
+        require(lights[i].dynamic, "An appended light that is not a dynamic run's");
       size_t r = 0;
-      for (uint32_t i = 0; i < lights.size(); ++i) {
+      for (uint32_t i = 0; i < previous.size(); ++i) {
         while (r < changes.ranges.size() && changes.ranges[r].second <= i)
           ++r;
         const bool named = r < changes.ranges.size() && changes.ranges[r].first <= i;
@@ -115,6 +148,7 @@ int main() {
     previous = lights;
   }
   require(hinted > 400, "The gather rarely kept its layout");
+  require(appendedLights == 16, "New dynamic runs were not appended"); // two lists of 9, one light of each without size
   std::printf("Light gather: %llu of 600 frames kept their layout and named their changes\n",
               (unsigned long long)hinted);
 }
