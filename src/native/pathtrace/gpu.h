@@ -55,6 +55,9 @@ namespace remix::trace::detail {
     // The single-sheet composition over the layered tiles, their layered pixels alone (pathtrace.comp
     // layeredComposition).
     featureLayeredComposition = 8192,
+    // The composition stages multiply the opaque surfaces by the host's paint (PathTracer::SurfacePaint,
+    // pathtrace.comp surfacePaint).
+    featureSurfacePaint = 32768,
   };
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.
@@ -972,6 +975,8 @@ namespace remix {
       uint32_t slot = 0;
       bool pipelineFailed = false;
     } xrEyes;
+    SurfacePaint surfacePaint;   // setSurfacePaint, until the frame it is for
+    bool surfacePainted = false; // the last traced frame shows paint
     void recordXrEyes(VkCommandBuffer command);
     // Sparse rendering (sparse.cpp): this frame's selected pixels, listed by
     // a compaction pass for the indirect launch of the opaque lighting pass.

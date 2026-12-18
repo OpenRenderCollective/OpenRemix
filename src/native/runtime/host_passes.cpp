@@ -10,6 +10,12 @@
 
 namespace remix {
   namespace {
+    // REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT: the Vulkan tracer alone composes it.
+#if defined(REMIX_METAL)
+    constexpr bool kSurfacePaint = false;
+#else
+    constexpr bool kSurfacePaint = true;
+#endif
     constexpr uint32_t kMaxBindings = 4, kMaxAttributes = 16, kMaxBuffers = 8, kMaxSamplers = 21;
 #if !defined(REMIX_METAL)
     // A host shader binding's descriptor type (REMIXAPI_HOST_BINDING_*).
@@ -30,6 +36,8 @@ namespace remix {
         throw result;
     }
     constexpr VkDeviceSize kSlotMinimum = 256 * 1024;
+    constexpr VkAccessFlags all = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    constexpr VkPipelineStageFlags everything = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     // The module's own targets, past the handles the API reserves: the copy a
     // pass samples the frame through while drawing it, and edge smoothing's
     // (the frame before a run of draws, the mask of what the run changed, the
@@ -106,6 +114,7 @@ namespace remix {
     m_edgeMask.reset();
     m_edgeResolve.reset();
     m_edgeFailed = false;
+    m_begun.reset();
     std::lock_guard lock(m_mutex);
     m_shaders.clear();
     m_pending.clear();
@@ -223,13 +232,14 @@ namespace remix {
         continue;
       }
       const bool frameDepthTarget = info.target == REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT;
-      if (info.kind > REMIXAPI_HOST_PASS_CLEAR_EXT ||
-          (info.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && !frameDepthTarget) ||
+      const bool paintTarget = kSurfacePaint && info.target == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT;
+      if (info.kind > REMIXAPI_HOST_PASS_CLEAR_EXT || (paintTarget && info.kind != REMIXAPI_HOST_PASS_DRAW_EXT) ||
+          (info.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && !frameDepthTarget && !paintTarget) ||
           (info.kind == REMIXAPI_HOST_PASS_COPY_EXT &&
            (info.source >= REMIXAPI_HOST_TARGET_RESERVED_EXT || frameDepthTarget)) ||
           (info.depth && ((info.depth & 0xff) > 8 || (info.target && !frameDepthTarget))))
         return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-      if (info.target && !frameDepthTarget &&
+      if (info.target && !frameDepthTarget && !paintTarget &&
           (!info.targetWidth || !info.targetHeight || info.targetWidth > 16384 || info.targetHeight > 16384 ||
            info.targetChannels > REMIXAPI_HOST_CHANNELS_NO_ALPHA_EXT))
         return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
@@ -293,7 +303,7 @@ namespace remix {
       constexpr size_t kKept = 4096;
       std::vector<Pass> kept;
       for (auto &old : m_pending)
-        if (old.info.target && old.info.target != REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT && kept.size() < kKept)
+        if (old.info.target && old.info.target < REMIXAPI_HOST_TARGET_RESERVED_EXT && kept.size() < kKept)
           kept.push_back(std::move(old));
       if (!kept.empty()) {
         kept.insert(kept.end(), std::make_move_iterator(passes.begin()), std::make_move_iterator(passes.end()));
@@ -336,6 +346,10 @@ namespace remix {
   }
 
   bool HostPasses::pending() const {
+#if !defined(REMIX_METAL)
+    if (m_begun)
+      return true; // beginPaint took the list: record runs the rest of it
+#endif
     std::lock_guard lock(m_mutex);
     return !m_pending.empty() || !m_uploads.empty();
   }
@@ -348,7 +362,8 @@ namespace remix {
     statistics.passFlags = REMIXAPI_HOST_PASS_ALWAYS_EXT;
 #else
     statistics.passFlags = REMIXAPI_HOST_PASS_ALWAYS_EXT | REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT |
-                           REMIXAPI_HOST_PASS_SRGB_WRITE_EXT | REMIXAPI_HOST_PASS_KEPT_EXT;
+                           REMIXAPI_HOST_PASS_SRGB_WRITE_EXT | REMIXAPI_HOST_PASS_KEPT_EXT |
+                           REMIXAPI_HOST_PASS_SURFACE_PAINT_EXT;
 #endif
     return statistics;
   }
@@ -974,76 +989,14 @@ namespace remix {
     return false;
   }
 
-  void HostPasses::record(VkCommandBuffer command, uint32_t slotIndex, VkImage image, VkFormat format,
-                          VkExtent2D extent, VkImageLayout imageLayout, const ViewImages &view,
-                          VkDescriptorImageInfo sceneDepth, const float *sceneDepthTerms) {
-    std::vector<Pass> passes;
-    std::vector<Upload> uploads;
-    {
-      std::lock_guard lock(m_mutex);
-      // The host's latest list, kept for the frames that come before its next
-      // one (presentation runs on its own thread: a frame recorded between two
-      // submissions drew none of the passes, and the effect flickered). The
-      // host submits every frame, an empty list when it has no passes.
-      passes = m_pending;
-      m_pendingRecorded = true;
-      uploads = std::move(m_uploads);
-      m_uploads.clear();
-      m_stats.passes = uint32_t(passes.size());
-    }
-    if (passes.empty() && uploads.empty())
-      return;
-    if (m_edgeSmoothing)
-      addEdgePasses(passes, extent);
-    ++m_frame;
-    constexpr VkAccessFlags all = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    constexpr VkPipelineStageFlags everything = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    auto &slot = m_slots[slotIndex];
-    // The frame's staging: every pass's bytes, aligned for uniform buffers.
-    VkDeviceSize bytes = 0;
-    for (const auto &pass : passes)
-      bytes +=
-          pass.data.size() + pass.indices.size() * 4 + 256 * (pass.buffers.size() + pass.vertexBindings.size() + 2);
-    for (const auto &upload : uploads)
-      bytes += upload.pixels.size() + 256;
-    reserve(slot, bytes);
-    slot.used = 0;
-    // The host's texture contents first: into their targets, through staging.
-    for (const auto &upload : uploads) {
-      auto &t = target(upload.target, VkFormat(upload.format), {upload.width, upload.height}, 0, upload.depth);
-      barrier(command, t.image, t.initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
-              VK_IMAGE_LAYOUT_GENERAL, all, VK_ACCESS_TRANSFER_WRITE_BIT, everything, VK_PIPELINE_STAGE_TRANSFER_BIT);
-      t.initialized = true;
-      const VkBufferImageCopy region{.bufferOffset = stage(slot, upload.pixels.data(), upload.pixels.size(), 16),
-                                     .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                                     .imageExtent = {upload.width, upload.height, upload.depth}};
-      vkCmdCopyBufferToImage(command, slot.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
-    }
-    if (!slot.pool) {
-      const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048},
-                                            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048},
-                                            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2048},
-                                            {VK_DESCRIPTOR_TYPE_SAMPLER, 2048}};
-      const VkDescriptorPoolCreateInfo pool{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-                                            .maxSets = 1024,
-                                            .poolSizeCount = 4,
-                                            .pPoolSizes = sizes};
-      check(vkCreateDescriptorPool(m_device, &pool, nullptr, &slot.pool));
-    }
-    check(vkResetDescriptorPool(m_device, slot.pool, 0));
-    // The frame, raw, in the swapchain's channel order.
-    const VkFormat frameFormat = unorm(format);
-    auto &frame = target(0, frameFormat, extent, 0);
-    barrier(command, image, imageLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, all, VK_ACCESS_TRANSFER_READ_BIT,
-            everything, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    barrier(command, frame.image, frame.initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_GENERAL, all, VK_ACCESS_TRANSFER_WRITE_BIT, everything, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    frame.initialized = true;
-    const VkImageCopy copy{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                           .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                           .extent = {extent.width, extent.height, 1}};
-    vkCmdCopyImage(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.image, VK_IMAGE_LAYOUT_GENERAL, 1,
-                   &copy);
+  HostPasses::Replayed HostPasses::replay(VkCommandBuffer command, Slot &slot, const std::vector<Pass> &passes,
+                                          const Replay &into) {
+    Target *const frame = into.frame;
+    const VkFormat frameFormat = into.frameFormat;
+    const VkExtent2D extent = into.extent;
+    const ViewImages &view = into.view;
+    const VkDescriptorImageInfo sceneDepth = into.sceneDepth;
+    const float *const sceneDepthTerms = into.sceneDepthTerms;
     bool frameWritten = false;
     auto between = [&] { // every image of this module is in GENERAL layout: one barrier covers any order
       const VkMemoryBarrier memory{
@@ -1052,6 +1005,7 @@ namespace remix {
     };
     // The runtime's own passes (edge smoothing) stay out of the host's counts.
     const Pass *current = nullptr;
+    uint32_t draws = 0;
     auto skip = [&](uint32_t &reason) {
       if (current->edge)
         return;
@@ -1065,7 +1019,9 @@ namespace remix {
     uint8_t edgeStage = 0; // the last of a run's edge passes that ran
     auto ensure = [&](remixapi_HostTargetHandleEXT handle, const remixapi_HostPassEXT &info) -> Target & {
       if (!handle)
-        return frame;
+        return *frame;
+      if (into.jitter)
+        return m_targets.at(handle); // beginPaint's
       auto &t = target(handle, info.targetFormat ? VkFormat(info.targetFormat) : frameFormat,
                        {info.targetWidth, info.targetHeight}, info.targetChannels);
       if (!t.initialized) {
@@ -1241,7 +1197,8 @@ namespace remix {
           VkImageView sampled = VK_NULL_HANDLE;
           VkImageLayout sampledLayout = VK_IMAGE_LAYOUT_GENERAL;
           if (image) {
-            sampled = viewOf(frame);
+            if (frame)
+              sampled = viewOf(*frame);
             if (found->target == REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT) {
               // The renderer's copy of the frame's depth, in its own layout.
               if (!sceneDepth.imageView) {
@@ -1281,6 +1238,10 @@ namespace remix {
               }
               sampled = viewOf(it->second);
               it->second.lastFrame = m_frame;
+            } else if (!frame) {
+              complete = false; // painting: there is no frame yet
+              incomplete = &m_stats.skippedTarget;
+              break;
             } else if (!i.target) {
               // Sampling the frame while drawing it: through a copy of it.
               auto &scratch = target(kScratch, frameFormat, extent, 0);
@@ -1290,7 +1251,7 @@ namespace remix {
                 scratch.initialized = true;
               }
               const int32_t whole[4] = {};
-              blit(command, frame.image, extent, whole, scratch.image, extent, whole, false);
+              blit(command, frame->image, extent, whole, scratch.image, extent, whole, false);
               between();
               sampled = viewOf(scratch);
             }
@@ -1333,7 +1294,11 @@ namespace remix {
       const float vw = i.viewport[2] ? float(i.viewport[2]) : float(t.extent.width);
       const float vh = i.viewport[2] ? float(i.viewport[3]) : float(t.extent.height);
       constexpr float half = .5f - 1.f / 128;
-      const VkViewport viewport{vx + half, vy + vh + half, vw, -vh, 0, 1};
+      // Paint lies where the tracer's camera rays, offset by the jitter, meet
+      // the surfaces (gbuffer.vert).
+      const float left = vx + (into.jitter ? -into.jitter[0] : half);
+      const float top = vy + (into.jitter ? -into.jitter[1] : half);
+      const VkViewport viewport{left, top + vh, vw, -vh, 0, 1};
       vkCmdSetViewport(command, 0, 1, &viewport);
       VkRect2D scissor{{0, 0}, t.extent};
       if (i.scissor[2] && fits(i.scissor, t.extent))
@@ -1357,22 +1322,155 @@ namespace remix {
       vkCmdEndRenderPass(command);
       frameWritten |= !i.target;
       count(m_stats.draws);
+      ++draws;
       if (pass.edge)
         edgeStage = pass.edge;
     }
     between();
-    // The frame back, if a pass wrote it; the swapchain image to its layout.
-    if (frameWritten) {
-      barrier(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-              VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-              VK_PIPELINE_STAGE_TRANSFER_BIT);
-      vkCmdCopyImage(command, frame.image, VK_IMAGE_LAYOUT_GENERAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+    return {frameWritten, draws};
+  }
+
+  HostPasses::Frame HostPasses::begin(VkCommandBuffer command, uint32_t slotIndex) {
+    Frame result;
+    result.slot = slotIndex;
+    auto &passes = result.passes;
+    std::vector<Upload> uploads;
+    {
+      std::lock_guard lock(m_mutex);
+      // The host's latest list, kept for the frames that come before its next
+      // one (presentation runs on its own thread: a frame recorded between two
+      // submissions drew none of the passes, and the effect flickered). The
+      // host submits every frame, an empty list when it has no passes.
+      passes = m_pending;
+      m_pendingRecorded = true;
+      uploads = std::move(m_uploads);
+      m_uploads.clear();
+      m_stats.passes = uint32_t(passes.size());
+    }
+    if (passes.empty() && uploads.empty())
+      return result;
+    ++m_frame;
+    auto &slot = m_slots[slotIndex];
+    // The frame's staging: every pass's bytes, aligned for uniform buffers.
+    VkDeviceSize bytes = 0;
+    for (const auto &pass : passes)
+      bytes +=
+          pass.data.size() + pass.indices.size() * 4 + 256 * (pass.buffers.size() + pass.vertexBindings.size() + 2);
+    for (const auto &upload : uploads)
+      bytes += upload.pixels.size() + 256;
+    bytes += kMaxEdgeRuns * 2 * 1024; // the indices of edge smoothing's draws, which record adds
+    reserve(slot, bytes);
+    slot.used = 0;
+    // The host's texture contents first: into their targets, through staging.
+    for (const auto &upload : uploads) {
+      auto &t = target(upload.target, VkFormat(upload.format), {upload.width, upload.height}, 0, upload.depth);
+      barrier(command, t.image, t.initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+              VK_IMAGE_LAYOUT_GENERAL, all, VK_ACCESS_TRANSFER_WRITE_BIT, everything, VK_PIPELINE_STAGE_TRANSFER_BIT);
+      t.initialized = true;
+      const VkBufferImageCopy region{.bufferOffset = stage(slot, upload.pixels.data(), upload.pixels.size(), 16),
+                                     .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                     .imageExtent = {upload.width, upload.height, upload.depth}};
+      vkCmdCopyBufferToImage(command, slot.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+    }
+    if (!slot.pool) {
+      const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048},
+                                            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048},
+                                            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2048},
+                                            {VK_DESCRIPTOR_TYPE_SAMPLER, 2048}};
+      const VkDescriptorPoolCreateInfo pool{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                                            .maxSets = 1024,
+                                            .poolSizeCount = 4,
+                                            .pPoolSizes = sizes};
+      check(vkCreateDescriptorPool(m_device, &pool, nullptr, &slot.pool));
+    }
+    check(vkResetDescriptorPool(m_device, slot.pool, 0));
+    const auto paints = [](const Pass &pass) { return pass.info.target == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT; };
+    for (auto &pass : passes)
+      if (paints(pass))
+        result.paint.push_back(std::move(pass));
+    if (!result.paint.empty())
+      std::erase_if(passes, paints);
+    return result;
+  }
+
+  VkImageView HostPasses::beginPaint(VkCommandBuffer command, uint32_t slotIndex, VkExtent2D extent) {
+    m_begun.reset();
+    {
+      std::lock_guard lock(m_mutex);
+      if (std::none_of(m_pending.begin(), m_pending.end(),
+                       [](const Pass &pass) { return pass.info.target == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT; }))
+        return VK_NULL_HANDLE;
+    }
+    m_begun = begin(command, slotIndex);
+    auto &t = target(REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT, VK_FORMAT_R8G8B8A8_UNORM, extent, 0);
+    if (!t.initialized) {
+      barrier(command, t.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, all, everything, everything);
+      t.initialized = true;
+    }
+    return t.view;
+  }
+
+  bool HostPasses::recordPaint(VkCommandBuffer command, VkImageView opaqueDepth, const float jitter[2]) {
+    const auto found = m_targets.find(REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT);
+    if (!m_begun || m_begun->paint.empty() || found == m_targets.end() || !found->second.image)
+      return false;
+    auto &t = found->second;
+    barrier(command, t.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, all, VK_ACCESS_TRANSFER_WRITE_BIT,
+            everything, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    const VkClearColorValue white{{1, 1, 1, 1}};
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(command, t.image, VK_IMAGE_LAYOUT_GENERAL, &white, 1, &range);
+    Replay painting;
+    painting.extent = t.extent;
+    painting.view.opaqueDepth = opaqueDepth;
+    painting.jitter = jitter;
+    const auto paint = std::move(m_begun->paint);
+    m_begun->paint.clear();
+    return replay(command, m_slots[m_begun->slot], paint, painting).draws != 0;
+  }
+
+  void HostPasses::record(VkCommandBuffer command, uint32_t slotIndex, VkImage image, VkFormat format,
+                          VkExtent2D extent, VkImageLayout imageLayout, const ViewImages &view,
+                          VkDescriptorImageInfo sceneDepth, const float *sceneDepthTerms) {
+    Frame begun = m_begun ? std::move(*m_begun) : begin(command, slotIndex);
+    m_begun.reset();
+    auto &passes = begun.passes;
+    if (!begun.paint.empty()) {
+      // Not a path-traced frame: there is no surface to paint.
+      m_stats.skipped += uint32_t(begun.paint.size());
+      m_stats.skippedViewDepth += uint32_t(begun.paint.size());
+    }
+    if (!passes.empty()) {
+      if (m_edgeSmoothing)
+        addEdgePasses(passes, extent);
+      // The frame, raw, in the swapchain's channel order.
+      const VkFormat frameFormat = unorm(format);
+      auto &frame = target(0, frameFormat, extent, 0);
+      barrier(command, image, imageLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, all, VK_ACCESS_TRANSFER_READ_BIT,
+              everything, VK_PIPELINE_STAGE_TRANSFER_BIT);
+      barrier(command, frame.image, frame.initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+              VK_IMAGE_LAYOUT_GENERAL, all, VK_ACCESS_TRANSFER_WRITE_BIT, everything, VK_PIPELINE_STAGE_TRANSFER_BIT);
+      frame.initialized = true;
+      const VkImageCopy copy{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                             .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                             .extent = {extent.width, extent.height, 1}};
+      vkCmdCopyImage(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.image, VK_IMAGE_LAYOUT_GENERAL, 1,
                      &copy);
-      barrier(command, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, imageLayout, VK_ACCESS_TRANSFER_WRITE_BIT, all,
-              VK_PIPELINE_STAGE_TRANSFER_BIT, everything);
-    } else {
-      barrier(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, imageLayout, VK_ACCESS_TRANSFER_READ_BIT, all,
-              VK_PIPELINE_STAGE_TRANSFER_BIT, everything);
+      const Replay whole{&frame, frameFormat, extent, view, sceneDepth, sceneDepthTerms};
+      const bool frameWritten = replay(command, m_slots[begun.slot], passes, whole).frameWritten;
+      // The frame back, if a pass wrote it; the swapchain image to its layout.
+      if (frameWritten) {
+        barrier(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
+        vkCmdCopyImage(command, frame.image, VK_IMAGE_LAYOUT_GENERAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                       &copy);
+        barrier(command, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, imageLayout, VK_ACCESS_TRANSFER_WRITE_BIT, all,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, everything);
+      } else {
+        barrier(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, imageLayout, VK_ACCESS_TRANSFER_READ_BIT, all,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, everything);
+      }
     }
     // Replaced targets once no frame in flight can use them (each recorded
     // frame waits for its slot's previous one).
@@ -1385,7 +1483,9 @@ namespace remix {
     }
     // Targets the host stopped using go after a while.
     for (auto it = m_targets.begin(); it != m_targets.end();) {
-      if (it->first && it->first < REMIXAPI_HOST_TARGET_RESERVED_EXT && it->second.lastFrame + 600 < m_frame) {
+      if (it->first &&
+          (it->first < REMIXAPI_HOST_TARGET_RESERVED_EXT || it->first == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT) &&
+          it->second.lastFrame + 600 < m_frame) {
         destroyTarget(it->second);
         it = m_targets.erase(it);
       } else

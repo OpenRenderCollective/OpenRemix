@@ -27,7 +27,7 @@
 //     every frame: slanted tapered boxes from 8 units up to the floor, ahead of
 //     the camera; REMIX_BENCH_SHAFT_GLOW [0.15] their radiance per world unit;
 //     REMIX_BENCH_SHAFT_SHADOWS [0] 1: shadowed (REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT),
-//     each with a fireball sphere standing in it to cast the shadow
+//     each with a fireball sphere standing in it to cast the shadow; every sixth a hollow cone
 //   REMIX_BENCH_SCREENSHOT <file.png> the frame after the measured ones
 //   REMIX_BENCH_CONFIG "key=value;key=value" extra SetConfigVariable calls
 //   REMIX_BENCH_DIGEST <file> write an address-free digest of every measured
@@ -223,6 +223,8 @@ int main() {
       s.softness = .5f;
       s.shape = i % 3 == 2 ? REMIXAPI_VOLUME_SHAFT_ELLIPSE_EXT : REMIXAPI_VOLUME_SHAFT_BOX_EXT;
       s.flags = shaftShadows ? REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT : 0;
+      if (i % 6 == 5)
+        s.flags |= REMIXAPI_VOLUME_SHAFT_HOLLOW_EXT;
       shafts.push_back(s);
     }
   }

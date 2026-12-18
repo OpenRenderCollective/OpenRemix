@@ -134,6 +134,9 @@ layout(constant_id=19) const bool displacementCapable=true;
 // surface's, and the finish kernel leaves it for the sheet lighting pass
 // (packSheetPath), which is pushed the bit too and then traces none itself.
 #define sheetRound ((features.bits&16384u)!=0u)
+// The host painted this frame's opaque surfaces (PathTracer::SurfacePaint):
+// its image is the texture table's last (Gpu::record).
+#define surfacePaint ((features.bits&32768u)!=0u)
 // rtx.native.pathtrace.shadowEarlyOut: boolean visibility layers stop at the
 // first blocker (visibility.glsl). A setting, so it stays a variant: both
 // implementations in one binary push the stage to 255 registers.
@@ -4668,6 +4671,47 @@ vec3 rasterFogGlow(vec3 origin,vec3 direction,float far,float forward,float jitt
   tint=brightest>0?tint/brightest:vec3(1);
   return glow*tint*frame.volumeMedium.w;
 }
+// The air's mean density along a shaft's span of a camera ray, [t,t+span]: the
+// sun glow's noise (its own size, else the fog's), 1 without it. A span is often
+// longer than the noise's cells (an eighth of the way through a shaft), so it
+// takes up to 4 samples, about two a cell; what stays finer than half their
+// spacing fades to its mean (rasterFogNoise). Only the noise is sampled more
+// often, not the shaft's shadow ray.
+float volumeShaftDensity(vec3 origin,vec3 direction,float t,float span,float jitter) {
+  if(frame.volumeNoise.x<=0)return 1;
+  bool sun=frame.volumeNoiseSun.w>0;
+  float perUnit=sun?frame.volumeNoiseSun.w:frame.volumeNoise.y;
+  vec3 wind=sun?frame.volumeNoiseSun.xyz:frame.volumeNoiseOffset.xyz;
+  uint samples=uint(clamp(ceil(span*perUnit*2),1,4));
+  float each_=span/float(samples),sum=0;
+  for(uint i=0u;i<samples;++i)
+    sum+=rasterFogNoise(origin+direction*(t+each_*(float(i)+jitter)),perUnit,wind,each_*.5);
+  return sum/float(samples);
+}
+// Cuts t0..t1, the stretch of a ray between a shaft's caps, to the part within
+// its cone: |p+t d|<=g+t k, both across the axis in units of the near cap's half
+// extents, g+t k the cone's scale there (positive between the caps). The cone is
+// convex there, so that part is one stretch; empty, t1<t0.
+void volumeShaftCone(vec2 p,vec2 d,float g,float k,inout float t0,inout float t1) {
+  float a=dot(d,d)-k*k,b=dot(p,d)-g*k,c=dot(p,p)-g*g;
+  if(abs(a)<1e-7) {
+    // Along a side of the cone: one crossing.
+    if(abs(b)<1e-9) { if(c>0)t1=t0-1; }
+    else if(b>0)t1=min(t1,-.5*c/b);
+    else t0=max(t0,-.5*c/b);
+    return;
+  }
+  float disc=b*b-a*c;
+  if(disc<0) { if(a>0)t1=t0-1; return; }
+  // The roots without cancellation: q is never small unless both are.
+  float q=-(b+(b<0?-1.:1.)*sqrt(disc)),r0=q/a,r1=q!=0?c/q:r0;
+  float lo=min(r0,r1),hi=max(r0,r1);
+  if(a>0) { t0=max(t0,lo);t1=min(t1,hi); }
+  // Steeper than the sides: before the first root or past the second, whichever
+  // lies between the caps (the other is the cone's mirror beyond its apex).
+  else if(min(t1,lo)-t0>=t1-max(t0,hi))t1=min(t1,lo);
+  else t0=max(t0,hi);
+}
 // Whether an opaque surface lies within `maximum` along a shaft's shadow ray
 // (volumeShaftGlow): blended sheets let the light through, as raster fog's
 // shadow rays do (rasterShadowLayer); the first opaque hit ends the query.
@@ -4691,8 +4735,9 @@ bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum) {
 }
 // remixapi_DrawVolumeShaftsEXT: the light shafts' glow along a camera ray up to
 // `far` (the first surface that is not a sheet). Each shaft is clipped to its
-// tapered box (both caps, four sides), then its glow is summed at 8 points of
-// that stretch, offset by `jitter`: the sides' soft fade and the fade along the
+// tapered box (both caps, four sides), an elliptical one to its cone within
+// that box (volumeShaftCone), then its glow is summed at 8 points of that
+// stretch, offset by `jitter`: the sides' soft fade and the fade along the
 // axis. A wall inside a shaft cuts the stretch, so the glow fades with the
 // path left through it instead of ending at an edge. A shadowed shaft
 // (REMIXAPI_VOLUME_SHAFT_SHADOWED_EXT) glows at a point only when nothing
@@ -4702,6 +4747,9 @@ bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum) {
 // window or lamp a shaft starts at, and the roof a game's shaft mesh often
 // begins above (Source maps' vol_light cones reach in through the roof), do
 // not shadow it; what stands in the room does.
+// A hollow shaft (REMIXAPI_VOLUME_SHAFT_HOLLOW_EXT) glows at its sides and fades
+// inward. With raster fog's noise on, the air is as uneven as the fog's
+// (volumeShaftDensity), whether or not the game has fog.
 vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
   vec3 sum=vec3(0);
   uint count=min(frame.volumeShaftConfig.x,32u);
@@ -4725,9 +4773,16 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
       else if(h.x>0)t1=min(t1,-h.y/h.x);
       else t0=max(t0,-h.y/h.x);
     }
+    uint kind=uint(farCap.w+.5);
+    bool ellipse=(kind&1u)!=0u,shadowed=(kind&2u)!=0u,hollow=(kind&4u)!=0u;
+    if(ellipse&&t1>t0) {
+      // An elliptical shaft tapers uniformly: one scale for both half extents.
+      float taper=ku/sideU.w;
+      vec2 across=vec2(1)/vec2(sideU.w,sideV.w);
+      volumeShaftCone(o.xy*across,d.xy*across,1+taper*o.z,taper*d.z,t0,t1);
+    }
     if(!(t1>t0))continue;
     float stretch=t1-t0,soft=max(farCap.z,1e-4),along=0;
-    bool ellipse=mod(farCap.w,2.)>.5,shadowed=farCap.w>1.5;
     for(int k=0;k<8;++k) {
       float t=t0+stretch*(float(k)+jitter)*.125;
       vec3 q=o+d*t;
@@ -4736,14 +4791,16 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
       vec2 across=q.xy/half_;
       float r=ellipse?length(across):max(abs(across.x),abs(across.y));
       float side=clamp((1-r)/soft,0,1);
+      side=hollow?1-side:side*side*(3-2*side);
       // Thinner as it widens: a path across it glows alike all along it.
-      float weight=side*side*(3-2*side)*mix(1,glow.w,s)*(sideU.w+sideV.w)/(half_.x+half_.y);
+      float weight=side*mix(1,glow.w,s)*(sideU.w+sideV.w)/(half_.x+half_.y);
       if(shadowed&&weight>0) {
         // The near cap's point at the same part of its width, in world space.
         vec3 toCap=sideU.xyz*(across.x*sideU.w-q.x)+sideV.xyz*(across.y*sideV.w-q.y)-axis*q.z;
         float reach=length(toCap);
         if(reach>1e-4&&volumeShaftBlocked(origin+direction*t,toCap/reach,reach*.65))weight=0;
       }
+      if(weight>0)weight*=volumeShaftDensity(origin,direction,t0+stretch*float(k)*.125,stretch*.125,jitter);
       along+=weight;
     }
     sum+=glow.rgb*(along*stretch*.125);
@@ -6161,6 +6218,16 @@ void main() {
     if(front.a>0)imageStore(frontAlbedo,pixel,vec4(front.rgb,front.a*fogTransmittance));
   }
 #endif
+#ifdef TEMPORAL
+  // The host's paint (REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT) on the surface
+  // behind all that: what passes is the painted surface's light, its albedo
+  // guides painted alike. The sheets' own transmittance stays theirs.
+  const vec3 sheetTint=guideTint;
+  if(surfacePaint) {
+    vec3 paint=texelFetch(textures[4095],pixel,0).rgb;
+    tint*=paint;guideTint*=paint;
+  }
+#endif
   vec3 color=transparent+tint*uintBitsToFloat(background.rgb);
 #ifdef TEMPORAL
   vec3 foreground=transparent;
@@ -6182,7 +6249,7 @@ void main() {
   // the guide's (what a ray portal or a mirror shows); the guides and the raster
   // depth are the front sheet's otherwise, so the centre ray is followed past
   // the sheets to the surface behind them.
-  imageStore(sheetTransmittance,pixel,vec4(signedCount<0?vec3(0):guideTint,1));
+  imageStore(sheetTransmittance,pixel,vec4(signedCount<0?vec3(0):sheetTint,1));
   float opaqueZ=imageLoad(guideDepth,pixel).x;
   // The raster depth is that surface's (blended draws write none: compositionDepth).
   if(sheetCount!=0&&frame.target.w!=0&&depth<1) {

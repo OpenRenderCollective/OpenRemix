@@ -18,7 +18,8 @@ namespace remix::trace {
   // A shaft as the compose pass reads it (pathtrace.comp volumeShaftGlow), 5
   // vec4: origin and length; u and the near half extent along it; v and the
   // near half extent along it (oriented so cross(u, v) is the axis); radiance
-  // and the far fade; the far half extents, softness, and shape + 2 x flags.
+  // and the far fade; the far half extents, softness, and shape + 2 x flags
+  // (bit 0 elliptical, 1 shadowed, 2 hollow).
   inline void packVolumeShaft(const VolumeShaft &s, float (&out)[5][4]) {
     const auto &u = s.u, &a = s.axis;
     std::array<float, 3> v = s.v;
