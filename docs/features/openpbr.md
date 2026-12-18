@@ -354,3 +354,19 @@ The denoiser's specular albedo guide and the lobe split count the coat's
 reflection (`guideSpecularAlbedo`, `brdf.glsl` `diffuseShare`).
 `tests/pathtrace/openpbr.cpp` compiles `openpbr.glsl` as C++ to check the
 equations; `tests/pathtrace/openpbr_render.cpp` renders each layer.
+
+## Detail normal maps
+
+`remixapi_MaterialDetailNormalEXT`, chained after the OpenPBR struct, adds a
+fine normal map that needs no texture coordinates of its own: car paint's
+orange peel, which games sample on a second coordinate set Remix vertices do
+not carry. `surfaceHit` projects it triplanar in object space (the hit's
+object-space point times `repeatsPerUnit`, each axis's plane its sample,
+weighted by the fourth power of the object-space normal), so it stays on a
+moving or deforming mesh. Its red and green are offsets in each plane; their
+sum in object space, turned to world space, tilts the base's shading normal by
+`baseStrength` and the coat's normal by `coatStrength` (each kept facing the
+viewer). The mip follows the pixel's footprint: the texture coordinates'
+footprint over the triangle's coordinates per object unit, times the repeats.
+The map's slot is `layers[17]`'s high half, the repeats `layers[18]` and the
+strengths `layers[19]` (`frame_tables.h` `layerFields`).

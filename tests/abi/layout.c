@@ -75,6 +75,11 @@ _Static_assert(offsetof(remixapi_MaterialOpenPbrEXT, baseWeight) == 16 &&
                    offsetof(remixapi_MaterialOpenPbrEXT, coatTangentTexture) == 200 &&
                    offsetof(remixapi_MaterialOpenPbrEXT, scatterTexture) == 224,
                "OpenPBR fields");
+_Static_assert(sizeof(remixapi_MaterialDetailNormalEXT) == 40 &&
+                   offsetof(remixapi_MaterialDetailNormalEXT, texture) == 16 &&
+                   offsetof(remixapi_MaterialDetailNormalEXT, repeatsPerUnit) == 24 &&
+                   offsetof(remixapi_MaterialDetailNormalEXT, baseStrength) == 32,
+               "Detail normal ABI");
 _Static_assert(sizeof(remixapi_CameraMediumEXT) == 40, "Camera medium ABI");
 _Static_assert(sizeof(remixapi_USDLoadOptionsEXT) == 32, "USD load version 1 ABI");
 _Static_assert(sizeof(remixapi_USDDrawOptionsEXT) == 16, "USD draw version 1 ABI");

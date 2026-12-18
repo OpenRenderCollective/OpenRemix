@@ -2287,6 +2287,25 @@ typedef struct remixapi_MaterialOpenPbrEXT {
   remixapi_Path coatTangentTexture, indexTexture, transmissionTexture, scatterTexture;
 } remixapi_MaterialOpenPbrEXT;
 
+// Optional pNext on a MaterialInfo with remixapi_MaterialOpenPbrEXT: a fine
+// detail normal map tiled over the surface in object space (no texture
+// coordinates: a triplanar projection by the object-space normal, each axis's
+// plane its sample), as car paint's orange peel or a cast part's grain. Its
+// red and green are the tangent offsets (0.5 the zero), read as data.
+// repeatsPerUnit: the map's repeats per object-space unit (above 0).
+// coatStrength, baseStrength: 0 to 1, how much of its offsets tilt the coat's
+// normal (geometry_coat_normal) and the base's (geometry_normal); 0 leaves
+// that normal alone.
+// Path tracing only, like the struct it extends.
+#define REMIXAPI_STRUCT_TYPE_MATERIAL_DETAIL_NORMAL_EXT ((remixapi_StructType)0x7fff107d)
+typedef struct remixapi_MaterialDetailNormalEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Path texture;
+  float repeatsPerUnit;
+  float coatStrength, baseStrength;
+} remixapi_MaterialDetailNormalEXT;
+
 // Optional pNext on LightInfo (sphere, rect, disk and cylinder lights): an IES
 // photometric profile, the contents of an IESNA LM-63 file (not
 // null-terminated). The light's radiance in a direction is scaled by the

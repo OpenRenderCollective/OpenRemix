@@ -198,7 +198,9 @@ namespace remix::trace::detail {
   //   [9] the roughness map's | the coat normal map's << 16
   //   [10] the tangent map's | the tangent's rotation (unorm16, turns) << 16
   //   [15] the coat tangent map's | the coat tangent's rotation (unorm16, turns) << 16
-  //   [16] the index map's | the transmission map's << 16; [17] the scatter map's
+  //   [16] the index map's | the transmission map's << 16; [17] the scatter map's | the detail normal map's << 16
+  //   [18] the detail normal map's repeats per object-space unit (float bits); [19] half2(its coat strength,
+  //        its base strength) (remixapi_MaterialDetailNormalEXT)
   // On a translucent material (an OpenPBR glass; pathtrace.comp glassWeight on):
   //   [11] transmission weight | 1 << 9 (a glass)
   //   [12] the base's colour RGB (the share that does not transmit)
@@ -239,6 +241,10 @@ namespace remix::trace::detail {
     }
     layers[15] = uint32_t(std::lround((p.coatTangentRotation - std::floor(p.coatTangentRotation)) * 65535)) << 16;
     layers[10] = uint32_t(std::lround((p.tangentRotation - std::floor(p.tangentRotation)) * 65535)) << 16;
+    if (p.detailNormalTexture) {
+      std::memcpy(&layers[18], &p.detailRepeats, 4);
+      layers[19] = halfBits(p.detailCoat) | halfBits(p.detailBase) << 16;
+    }
   }
   // A material's thin film (scene::Material::iridescence), but for its
   // thickness map's descriptor (filmMaps[3] bits 0-30, set by assign).
@@ -1055,16 +1061,17 @@ namespace remix::trace {
                                                            &material.openPbr.coatTangentTexture,
                                                            &material.openPbr.indexTexture,
                                                            &material.openPbr.transmissionTexture,
-                                                           &material.openPbr.scatterTexture};
-      uint32_t filmMap = 0, reliefMap = 0, layerMap = 0, tintMap = 0, layerMaps[9] = {};
+                                                           &material.openPbr.scatterTexture,
+                                                           &material.openPbr.detailNormalTexture};
+      uint32_t filmMap = 0, reliefMap = 0, layerMap = 0, tintMap = 0, layerMaps[10] = {};
       uint32_t *slotsOut[] = {&value.pbrTextures[0],    &value.pbrTextures[1],    &value.pbrTextures[2],
                               &filmMap,                 &value.subsurfaceMaps[0], &value.subsurfaceMaps[1],
                               &value.subsurfaceMaps[2], &reliefMap,               &layerMap,
                               &tintMap,                 &layerMaps[0],            &layerMaps[1],
                               &layerMaps[2],            &layerMaps[3],            &layerMaps[4],
                               &layerMaps[5],            &layerMaps[6],            &layerMaps[7],
-                              &layerMaps[8]};
-      for (unsigned i = 0; i < 19; ++i) {
+                              &layerMaps[8],            &layerMaps[9]};
+      for (unsigned i = 0; i < 20; ++i) {
         const auto &map = *textures[i];
         if (!map || (i == 3 && value.film[0] <= 0) || (i > 3 && i < 7 && value.subsurface[3] <= 0) ||
             (i == 7 && !value.relief[1] && !value.relief[2]) || (i >= 8 && !material.openPbr.enabled))
@@ -1174,7 +1181,7 @@ namespace remix::trace {
       entry.layers[10] |= slot(layerMaps[4]);
       entry.layers[15] |= slot(layerMaps[5]);
       entry.layers[16] = slot(layerMaps[6]) | slot(layerMaps[7]) << 16;
-      entry.layers[17] = slot(layerMaps[8]);
+      entry.layers[17] = slot(layerMaps[8]) | slot(layerMaps[9]) << 16;
       append(entry.pbrScaleBias, sizeof(entry.pbrScaleBias));
       append(entry.pbrSurface, sizeof(entry.pbrSurface));
       append(entry.relief, sizeof(entry.relief));
