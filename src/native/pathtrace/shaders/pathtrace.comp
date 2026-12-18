@@ -1809,6 +1809,8 @@ bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
 // filling the screen that camera ray, a whole closest() a pixel, was most of
 // the single-sheet composition's and the sheet lighting pass's cost.
 bool primaryLayerKeys=true;
+// Whether primarySurface's walk went on through a ray portal behind a sheet.
+bool primaryTeleported=false;
 // The sheets a camera ray passes before what is behind them counts as hidden.
 // Each is about three queries in each of three stages (the walk in two, the
 // composition): a stack of fade cards over the screen was 11 ms of a 15 ms
@@ -1880,7 +1882,7 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
       // passed, as the composition's layer walk does not follow it.
       if(layers!=0u&&hit.t<1e30&&!hit.blended&&hit.surface>=0&&
          portalTeleport(uint(hit.surface),hit.p,traceOrigin,traceDirection,portals,chain,frame.rayPortalConfig.x)) {
-        origin=traceOrigin;direction=traceDirection;trace=true;continue;
+        origin=traceOrigin;direction=traceDirection;primaryTeleported=true;trace=true;continue;
       }
       if(portals!=0u&&hit.t<1e30&&hit.blended){traceOrigin=offsetRay(hit.p,-hit.ng);trace=true;continue;}
     }
@@ -5469,13 +5471,14 @@ void main() {
     startSkipped=startSkipped||!sheetPathKept(pixel,sheetPathChance(primary,pixel));
   } else if(primaryRole!=0u) {
     primary=rasterSurface(pixel,origin,false);
-    loadBehind(pixel,primary,passed); // (behind its sheets: no longer one)
+    // (Behind its sheets: no longer one, nor a measured sheet's traced pixel.)
+    if(loadBehind(pixel,primary,passed)&&!primary.blended)primaryTraced=false;
     const bool traced=frame.target.w==0||primaryTraced||primary.decal||primary.film.x<0||primary.blended||
                       (primaryRole!=1u&&behindWalked(pixel));
     startSkipped=traced!=(primaryRole==1u);
     if(primaryRole==1u&&traced) {
       const bool sheet=primary.blended&&primary.t<1e30;
-      const vec3 cameraOrigin=origin,cameraDirection=direction;
+      const vec3 cameraDirection=direction;
       primary=primarySurface(pixel,origin,direction,true,passed);
       if(primary.blended&&primary.t<1e30&&!screenSheets)storeBlocked(pixel,passed);
       // A walk straight through coverage layers to a plain surface (unlit
@@ -5484,8 +5487,10 @@ void main() {
       // each walk to it again, the split primary through the one launch's
       // code (a wall of video panels over the view: 1.3 ms of a 9 ms frame at
       // 853x480). Not past a portal or a bending body (the ray is no longer
-      // the camera's), nor a view model's or a screen's sheets.
-      else if(sheet&&passed!=0u&&!screenSheets&&!viewModelPath&&origin==cameraOrigin&&direction==cameraDirection)
+      // the camera's), nor a view model's or a screen's sheets. A measured
+      // sheet moves the ray's origin to its far side and leaves its direction:
+      // the surface is seen along the camera's line all the same.
+      else if(sheet&&passed!=0u&&!screenSheets&&!viewModelPath&&!primaryTeleported&&direction==cameraDirection)
         storeBehind(pixel,primary,passed,true);
     }
   } else
@@ -5748,13 +5753,15 @@ void main() {
     producedLocal=PrimaryLocals(frame.primaryLocal).data[primaryIndex];
     producedSpecular=PrimaryLocals(frame.primaryLocal).data[primaryIndex+1u];
     primary=rasterSurface(pixel,origin,false);
-    loadBehind(pixel,primary,sheetCount);
+    if(loadBehind(pixel,primary,sheetCount)&&!primary.blended)primaryTraced=false;
     diagnostic=frame.splitLocal.w!=0?debugGeometry(primary,pixel):vec3(0);
   } else if(primaryProducer) {
     // primarySurface's own conditions (as the wavefront start kernel's split)
     // tell from the G-buffer a pixel it would trace.
     primary=rasterSurface(pixel,origin,false);
-    loadBehind(pixel,primary,sheetCount); // (the consumer's then: loadBehind)
+    // (The consumer's then: loadBehind. A measured sheet's pixel is one the
+    // G-buffer alone does not describe, primaryTraced, but its record does.)
+    if(loadBehind(pixel,primary,sheetCount)&&!primary.blended)primaryTraced=false;
     if(frame.target.w==0||primaryTraced||primary.decal||primary.film.x<0||primary.blended) {
       PrimaryLocals(frame.primaryLocal).data[primaryIndex+2u]=uvec4(0u,1u,0u,0u);
       primaryList(pixel);
