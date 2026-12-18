@@ -2,6 +2,7 @@
 #include "pathtrace/options.h"
 #include "scene/light_bvh.h"
 #include "scene/volume_shaft.h"
+#include <unordered_map>
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -369,8 +370,12 @@ namespace remix::trace {
       double centre[3] = {}, normal[3] = {}, intensity[3] = {}, area = 0;
       bool twoSided = false;
     };
-    std::vector<std::pair<uint64_t, uint32_t>> keys;
-    std::vector<Sum> sums;
+    // A cell's triangles are summed as they come, into the cell's entry: the
+    // light tree changes every frame where an emissive surface moves, and a
+    // record a triangle (sorted afterwards) took 11 ms of each frame in a
+    // large Portal 2 map.
+    std::unordered_map<uint64_t, uint32_t> cells;
+    std::vector<std::pair<uint64_t, Sum>> sums;
     for (const auto &e : emitters) {
       // Emissive surfaces store their volumetric scale negated less one.
       const float v = e.corners[1][3];
@@ -391,33 +396,21 @@ namespace remix::trace {
       uint64_t key = 0;
       for (int c = 0; c < 3; ++c)
         key = key * 0x100000001b3ull ^ uint64_t(int64_t(std::floor(e.positionRadius[c] / cell)));
-      keys.push_back({key, uint32_t(sums.size())});
-      Sum sum;
+      const auto [found, added] = cells.try_emplace(key, uint32_t(sums.size()));
+      if (added)
+        sums.push_back({key, Sum{}});
+      Sum &sum = sums[found->second].second;
       for (int c = 0; c < 3; ++c) {
-        sum.centre[c] = double(e.positionRadius[c]) * area;
-        sum.normal[c] = double(n[c]) * .5;
-        sum.intensity[c] = double(e.radiance[c]) * area * scale;
+        sum.centre[c] += double(e.positionRadius[c]) * area;
+        sum.normal[c] += double(n[c]) * .5;
+        sum.intensity[c] += double(e.radiance[c]) * area * scale;
       }
-      sum.area = area;
-      sum.twoSided = e.radiance[3] > 1;
-      sums.push_back(sum);
+      sum.area += area;
+      sum.twoSided |= e.radiance[3] > 1;
     }
-    // A cell's triangles are those of one key, gathered by sorting.
-    std::sort(keys.begin(), keys.end());
-    for (size_t i = 0; i < keys.size();) {
-      Sum total;
-      size_t j = i;
-      for (; j < keys.size() && keys[j].first == keys[i].first; ++j) {
-        const auto &t = sums[keys[j].second];
-        for (int c = 0; c < 3; ++c) {
-          total.centre[c] += t.centre[c];
-          total.normal[c] += t.normal[c];
-          total.intensity[c] += t.intensity[c];
-        }
-        total.area += t.area;
-        total.twoSided |= t.twoSided;
-      }
-      i = j;
+    // In the order of their keys, whatever order the triangles came in.
+    std::sort(sums.begin(), sums.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    for (const auto &[key, total] : sums) {
       RasterGlowCluster cluster;
       const double length = std::sqrt(total.normal[0] * total.normal[0] + total.normal[1] * total.normal[1] +
                                       total.normal[2] * total.normal[2]);
