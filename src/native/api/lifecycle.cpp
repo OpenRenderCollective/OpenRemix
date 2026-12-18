@@ -486,6 +486,12 @@ namespace {
                   (unsigned long long)f.frames, f.sync / n, f.local / n, f.ids / n, f.instances / n, f.sort / n,
                   f.emitters / n, f.find / n, f.partition / n, f.draws / n, f.emitterCount / n);
               text += line;
+              const auto &w = f.slowest;
+              std::snprintf(line, sizeof(line),
+                            "# slowest frame step %.2f ms: static set sync %.2f, local check %.2f, ids %.2f, instances "
+                            "%.2f, sort %.2f, emitters %.2f, opacity found %.2f, opacity new %.2f\n",
+                            f.slowestTotal, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+              text += line;
             }
             {
               const auto u = std::exchange(remix::trace::g_lightUploads, {});

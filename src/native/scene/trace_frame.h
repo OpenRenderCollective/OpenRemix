@@ -22,6 +22,9 @@ namespace remix::scene {
   struct FrameCosts {
     double sync = 0, local = 0, ids = 0, instances = 0, sort = 0, emitters = 0, find = 0, partition = 0;
     uint64_t frames = 0, draws = 0, surfaces = 0, emitterCount = 0;
+    // The frame whose steps took longest together: sync, local, ids,
+    // instances, sort, emitters, find, partition.
+    double slowest[8] = {}, slowestTotal = 0;
   };
   inline FrameCosts g_frameCosts;
 

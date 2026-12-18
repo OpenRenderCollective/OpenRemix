@@ -432,6 +432,8 @@ namespace remix::scene {
     };
     const auto now = [&] { return timed ? Clock::now() : Clock::time_point{}; };
     const auto began = now();
+    const double before[8] = {costs.sync,   costs.local,    costs.ids,  costs.instances,
+                              costs.sort,   costs.emitters, costs.find, costs.partition};
     bool units = statics && !opacityProfile && statics->sync(resources, opacity, emissionCache, workers);
     const auto synced = now();
     costs.sync += ms(began, synced);
@@ -472,6 +474,18 @@ namespace remix::scene {
         if (!surface.opacity)
           surface.opacity = opacity.partition(surface.draw, surface.uv);
     costs.partition += ms(partitioned, now());
+    if (timed) {
+      const double after[8] = {costs.sync,   costs.local,    costs.ids,  costs.instances,
+                               costs.sort,   costs.emitters, costs.find, costs.partition};
+      double total = 0;
+      for (unsigned i = 0; i < 8; ++i)
+        total += after[i] - before[i];
+      if (total > costs.slowestTotal) {
+        costs.slowestTotal = total;
+        for (unsigned i = 0; i < 8; ++i)
+          costs.slowest[i] = after[i] - before[i];
+      }
+    }
     ++costs.frames;
     return frame;
   }
