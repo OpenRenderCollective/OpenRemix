@@ -4297,6 +4297,17 @@ void replaceMirror(ivec2 pixel) {
     return;
   }
   const bool painted=imageLoad(primaryNormal,pixel).w==4;
+  {
+    // A sheet (the G-buffer's kinds 2, 3 and 5: blended, tinted, measured) is
+    // no mirror, whatever its ray would find: none is traced for it. A
+    // measured sheet's pixel, or one with a film or a layered material (+16),
+    // had its camera ray traced here to be left out below (glass panes over
+    // the view at 853x480: 1.6 ms of this pass, 0.2 ms without them).
+    float kind=imageLoad(primaryNormal,pixel).w;
+    if(kind>=16)kind-=16;
+    if(kind>=8)kind-=8;
+    if(kind==2||kind==3||kind==5){imageStore(psrMirror,pixel,uvec4(0));return;}
+  }
   Hit mirror=rasterPrimary(pixel,origin);
   uvec4 packed=uvec4(0);
   if((temporal.translucency.z&1u)!=0u&&mirror.t<1e30&&!mirror.blended&&!mirror.decal&&deltaSurface(mirror)) {
@@ -5297,7 +5308,9 @@ void main() {
   Hit hit;hit.t=1e30;hit.p=vec3(0);hit.n=vec3(0);hit.blended=false;hit.pbr=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.sheetDepth=vec3(0);hit.film=vec4(0);hit.lift=0;hit.horizon=vec3(0);hit.metal=vec4(0);hit.layers=0u;hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.glass=vec4(0,0,0,1);hit.under=vec3(1);hit.optic=vec2(0,1);hit.scatter=vec4(0);hit.coatT=vec3(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   uint passed;
   // The layers past the front one are walked only past additive layers in front.
-  primaryLayerKeys=abs(signedCount)>1;
+  // (Not traced for its triangle: the walk below goes on from the sheet's
+  // far side, sheetOrigin, with no tie to it.)
+  primaryLayerKeys=false;
   if(front)hit=primarySurface(pixel,origin,direction,false,passed);
   // Additive layers in front pass everything behind them: the sheet this pass
   // lights is the first behind them (the composition pass's frontLit layer;
