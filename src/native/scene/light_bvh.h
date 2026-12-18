@@ -78,6 +78,10 @@ namespace remix::scene {
     // Time by phase of update (ms, REMIX_SCENE_TIMINGS): order, copy, moved+compare, static
     // match, dynamic merge, slot writes, bounds, builds, counts, significance.
     double phases[10] = {};
+    // Updates that appended lights: the lights there before, the merge, the
+    // dynamic part's clusters, its nodes, its bounds, the rest. Milliseconds.
+    double append[6] = {};
+    uint64_t appends = 0;
     uint64_t updates = 0, snapshots = 0; // significance snapshots taken
   };
   inline LightChurn g_lightChurn;
@@ -120,6 +124,9 @@ namespace remix::scene {
     // Emitters a leaf holds at most (1: a leaf per emitter). A change makes
     // the next update build the hierarchy anew.
     void setClusterSize(uint32_t size);
+    // Halves of at least this many leaves are built at the same time (the
+    // same nodes in the same places as one after the other; ~0u: never).
+    void setForkLeaves(uint32_t leaves) { m_forkLeaves = leaves; }
     uint32_t clusterSize() const { return m_clusterSize; }
     // Selection weights are power to this exponent (1: power). A change
     // makes the next update build anew.
@@ -199,6 +206,8 @@ namespace remix::scene {
     void makeClusters(uint32_t begin, uint32_t end);
     // A subtree over the leaves order[begin, end).
     void buildInto(uint32_t index, std::vector<uint32_t> &order, uint32_t begin, uint32_t end, uint32_t level);
+    uint32_t buildNodes(uint32_t index, std::vector<uint32_t> &order, uint32_t begin, uint32_t end, uint32_t level,
+                        uint32_t next);
     void bounds(uint32_t index);
     void significance(const std::vector<SphereLight> &sorted);
     // An update of only the input ranges `changes` names (update's
@@ -216,6 +225,8 @@ namespace remix::scene {
     // The snapshot is replaced once the change outweighs a quarter of the light.
     void snapshotIfChanged();
     void snapshot();
+    uint32_t m_forkLeaves = 96;
+    double m_clusterMilliseconds = 0; // of the last buildDynamic: makeClusters
     // After an update that compared everything: which slot holds each sorted
     // input light (m_slotOf), which dynamic slots have one, and the absent
     // static slots' retirement.

@@ -918,6 +918,9 @@ int main() {
     // Which lights are submitted: most always, a few come and go.
     std::vector<uint8_t> present(pool.size(), 1);
     LightBvh hinted, compared;
+    // (And halves built at the same time against one after the other.)
+    hinted.setForkLeaves(2);
+    compared.setForkLeaves(~0u);
     hinted.setClusterSize(4);
     compared.setClusterSize(4);
     std::vector<SphereLight> input, previous;

@@ -115,7 +115,8 @@ namespace {
       const char *apiLongestName = "";
     } worst, sum, previous;
     bool hasPrevious = false;
-    // The frames that took long (over 40 ms), in order, up to a limit.
+    // The frames that took long (over 40 ms, or 15 ms and 1.6 times the mean
+    // call), in order, up to a limit.
     std::vector<Call> slow;
     uint64_t calls = 0;
     void add(const Call &call) {
@@ -131,7 +132,9 @@ namespace {
       sum.after += call.after;
       if (call.interval > worst.interval)
         worst = call;
-      if (call.interval > 40 && slow.size() < 160)
+      // (Or well over the usual one, at high frame rates: 15 ms among frames of 8.)
+      if ((call.interval > 40 || (calls > 200 && call.interval > 15 && call.interval > 1.6 * sum.total / double(calls))) &&
+          slow.size() < 160)
         slow.push_back(call);
       if (intervals.size() < 65536)
         intervals.push_back(float(call.interval));
@@ -513,6 +516,14 @@ namespace {
                   "significance %.2f (snapshots %llu)\n",
                   (unsigned long long)churn.updates, ph[0] / u, ph[1] / u, ph[2] / u, ph[3] / u, ph[4] / u, ph[5] / u,
                   ph[6] / u, ph[7] / u, ph[8] / u, ph[9] / u, (unsigned long long)churn.snapshots);
+              text += line;
+              const double a = double(std::max<uint64_t>(churn.appends, 1));
+              const auto &ap = churn.append;
+              std::snprintf(line, sizeof(line),
+                            "# light tree updates that appended lights %llu, mean ms: lights there before %.2f, "
+                            "merge %.2f, clusters %.2f, nodes %.2f, bounds %.2f, rest %.2f\n",
+                            (unsigned long long)churn.appends, ap[0] / a, ap[1] / a, ap[2] / a, ap[3] / a, ap[4] / a,
+                            ap[5] / a);
               text += line;
             }
           }

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <unordered_map>
 #include <cstdio>
 #include <limits>
@@ -985,11 +986,21 @@ namespace remix::scene {
         return false;
     }
     // The lights that were there (declines before changing anything).
+    auto phaseStart = std::chrono::steady_clock::now();
+    const bool timed = sceneTimings();
+    const auto mark = [&](unsigned phase) {
+      if (!timed)
+        return;
+      const auto now = std::chrono::steady_clock::now();
+      g_lightChurn.append[phase] += std::chrono::duration<double, std::milli>(now - phaseStart).count();
+      phaseStart = now;
+    };
     bool changed = false;
     const uint64_t refitsBefore = refits, visibilityBefore = visibilityGeneration;
     const uint64_t lightingBefore = lightingGeneration;
     if (!updateChanged(input.first(prefix), changes, changed))
       return false;
+    mark(0);
 
     // The dynamic part with the appended lights, in key order. As a rebuild
     // by the full update does, it lets go of slots gone kRebuildRetain updates.
@@ -1035,8 +1046,15 @@ namespace remix::scene {
     m_dynamicSeen.swap(seen);
     m_dynamicPresent.swap(present);
     m_dirty.assign(m_nodes.size(), 0);
+    mark(1);
     buildDynamic(false);
+    if (timed) {
+      g_lightChurn.append[2] += m_clusterMilliseconds;
+      g_lightChurn.append[3] -= m_clusterMilliseconds;
+    }
+    mark(3);
     bounds(0);
+    mark(4);
     ++dynamicBuilds;
     // One refit and one change of geometry, as the full update counts them.
     refits = refitsBefore + 1;
@@ -1091,6 +1109,8 @@ namespace remix::scene {
       snapshotIfChanged();
     if (!changed)
       ++generation;
+    mark(5);
+    ++g_lightChurn.appends;
     result = true;
     return true;
   }
@@ -1335,8 +1355,11 @@ namespace remix::scene {
     m_clusters.resize(m_staticClusters);
     m_centers.resize(m_staticClusters);
     m_coneAngles.resize(m_staticClusters);
+    const auto clusterStart = std::chrono::steady_clock::now();
     makeClusters(m_staticCount, total);
     const uint32_t leaves = uint32_t(m_clusters.size());
+    m_clusterMilliseconds =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - clusterStart).count();
     m_nodes.resize(m_staticNodes);
     m_parents.resize(m_staticNodes);
     m_leaves.resize(total);
@@ -1353,7 +1376,25 @@ namespace remix::scene {
   }
 
   void LightBvh::buildInto(uint32_t index, std::vector<uint32_t> &order, uint32_t begin, uint32_t end, uint32_t level) {
-    depth = std::max(depth, level);
+    // A subtree of k leaves has 2k - 2 nodes below its root, in the order a
+    // depth-first build appends them: every node's place is known before it
+    // is made, so the halves of a large range are built at the same time.
+    const uint32_t next = uint32_t(m_nodes.size()), leaves = end - begin;
+    m_nodes.resize(next + (leaves > 1 ? 2 * size_t(leaves) - 2 : 0));
+    m_parents.resize(m_nodes.size());
+    if (m_nodeChanged.size() < m_nodes.size())
+      m_nodeChanged.resize(m_nodes.size());
+    if (m_emitterChanged.size() < m_emitters.size())
+      m_emitterChanged.resize(m_emitters.size());
+    depth = std::max(depth, buildNodes(index, order, begin, end, level, next));
+  }
+
+  // Threads building halves of a tree, of every hierarchy.
+  static std::atomic<int> g_buildThreads{0};
+
+  uint32_t LightBvh::buildNodes(uint32_t index, std::vector<uint32_t> &order, uint32_t begin, uint32_t end,
+                                uint32_t level, uint32_t next) {
+    uint32_t deepest = level;
     m_nodes[index].links[3] = end - begin;
     // Subtrees are not contiguous in node order (siblings are adjacent), so
     // each node records the first position of its leaves in leaf order
@@ -1479,18 +1520,43 @@ namespace remix::scene {
         std::nth_element(order.begin() + begin, order.begin() + middle, order.begin() + end, byAxis(axis));
       else
         std::sort(order.begin() + begin, order.begin() + end, byAxis(axis));
-      const uint32_t left = uint32_t(m_nodes.size()), right = left + 1;
-      m_nodes.emplace_back();
-      m_nodes.emplace_back();
-      m_parents.push_back(index);
-      m_parents.push_back(index);
+      const uint32_t left = next, right = left + 1;
+      m_nodes[left] = {};
+      m_nodes[right] = {};
+      m_parents[left] = index;
+      m_parents[right] = index;
       m_nodes[index].links[0] = left;
       m_nodes[index].links[1] = right;
       m_nodes[index].links[2] = begin;
-      buildInto(left, order, begin, middle, level + 1);
-      buildInto(right, order, middle, end, level + 1);
+      // The left half's nodes, then the right half's.
+      const uint32_t leftNext = next + 2, rightNext = leftNext + 2 * (middle - begin) - 2;
+      // The smaller half on another thread while few are busy (splits by
+      // cost are often lopsided, so a count of forks along the way would stop
+      // at the first few).
+      constexpr int kThreads = 7;
+      const bool fork = std::min(middle - begin, end - middle) >= m_forkLeaves &&
+                        g_buildThreads.fetch_add(1, std::memory_order_relaxed) < kThreads;
+      if (!fork && std::min(middle - begin, end - middle) >= m_forkLeaves)
+        g_buildThreads.fetch_sub(1, std::memory_order_relaxed);
+      if (fork) {
+        // (Each writes its own nodes, leaves, emitters and range of the order.)
+        const bool leftSmaller = middle - begin < end - middle;
+        auto other = std::async(std::launch::async, [&, this] {
+          const uint32_t d = leftSmaller ? buildNodes(left, order, begin, middle, level + 1, leftNext)
+                                         : buildNodes(right, order, middle, end, level + 1, rightNext);
+          g_buildThreads.fetch_sub(1, std::memory_order_relaxed);
+          return d;
+        });
+        deepest = leftSmaller ? buildNodes(right, order, middle, end, level + 1, rightNext)
+                              : buildNodes(left, order, begin, middle, level + 1, leftNext);
+        deepest = std::max(deepest, other.get());
+      } else {
+        deepest = buildNodes(left, order, begin, middle, level + 1, leftNext);
+        deepest = std::max(deepest, buildNodes(right, order, middle, end, level + 1, rightNext));
+      }
     }
     bounds(index);
+    return deepest;
   }
 
   bool LightBvh::changedSince(uint64_t instance, uint64_t since, Ranges &emitters, Ranges &nodes) const {
