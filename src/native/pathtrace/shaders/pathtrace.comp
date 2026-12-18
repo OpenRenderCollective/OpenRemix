@@ -1738,12 +1738,12 @@ bool sheetResolveActive() { return frame.sparseConfig.z!=0u&&frame.target.w!=0&&
 uint behindHalves(float a,float b) { return packHalf2x16(clamp(vec2(a,b),vec2(-65504),vec2(65504))); }
 uint packOctahedral(vec3 n) { return packSnorm2x16(encodeGeometricNormal(n)); }
 vec3 unpackOctahedral(uint n) { return decodeGeometricNormal(unpackSnorm2x16(n)); }
-void storeBehind(ivec2 pixel,Hit hit,uint layers) {
+void storeBehind(ivec2 pixel,Hit hit,uint layers,bool walked) {
   if(hit.t>=1e30||hit.blended||hit.decal||hit.sheetIndex!=0u||layers==0u||layers>255u)return;
   if(hit.film!=vec4(0)||hit.metal!=vec4(0)||hit.sss!=vec4(0)||hit.thick!=vec2(0)||hit.sheetDepth!=vec3(0)||hit.layers!=0u)return;
   SheetBehinds records=sheetBehinds();
   const uint stride=frame.target.x*frame.target.y,index=uint(pixel.x)+uint(pixel.y)*frame.target.x;
-  uint flags=(hit.pbr?1u:0u)|(hit.cacheable?2u:0u)|(hit.historyValid?4u:0u)|(hit.blendedDraw?8u:0u)|(viewModelPath?16u:0u)|
+  uint flags=(hit.pbr?1u:0u)|(hit.cacheable?2u:0u)|(hit.historyValid?4u:0u)|(hit.blendedDraw?8u:0u)|(viewModelPath?16u:0u)|(walked?64u:0u)|
              layers<<8|sheetBodyStamp()<<16;
   records.v[index]=uvec4(floatBitsToUint(hit.p),floatBitsToUint(hit.t));
   records.v[stride+index]=uvec4(floatBitsToUint(hit.previousPosition),floatBitsToUint(hit.lift));
@@ -1764,6 +1764,14 @@ void storeBlocked(ivec2 pixel,uint layers) {
   if(!sheetResolveActive()||layers==0u||layers>255u)return;
   sheetBehinds().v[3u*frame.target.x*frame.target.y+uint(pixel.x)+uint(pixel.y)*frame.target.x]=
       uvec4(0u,0u,0u,32u|layers<<8|sheetBodyStamp()<<16);
+}
+// Whether the pixel's record is one the start kernel's walk left (storeBehind,
+// `walked`: flag 64): its path is that kernel's, though the pixel's surface
+// reads from the record as one of the G-buffer's from then on.
+bool behindWalked(ivec2 pixel) {
+  if(!sheetResolveActive())return false;
+  const uint w=sheetBehinds().v[3u*frame.target.x*frame.target.y+uint(pixel.x)+uint(pixel.y)*frame.target.x].w;
+  return w>>16==sheetBodyStamp()&&(w&64u)!=0u;
 }
 // The record of a pixel whose raster surface is a sheet, if this frame left one.
 bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
@@ -5265,7 +5273,7 @@ void main() {
   if(behind.t<1e30&&behind.surface>=0&&
      portalTeleport(uint(behind.surface),behind.p,portalOrigin,portalDirection,portals,chain,frame.rayPortalConfig.x))return;
   storeSheetBody(pixel,body,int(sheet.surface),behind.t);
-  storeBehind(pixel,behind,1u);
+  storeBehind(pixel,behind,1u,false);
   return;
 #elif defined(SHEET_LIGHTING_PASS)
   // The front sheet's light for the single-sheet composition pass: its direct
@@ -5449,11 +5457,23 @@ void main() {
   } else if(primaryRole!=0u) {
     primary=rasterSurface(pixel,origin,false);
     loadBehind(pixel,primary,passed); // (behind its sheets: no longer one)
-    const bool traced=frame.target.w==0||primaryTraced||primary.decal||primary.film.x<0||primary.blended;
+    const bool traced=frame.target.w==0||primaryTraced||primary.decal||primary.film.x<0||primary.blended||
+                      (primaryRole!=1u&&behindWalked(pixel));
     startSkipped=traced!=(primaryRole==1u);
     if(primaryRole==1u&&traced) {
+      const bool sheet=primary.blended&&primary.t<1e30;
+      const vec3 cameraOrigin=origin,cameraDirection=direction;
       primary=primarySurface(pixel,origin,direction,true,passed);
       if(primary.blended&&primary.t<1e30&&!screenSheets)storeBlocked(pixel,passed);
+      // A walk straight through coverage layers to a plain surface (unlit
+      // overlays over a screen, panes in front of a wall): recorded, the
+      // surface is the pixel's for the stages after this one, which would
+      // each walk to it again, the split primary through the one launch's
+      // code (a wall of video panels over the view: 1.3 ms of a 9 ms frame at
+      // 853x480). Not past a portal or a bending body (the ray is no longer
+      // the camera's), nor a view model's or a screen's sheets.
+      else if(sheet&&passed!=0u&&!screenSheets&&!viewModelPath&&origin==cameraOrigin&&direction==cameraDirection)
+        storeBehind(pixel,primary,passed,true);
     }
   } else
     primary=primarySurface(pixel,origin,direction,true,passed);
