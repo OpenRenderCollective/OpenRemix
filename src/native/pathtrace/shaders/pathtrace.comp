@@ -5054,8 +5054,15 @@ layout(buffer_reference,std430,buffer_reference_align=16) buffer XrEyeTexels { u
 // same. From the pixel's own records alone: the start kernel and the sheet
 // lighting pass find the same chance and draw.
 float sheetPathChance(Hit hit,ivec2 pixel) {
-  if((frame.pathConfig.z&0x20000000u)==0u||!hit.pbr||hit.sheetIndex!=0u)return 1;
+  if((frame.pathConfig.z&0x20000000u)==0u||!hit.pbr)return 1;
   const vec3 luma=vec3(.2126,.7152,.0722);
+  // A measured sheet shows of its path what its two interfaces reflect at
+  // this angle (sheetOptics), and has no diffuse share: clear glass seen
+  // head on a thirteenth, yet its path was traced at every pixel (a view
+  // through cracked panes at 853x480: this pass 5.1 ms of a 20 ms frame).
+  // (An OpenPBR glass's coat and base are not in that figure: every path.)
+  if(hit.sheetIndex!=0u)
+    return hit.layers!=0u?1:clamp(4*dot(sheetOptics(hit,abs(dot(hit.n,hit.wo))).reflection,luma),.125,1);
   float grazing=pow(1-clamp(abs(dot(hit.n,hit.wo)),0,1),5);
   vec3 f0=materialF0(hit);
   float reflected=dot(f0+(1-f0)*grazing,luma),alpha=1;
