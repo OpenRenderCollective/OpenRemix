@@ -637,8 +637,9 @@ namespace remix {
     // bounce's ray and shading over the paths still going, the result) over
     // per-pixel path records (docs/features/gpu-optimizations.md). Denoised
     // lighting with one sample a pixel; otherwise, and while its kernels
-    // compile, the single kernel runs.
-    bool wavefrontIndirect = true;
+    // compile, the single kernel runs. Off by default: on most scenes the
+    // single kernel is now the faster of the two.
+    bool wavefrontIndirect = false;
     // Its bounces traced and shaded in kernels of their own; the bounces
     // after them run in one kernel over the paths still going.
     // Two: past the second bounce few paths are left, and the tail kernel (255

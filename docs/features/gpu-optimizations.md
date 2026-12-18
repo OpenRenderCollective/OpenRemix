@@ -106,7 +106,7 @@ alpha keep a quarter byte per texel of CPU memory for the estimate.
 
 ## Wavefront indirect lighting
 
-`rtx.native.pathtrace.wavefrontIndirect` (0/1, default 1) runs the separate
+`rtx.native.pathtrace.wavefrontIndirect` (0/1, default 0) runs the separate
 indirect pass (one sample a pixel, denoised lighting) as small kernels
 (`pathtrace.comp`, `WAVEFRONT_PASS`) instead of one kernel that carries a
 whole path. Each compiles alone, with fewer registers than the whole path
