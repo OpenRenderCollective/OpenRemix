@@ -1835,8 +1835,10 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
     if(hit.decal||hit.film.x<0){trace=true;record=!hit.decal;traceDirection=normalize(hit.p-origin);}
     // A blended raster layer is traced for its triangle: the layers behind it
     // are found in order after it (beginNextLayer), coplanar ones included.
-    // (Measured sheets and retraced materials are traced by rasterSurface.)
-    else if(hit.blended&&hit.t<1e30&&(sheets||primaryLayerKeys)) {
+    // (Measured sheets and retraced materials are traced by rasterSurface:
+    // theirs is a traced hit already, hit.surface, and not traced twice. A
+    // pixel under N measured panes took N + 2 camera rays in each walk.)
+    else if(hit.blended&&hit.t<1e30&&hit.surface<0&&(sheets||primaryLayerKeys)) {
       // A body an earlier pass found here bends the ray: the layers behind
       // it are not tied to its triangle, and its record is all the walk takes
       // from its camera ray.
