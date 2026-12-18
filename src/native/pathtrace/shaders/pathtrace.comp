@@ -276,6 +276,11 @@ struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw
 // never has zero coverage (visibleAlpha; the G-buffer keeps at least 1/255).
 // (An additive hit is zeroed whatever its coverage: additiveHit.)
 bool additiveLayer(Hit hit) { return hit.blended&&!hit.tinted&&hit.sheetIndex==0u&&hit.color.a==0; }
+// A surface that reflects nothing: all of its colour emits (self-illumination
+// over the whole of it, an unlit material) and it has no specular lobe (not
+// PBR, not a measured sheet). Every light it could be given is multiplied by
+// its colour (materialFactor, materialLobes): none is sampled for it.
+bool emitsOnly(Hit hit) { return !hit.pbr&&hit.sheetIndex==0u&&hit.color.rgb==vec3(0); }
 #include "sheet.glsl"
 // Reflectance at normal incidence: a dielectric's 4%, a metal's colour (its
 // albedo, or the material's metal colour, remixapi_MaterialMetalColorEXT:
@@ -5293,7 +5298,10 @@ void main() {
     hit=cameraHit(sheetOrigin(hit,direction),direction);
   hit.wo=-direction;
   // An additive layer reflects nothing: only its emission is composed.
-  bool lit=inBounds&&front&&hit.blended&&!additiveLayer(hit);
+  // Nor does a sheet that only emits (an unlit screen, a glow): lit all the
+  // same, a wall of video panels' overlays took 1.1 ms of a 10 ms frame here
+  // for light their colour multiplied to nothing.
+  bool lit=inBounds&&front&&hit.blended&&!additiveLayer(hit)&&!emitsOnly(hit);
   // The water patch (waterPrepare/waterShare, barriers every invocation
   // reaches) supplies non-PBR sheets' GI from two traced lanes of four.
   bool patched=false,patchTrace=false;
