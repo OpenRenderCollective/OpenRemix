@@ -32,7 +32,7 @@ namespace remix::scene {
                                            const StaticScene *statics, EmissionHistory &history,
                                            const Settings &settings, LightBvh::InputChanges &changes);
     const std::vector<SphereLight> &lights() const { return m_lights; }
-    // The input's first lights are the sphere lights.
+    // The input's first lights are the sphere lights' places (SpherePlace).
     size_t sphereCount() const { return m_segments.empty() ? 0 : m_segments[0].count; }
     // Lights gathered again last call (the rest were kept in place or copied).
     size_t regathered() const { return m_staging.size(); }
@@ -77,6 +77,26 @@ namespace remix::scene {
     // instance's, and the lights of those.
     uint64_t m_oldestAbsent = ~0ull, m_oldestOtherAbsent = ~0ull;
     size_t m_otherAbsent = 0;
+    // A sphere light has a place among the input's first lights, found by its
+    // identity, and the input names it by that place (its SphereLight::id is
+    // the place's): one that leaves stays there unlit, one that returns lights
+    // up there, and one that is new takes the place longest unlit. A light
+    // joining or leaving was otherwise another count or another identity in
+    // the input, and the light tree matched, ordered and uploaded all of its
+    // lights again: a 35 to 40 ms frame with a map's 278,000 emissive
+    // triangles, several times a second where switched lights came and went
+    // (Portal 2). To the tree a place taken over is a light that moved. Only
+    // with every place lit do the places grow, by kSpherePlaces (unlit, at
+    // the new light), which is a new layout.
+    struct SpherePlace {
+      uint64_t id = 0, seen = 0; // the light's own identity (0: never used), the gather it was last given in
+      SphereLight light;
+    };
+    static constexpr size_t kSpherePlaces = 16;
+    std::vector<SpherePlace> m_spherePlaces;
+    std::unordered_map<uint64_t, uint32_t> m_sphereIndex; // by SpherePlace::id
+    std::vector<uint32_t> m_sphereNew;                    // this gather's lights without a place yet
+    void placeSpheres(std::span<const SphereLight> spheres);
     void forgetRuns();
     void indexRuns(); // m_runIndex from m_runs
     std::vector<std::shared_ptr<const std::vector<SphereLight>>> m_held, m_nextHeld;

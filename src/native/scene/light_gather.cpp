@@ -51,8 +51,17 @@ namespace remix::scene {
       if (m_nextRun.size() < m_next.size())
         m_nextRun.push_back(~0u);
     };
-    // The spheres, every frame (a game's lights move and blink).
-    m_staging.insert(m_staging.end(), spheres.begin(), spheres.end());
+    // The spheres, every frame (a game's lights move and blink), each in its place.
+    placeSpheres(spheres);
+    for (size_t k = 0; k < m_spherePlaces.size(); ++k) {
+      const auto &place = m_spherePlaces[k];
+      auto light = place.light;
+      const uint64_t identity[] = {k, 0x737068657265ull};
+      light.id = hashBytes(identity, sizeof(identity)) | 1;
+      if (place.seen != m_serial)
+        std::fill_n(light.radiance, 3, 0.f);
+      m_staging.push_back(light);
+    }
     add({}, 0);
     if (settings.emissiveLights) {
       const auto take = [&](SphereLight light, bool animated, uint64_t layout) {
@@ -249,6 +258,40 @@ namespace remix::scene {
     m_settings = settings;
     m_valid = true;
     return m_lights;
+  }
+
+  void LightGather::placeSpheres(std::span<const SphereLight> spheres) {
+    m_sphereNew.clear();
+    for (uint32_t i = 0; i < spheres.size(); ++i) {
+      const auto found = m_sphereIndex.find(spheres[i].id);
+      // (Two lights of one identity in a frame: the second is placed as a new one.)
+      if (found == m_sphereIndex.end() || m_spherePlaces[found->second].seen == m_serial) {
+        m_sphereNew.push_back(i);
+        continue;
+      }
+      auto &place = m_spherePlaces[found->second];
+      place.light = spheres[i];
+      place.seen = m_serial;
+    }
+    for (const uint32_t i : m_sphereNew) {
+      // The place longest unlit (one never used first).
+      uint32_t free = ~0u;
+      for (uint32_t k = 0; k < m_spherePlaces.size(); ++k)
+        if (m_spherePlaces[k].seen != m_serial && (free == ~0u || m_spherePlaces[k].seen < m_spherePlaces[free].seen))
+          free = k;
+      if (free == ~0u) {
+        free = uint32_t(m_spherePlaces.size());
+        m_spherePlaces.resize(m_spherePlaces.size() + kSpherePlaces, SpherePlace{0, 0, spheres[i]});
+      }
+      auto &place = m_spherePlaces[free];
+      if (const auto old = m_sphereIndex.find(place.id); old != m_sphereIndex.end() && old->second == free)
+        m_sphereIndex.erase(old);
+      place.id = spheres[i].id;
+      place.seen = m_serial;
+      place.light = spheres[i];
+      // (The first of two with one identity keeps the index.)
+      m_sphereIndex.try_emplace(place.id, free);
+    }
   }
 
   void LightGather::forgetRuns() {

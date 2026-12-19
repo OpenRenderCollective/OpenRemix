@@ -1,5 +1,6 @@
 #include "scene/light_gather.h"
 #include <algorithm>
+#include <tuple>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -52,10 +53,13 @@ int main() {
   for (size_t i = 0; i < spheres.size(); ++i) {
     spheres[i].id = 1 + i;
     spheres[i].radius = .1f;
+    spheres[i].radiance[0] = 1;
   }
   LightGather gather;
   LightBvh::InputChanges changes;
   std::vector<SphereLight> previous, expected;
+  SphereLight away;
+  size_t sphereChanges = 0, sphereLayouts = 0;
   EmissionHistory history, expectedHistory;
   uint64_t hinted = 0;
   size_t removed = 0, appendedLights = 0;
@@ -91,6 +95,14 @@ int main() {
       added.id += 100;
       spheres.push_back(added);
     }
+    // A sphere leaves for a while and returns; another is replaced by a new one.
+    if (frame % 50 == 20)
+      away = spheres[1], spheres.erase(spheres.begin() + 1);
+    if (frame % 50 == 30)
+      spheres.push_back(away);
+    if (frame % 50 == 40)
+      spheres[2].id += 1000;
+    const bool spheresCame = frame % 61 == 0 || frame % 50 == 20 || frame % 50 == 30 || frame % 50 == 40;
     TraceFrame trace;
     for (const auto &source : sources)
       trace.emitters.push_back({source.lights, source.reduction, source.animated, source.dynamic});
@@ -100,7 +112,10 @@ int main() {
     const bool emissive = frame < 500 || frame > 520;
     const auto &lights = gather.gather(spheres, trace, nullptr, history, {emissive, true}, changes);
     history.end();
+    // The spheres are named by their places: compared without their identities.
     expected.assign(spheres.begin(), spheres.end());
+    for (auto &light : expected)
+      light.id = 0;
     if (emissive)
       for (const auto &source : sources)
         for (size_t i = 0; i < source.lights->size(); ++i) {
@@ -116,20 +131,38 @@ int main() {
     // its lights are then unlit (the run removed at frame 300 is one).
     auto order = [](std::vector<SphereLight> list) {
       std::sort(list.begin(), list.end(), [](const SphereLight &a, const SphereLight &b) {
-        return std::pair(a.group, a.id) < std::pair(b.group, b.id);
+        return std::tuple(a.group, a.id, a.position[1]) < std::tuple(b.group, b.id, b.position[1]);
       });
       return list;
     };
     std::vector<SphereLight> lit;
     size_t unlit = 0;
+    size_t places = 0;
+    std::vector<uint64_t> placeIds;
     for (const auto &light : lights)
-      if (light.radiance[0] != 0 || light.group == 0)
+      if (light.group == 0) {
+        require(places == placeIds.size() && &light == &lights[places], "A sphere's place after the emitters");
+        ++places;
+        placeIds.push_back(light.id);
+        if (light.radiance[0] != 0) {
+          lit.push_back(light);
+          lit.back().id = 0;
+        }
+      } else if (light.radiance[0] != 0)
         lit.push_back(light);
       else
         ++unlit, require(light.dynamic, "An unlit light that is not a dynamic run's");
     require(order(lit) == order(expected), "The gathered lights are not those of gathering everything");
     require(unlit == (frame >= 300 && frame < 500 ? removed : 0), "The run that left is not kept unlit");
-    require(gather.sphereCount() == spheres.size(), "The gather lost the sphere count");
+    require(gather.sphereCount() == places && places >= spheres.size(), "The gather lost the sphere count");
+    std::sort(placeIds.begin(), placeIds.end());
+    require(std::adjacent_find(placeIds.begin(), placeIds.end()) == placeIds.end() && placeIds.front() != 0,
+            "Two sphere places of one identity");
+    // A sphere that comes, leaves or returns takes a place there is: the layout stays.
+    if (spheresCame && frame > 0 && emissive && frame != 521) {
+      ++sphereChanges;
+      sphereLayouts += changes.previous != 0;
+    }
     if (changes.previous) {
       ++hinted;
       require(changes.previous + 1 == changes.serial && lights.size() == previous.size() + changes.appended,
@@ -148,7 +181,9 @@ int main() {
     previous = lights;
   }
   require(hinted > 400, "The gather rarely kept its layout");
+  require(sphereLayouts + 2 >= sphereChanges, "Spheres that came and went changed the layout");
   require(appendedLights == 16, "New dynamic runs were not appended"); // two lists of 9, one light of each without size
+  std::printf("Light gather: %zu of %zu sphere changes kept the layout\n", sphereLayouts, sphereChanges);
   std::printf("Light gather: %llu of 600 frames kept their layout and named their changes\n",
               (unsigned long long)hinted);
 }
