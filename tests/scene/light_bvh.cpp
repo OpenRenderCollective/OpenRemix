@@ -926,6 +926,40 @@ int main() {
     std::vector<SphereLight> input, previous;
     LightBvh::InputChanges changes;
     uint64_t serial = 0, previousSerial = 0, hintedUpdates = 0;
+    // Every node reached once from the root, leaf ranks in order, every
+    // emitter in one leaf, and a node's power its children's: the dynamic
+    // part's units keep their subtrees when it is rebuilt, in new places.
+    const auto wellFormed = [](const LightBvh &bvh) {
+      const auto &nodes = bvh.nodes();
+      std::vector<uint8_t> held(bvh.emitters().size(), 0);
+      uint32_t rank = 0;
+      size_t visited = 0;
+      bool ok = true;
+      std::function<void(uint32_t)> walk = [&](uint32_t index) {
+        if (!ok || index >= nodes.size() || ++visited > nodes.size()) {
+          ok = false;
+          return;
+        }
+        const auto &node = nodes[index];
+        if (node.links[3] == 1) {
+          ok &= node.links[0] == rank++;
+          for (uint32_t e = node.links[2], end = e + std::max(node.links[1], 1u); e < end; ++e) {
+            ok &= e < held.size() && !held[e];
+            if (e < held.size())
+              held[e] = 1;
+          }
+          return;
+        }
+        const uint32_t first = rank;
+        ok &= node.links[2] == first;
+        walk(node.links[0]);
+        walk(node.links[1]);
+        ok = ok && rank - first == node.links[3] &&
+             node.minimumPower[3] == nodes[node.links[0]].minimumPower[3] + nodes[node.links[1]].minimumPower[3];
+      };
+      walk(0);
+      return ok && visited == nodes.size() && std::find(held.begin(), held.end(), 0) == held.end();
+    };
     for (uint32_t frame = 0; frame < 2400; ++frame) {
       // Animation and movement of a few lights every frame.
       for (unsigned edit = 0; edit < 3; ++edit) {
@@ -1008,6 +1042,9 @@ int main() {
                   std::memcmp(hinted.emitters().data(), compared.emitters().data(),
                               hinted.emitters().size() * sizeof(LightEmitter)) == 0,
               message);
+      std::snprintf(message, sizeof(message), "Light hierarchy is not well formed at frame %u", frame);
+      require(wellFormed(hinted), message);
+      std::snprintf(message, sizeof(message), "Hinted light update differs at frame %u", frame);
       require(hinted.moved().size() == compared.moved().size() &&
                   std::memcmp(hinted.moved().data(), compared.moved().data(),
                               hinted.moved().size() * sizeof(MovedLight)) == 0,

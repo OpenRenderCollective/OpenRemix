@@ -513,6 +513,8 @@ namespace remix::scene {
     source.clear();
     extraStamps.clear();
     extraSeen.clear();
+    auto &origin = m_mergeOrigin;
+    origin.clear();
     constexpr uint32_t kHeld = 0x80000000u;
     const SphereLight *heldDynamic = m_lights.data() + m_staticCount;
     const auto at = [&](uint32_t k) -> const SphereLight & {
@@ -602,11 +604,13 @@ namespace remix::scene {
           source.push_back(extraIndex[i]);
           extraStamps.push_back(sameGeometry(*light, heldDynamic[d]) ? m_stamps[m_staticCount + d] : m_update);
           extraSeen.push_back(m_update);
+          origin.push_back(uint32_t(d));
           ++i, ++d;
         } else if (hasExtra && (!hasHeld || keyOf(*light) < keyOf(heldDynamic[d]))) {
           source.push_back(extraIndex[i]);
           extraStamps.push_back(m_update);
           extraSeen.push_back(m_update);
+          origin.push_back(~0u);
           sameKeys = false;
           ++added;
           addedSurfaces += light->group != addedGroup;
@@ -621,6 +625,7 @@ namespace remix::scene {
           source.push_back(kHeld | uint32_t(d));
           extraStamps.push_back(m_stamps[m_staticCount + d]);
           extraSeen.push_back(m_dynamicSeen[d]);
+          origin.push_back(uint32_t(d));
           ++unlitDynamic;
           ++d;
         }
@@ -640,8 +645,10 @@ namespace remix::scene {
           source[out] = source[i];
           extraStamps[out] = extraStamps[i];
           extraSeen[out] = extraSeen[i];
+          origin[out] = origin[i];
           ++out;
         }
+        origin.resize(out);
         source.resize(out);
         extraStamps.resize(out);
         extraSeen.resize(out);
@@ -695,7 +702,7 @@ namespace remix::scene {
           m_dynamicReal = uint32_t(merged.size());
           m_lights.insert(m_lights.end(), merged.begin(), merged.end());
           m_stamps.insert(m_stamps.end(), extraStamps.begin(), extraStamps.end());
-          buildDynamic();
+          buildDynamic(true, origin, false);
           ++dynamicBuilds;
           geometryChanged = true;
         }
@@ -1022,50 +1029,65 @@ namespace remix::scene {
 
     // The dynamic part with the appended lights, in key order. As a rebuild
     // by the full update does, it lets go of slots gone kRebuildRetain updates.
-    std::vector<SphereLight> merged;
-    std::vector<uint64_t> stamps, seen;
-    std::vector<uint8_t> present;
-    std::vector<uint32_t> movedTo(m_dynamicReal, ~0u), slotOfAppended(count);
-    merged.reserve(m_dynamicReal + count);
-    uint32_t next = 0, removed = 0, unlit = 0;
+    // In place: the lights that stay move to their new slots (copies of the
+    // whole part, twice, were half of what an arriving panel cost).
+    const uint32_t before = m_dynamicReal;
+    std::vector<uint32_t> movedTo(before, ~0u), slotOfAppended(count);
+    uint32_t next = 0, removed = 0, unlit = 0, total = 0;
     uint64_t addedSurfaces = 0, addedGroup = 0;
-    const auto take = [&](uint32_t limit, const Key *before) {
-      for (; next < limit && (!before || keyOf(appended[order[next]]) < *before); ++next) {
+    const auto take = [&](const Key *limit) {
+      for (; next < count && (!limit || keyOf(appended[order[next]]) < *limit); ++next) {
         const auto &light = appended[order[next]];
-        slotOfAppended[order[next]] = uint32_t(merged.size());
-        merged.push_back(light);
-        stamps.push_back(m_update);
-        seen.push_back(m_update);
-        present.push_back(1);
+        slotOfAppended[order[next]] = total++;
         addedSurfaces += light.group != addedGroup;
         addedGroup = light.group;
       }
     };
-    for (uint32_t d = 0; d < m_dynamicReal; ++d) {
+    for (uint32_t d = 0; d < before; ++d) {
       const auto key = keyOf(heldDynamic[d]);
-      take(count, &key);
+      take(&key);
       if (!m_dynamicPresent[d] && m_update - m_dynamicSeen[d] >= kRebuildRetain) {
         ++removed;
         continue;
       }
-      movedTo[d] = uint32_t(merged.size());
-      merged.push_back(heldDynamic[d]);
-      stamps.push_back(m_stamps[m_staticCount + d]);
-      seen.push_back(m_dynamicPresent[d] ? m_update : m_dynamicSeen[d]);
-      present.push_back(m_dynamicPresent[d]);
-      unlit += !m_dynamicPresent[d];
+      movedTo[d] = total++;
+      if (m_dynamicPresent[d])
+        m_dynamicSeen[d] = m_update;
+      else
+        ++unlit;
     }
-    take(count, nullptr);
-    m_lights.resize(m_staticCount);
-    m_stamps.resize(m_staticCount);
-    m_lights.insert(m_lights.end(), merged.begin(), merged.end());
-    m_stamps.insert(m_stamps.end(), stamps.begin(), stamps.end());
-    m_dynamicReal = uint32_t(merged.size());
-    m_dynamicSeen.swap(seen);
-    m_dynamicPresent.swap(present);
+    take(nullptr);
+    // (Slots that stay keep their order: those moving down go first to last,
+    // those moving up last to first, and none is written before it is read.)
+    const auto move = [&](auto &values, size_t base) {
+      values.resize(base + std::max(before, total));
+      for (uint32_t d = 0; d < before; ++d)
+        if (movedTo[d] < d)
+          values[base + movedTo[d]] = values[base + d];
+      for (uint32_t d = before; d-- > 0;)
+        if (movedTo[d] != ~0u && movedTo[d] > d)
+          values[base + movedTo[d]] = values[base + d];
+      values.resize(base + total);
+    };
+    move(m_lights, m_staticCount);
+    move(m_stamps, m_staticCount);
+    move(m_dynamicSeen, 0);
+    move(m_dynamicPresent, 0);
+    std::vector<uint32_t> origin(total, ~0u);
+    for (uint32_t d = 0; d < before; ++d)
+      if (movedTo[d] != ~0u)
+        origin[movedTo[d]] = d;
+    for (uint32_t k = 0; k < count; ++k) {
+      const uint32_t slot = slotOfAppended[k];
+      m_lights[m_staticCount + slot] = appended[k];
+      m_stamps[m_staticCount + slot] = m_update;
+      m_dynamicSeen[slot] = m_update;
+      m_dynamicPresent[slot] = 1;
+    }
+    m_dynamicReal = total;
     m_dirty.assign(m_nodes.size(), 0);
     mark(1);
-    buildDynamic(false);
+    buildDynamic(false, origin, true);
     if (timed) {
       g_lightChurn.append[2] += m_clusterMilliseconds;
       g_lightChurn.append[3] -= m_clusterMilliseconds;
@@ -1317,6 +1339,7 @@ namespace remix::scene {
     m_splitDepthLimit = 2 * uint32_t(std::ceil(std::log2(std::max(leaves, 1u)))) + 2;
     std::vector<uint32_t> order(leaves);
     std::iota(order.begin(), order.end(), 0u);
+    m_units.clear();
     if (!m_split) {
       m_nodes.emplace_back();
       m_parents.push_back(0);
@@ -1329,7 +1352,8 @@ namespace remix::scene {
       buildInto(1, order, 0, m_staticClusters, 2);
       m_staticNodes = uint32_t(m_nodes.size());
       m_staticDepth = depth;
-      buildInto(2, order, m_staticClusters, leaves, 2);
+      m_units.clear();
+      buildDynamicPart({}, false);
       m_nodes[0].links[0] = 1;
       m_nodes[0].links[1] = 2;
       m_nodes[0].links[2] = 0;
@@ -1362,38 +1386,235 @@ namespace remix::scene {
 
   // The dynamic part again, from m_lights behind the static emitters. Static
   // nodes, emitters and leaf ranks stay as they are.
-  void LightBvh::buildDynamic(bool structure) {
+  void LightBvh::buildDynamic(bool structure, std::span<const uint32_t> origin, bool carry) {
     if (structure)
       m_structure = m_changing;
     if (m_lights.size() == m_staticCount) {
       m_lights.emplace_back();
       m_stamps.push_back(0);
+      origin = {};
     }
-    const uint32_t total = uint32_t(m_lights.size());
+    depth = m_staticDepth;
+    buildDynamicPart(origin, carry);
+    m_nodes[0].links[3] = uint32_t(m_clusters.size());
+    m_dirty.resize(m_nodes.size());
+    std::fill(m_dirty.begin() + m_staticNodes, m_dirty.end(), 0);
+    m_dirty[0] = 1;
+  }
+
+  struct LightBvh::DynamicBuild {
+    struct Item {
+      uint32_t firstCluster = 0, clusters = 0;
+      uint32_t reuse = ~0u; // the unit of `old` whose subtree it keeps
+      Extent extent;
+    };
+    std::vector<Item> items; // per unit
+    std::vector<std::array<float, 3>> centers;
+    std::vector<float> coneAngles;
+    std::vector<uint32_t> order, leafOrder; // units; leaves by rank
+    std::vector<Unit> old, units;
+    // The nodes as they were: the dynamic part's root, and those from oldBase.
+    LightNode oldRoot;
+    std::vector<LightNode> oldNodes;
+    uint32_t oldBase = 0;
+    bool carry = false;
+  };
+
+  void LightBvh::buildDynamicPart(std::span<const uint32_t> origin, bool carry) {
+    const uint32_t total = uint32_t(m_lights.size()), count = total - m_staticCount;
+    DynamicBuild build;
+    build.carry = carry;
+    build.oldBase = m_staticNodes;
+    build.old = std::move(m_units);
+    m_units.clear();
+    if (origin.size() != count)
+      build.old.clear();
+    for (uint32_t i = m_staticCount; i < total;) {
+      uint32_t j = i + 1;
+      const auto &first = m_lights[i];
+      if (first.group)
+        while (j < total && m_lights[j].group == first.group && m_lights[j].triangle == first.triangle)
+          ++j;
+      Unit unit;
+      unit.triangle = first.triangle;
+      unit.group = first.group;
+      unit.firstEmitter = i;
+      unit.emitters = j - i;
+      build.units.push_back(unit);
+      i = j;
+    }
+    const uint32_t units = uint32_t(build.units.size());
+    build.items.resize(units);
+    // Units whose lights are those of a unit before, in the same slots of it.
+    bool reused = false;
+    uint32_t firstShifted = ~0u; // the first emitter (as before) of those that move
+    for (uint32_t u = 0, o = 0; u < units && !build.old.empty(); ++u) {
+      const auto &unit = build.units[u];
+      if (!unit.group)
+        continue;
+      const auto key = std::tie(unit.triangle, unit.group);
+      while (o < build.old.size() && std::tie(build.old[o].triangle, build.old[o].group) < key)
+        ++o;
+      if (o == build.old.size() || std::tie(build.old[o].triangle, build.old[o].group) != key ||
+          build.old[o].emitters != unit.emitters)
+        continue;
+      const uint32_t slot = unit.firstEmitter - m_staticCount, before = build.old[o].firstEmitter - m_staticCount;
+      if (origin[slot] != before || origin[slot + unit.emitters - 1] != before + unit.emitters - 1)
+        continue;
+      build.items[u].reuse = o;
+      reused = true;
+      if (unit.firstEmitter != build.old[o].firstEmitter)
+        firstShifted = std::min(firstShifted, build.old[o].firstEmitter);
+    }
+    if (reused) {
+      build.oldRoot = m_nodes[2];
+      build.oldNodes.assign(m_nodes.begin() + m_staticNodes, m_nodes.end());
+    }
+    // Emitters: kept units' as they were (with their shares of their leaves),
+    // moved to their new places.
+    if (carry && firstShifted != ~0u)
+      m_emitterScratch.assign(m_emitters.begin() + firstShifted, m_emitters.end());
     m_emitters.resize(total);
-    for (uint32_t i = m_staticCount; i < total; ++i)
-      m_emitters[i] = emitterOf(m_lights[i]);
+    for (uint32_t u = 0; u < units; ++u) {
+      const auto &unit = build.units[u];
+      if (carry && build.items[u].reuse != ~0u) {
+        const uint32_t before = build.old[build.items[u].reuse].firstEmitter;
+        if (before != unit.firstEmitter)
+          std::copy_n(m_emitterScratch.begin() + (before - firstShifted), unit.emitters,
+                      m_emitters.begin() + unit.firstEmitter);
+        continue;
+      }
+      for (uint32_t e = unit.firstEmitter; e < unit.firstEmitter + unit.emitters; ++e)
+        m_emitters[e] = emitterOf(m_lights[e]);
+    }
     m_clusters.resize(m_staticClusters);
     m_centers.resize(m_staticClusters);
     m_coneAngles.resize(m_staticClusters);
     const auto clusterStart = std::chrono::steady_clock::now();
     makeClusters(m_staticCount, total);
-    const uint32_t leaves = uint32_t(m_clusters.size());
+    const uint32_t leaves = uint32_t(m_clusters.size()), dynamicLeaves = leaves - m_staticClusters;
     m_clusterMilliseconds =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - clusterStart).count();
-    m_nodes.resize(m_staticNodes);
-    m_parents.resize(m_staticNodes);
+    // Each unit's leaves, and what a split weighs it by.
+    build.centers.resize(units);
+    build.coneAngles.resize(units);
+    for (uint32_t u = 0, c = m_staticClusters; u < units; ++u) {
+      const auto &unit = build.units[u];
+      auto &item = build.items[u];
+      item.firstCluster = c;
+      while (c < leaves && m_clusters[c].first < unit.firstEmitter + unit.emitters)
+        ++c;
+      item.clusters = c - item.firstCluster;
+      std::array<double, 3> center{};
+      for (uint32_t e = unit.firstEmitter; e < unit.firstEmitter + unit.emitters; ++e) {
+        const auto &light = m_lights[e];
+        for (unsigned k = 0; k < 3; ++k) {
+          item.extent.minimum[k] = std::min(item.extent.minimum[k], light.position[k]);
+          item.extent.maximum[k] = std::max(item.extent.maximum[k], light.position[k]);
+          center[k] += light.position[k];
+        }
+        // (A triangle's static cone is every direction: one union is all.)
+        if (!light.triangle || e == unit.firstEmitter)
+          item.extent.cone = unionCone(item.extent.cone, staticCone(light));
+      }
+      for (unsigned k = 0; k < 3; ++k)
+        build.centers[u][k] = float(center[k] / unit.emitters);
+      item.extent.count = item.clusters;
+      const auto &cone = item.extent.cone;
+      build.coneAngles[u] = float(cone.valid ? std::min(cone.thetaO + cone.thetaE, kPi) : kPi);
+    }
+    m_nodes.resize(m_staticNodes + (dynamicLeaves > 1 ? 2 * size_t(dynamicLeaves) - 2 : 0));
+    m_parents.resize(m_nodes.size());
     m_leaves.resize(total);
+    if (m_nodeChanged.size() < m_nodes.size())
+      m_nodeChanged.resize(m_nodes.size());
+    if (m_emitterChanged.size() < m_emitters.size())
+      m_emitterChanged.resize(m_emitters.size());
     m_nodes[2] = {};
-    depth = m_staticDepth;
     m_splitDepthLimit = 2 * uint32_t(std::ceil(std::log2(std::max(leaves, 1u)))) + 2;
-    std::vector<uint32_t> order(leaves);
-    std::iota(order.begin(), order.end(), 0u);
-    buildInto(2, order, m_staticClusters, leaves, 2);
-    m_nodes[0].links[3] = leaves;
-    m_dirty.resize(m_nodes.size());
-    std::fill(m_dirty.begin() + m_staticNodes, m_dirty.end(), 0);
-    m_dirty[0] = 1;
+    build.order.resize(units);
+    std::iota(build.order.begin(), build.order.end(), 0u);
+    build.leafOrder.resize(leaves);
+    depth = std::max(depth, buildUnits(2, build, 0, units, 2, m_staticNodes, m_staticClusters));
+    m_units = std::move(build.units);
+  }
+
+  // A subtree over the units order[begin, end) at `index`, its other nodes
+  // from `next` and its leaves from rank `rank`, laid out as buildNodes lays
+  // out one over as many leaves.
+  uint32_t LightBvh::buildUnits(uint32_t index, DynamicBuild &build, uint32_t begin, uint32_t end, uint32_t level,
+                                uint32_t next, uint32_t rank) {
+    if (end - begin == 1) {
+      const uint32_t id = build.order[begin];
+      const auto &item = build.items[id];
+      auto &unit = build.units[id];
+      unit.root = index;
+      unit.next = next;
+      unit.rank = rank;
+      if (item.reuse == ~0u) {
+        std::iota(build.leafOrder.begin() + rank, build.leafOrder.begin() + rank + item.clusters, item.firstCluster);
+        const uint32_t deepest = buildNodes(index, build.leafOrder, rank, rank + item.clusters, level, next);
+        unit.depth = deepest - level;
+        return deepest;
+      }
+      // The subtree it had, in its new place.
+      const Unit &old = build.old[item.reuse];
+      const uint32_t nodeShift = next - old.next, rankShift = rank - old.rank,
+                     emitterShift = unit.firstEmitter - old.firstEmitter;
+      const bool moved = nodeShift || rankShift || emitterShift || index != old.root;
+      const uint32_t below = item.clusters > 1 ? 2 * item.clusters - 2 : 0;
+      const auto place = [&](LightNode node, uint32_t at) {
+        if (node.links[3] == 1) {
+          node.links[0] += rankShift;
+          node.links[2] += emitterShift;
+          for (uint32_t e = node.links[2], last = e + std::max(node.links[1], 1u); e < last; ++e)
+            m_leaves[e] = at;
+        } else {
+          node.links[0] += nodeShift;
+          node.links[1] += nodeShift;
+          node.links[2] += rankShift;
+          m_parents[node.links[0]] = m_parents[node.links[1]] = at;
+        }
+        m_nodes[at] = node;
+        if (moved)
+          m_nodeChanged[at] = m_changing;
+      };
+      place(old.root == 2 ? build.oldRoot : build.oldNodes[old.root - build.oldBase], index);
+      for (uint32_t i = 0; i < below; ++i)
+        place(build.oldNodes[old.next - build.oldBase + i], next + i);
+      if (!build.carry) {
+        // Its lights may have changed: every bound again, children first.
+        for (uint32_t i = below; i-- > 0;)
+          bounds(next + i);
+        bounds(index);
+      } else if (emitterShift)
+        std::fill_n(m_emitterChanged.begin() + unit.firstEmitter, unit.emitters, m_changing);
+      unit.depth = old.depth;
+      return level + old.depth;
+    }
+    const auto leavesOf = [&](uint32_t from, uint32_t to) {
+      uint32_t leaves = 0;
+      for (uint32_t i = from; i < to; ++i)
+        leaves += build.items[build.order[i]].clusters;
+      return leaves;
+    };
+    m_nodes[index].links[3] = leavesOf(begin, end);
+    const uint32_t middle = splitRange(build.order, begin, end, level, build.centers, build.coneAngles,
+                                       [&](uint32_t unit) { return build.items[unit].extent; });
+    const uint32_t leftLeaves = leavesOf(begin, middle);
+    const uint32_t left = next, right = left + 1;
+    m_nodes[left] = {};
+    m_nodes[right] = {};
+    m_parents[left] = index;
+    m_parents[right] = index;
+    m_nodes[index].links[0] = left;
+    m_nodes[index].links[1] = right;
+    m_nodes[index].links[2] = rank;
+    const uint32_t leftNext = next + 2, rightNext = leftNext + 2 * leftLeaves - 2;
+    uint32_t deepest = buildUnits(left, build, begin, middle, level + 1, leftNext, rank);
+    deepest = std::max(deepest, buildUnits(right, build, middle, end, level + 1, rightNext, rank + leftLeaves));
+    bounds(index);
+    return deepest;
   }
 
   void LightBvh::buildInto(uint32_t index, std::vector<uint32_t> &order, uint32_t begin, uint32_t end, uint32_t level) {
@@ -1413,6 +1634,117 @@ namespace remix::scene {
   // Threads building halves of a tree, of every hierarchy.
   static std::atomic<int> g_buildThreads{0};
 
+  // Where the items order[begin, end) (leaves, or the dynamic part's units)
+  // divide: orders them and returns the first of the second half. centers
+  // and coneAngles are per item, extentOf an item's Extent.
+  template <class ExtentOf>
+  uint32_t LightBvh::splitRange(std::vector<uint32_t> &order, uint32_t begin, uint32_t end, uint32_t level,
+                                const std::vector<std::array<float, 3>> &centers,
+                                const std::vector<float> &coneAngles, ExtentOf &&extentOf) const {
+    float minimum[3], maximum[3];
+    std::fill_n(minimum, 3, std::numeric_limits<float>::max());
+    std::fill_n(maximum, 3, std::numeric_limits<float>::lowest());
+    for (uint32_t i = begin; i < end; ++i)
+      for (unsigned c = 0; c < 3; ++c) {
+        minimum[c] = std::min(minimum[c], centers[order[i]][c]);
+        maximum[c] = std::max(maximum[c], centers[order[i]][c]);
+      }
+    unsigned axis = 0;
+    for (unsigned c = 1; c < 3; ++c)
+      if (maximum[c] - minimum[c] > maximum[axis] - minimum[axis])
+        axis = c;
+    uint32_t middle = begin + (end - begin) / 2;
+    const auto byAxis = [&](unsigned a) {
+      return [&, a](uint32_t x, uint32_t y) {
+        const float vx = a < 3 ? centers[x][a] : coneAngles[x];
+        const float vy = a < 3 ? centers[y][a] : coneAngles[y];
+        return vx != vy ? vx < vy : x < y;
+      };
+    };
+    // The count median on the widest axis keeps the tree balanced, but it
+    // can keep a small nearby light with huge distant emitters (a 3D
+    // skybox's lit windows) for several levels, where the shared box's
+    // distance regularization starves it; so do a few lights far below a
+    // map, stretching a box 16000 units, or narrow spotlights grouped with
+    // wide/emissive lights. Take a surface-area orientation heuristic (SAOH)
+    // split instead when it is at least a fifth cheaper, above a depth bound
+    // (uniform omni grids keep the median up to about .85). It reads only
+    // the emitters' positions, counts and static spotlight cones, which
+    // refits keep: a refit must match a rebuild.
+    if (level < m_splitDepthLimit) {
+      std::vector<Extent> extents(end - begin), suffix(end - begin + 1);
+      uint32_t directionalCount = 0;
+      Cone directionalCone;
+      for (uint32_t i = begin; i < end; ++i) {
+        auto &extent = extents[i - begin];
+        extent = extentOf(order[i]);
+        if (coneAngles[order[i]] < float(kPi - 1e-4)) {
+          ++directionalCount;
+          directionalCone = unionCone(directionalCone, extent.cone);
+        }
+      }
+      // Within a fixture-scale cluster mixing directional spotlights and
+      // omnidirectional emitters, isolate the directional lights before they
+      // pair with an omni leaf and leak out-of-cone power onto it.
+      const bool isolateDirectional = end - begin <= 8 && directionalCount > 0 && directionalCount < end - begin &&
+                                      directionalCone.valid && directionalCone.thetaO + directionalCone.thetaE < kPi - 1e-4;
+      if (isolateDirectional) {
+        axis = 3;
+        middle = begin + directionalCount;
+      } else {
+        const auto cost = [&](const Extent &e) { return e.count * (e.size() + 1.) * orientationMeasure(e.cone); };
+        double medianCost = 0, bestCost = std::numeric_limits<double>::max(),
+               bestBalancedCost = std::numeric_limits<double>::max();
+        unsigned bestAxis = axis, bestBalancedAxis = axis;
+        uint32_t bestSplit = middle, bestBalancedSplit = middle;
+        const uint32_t n = end - begin;
+        std::vector<uint32_t> sorted(order.begin() + begin, order.begin() + end), local(n);
+        for (unsigned a = 0; a < 4; ++a) {
+          std::iota(local.begin(), local.end(), 0u);
+          std::sort(local.begin(), local.end(),
+                    [&](uint32_t x, uint32_t y) { return byAxis(a)(sorted[x], sorted[y]); });
+          suffix[n] = {};
+          for (uint32_t i = n; i-- > 0;) {
+            suffix[i] = suffix[i + 1];
+            suffix[i].add(extents[local[i]]);
+          }
+          Extent prefix;
+          for (uint32_t i = 1; i < n; ++i) {
+            prefix.add(extents[local[i - 1]]);
+            const double c = cost(prefix) + cost(suffix[i]);
+            if (a == axis && begin + i == middle)
+              medianCost = c;
+            if (c < bestCost) {
+              bestCost = c;
+              bestAxis = a;
+              bestSplit = begin + i;
+            }
+            const double gap = a < 3 ? double(suffix[i].minimum[a]) - prefix.maximum[a] : 0.;
+            const double widestSpan = double(maximum[axis]) - minimum[axis];
+            const bool cleanGap = (n >= 32 && gap > .18 * widestSpan) || (n >= 10 && gap > .35 * widestSpan);
+            if (cleanGap && 4 * std::min(i, n - i) >= n && c < bestBalancedCost) {
+              bestBalancedCost = c;
+              bestBalancedAxis = a;
+              bestBalancedSplit = begin + i;
+            }
+          }
+        }
+        if (bestCost < .8 * medianCost) {
+          axis = bestAxis;
+          middle = bestSplit;
+        } else if (bestBalancedCost < .95 * medianCost) {
+          axis = bestBalancedAxis;
+          middle = bestBalancedSplit;
+        }
+      }
+    }
+    if (middle == begin + (end - begin) / 2 && axis < 3)
+      std::nth_element(order.begin() + begin, order.begin() + middle, order.begin() + end, byAxis(axis));
+    else
+      std::sort(order.begin() + begin, order.begin() + end, byAxis(axis));
+    return middle;
+  }
+
   uint32_t LightBvh::buildNodes(uint32_t index, std::vector<uint32_t> &order, uint32_t begin, uint32_t end,
                                 uint32_t level, uint32_t next) {
     uint32_t deepest = level;
@@ -1429,118 +1761,22 @@ namespace remix::scene {
       for (uint32_t e = first; e < first + count; ++e)
         m_leaves[e] = index;
     } else {
-      float minimum[3], maximum[3];
-      std::fill_n(minimum, 3, std::numeric_limits<float>::max());
-      std::fill_n(maximum, 3, std::numeric_limits<float>::lowest());
-      for (uint32_t i = begin; i < end; ++i)
-        for (unsigned c = 0; c < 3; ++c) {
-          minimum[c] = std::min(minimum[c], m_centers[order[i]][c]);
-          maximum[c] = std::max(maximum[c], m_centers[order[i]][c]);
+      const uint32_t middle = splitRange(order, begin, end, level, m_centers, m_coneAngles, [&](uint32_t leaf) {
+        Extent extent;
+        const auto [first, count] = m_clusters[leaf];
+        for (uint32_t e = first; e < first + count; ++e) {
+          const auto &light = m_lights[e];
+          for (unsigned c = 0; c < 3; ++c) {
+            extent.minimum[c] = std::min(extent.minimum[c], light.position[c]);
+            extent.maximum[c] = std::max(extent.maximum[c], light.position[c]);
+          }
+          extent.cone = unionCone(extent.cone, staticCone(light));
         }
-      unsigned axis = 0;
-      for (unsigned c = 1; c < 3; ++c)
-        if (maximum[c] - minimum[c] > maximum[axis] - minimum[axis])
-          axis = c;
-      uint32_t middle = begin + (end - begin) / 2;
-      const auto byAxis = [&](unsigned a) {
-        return [&, a](uint32_t x, uint32_t y) {
-          const float vx = a < 3 ? m_centers[x][a] : m_coneAngles[x];
-          const float vy = a < 3 ? m_centers[y][a] : m_coneAngles[y];
-          return vx != vy ? vx < vy : x < y;
-        };
-      };
-      // The count median on the widest axis keeps the tree balanced, but it
-      // can keep a small nearby light with huge distant emitters (a 3D
-      // skybox's lit windows) for several levels, where the shared box's
-      // distance regularization starves it; so do a few lights far below a
-      // map, stretching a box 16000 units, or narrow spotlights grouped with
-      // wide/emissive lights. Take a surface-area orientation heuristic (SAOH)
-      // split instead when it is at least a fifth cheaper, above a depth bound
-      // (uniform omni grids keep the median up to about .85). It reads only
-      // the emitters' positions, counts and static spotlight cones, which
-      // refits keep: a refit must match a rebuild.
-      if (level < m_splitDepthLimit) {
-        std::vector<Extent> extents(end - begin), suffix(end - begin + 1);
-        uint32_t directionalCount = 0;
-        Cone directionalCone;
-        for (uint32_t i = begin; i < end; ++i) {
-          auto &extent = extents[i - begin];
-          const auto [first, count] = m_clusters[order[i]];
-          for (uint32_t e = first; e < first + count; ++e) {
-            const auto &light = m_lights[e];
-            for (unsigned c = 0; c < 3; ++c) {
-              extent.minimum[c] = std::min(extent.minimum[c], light.position[c]);
-              extent.maximum[c] = std::max(extent.maximum[c], light.position[c]);
-            }
-            extent.cone = unionCone(extent.cone, staticCone(light));
-          }
-          // Count leaves, not raw triangles in a cluster, so a 16-triangle
-          // emissive leaf does not outweigh a spotlight or sphere light 16:1.
-          extent.count = 1.;
-          if (m_coneAngles[order[i]] < float(kPi - 1e-4)) {
-            ++directionalCount;
-            directionalCone = unionCone(directionalCone, extent.cone);
-          }
-        }
-        // Within a fixture-scale cluster mixing directional spotlights and
-        // omnidirectional emitters, isolate the directional lights before they
-        // pair with an omni leaf and leak out-of-cone power onto it.
-        const bool isolateDirectional = end - begin <= 8 && directionalCount > 0 && directionalCount < end - begin &&
-                                        directionalCone.valid && directionalCone.thetaO + directionalCone.thetaE < kPi - 1e-4;
-        if (isolateDirectional) {
-          axis = 3;
-          middle = begin + directionalCount;
-        } else {
-          const auto cost = [&](const Extent &e) { return e.count * (e.size() + 1.) * orientationMeasure(e.cone); };
-          double medianCost = 0, bestCost = std::numeric_limits<double>::max(),
-                 bestBalancedCost = std::numeric_limits<double>::max();
-          unsigned bestAxis = axis, bestBalancedAxis = axis;
-          uint32_t bestSplit = middle, bestBalancedSplit = middle;
-          const uint32_t n = end - begin;
-          std::vector<uint32_t> sorted(order.begin() + begin, order.begin() + end), local(n);
-          for (unsigned a = 0; a < 4; ++a) {
-            std::iota(local.begin(), local.end(), 0u);
-            std::sort(local.begin(), local.end(),
-                      [&](uint32_t x, uint32_t y) { return byAxis(a)(sorted[x], sorted[y]); });
-            suffix[n] = {};
-            for (uint32_t i = n; i-- > 0;) {
-              suffix[i] = suffix[i + 1];
-              suffix[i].add(extents[local[i]]);
-            }
-            Extent prefix;
-            for (uint32_t i = 1; i < n; ++i) {
-              prefix.add(extents[local[i - 1]]);
-              const double c = cost(prefix) + cost(suffix[i]);
-              if (a == axis && begin + i == middle)
-                medianCost = c;
-              if (c < bestCost) {
-                bestCost = c;
-                bestAxis = a;
-                bestSplit = begin + i;
-              }
-              const double gap = a < 3 ? double(suffix[i].minimum[a]) - prefix.maximum[a] : 0.;
-              const double widestSpan = double(maximum[axis]) - minimum[axis];
-              const bool cleanGap = (n >= 32 && gap > .18 * widestSpan) || (n >= 10 && gap > .35 * widestSpan);
-              if (cleanGap && 4 * std::min(i, n - i) >= n && c < bestBalancedCost) {
-                bestBalancedCost = c;
-                bestBalancedAxis = a;
-                bestBalancedSplit = begin + i;
-              }
-            }
-          }
-          if (bestCost < .8 * medianCost) {
-            axis = bestAxis;
-            middle = bestSplit;
-          } else if (bestBalancedCost < .95 * medianCost) {
-            axis = bestBalancedAxis;
-            middle = bestBalancedSplit;
-          }
-        }
-      }
-      if (middle == begin + (end - begin) / 2 && axis < 3)
-        std::nth_element(order.begin() + begin, order.begin() + middle, order.begin() + end, byAxis(axis));
-      else
-        std::sort(order.begin() + begin, order.begin() + end, byAxis(axis));
+        // Count leaves, not raw triangles in a cluster, so a 16-triangle
+        // emissive leaf does not outweigh a spotlight or sphere light 16:1.
+        extent.count = 1.;
+        return extent;
+      });
       const uint32_t left = next, right = left + 1;
       m_nodes[left] = {};
       m_nodes[right] = {};

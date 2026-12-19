@@ -49,7 +49,8 @@ namespace remix::scene {
   // returns to it). Lights that appear afterwards, and the emitters of
   // instances the host declared dynamic, form the dynamic part: a subtree of
   // its own behind the static nodes and emitters, rebuilt whenever its
-  // membership changes. Only a build changes static indices, so only a build
+  // membership changes (the units that stay keep their subtrees). Only a
+  // build changes static indices, so only a build
   // invalidates what refers to them (visibility table, guiding history).
   // Without dynamic lights the hierarchy is the static part alone. Leaves are
   // runs of at most clusterSize() emitters of one surface draw
@@ -208,7 +209,37 @@ namespace remix::scene {
                std::vector<uint64_t> dynamicSeen, Reason reason);
     // structure: the whole hierarchy counts as rewritten (changedSince); else
     // only what bounds() writes, the dynamic part's nodes and emitters.
-    void buildDynamic(bool structure = true);
+    // origin: per dynamic light now, the dynamic slot it had before (~0u:
+    // none), when the caller knows; a unit whose lights all kept theirs then
+    // keeps its subtree. carry: those lights are as they were too, so their
+    // emitters and bounds are kept as well.
+    void buildDynamic(bool structure = true, std::span<const uint32_t> origin = {}, bool carry = false);
+    // The dynamic part is a tree of units, each a subtree of its own: the
+    // emitters of one surface draw (a prop's emissive triangles), or a light
+    // without a group. A unit's subtree is built when it appears and moved
+    // as it is when the part is rebuilt for another's arrival (a prop's
+    // triangles stay as they are to each other, and refits keep its bounds):
+    // a rebuild over every dynamic leaf took 8 ms with 95,000 dynamic
+    // emitters, each time one more panel came into view. In emitter order.
+    struct Unit {
+      uint32_t triangle = 0;
+      uint64_t group = 0;
+      uint32_t firstEmitter = 0, emitters = 0;
+      // Its root, the first of the nodes below it (consecutive), its first
+      // leaf rank and its levels below the root.
+      uint32_t root = 0, next = 0, rank = 0, depth = 0;
+    };
+    std::vector<Unit> m_units;
+    std::vector<LightEmitter> m_emitterScratch;
+    struct DynamicBuild;
+    // Units, emitters, leaves and nodes of the dynamic part, from m_lights.
+    void buildDynamicPart(std::span<const uint32_t> origin, bool carry);
+    uint32_t buildUnits(uint32_t index, DynamicBuild &build, uint32_t begin, uint32_t end, uint32_t level,
+                        uint32_t next, uint32_t rank);
+    template <class ExtentOf>
+    uint32_t splitRange(std::vector<uint32_t> &order, uint32_t begin, uint32_t end, uint32_t level,
+                        const std::vector<std::array<float, 3>> &centers, const std::vector<float> &coneAngles,
+                        ExtentOf &&extentOf) const;
     // Leaves over the emitters [begin, end) (m_clusters, m_centers).
     void makeClusters(uint32_t begin, uint32_t end);
     // A subtree over the leaves order[begin, end).
@@ -316,6 +347,7 @@ namespace remix::scene {
     // Scratch of update (storage kept): see there.
     std::vector<uint32_t> m_extraIndex, m_mergeSource;
     std::vector<uint64_t> m_mergeStamps, m_mergeSeen;
+    std::vector<uint32_t> m_mergeOrigin; // per merged dynamic light: its dynamic slot before, ~0u: none
     bool m_split = false; // root -> static part, dynamic part
     // Static and dynamic emitters; a part without lights keeps one unlit slot.
     uint32_t m_staticReal = 0, m_dynamicReal = 0;
