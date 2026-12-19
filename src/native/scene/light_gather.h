@@ -49,7 +49,8 @@ namespace remix::scene {
     };
     std::vector<Segment> m_segments, m_next;
     // A run keeps the place it took when first seen (by its surface: its
-    // first light's group), also while the host does not draw it: its lights
+    // first light's group), also while the host does not draw it (until its
+    // surface joins the static set, whose emitters come before): its lights
     // stay in the input, unlit, and light up in place when it returns. Props
     // going in and out of the host's view changed the layout several times a
     // second in a large Portal 2 map, and each change made the light tree
@@ -59,14 +60,25 @@ namespace remix::scene {
       uint64_t key = 0, seen = 0;
       uint32_t first = 0, count = 0; // its segment's, in m_lights
       uint32_t pending = ~0u;        // its run in the frame being gathered (~0u: absent)
+      bool dynamic = false;          // a dynamic instance's (it stays one)
+      bool joined = false;           // its surface joined the static set: dropped
     };
     static constexpr uint64_t kForget = 36000;
+    // Runs of other than dynamic instances are dropped after this many
+    // gathers, or at once when their unlit lights are more than kOtherLights
+    // and an eighth of the input: a surface that is not an instance's may
+    // never be drawn again (a mesh made anew every frame).
+    static constexpr uint64_t kForgetOther = 1800;
+    static constexpr size_t kOtherLights = 4096;
     std::vector<Run> m_runs;
     std::unordered_map<uint64_t, uint32_t> m_runIndex;
     std::vector<uint32_t> m_nextRun; // per next segment: its run in m_runs, ~0u: none
-    std::vector<uint32_t> m_unheld;  // the frame's runs without a place
-    uint64_t m_oldestAbsent = ~0ull;
+    // The oldest sighting of an absent run, of one that is not a dynamic
+    // instance's, and the lights of those.
+    uint64_t m_oldestAbsent = ~0ull, m_oldestOtherAbsent = ~0ull;
+    size_t m_otherAbsent = 0;
     void forgetRuns();
+    void indexRuns(); // m_runIndex from m_runs
     std::vector<std::shared_ptr<const std::vector<SphereLight>>> m_held, m_nextHeld;
     // Per next segment: where its lights start in m_staging, ~0u: kept.
     std::vector<uint32_t> m_fresh;

@@ -985,14 +985,16 @@ namespace remix::scene {
         m_nodes.empty() || m_order.size() != prefix || m_sourceKeys.size() != prefix ||
         m_dynamicPresent.size() != m_dynamicReal || m_dynamicSeen.size() != m_dynamicReal)
       return false;
-    // Lights of dynamic instances with keys of their own: none takes a static
-    // slot now or at a later build, none returns to a slot it left.
+    // Emitters of surfaces with keys of their own: none takes a static slot
+    // now, none returns to a slot it left. (Those of dynamic instances never
+    // take a static slot; the others wait in the dynamic part as lights that
+    // appear in any other update do.)
     const auto appended = input.subspan(prefix);
     auto &order = m_extraIndex;
     order.resize(count);
     std::iota(order.begin(), order.end(), 0u);
     for (const auto &light : appended)
-      if (!light.dynamic || !light.triangle || !light.group)
+      if (!light.triangle || !light.group)
         return false;
     std::sort(order.begin(), order.end(),
               [&](uint32_t a, uint32_t b) { return keyOf(appended[a]) < keyOf(appended[b]); });
@@ -1140,7 +1142,8 @@ namespace remix::scene {
       m_sourceKeys.push_back({light.id, light.triangle});
     m_orderAppended = true;
     m_lastMatched = m_update;
-    instanceLights += count;
+    for (const auto &light : appended)
+      instanceLights += light.dynamic;
     unlitDynamicSlots = unlit;
     g_lightChurn.unlit = unlit;
     dynamicLights = m_dynamicReal - unlit;

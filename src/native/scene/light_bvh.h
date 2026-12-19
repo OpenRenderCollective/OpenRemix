@@ -104,7 +104,7 @@ namespace remix::scene {
       std::vector<std::pair<uint32_t, uint32_t>> ranges;
       // Lights at the end of this input that `previous` did not have (the
       // ranges are of the lights before them, which keep their places): the
-      // emitters of dynamic instances drawn for the first time. They join the
+      // emitters of surfaces drawn for the first time. They join the
       // dynamic part, which alone is built again (appendDynamic).
       uint32_t appended = 0;
     };

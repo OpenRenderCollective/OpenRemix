@@ -15,12 +15,22 @@ namespace remix::scene {
     m_nextHeld.clear();
     if (!sameSettings || !settings.emissiveLights)
       forgetRuns();
-    else if (m_oldestAbsent != ~0ull && m_serial - m_oldestAbsent > kForget) {
-      // Together, so that the layout changes once and not once a run.
-      std::erase_if(m_runs, [&](const Run &run) { return m_serial - run.seen > kForget / 2; });
-      m_runIndex.clear();
-      for (uint32_t h = 0; h < m_runs.size(); ++h)
-        m_runIndex.emplace(m_runs[h].key, h);
+    else {
+      // Together, so that the layout changes once and not once a run. Runs
+      // of other than dynamic instances go sooner, and at once when their
+      // unlit lights are many (emitters of meshes made anew every frame).
+      const bool forget = m_oldestAbsent != ~0ull && m_serial - m_oldestAbsent > kForget;
+      const bool crowded = m_otherAbsent > std::max<size_t>(kOtherLights, m_lights.size() / 8);
+      const bool forgetOther =
+          m_oldestOtherAbsent != ~0ull && (crowded || m_serial - m_oldestOtherAbsent > kForgetOther);
+      if (forget || forgetOther) {
+        std::erase_if(m_runs, [&](const Run &run) {
+          const uint64_t absent = m_serial - 1 - run.seen;
+          return (forget && absent >= kForget / 2) ||
+                 (forgetOther && !run.dynamic && absent && (crowded || absent >= kForgetOther / 2));
+        });
+        indexRuns();
+      }
     }
     m_fresh.clear();
     m_staging.clear();
@@ -51,6 +61,7 @@ namespace remix::scene {
         if (light.radius > 1e-8f)
           m_staging.push_back(light);
       };
+      bool joinedStatics = false;
       if (statics)
         for (const uint32_t slot : statics->emitting()) {
           const auto &unit = statics->units()[slot];
@@ -71,7 +82,29 @@ namespace remix::scene {
           for (const auto &emitter : unit.emitters)
             take(emitter.light, settings.filterEmission && emitter.animated, emitter.layout);
           add(segment, fresh);
+          // A unit new to the set may be a surface that had a run's place
+          // while it was drawn outside it: the place goes, or its unlit
+          // lights would be the unit's a second time.
+          if (!old && !m_runs.empty()) {
+            uint64_t group = 0;
+            for (const auto &emitter : unit.emitters) {
+              if (emitter.light.group == group)
+                continue;
+              group = emitter.light.group;
+              uint64_t key[] = {group, emitter.light.triangle, 0};
+              for (;; ++key[2]) {
+                const auto found = m_runIndex.find(hashBytes(key, sizeof(key)));
+                if (found == m_runIndex.end())
+                  break;
+                m_runs[found->second].joined = joinedStatics = true;
+              }
+            }
+          }
         }
+      if (joinedStatics) {
+        std::erase_if(m_runs, [](const Run &run) { return run.joined; });
+        indexRuns();
+      }
       const auto gatherRun = [&](const TraceFrame::EmitterRun &run, bool dynamic) {
         Segment segment{run.lights.get(), 0, 0, 0, run.animated, dynamic};
         m_nextHeld.push_back(run.lights);
@@ -92,25 +125,22 @@ namespace remix::scene {
       // The runs, each in the place it took when first seen (m_runs).
       for (auto &held : m_runs)
         held.pending = ~0u;
-      m_unheld.clear();
       for (uint32_t r = 0; r < frame.emitters.size(); ++r) {
         const auto &run = frame.emitters[r];
         if (run.lights->empty())
           continue;
         const auto &first = run.lights->front();
-        // A surface drawn twice in a frame is two runs: the next key. Only a
-        // dynamic instance's run is given a place (others may join the static
-        // set, whose lights are gathered above); one that returns is not yet
-        // known as dynamic in its first frame, and takes its place all the same.
+        // A surface drawn twice in a frame is two runs: the next key. Every
+        // run is given a place: an emitter of two triangles that was not a
+        // dynamic instance's, coming and going, changed the layout each time,
+        // 10 to 20 ms of the light tree with 125,000 lights. Once dynamic, a
+        // run stays so (one that returns is not yet known as dynamic in its
+        // first frame).
         uint64_t key[] = {first.group, first.triangle, 0};
         for (;; ++key[2]) {
           const uint64_t hash = hashBytes(key, sizeof(key));
           auto found = m_runIndex.find(hash);
           if (found == m_runIndex.end()) {
-            if (!run.dynamic) {
-              m_unheld.push_back(r);
-              break;
-            }
             found = m_runIndex.emplace(hash, uint32_t(m_runs.size())).first;
             m_runs.push_back({hash});
           }
@@ -119,13 +149,12 @@ namespace remix::scene {
             continue;
           held.pending = r;
           held.seen = m_serial;
+          held.dynamic |= run.dynamic;
           break;
         }
       }
-      // Those without a place first: a run seen for the first time is then
-      // the input's end (LightBvh::InputChanges::appended).
-      for (const uint32_t r : m_unheld)
-        gatherRun(frame.emitters[r], frame.emitters[r].dynamic);
+      // A run seen for the first time is the input's end
+      // (LightBvh::InputChanges::appended).
       for (uint32_t h = 0; h < m_runs.size(); ++h) {
         auto &held = m_runs[h];
         m_nextRun.push_back(h);
@@ -144,7 +173,7 @@ namespace remix::scene {
             add(segment, ~0u);
           continue;
         }
-        gatherRun(frame.emitters[held.pending], true);
+        gatherRun(frame.emitters[held.pending], held.dynamic);
       }
     }
 
@@ -200,14 +229,20 @@ namespace remix::scene {
       }
       m_lights.swap(m_spare);
     }
-    m_oldestAbsent = ~0ull;
+    m_oldestAbsent = m_oldestOtherAbsent = ~0ull;
+    m_otherAbsent = 0;
     for (size_t i = 0; i < m_next.size(); ++i)
       if (m_nextRun[i] != ~0u) {
         auto &held = m_runs[m_nextRun[i]];
         held.first = m_next[i].first;
         held.count = m_next[i].count;
-        if (held.pending == ~0u)
+        if (held.pending == ~0u) {
           m_oldestAbsent = std::min(m_oldestAbsent, held.seen);
+          if (!held.dynamic) {
+            m_oldestOtherAbsent = std::min(m_oldestOtherAbsent, held.seen);
+            m_otherAbsent += held.count;
+          }
+        }
       }
     m_segments.swap(m_next);
     m_held.swap(m_nextHeld);
@@ -219,6 +254,13 @@ namespace remix::scene {
   void LightGather::forgetRuns() {
     m_runs.clear();
     m_runIndex.clear();
-    m_oldestAbsent = ~0ull;
+    m_oldestAbsent = m_oldestOtherAbsent = ~0ull;
+    m_otherAbsent = 0;
+  }
+
+  void LightGather::indexRuns() {
+    m_runIndex.clear();
+    for (uint32_t h = 0; h < m_runs.size(); ++h)
+      m_runIndex.emplace(m_runs[h].key, h);
   }
 } // namespace remix::scene

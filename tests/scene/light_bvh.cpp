@@ -988,7 +988,7 @@ int main() {
           light.triangle = 1 + surface % 2;
           light.group = 5000 + surface;
           light.rank = t;
-          light.dynamic = true;
+          light.dynamic = surface % 3 != 0; // (some are not an instance's: they wait in the dynamic part)
           place(light);
           for (auto &channel : light.radiance)
             channel = float(1 + random() % 50);
