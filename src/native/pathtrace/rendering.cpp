@@ -1820,8 +1820,13 @@ namespace remix {
           bindTrace(command, startRaster, startRasterLayout, startRasterFeatures);
           vkCmdDispatch(command, screenX, screenY, 1);
         } else if (startSplit) {
+          // (A measured sheet's start traces its camera ray for the sheet's
+          // optics: with such materials in the scene, the start that has one.)
           gpu::GpuScope scope(command, "Sheet paths (wavefront start)", extent);
-          bindTrace(command, startRaster, startRasterLayout, startRasterFeatures | sheets);
+          if (frame.sheetMaterials)
+            bindTrace(command, startTraced, startTracedLayout, startTracedFeatures | sheets);
+          else
+            bindTrace(command, startRaster, startRasterLayout, startRasterFeatures | sheets);
           overScreen();
         } else {
           gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront start)" : "Trace indirect (wavefront start)", extent);
@@ -2123,7 +2128,7 @@ namespace remix {
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-      wavefrontRound(featureSheetRound);
+      wavefrontRound(featureSheetRound | (!multiSheetPipeline ? featureMultiSheetFallback : 0u));
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
@@ -2133,14 +2138,46 @@ namespace remix {
       // available to its reuse. Layered pixels take it only when the
       // composition pass composes them (the multi-sheet pass lights its own
       // front sheet).
-      gpu::GpuScope scope(command, "Sheet lighting (front sheet)", extent);
-      const auto sheetPipeline = selectLightingPipeline(denoiser ? sheetTemporalCompute : sheetCompute);
-      if (!multiSheetPipeline)
-        selectedFeatures |= featureMultiSheetFallback;
-      if (sheetPaths)
-        selectedFeatures |= featureSheetRound;
-      bindSelected(command, sheetPipeline);
-      launchSheets(0);
+      const auto sheetSource = denoiser ? sheetTemporalCompute : sheetCompute;
+      const uint32_t sheetFeatures =
+          (!multiSheetPipeline ? featureMultiSheetFallback : 0u) | (sheetPaths ? featureSheetRound : 0u);
+      // Two launches (pathtrace.comp primaryRole in the sheet lighting
+      // kernel): the sheets whose path is traced here, then the others
+      // without the path's code. Both variants compiled; else the one launch.
+      VkPipeline sheetPathed = VK_NULL_HANDLE, sheetLean = VK_NULL_HANDLE;
+      uint32_t sheetPathedFeatures = defaultFeatures, sheetLeanFeatures = defaultFeatures;
+      VkPipelineLayout sheetPathedLayout = layout, sheetLeanLayout = layout;
+      if (options.splitPrimary) {
+        sheetPathed = selectLightingPipeline(sheetSource, false, false, 0, 1);
+        sheetPathedFeatures = selectedFeatures | sheetFeatures;
+        sheetPathedLayout = selectedLayout;
+        sheetLean = selectLightingPipeline(sheetSource, false, false, 0, 2);
+        sheetLeanFeatures = selectedFeatures | sheetFeatures;
+        sheetLeanLayout = selectedLayout;
+      }
+      if (sheetPathed && sheetLean && sheetPathed != sheetSource && sheetLean != sheetSource &&
+          sheetPathed != sheetLean) {
+        // The path launch first: each launch tells the sheet round's paths
+        // from the pixel's record, which the other launch's result would
+        // replace (the lean launch's results read back as no path queued,
+        // and the path launch traced every one of them again: sheet lighting
+        // 4.8 ms to 8.4 ms). A record the path launch wrote reads as its own
+        // pixel's to the lean one either way.
+        {
+          gpu::GpuScope scope(command, "Sheet lighting (front sheet, paths)", extent);
+          bindTrace(command, sheetPathed, sheetPathedLayout, sheetPathedFeatures);
+          launchSheets(0);
+        }
+        gpu::GpuScope scope(command, "Sheet lighting (front sheet, no path here)", extent);
+        bindTrace(command, sheetLean, sheetLeanLayout, sheetLeanFeatures);
+        launchSheets(0);
+      } else {
+        gpu::GpuScope scope(command, "Sheet lighting (front sheet)", extent);
+        const auto sheetPipeline = selectLightingPipeline(sheetSource);
+        selectedFeatures |= sheetFeatures;
+        bindSelected(command, sheetPipeline);
+        launchSheets(0);
+      }
     }
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
