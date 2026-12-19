@@ -127,7 +127,10 @@ namespace remix::scene {
         std::vector<SphereLight> lights;
         triangleEmitters(prepared.draw, *reduction, lights);
         for (size_t i = 0; i < lights.size(); ++i)
-          unit.emitters.push_back({lights[i], (*reduction)[i].layout, bool(material.emissionTexture)});
+          // (A portal rim's lights are not its reduction's triangles: no layout.)
+          unit.emitters.push_back(
+              {lights[i], i < reduction->size() && !material.portalRim ? (*reduction)[i].layout : 0,
+               bool(material.emissionTexture) && !material.portalRim});
       }
       m_emittingDirty |= !unit.emitters.empty();
       if (!unit.singular) {

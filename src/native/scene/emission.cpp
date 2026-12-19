@@ -8,6 +8,7 @@
 namespace remix::scene {
   namespace {
     constexpr size_t skinnedEmitterBudget = 1024;
+    constexpr size_t rimEmitters = 256; // a portal rim's lights (triangleEmitters)
     // Texture channels have only 256 possible inputs. Animated texture snapshots
     // invalidate the reduction cache, but not this conversion or the quadrature.
     const auto linearChannels = [] {
@@ -235,6 +236,56 @@ namespace remix::scene {
       for (auto &channel : radiance)
         channel *= scale;
       out.push_back(triangleEmitter(draw, triangle.index, radiance));
+    }
+    // A portal's rim is a new mesh at every step of its animation, of a
+    // number of triangles that changes with it (384 to 1200 in Portal 2): as
+    // a light a triangle, each new mesh replaced all of the rim's lights,
+    // and the light tree matched its whole input again, 13 to 15 ms with
+    // 87,000 lights, several times a second while a portal was open. A rim
+    // is kept as rimEmitters lights whatever its mesh: each stands for a run
+    // of consecutive triangles (the slices of its rings), at the one of most
+    // power, with the power of all of them. Their identities and ranks are
+    // their places in that list, so a new mesh moves the lights it had.
+    if (draw.material->portalRim && !out.empty()) {
+      const auto power = [](const SphereLight &light) {
+        const float *p = light.corners[0];
+        const double a[3] = {light.corners[1][0] - p[0], light.corners[1][1] - p[1], light.corners[1][2] - p[2]},
+                     b[3] = {light.corners[2][0] - p[0], light.corners[2][1] - p[1], light.corners[2][2] - p[2]};
+        const double x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+        return std::sqrt(x * x + y * y + z * z) *
+               (.2126 * light.radiance[0] + .7152 * light.radiance[1] + .0722 * light.radiance[2]);
+      };
+      const size_t count = out.size();
+      std::vector<SphereLight> kept(rimEmitters);
+      for (size_t k = 0; k < rimEmitters; ++k) {
+        const size_t first = k * count / rimEmitters, end = (k + 1) * count / rimEmitters;
+        auto &light = kept[k];
+        if (first == end) {
+          // Fewer triangles than lights: an unlit one in its place.
+          light = out[first];
+          std::fill_n(light.radiance, 3, 0.f);
+        } else {
+          double total = 0, most = -1;
+          size_t chosen = first;
+          for (size_t i = first; i < end; ++i) {
+            const double own = power(out[i]);
+            total += own;
+            if (own > most) {
+              most = own;
+              chosen = i;
+            }
+          }
+          light = out[chosen];
+          if (most > 0)
+            for (auto &channel : light.radiance)
+              channel = float(channel * total / most);
+        }
+        const uint64_t identity[] = {light.group, k, 0x72696d};
+        light.id = hashBytes(identity, sizeof(identity));
+        light.rank = uint32_t(k);
+      }
+      out.swap(kept);
+      return;
     }
     if (out.size() < 2)
       return;

@@ -261,5 +261,55 @@ int main() {
     require(thinned->size() > 900 && thinned->size() < 1150, "A dense skinned emitter was not thinned to its budget");
     require(std::abs(kept / power - 1) < .05, "Thinning a skinned emitter changed its power");
   }
+  // A portal rim is a new mesh at each step of its animation: its lights
+  // are the same 256, with the mesh's power, whatever its triangles.
+  {
+    const auto rim = [](uint32_t count, double &power) {
+      Draw draw;
+      draw.material = std::make_shared<Material>();
+      std::fill_n(draw.material->emission, 3, 1.f);
+      draw.material->portalRim = std::make_shared<PortalRim>();
+      draw.instanceId = 77;
+      draw.model = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+      draw.surface = std::make_shared<Surface>();
+      auto &s = *draw.surface;
+      SurfaceEmissionCache::Reduction reduction;
+      power = 0;
+      for (uint32_t i = 0; i < count; ++i) {
+        const float x = float(i), size = 1 + float(i % 5);
+        s.vertices.push_back({{x, 0, 0}, {0, 0}, {}});
+        s.vertices.push_back({{x + size, 0, 0}, {1, 0}, {}});
+        s.vertices.push_back({{x, size, 0}, {0, 1}, {}});
+        s.indices.insert(s.indices.end(), {3 * i, 3 * i + 1, 3 * i + 2});
+        reduction.push_back({i, {2, 2, 2}, 0});
+        power += .5 * size * size * 2;
+      }
+      std::vector<SphereLight> lights;
+      triangleEmitters(draw, reduction, lights);
+      return lights;
+    };
+    const auto area = [](const SphereLight &light) {
+      const float *p = light.corners[0];
+      const double a[3] = {light.corners[1][0] - p[0], light.corners[1][1] - p[1], light.corners[1][2] - p[2]},
+                   b[3] = {light.corners[2][0] - p[0], light.corners[2][1] - p[1], light.corners[2][2] - p[2]};
+      const double x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+      return .5 * std::sqrt(x * x + y * y + z * z);
+    };
+    double largePower = 0, smallPower = 0;
+    const auto large = rim(1200, largePower), sparse = rim(100, smallPower);
+    require(large.size() == 256 && sparse.size() == 256, "A portal rim's lights follow its mesh's triangle count");
+    double largeKept = 0, smallKept = 0;
+    uint32_t lit = 0;
+    for (size_t i = 0; i < 256; ++i) {
+      require(large[i].id == sparse[i].id && large[i].rank == i && sparse[i].rank == i &&
+                  large[i].group == sparse[i].group && (!i || large[i].id != large[i - 1].id),
+              "A portal rim's lights changed identity with its mesh");
+      largeKept += area(large[i]) * large[i].radiance[0];
+      smallKept += area(sparse[i]) * sparse[i].radiance[0];
+      lit += sparse[i].radiance[0] > 0;
+    }
+    require(std::abs(largeKept / largePower - 1) < 1e-4 && std::abs(smallKept / smallPower - 1) < 1e-4 && lit == 100,
+            "A portal rim's lights do not carry its mesh's power");
+  }
   std::puts("Emission color, atlas region, transforms, flux, caching and validation passed");
 }

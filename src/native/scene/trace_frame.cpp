@@ -102,7 +102,8 @@ namespace remix::scene {
         uint32_t restingFrame = 0;
         const auto reduction = emissionCache.reduce(
             draw, draw.texcoordMoves() ? surfaceTexcoord(draw, seconds, restingFrame, false) : surface.uv);
-        const bool animated = filterEmission && bool(material.emissionTexture);
+        // (A portal rim's lights are not its reduction's triangles: none to filter.)
+        const bool animated = filterEmission && bool(material.emissionTexture) && !material.portalRim;
         // An instance the host identified as dynamic: its emitters stay in the
         // light tree's dynamic part (LightBvh).
         const bool dynamic =
