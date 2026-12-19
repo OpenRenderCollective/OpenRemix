@@ -70,13 +70,21 @@ namespace remix::scene {
     // never be drawn again (a mesh made anew every frame).
     static constexpr uint64_t kForgetOther = 1800;
     static constexpr size_t kOtherLights = 4096;
+    // Dynamic instances' runs too go after kForgetOther gathers once the
+    // unlit lights of absent runs are more than the rest of the input (and
+    // kOtherLights): the last level's, whose surfaces are never drawn again,
+    // and those of meshes a host makes anew. Kept for kForget they were most
+    // of the input after a few levels (290,000 of 350,000 lights, a quarter
+    // of an hour into Portal 2), and each surface that came into view then
+    // rebuilt a dynamic part of that size and uploaded every light: 60 to
+    // 80 ms a time, several times a minute.
     std::vector<Run> m_runs;
     std::unordered_map<uint64_t, uint32_t> m_runIndex;
     std::vector<uint32_t> m_nextRun; // per next segment: its run in m_runs, ~0u: none
     // The oldest sighting of an absent run, of one that is not a dynamic
     // instance's, and the lights of those.
     uint64_t m_oldestAbsent = ~0ull, m_oldestOtherAbsent = ~0ull;
-    size_t m_otherAbsent = 0;
+    size_t m_otherAbsent = 0, m_absent = 0; // m_absent: the lights of all absent runs
     // A sphere light has a place among the input's first lights, found by its
     // identity, and the input names it by that place (its SphereLight::id is
     // the place's): one that leaves stays there unlit, one that returns lights

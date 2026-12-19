@@ -183,6 +183,44 @@ int main() {
   require(hinted > 400, "The gather rarely kept its layout");
   require(sphereLayouts + 2 >= sphereChanges, "Spheres that came and went changed the layout");
   require(appendedLights == 16, "New dynamic runs were not appended"); // two lists of 9, one light of each without size
+  // Dynamic runs that leave for good (a level's, at the next one): while
+  // they are few they keep their places, unlit; once their lights outweigh
+  // the rest of the input they go, after a while.
+  {
+    LightGather levels;
+    LightBvh::InputChanges levelChanges;
+    EmissionHistory none;
+    const auto level = [&](uint64_t first, size_t runs, size_t each) {
+      TraceFrame trace;
+      for (uint64_t id = first; id < first + runs; ++id) {
+        auto lights = list(id, each);
+        for (auto &light : *lights)
+          light.radius = .5f;
+        trace.emitters.push_back(
+            {lights, std::make_shared<std::vector<SurfaceEmissionCache::Triangle>>(each), false, true});
+      }
+      return trace;
+    };
+    const TraceFrame old = level(1000, 6, 1000), next = level(2000, 2, 500), few = level(3000, 1, 100);
+    const auto count = [&](const TraceFrame &trace) {
+      none.begin(1, 0, 1);
+      const size_t size = levels.gather({}, trace, nullptr, none, {true, false}, levelChanges).size();
+      none.end();
+      return size;
+    };
+    require(count(old) == 6000, "A level's dynamic runs were not gathered");
+    require(count(next) == 7000, "Absent dynamic runs did not keep their places");
+    size_t size = 0;
+    for (int frame = 0; frame < 2000; ++frame)
+      size = count(next);
+    require(size == 1000, "Absent dynamic runs that outweigh the input stayed");
+    // Fewer than the rest (and than kOtherLights): they stay.
+    require(count(few) == 1100, "A new run was not appended");
+    for (int frame = 0; frame < 2000; ++frame)
+      size = count(next);
+    require(size == 1100, "A few absent dynamic runs were dropped");
+    std::printf("Light gather: a level's absent dynamic runs were dropped, a few kept\n");
+  }
   std::printf("Light gather: %zu of %zu sphere changes kept the layout\n", sphereLayouts, sphereChanges);
   std::printf("Light gather: %llu of 600 frames kept their layout and named their changes\n",
               (unsigned long long)hinted);

@@ -23,10 +23,12 @@ namespace remix::scene {
       const bool crowded = m_otherAbsent > std::max<size_t>(kOtherLights, m_lights.size() / 8);
       const bool forgetOther =
           m_oldestOtherAbsent != ~0ull && (crowded || m_serial - m_oldestOtherAbsent > kForgetOther);
-      if (forget || forgetOther) {
+      const bool forgetMany = m_oldestAbsent != ~0ull && m_serial - m_oldestAbsent > kForgetOther &&
+                              m_absent > std::max<size_t>(kOtherLights, m_lights.size() - m_absent);
+      if (forget || forgetOther || forgetMany) {
         std::erase_if(m_runs, [&](const Run &run) {
           const uint64_t absent = m_serial - 1 - run.seen;
-          return (forget && absent >= kForget / 2) ||
+          return (forget && absent >= kForget / 2) || (forgetMany && absent >= kForgetOther / 2) ||
                  (forgetOther && !run.dynamic && absent && (crowded || absent >= kForgetOther / 2));
         });
         indexRuns();
@@ -239,7 +241,7 @@ namespace remix::scene {
       m_lights.swap(m_spare);
     }
     m_oldestAbsent = m_oldestOtherAbsent = ~0ull;
-    m_otherAbsent = 0;
+    m_otherAbsent = m_absent = 0;
     for (size_t i = 0; i < m_next.size(); ++i)
       if (m_nextRun[i] != ~0u) {
         auto &held = m_runs[m_nextRun[i]];
@@ -247,6 +249,7 @@ namespace remix::scene {
         held.count = m_next[i].count;
         if (held.pending == ~0u) {
           m_oldestAbsent = std::min(m_oldestAbsent, held.seen);
+          m_absent += held.count;
           if (!held.dynamic) {
             m_oldestOtherAbsent = std::min(m_oldestOtherAbsent, held.seen);
             m_otherAbsent += held.count;
@@ -298,7 +301,7 @@ namespace remix::scene {
     m_runs.clear();
     m_runIndex.clear();
     m_oldestAbsent = m_oldestOtherAbsent = ~0ull;
-    m_otherAbsent = 0;
+    m_otherAbsent = m_absent = 0;
   }
 
   void LightGather::indexRuns() {
