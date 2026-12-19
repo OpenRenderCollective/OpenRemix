@@ -106,10 +106,13 @@ namespace remix {
         append(&pixels.height, 4);
         append(&pixels.srgb, sizeof(bool));
         append(&pixels.twoChannel, sizeof(bool));
+        // The texels with the bulk hash: this runs where the texture is first
+        // used, on the render thread, and a byte at a time took 6.5 ms for a
+        // 2048x1024 texture (a sky dome the host replaces as its sky changes).
         for (const auto &mip : pixels.mips)
-          append(mip.data(), mip.size());
+          hash = fastHash(mip.data(), mip.size(), hash);
         for (const auto &mip : pixels.hdrMips)
-          append(mip.data(), mip.size() * sizeof(float));
+          hash = fastHash(mip.data(), mip.size() * sizeof(float), hash);
         if (pixels.compressed)
           append(&pixels.compressed->hash, sizeof(pixels.compressed->hash));
         contentHash = hash ? hash : 1;
