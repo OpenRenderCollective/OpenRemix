@@ -734,10 +734,19 @@ namespace remix::scene {
         for (const auto &light : lights)
           place(light, light.dynamic ? m_update : m_update - kSettle, m_update);
       } else {
+        // (Unless nearly all of the part is absent, less than a sixteenth of
+        // it there: the last level's lights, which
+        // do not return. Kept, they were 123,000 unlit slots among a level's
+        // 225,000 lights for as long as it was played: every update that
+        // compares or uploads all the lights took half as long again.)
+        uint32_t present = 0;
+        for (uint32_t slot = 0; slot < m_staticReal; ++slot)
+          present += m_present[slot] != 0;
+        const bool left = m_staticReal > 64 && uint64_t(present) * 16 < m_staticReal;
         for (uint32_t slot = 0; slot < m_staticReal; ++slot)
           if (m_present[slot])
             place(m_lights[slot], m_stamps[slot], m_update);
-          else if (m_update - m_seen[slot] < kRetain)
+          else if (!left && m_update - m_seen[slot] < kRetain)
             statics.push_back({m_lights[slot], m_stamps[slot], m_seen[slot]});
         const auto extra = materialize();
         for (size_t i = 0; i < extra.size(); ++i)
@@ -986,9 +995,13 @@ namespace remix::scene {
         m_dynamicPresent.size() != m_dynamicReal || m_dynamicSeen.size() != m_dynamicReal)
       return false;
     // Emitters of surfaces with keys of their own: none takes a static slot
-    // now, none returns to a slot it left. (Those of dynamic instances never
-    // take a static slot; the others wait in the dynamic part as lights that
-    // appear in any other update do.)
+    // now. (Those of dynamic instances never take a static slot; the others
+    // wait in the dynamic part as lights that appear in any other update
+    // do.) One that returns to a dynamic slot it left (the gather let go of
+    // its run, and it is drawn again) takes the place of that unlit slot,
+    // which goes: declined, it was an update that compared, ordered and
+    // uploaded every light, 30 ms with 350,000 of them, each time a surface
+    // returned after half a minute away.
     const auto appended = input.subspan(prefix);
     auto &order = m_extraIndex;
     order.resize(count);
@@ -999,6 +1012,8 @@ namespace remix::scene {
     std::sort(order.begin(), order.end(),
               [&](uint32_t a, uint32_t b) { return keyOf(appended[a]) < keyOf(appended[b]); });
     const SphereLight *heldDynamic = m_lights.data() + m_staticCount;
+    std::vector<uint8_t> &returned = m_returned;
+    returned.assign(m_dynamicReal, 0);
     for (uint32_t k = 0, d = 0; k < count; ++k) {
       const auto key = keyOf(appended[order[k]]);
       if (k && keyOf(appended[order[k - 1]]) == key)
@@ -1009,8 +1024,11 @@ namespace remix::scene {
         return false;
       while (d < m_dynamicReal && keyOf(heldDynamic[d]) < key)
         ++d;
-      if (d < m_dynamicReal && keyOf(heldDynamic[d]) == key)
-        return false;
+      if (d < m_dynamicReal && keyOf(heldDynamic[d]) == key) {
+        if (m_dynamicPresent[d])
+          return false;
+        returned[d] = 1;
+      }
     }
     // The lights that were there (declines before changing anything).
     auto phaseStart = std::chrono::steady_clock::now();
@@ -1048,7 +1066,7 @@ namespace remix::scene {
     for (uint32_t d = 0; d < before; ++d) {
       const auto key = keyOf(heldDynamic[d]);
       take(&key);
-      if (!m_dynamicPresent[d] && m_update - m_dynamicSeen[d] >= kRebuildRetain) {
+      if (returned[d] || (!m_dynamicPresent[d] && m_update - m_dynamicSeen[d] >= kRebuildRetain)) {
         ++removed;
         continue;
       }

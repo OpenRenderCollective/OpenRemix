@@ -184,7 +184,8 @@ namespace remix::scene {
     // Updates a new light stays in the dynamic part before it counts as at
     // rest, and between builds.
     static constexpr uint64_t kSettle = 60, kBuildInterval = 120;
-    // Updates an absent light keeps its static slot through builds, and its
+    // Updates an absent light keeps its static slot through builds (unless
+    // nearly all of the static part is absent: a level that was left), and its
     // dynamic one while the dynamic part's lights stay the same.
     static constexpr uint64_t kRetain = 1800;
     // Updates an absent light keeps its dynamic slot through a rebuild of
@@ -327,6 +328,7 @@ namespace remix::scene {
     uint64_t m_lastMatched = 0;
     std::vector<uint32_t> m_position, m_slotOf;
     std::vector<uint8_t> m_dynamicPresent;
+    std::vector<uint8_t> m_returned; // appendDynamic: the dynamic slots their lights return to
     uint32_t m_retired = 0, m_stale = 0;
     uint64_t m_nextStale = ~0ull;
     // significance's comparison with its snapshot, per sorted light (its

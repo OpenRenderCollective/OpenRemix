@@ -17,19 +17,18 @@ namespace remix::scene {
       forgetRuns();
     else {
       // Together, so that the layout changes once and not once a run. Runs
-      // of other than dynamic instances go sooner, and at once when their
-      // unlit lights are many (emitters of meshes made anew every frame).
+      // of other than dynamic instances go when their unlit lights are many
+      // (emitters of meshes made anew every frame).
       const bool forget = m_oldestAbsent != ~0ull && m_serial - m_oldestAbsent > kForget;
       const bool crowded = m_otherAbsent > std::max<size_t>(kOtherLights, m_lights.size() / 8);
-      const bool forgetOther =
-          m_oldestOtherAbsent != ~0ull && (crowded || m_serial - m_oldestOtherAbsent > kForgetOther);
+      const bool forgetOther = m_oldestOtherAbsent != ~0ull && crowded;
       const bool forgetMany = m_oldestAbsent != ~0ull && m_serial - m_oldestAbsent > kForgetOther &&
                               m_absent > std::max<size_t>(kOtherLights, m_lights.size() - m_absent);
       if (forget || forgetOther || forgetMany) {
         std::erase_if(m_runs, [&](const Run &run) {
           const uint64_t absent = m_serial - 1 - run.seen;
           return (forget && absent >= kForget / 2) || (forgetMany && absent >= kForgetOther / 2) ||
-                 (forgetOther && !run.dynamic && absent && (crowded || absent >= kForgetOther / 2));
+                 (forgetOther && !run.dynamic && absent);
         });
         indexRuns();
       }

@@ -64,13 +64,15 @@ namespace remix::scene {
       bool joined = false;           // its surface joined the static set: dropped
     };
     static constexpr uint64_t kForget = 36000;
-    // Runs of other than dynamic instances are dropped after this many
-    // gathers, or at once when their unlit lights are more than kOtherLights
-    // and an eighth of the input: a surface that is not an instance's may
-    // never be drawn again (a mesh made anew every frame).
+    // Runs of other than dynamic instances are dropped at once when their
+    // unlit lights are more than kOtherLights and an eighth of the input: a
+    // surface that is not an instance's may never be drawn again (a mesh
+    // made anew every frame). (Not by their age alone: a surface back after
+    // half a minute was a new layout when it was let go, and every light
+    // matched and uploaded again for it.)
     static constexpr uint64_t kForgetOther = 1800;
     static constexpr size_t kOtherLights = 4096;
-    // Dynamic instances' runs too go after kForgetOther gathers once the
+    // Runs of either kind go after kForgetOther gathers once the
     // unlit lights of absent runs are more than the rest of the input (and
     // kOtherLights): the last level's, whose surfaces are never drawn again,
     // and those of meshes a host makes anew. Kept for kForget they were most
