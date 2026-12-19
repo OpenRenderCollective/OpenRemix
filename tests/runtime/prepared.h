@@ -7,6 +7,22 @@
 #include <thread>
 
 namespace remix::test {
+  // The runtime reads its diagnostic variables with getenv. On Windows that is
+  // the C runtime's copy of the environment, which SDL's setter does not change.
+  inline void setEnvironment(const char *name, const char *value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+  }
+  inline void clearEnvironment(const char *name) {
+#ifdef _WIN32
+    _putenv_s(name, "");
+#else
+    unsetenv(name);
+#endif
+  }
   inline thread_local bool lastFrameWaited = false;
   // Image/history tests count frames of the activated configuration. Keep
   // submitting and processing input while its replacement is being prepared.

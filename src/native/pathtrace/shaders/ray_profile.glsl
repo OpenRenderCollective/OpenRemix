@@ -10,7 +10,8 @@ void profileRay(uint counter) {
   if((hash(uint(shadingPixel.x)+uint(shadingPixel.y)*frame.target.x)&63u)!=0)return;
 #ifdef SPLIT_LIGHTING_PASS
   counter+=64;
-#elif defined(TRANSPARENCY_PASS)
+#elif defined(TRANSPARENCY_PASS) || defined(SHEET_LIGHTING_PASS)
+  // The front sheet's lighting is its own kernel; it is transparency's work.
   counter+=128;
 #elif defined(INDIRECT_PASS)
   counter+=192;

@@ -46,12 +46,12 @@ int main(int argc, char **argv) {
   require(argc == 2, "Supply capture directory");
   auto directory = std::filesystem::absolute(argv[1]);
   std::filesystem::create_directories(directory);
-  SDL_setenv_unsafe("REMIX_PROFILE_EVERY_FRAME", "1", 1);
+  remix::test::setEnvironment("REMIX_PROFILE_EVERY_FRAME", "1");
   const bool reuseTest = std::getenv("REMIX_TEST_TRANSLUCENCY_REUSE") != nullptr;
   const auto profile = directory / "rays.csv";
   if (reuseTest) {
     std::filesystem::remove(profile);
-    SDL_setenv_unsafe("REMIX_RAY_PROFILE", profile.string().c_str(), 1);
+    remix::test::setEnvironment("REMIX_RAY_PROFILE", profile.string().c_str());
   }
   remixapi_Interface api{};
   remixapi_InitializeLibraryInfo init{};
@@ -65,6 +65,11 @@ int main(int argc, char **argv) {
   startup.windowHeight = 79;
 #endif
   ok(api.Startup(&startup));
+#ifdef _WIN32
+  // A capture is requested through the environment for one frame: the frame
+  // must be rendered before the request is withdrawn, not later on a thread.
+  ok(api.SetConfigVariable("rtx.native.asyncPresent", "0"));
+#endif
   remixapi_BackendCapabilitiesEXT caps{};
   caps.structSize = sizeof(caps);
   ok(remixapi_GetBackendCapabilitiesEXT(&caps));
@@ -85,6 +90,8 @@ int main(int argc, char **argv) {
   config("bounces", "1");
   config("localSamples", "1");
   config("primaryVisibility", std::getenv("REMIX_TEST_RAY_PRIMARY") ? "ray" : "raster");
+  // The sheets here trace their own indirect light, whatever the default.
+  config("translucentIndirect", "1");
   uint64_t id = 100;
   auto material = [&](remixapi_Float3D color, float alpha, float roughness) {
     remixapi_MaterialInfoOpaqueEXT opaque{};
@@ -200,12 +207,12 @@ int main(int argc, char **argv) {
   unsigned width = 0, height = 0;
   auto capture = [&](const std::string &name, const char *signal = nullptr) {
     auto path = directory / (name + ".pfm");
-    SDL_setenv_unsafe("REMIX_PATH_LINEAR_CAPTURE", path.string().c_str(), 1);
+    remix::test::setEnvironment("REMIX_PATH_LINEAR_CAPTURE", path.string().c_str());
     if (signal)
-      SDL_setenv_unsafe("REMIX_PATH_LINEAR_SIGNAL", signal, 1);
+      remix::test::setEnvironment("REMIX_PATH_LINEAR_SIGNAL", signal);
     frame();
-    SDL_unsetenv_unsafe("REMIX_PATH_LINEAR_CAPTURE");
-    SDL_unsetenv_unsafe("REMIX_PATH_LINEAR_SIGNAL");
+    remix::test::clearEnvironment("REMIX_PATH_LINEAR_CAPTURE");
+    remix::test::clearEnvironment("REMIX_PATH_LINEAR_SIGNAL");
     warm(3);
     return load(path, width, height, signal != nullptr);
   };
@@ -284,6 +291,7 @@ int main(int argc, char **argv) {
     std::printf("opaque reuse rays off=%.3f on=%.3f energy off=%.6f on=%.6f "
                 "reference=%.6f mse off=%.9f on=%.9f\n",
                 rays[0], rays[1], energy[0], energy[1], mean(reference), error[0], error[1]);
+    std::fflush(stdout);
     require(rays[0] > 0 && rays[1] < rays[0] * .98, "Checked opaque reuse did not avoid endpoint lighting rays");
     require(std::abs(energy[1] / mean(reference) - 1) < .15, "Checked opaque reuse changed reference lighting energy");
     require(error[1] < error[0] * 1.5 + .00001, "Checked opaque reuse increased reference error excessively");

@@ -178,11 +178,25 @@ int main(int argc, char **argv) {
   std::vector<std::array<float, 3>> region;
   auto readback = [&](const std::string &name) {
     const auto file = (directory / (name + ".png")).string();
-    ok(remix::test::requestScreenshot(api, file.c_str(), frame));
-    frame();
-    frame();
+    // The image is encoded and written after its frame is presented. A request
+    // whose file never arrives is made again before the test gives up.
+    for (int attempt = 0;; ++attempt) {
+      std::filesystem::file_time_type previous{};
+      ok(remix::test::requestScreenshot(api, file.c_str(), frame, &previous));
+      frame();
+      frame();
+      const auto written = remix::test::waitForScreenshot(api, file.c_str(), previous);
+      if (!written)
+        break;
+      require(attempt < 2, "Water screenshot was not written");
+    }
     int width, height, channels;
     auto pixels = stbi_load(file.c_str(), &width, &height, &channels, 4);
+    // On Windows the file can be briefly unreadable while it is moved into place.
+    for (int attempt = 0; !pixels && attempt < 200; ++attempt) {
+      SDL_Delay(10);
+      pixels = stbi_load(file.c_str(), &width, &height, &channels, 4);
+    }
     require(pixels, "Missing water screenshot");
     std::array<float, 3> average{};
     for (int y = height / 2 - 4; y < height / 2 + 4; ++y)
@@ -216,6 +230,11 @@ int main(int argc, char **argv) {
     ok(api.SetConfigVariable((std::string("rtx.native.pathtrace.") + name).c_str(), value));
   };
   config("sharc", "0");
+  // The sheets here trace their own indirect light, whatever the default.
+  config("translucentIndirect", "1");
+  // This world is Y-up. Left to detect it, the tracer changes axis twelve frames
+  // after each rebuild, which restarts a reference that is accumulating.
+  config("volumetricUpAxis", "1");
   config("localLights", "0");
   config("sigma", "0");
   require(api.SetConfigVariable("rtx.native.pathtrace.waterIndirectReuse", "2") ==
