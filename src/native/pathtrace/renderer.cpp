@@ -129,6 +129,8 @@ namespace remix {
     return status;
   }
   std::shared_ptr<postfx::State> PathTracer::exposureState() const { return m_gpu->postFallback->state(); }
+  scene::UpAxisDetector PathTracer::upAxis() const { return m_gpu->upAxis; }
+  void PathTracer::setUpAxis(const scene::UpAxisDetector &detector) { m_gpu->upAxis = detector; }
   VkExtent2D PathTracer::renderExtent() const { return m_gpu->extent; }
   VkImageView PathTracer::viewDepth() const {
     return m_gpu->denoiser ? m_gpu->denoiser->image(denoise::Depth).view : VK_NULL_HANDLE;

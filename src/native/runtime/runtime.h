@@ -570,6 +570,8 @@ namespace remix {
     scene::Matrix m_rasterSkyView{}, m_rasterSkyProjection{};
     bool m_rasterSkyReady = false, m_rasterSkyActive = false;
     scene::UpAxisDetector m_rasterUpAxis;
+    // The retired path tracer's detection, for the one that replaces it.
+    scene::UpAxisDetector m_tracerUpAxis;
     std::shared_ptr<postfx::State> m_exposureState;
     std::unique_ptr<postfx::Renderer> m_postProcessing;
     struct PreparedPost {

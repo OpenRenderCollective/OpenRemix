@@ -9,6 +9,7 @@
 #include "raster/renderer.h"
 #include "scene/display.h"
 #include "scene/trace_frame.h"
+#include "scene/up_axis.h"
 #include "upscale/neural_uplift.h"
 #include <remix/remix_native_ext.h>
 #include "pathtrace/block_costs.h"
@@ -99,6 +100,12 @@ namespace remix {
                     bool rasterPrimary = true, std::shared_ptr<postfx::State> exposureState = {},
                     bool opacityMicromaps = false, bool softwareRayQuery = false);
     std::shared_ptr<postfx::State> exposureState() const;
+    // The world's up axis as detected so far (volumetricUpAxis Auto). A tracer
+    // that replaces another starts from its detection: starting over, it would
+    // change axis some frames in, which is a changed scene and restarts
+    // accumulation.
+    scene::UpAxisDetector upAxis() const;
+    void setUpAxis(const scene::UpAxisDetector &detector);
     VkExtent2D renderExtent() const;
     void setPostProcessing(postfx::Renderer *renderer, bool retainExposure = false);
     // The display target is UNORM (SDR) or float (HDR10): the composite writes

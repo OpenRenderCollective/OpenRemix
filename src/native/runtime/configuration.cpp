@@ -139,6 +139,7 @@ namespace remix {
   void RemixNativeRuntime::retireTracer(std::unique_ptr<PathTracer> tracer, std::shared_ptr<void> depth) {
     if (!tracer)
       return;
+    m_tracerUpAxis = tracer->upAxis();
     std::shared_ptr<void> sdkGuard;
     const auto backend = tracer->upscalingStatistics().backend;
     if (backend == upscale::Backend::DlssSr || backend == upscale::Backend::DlssRr) {
@@ -373,6 +374,7 @@ namespace remix {
               throw status;
             retireTracer(std::move(m_pathTracer), renderer().depthLifetime());
             m_pathTracer = std::move(m_preparation->tracer);
+            m_pathTracer->setUpAxis(m_tracerUpAxis);
             m_exposureState = m_pathTracer->exposureState();
             m_activePreparationKey = m_preparation->key;
             const auto statistics = m_pipelines->statistics();

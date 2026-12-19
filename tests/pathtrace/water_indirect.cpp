@@ -232,9 +232,6 @@ int main(int argc, char **argv) {
   config("sharc", "0");
   // The sheets here trace their own indirect light, whatever the default.
   config("translucentIndirect", "1");
-  // This world is Y-up. Left to detect it, the tracer changes axis twelve frames
-  // after each rebuild, which restarts a reference that is accumulating.
-  config("volumetricUpAxis", "1");
   config("localLights", "0");
   config("sigma", "0");
   require(api.SetConfigVariable("rtx.native.pathtrace.waterIndirectReuse", "2") ==

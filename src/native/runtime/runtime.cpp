@@ -322,6 +322,7 @@ namespace remix {
     m_rasterSkyReady = false;
     m_postProcessing.reset();
     m_exposureState.reset();
+    m_tracerUpAxis = {};
     m_postFailure.clear();
     m_failedPostKey.clear();
     m_ngx.reset();
