@@ -1020,6 +1020,44 @@ int main() {
                 "same hierarchy as comparing all\n",
                 (unsigned long long)hintedUpdates, (unsigned long long)hinted.appendedOnly);
   }
+  // A few lights that came to rest do not rebuild a large hierarchy: they
+  // stay in the dynamic part until they are a share of it worth the build.
+  {
+    std::vector<SphereLight> lights;
+    for (uint32_t i = 0; i < 2 * LightBvh::kSmallBuild; ++i) {
+      SphereLight light;
+      light.id = 1 + i;
+      light.radius = .1f;
+      light.position[0] = float(i % 97);
+      light.position[1] = float(i / 97);
+      std::fill_n(light.radiance, 3, 1.f);
+      lights.push_back(light);
+    }
+    LightBvh bvh;
+    bvh.update(lights);
+    const auto arrive = [&](uint32_t count) {
+      for (uint32_t i = 0; i < count; ++i) {
+        SphereLight light = lights[i];
+        light.id = 1000000 + lights.size();
+        light.position[2] = 5;
+        lights.push_back(light);
+      }
+    };
+    arrive(2);
+    bvh.update(lights); // (the hierarchy gains its dynamic part: one build)
+    const uint64_t builds = bvh.builds;
+    for (uint64_t step = 0; step < 6 * LightBvh::kSettle + LightBvh::kBuildInterval; ++step)
+      bvh.update(lights);
+    require(bvh.builds == builds && bvh.dynamicLights == 2 && bvh.staticLights == 2 * LightBvh::kSmallBuild,
+            "Two lights at rest rebuilt a large light hierarchy");
+    arrive(2 * LightBvh::kSmallBuild / LightBvh::kSettleShare + 8);
+    for (uint64_t step = 0; step < 6 * LightBvh::kSettle + LightBvh::kBuildInterval && bvh.builds == builds; ++step)
+      bvh.update(lights);
+    require(bvh.builds == builds + 1 && bvh.lastBuildReason == LightBvh::Settled && bvh.dynamicLights == 0 &&
+                bvh.staticLights == lights.size(),
+            "Lights at rest, enough to matter, did not join the static part");
+    std::printf("Settling: a few lights at rest wait in the dynamic part of a large hierarchy passed\n");
+  }
   // Orientation cone bounds: bright narrow spotlights pointing away must be
   // culled conservatively while wide fill lights at the same fixture keep high
   // selection probability and every in-cone light keeps nonzero support.

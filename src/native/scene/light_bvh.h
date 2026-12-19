@@ -189,6 +189,13 @@ namespace remix::scene {
     // Updates an absent light keeps its dynamic slot through a rebuild of
     // the dynamic part (one another light's arrival forces).
     static constexpr uint64_t kRebuildRetain = 8;
+    // A build for lights that came to rest takes the whole hierarchy, so the
+    // lights waiting must be at least one in kSettleShare of its emitters:
+    // fewer stay in the dynamic part, where they cost nothing. (Two lights
+    // going between rest and motion rebuilt 125,000 every few seconds, 65 ms
+    // each time.) A hierarchy of at most kSmallBuild emitters is always built:
+    // its build is cheap.
+    static constexpr uint32_t kSettleShare = 64, kSmallBuild = 4096;
 
   private:
     std::vector<MovedLight> m_moved;
@@ -231,7 +238,9 @@ namespace remix::scene {
     // input light (m_slotOf), which dynamic slots have one, and the absent
     // static slots' retirement.
     void mapSlots();
-    uint64_t due(uint64_t oldest, uint64_t newest, uint32_t stale) const;
+    // waiting: the lights at rest or coming to it in the dynamic part (not
+    // those of dynamic instances); settled: those of them at rest.
+    uint64_t due(uint64_t oldest, uint64_t newest, uint32_t stale, uint32_t waiting, uint32_t settled) const;
     // m_order by (type, identity) of the input; radix sort on these.
     void sortOrder(std::span<const SphereLight> lights);
     std::vector<std::pair<uint64_t, uint32_t>> m_sortKeys, m_sortSpare;

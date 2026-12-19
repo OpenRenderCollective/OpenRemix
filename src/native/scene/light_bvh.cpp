@@ -240,12 +240,21 @@ namespace remix::scene {
   } // namespace
 
   // The update a build is due in: once the lights waiting in the dynamic part
-  // (not those of dynamic instances) have come to rest, or the static part is
+  // (not those of dynamic instances) have come to rest and are enough of the
+  // hierarchy to be worth building it for (kSettleShare), or the static part is
   // mostly slots of lights gone for kRetain updates; never sooner than
   // kBuildInterval after the last one.
-  uint64_t LightBvh::due(uint64_t oldest, uint64_t newest, uint32_t stale) const {
-    if (oldest != ~0ull)
-      return std::max(m_builtAt + kBuildInterval, std::min(newest + kSettle, oldest + 4 * kSettle));
+  uint64_t LightBvh::due(uint64_t oldest, uint64_t newest, uint32_t stale, uint32_t waiting, uint32_t settled) const {
+    const bool few = m_emitters.size() <= kSmallBuild;
+    const auto enough = [&](uint32_t lights) { return few || uint64_t(lights) * kSettleShare >= m_emitters.size(); };
+    if (oldest != ~0ull && enough(waiting)) {
+      // When all of them are at rest; sooner (others keep coming) only once
+      // those at rest are enough by themselves.
+      uint64_t rest = newest + kSettle;
+      if (enough(settled))
+        rest = std::min(rest, oldest + 4 * kSettle);
+      return std::max(m_builtAt + kBuildInterval, rest);
+    }
     if (stale > 64 && stale > m_staticReal / 2)
       return m_builtAt + kBuildInterval;
     return ~0ull;
@@ -523,6 +532,7 @@ namespace remix::scene {
     bool sameKeys = true;
     uint64_t added = 0, addedSurfaces = 0;
     uint64_t oldest = ~0ull, newest = 0;
+    uint32_t waiting = 0, settled = 0; // dynamic part lights that are not of dynamic instances, and those at rest
     uint32_t retired = 0, unlitDynamic = 0; // absent static and dynamic lights
     if (reason == None) {
       m_dirty.assign(m_nodes.size(), 0);
@@ -640,13 +650,15 @@ namespace remix::scene {
         if (!at(k).dynamic) {
           oldest = std::min(oldest, extraStamps[k]);
           newest = std::max(newest, extraStamps[k]);
+          ++waiting;
+          settled += extraStamps[k] + kSettle <= m_update;
         }
       if (!source.empty() && !m_split)
         reason = FirstDynamic; // the hierarchy gains its dynamic part
-      else if (m_update >= due(oldest, newest, stale))
-        reason = oldest != ~0ull ? Settled : Retired;
+      else if (m_update >= due(oldest, newest, stale, waiting, settled))
+        reason = oldest != ~0ull && m_update >= due(oldest, newest, 0, waiting, settled) ? Settled : Retired;
       if (reason == None && unchanged) {
-        m_due = std::min(due(oldest, newest, stale), nextStale);
+        m_due = std::min(due(oldest, newest, stale, waiting, settled), nextStale);
         finish();
         return false;
       }
@@ -750,15 +762,18 @@ namespace remix::scene {
       m_stale = stale;
       m_nextStale = nextStale;
       oldest = ~0ull, newest = 0;
+      waiting = settled = 0;
       for (uint32_t i = 0; i < m_dynamicReal; ++i)
         if (!m_lights[m_staticCount + i].dynamic) {
           oldest = std::min(oldest, m_stamps[m_staticCount + i]);
           newest = std::max(newest, m_stamps[m_staticCount + i]);
+          ++waiting;
+          settled += m_stamps[m_staticCount + i] + kSettle <= m_update;
         }
     }
     if (geometryChanged)
       ++visibilityGeneration;
-    m_due = std::min(due(oldest, newest, stale), nextStale);
+    m_due = std::min(due(oldest, newest, stale, waiting, settled), nextStale);
     mark(7);
     active = instanceLights = 0;
     for (const auto &light : m_lights)
@@ -843,6 +858,7 @@ namespace remix::scene {
     if (4 * staleDynamic > m_dynamicReal || (m_dynamicReal && !m_split))
       return false;
     uint64_t oldest = ~0ull, newest = 0;
+    uint32_t waiting = 0, settled = 0;
     {
       size_t c = 0;
       for (uint32_t d = 0; d < m_dynamicReal; ++d) {
@@ -857,10 +873,12 @@ namespace remix::scene {
         if (!m_lights[slot].dynamic) {
           oldest = std::min(oldest, stamp);
           newest = std::max(newest, stamp);
+          ++waiting;
+          settled += stamp + kSettle <= m_update;
         }
       }
     }
-    if (m_update >= due(oldest, newest, m_stale))
+    if (m_update >= due(oldest, newest, m_stale, waiting, settled))
       return false;
     mark(2);
 
@@ -913,7 +931,7 @@ namespace remix::scene {
     mark(6);
     if (geometryChanged)
       ++visibilityGeneration;
-    m_due = std::min(due(oldest, newest, m_stale), m_nextStale);
+    m_due = std::min(due(oldest, newest, m_stale, waiting, settled), m_nextStale);
 
     // significance: each changed light's energy and share of the change.
     for (size_t k = 0; k < m_changed.size(); ++k) {
@@ -1061,12 +1079,15 @@ namespace remix::scene {
     visibilityGeneration = visibilityBefore + 1;
     {
       uint64_t oldest = ~0ull, newest = 0;
+      uint32_t waiting = 0, settled = 0;
       for (uint32_t d = 0; d < m_dynamicReal; ++d)
         if (!m_lights[m_staticCount + d].dynamic) {
           oldest = std::min(oldest, m_stamps[m_staticCount + d]);
           newest = std::max(newest, m_stamps[m_staticCount + d]);
+          ++waiting;
+          settled += m_stamps[m_staticCount + d] + kSettle <= m_update;
         }
-      m_due = std::min(due(oldest, newest, m_stale), m_nextStale);
+      m_due = std::min(due(oldest, newest, m_stale, waiting, settled), m_nextStale);
     }
     ++g_lightChurn.rebuilds;
     g_lightChurn.added += count;
