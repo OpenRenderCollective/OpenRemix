@@ -275,7 +275,7 @@ namespace remix {
     // blended surfaces). Off: a non-PBR sheet takes the denoised indirect light
     // of the surface behind it (much cheaper; transparent layers cost about a
     // third). PBR sheets (water) always trace: their reflections need it.
-    bool translucentIndirect = true;
+    bool translucentIndirect = false;
     // Shadow, light-visibility and bounce rays ignore blended layers (glass,
     // sprites): no transmission through them and no candidate alpha tests.
     // Camera and transparency rays still see them.
