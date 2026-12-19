@@ -23,6 +23,7 @@ namespace remix::forward {
   std::shared_ptr<probes::StandaloneCapture> Renderer::standaloneCaptures() const { return {}; }
   void Renderer::activate(uint32_t) {}
   void Renderer::selectFrame(uint32_t) {}
+  void Renderer::selectView(uint32_t) {}
   void Renderer::prepare(VkCommandBuffer, RasterRenderer &, float, double) {}
   void Renderer::setDisplayOutput(const scene::DisplayOutput &) {}
   void Renderer::composite(VkCommandBuffer) {}
