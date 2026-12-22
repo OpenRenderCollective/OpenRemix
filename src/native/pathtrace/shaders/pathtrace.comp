@@ -4184,6 +4184,97 @@ vec3 sheetFilm(Hit hit,float ior) {
   return mix(vec3(filmSchlick(f0,cosine)),filmFresnel(cosine,hit.film.y,hit.film.z,vec3(f0)),hit.film.x);
 }
 #endif
+#if defined(PSR_PASS) || defined(PSR_SHADE_PASS)
+// Compacted secondary reflection shading queue written by PSR_PASS and
+// indirect-dispatched by PSR_SHADE_PASS (zero work on opaque or SHARC-answered
+// pixels, keeping PSR_PASS free of direct()/materialSample() register spills).
+uint64_t psrShadeQueueAddress() {
+  return uint64_t(floatBitsToUint(frame.reliefShell.z))|(uint64_t(floatBitsToUint(frame.reliefShell.w))<<32);
+}
+struct PsrShadeItem {
+  uvec4 pPixel;      // xyz: hit.p bits, w: pixel.x | (pixel.y << 16)
+  uvec4 normals;     // oct(n), oct(ng), oct(wo), oct(horizon)
+  uvec4 colorRm;     // half2(color.rg), half2(color.b, rm.x), half2(rm.y, lift), flags
+  uvec4 weightMetal; // half2(weight.rg), half2(weight.b, metal.r), half2(metal.gb), reserved
+};
+layout(buffer_reference,std430,buffer_reference_align=16) buffer PsrShadeQueue {
+  uint count,groupsX,groupsY,groupsZ;
+  PsrShadeItem items[];
+};
+#endif
+#ifdef PSR_SHADE_PASS
+void psrShadeReflection(uint id) {
+  uint64_t qAddr=psrShadeQueueAddress();
+  if(qAddr==0)return;
+  PsrShadeQueue q=PsrShadeQueue(qAddr);
+  if(id>=q.count)return;
+  PsrShadeItem item=q.items[id];
+  ivec2 pixel=ivec2(item.pPixel.w&0xffffu,item.pPixel.w>>16);
+  shadingPixel=pixel;
+  rng=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x70737273u));
+
+  vec3 wo=unpackOctahedral(item.normals.z);
+  Hit hit=missedHit(-wo,1.);
+  hit.p=uintBitsToFloat(item.pPixel.xyz);
+  hit.n=unpackOctahedral(item.normals.x);
+  hit.ng=unpackOctahedral(item.normals.y);
+  hit.wo=wo;
+  hit.horizon=unpackOctahedral(item.normals.w);
+  vec2 crg=unpackHalf2x16(item.colorRm.x),cbr=unpackHalf2x16(item.colorRm.y),rml=unpackHalf2x16(item.colorRm.z);
+  hit.color=vec4(crg,cbr.x,1.);
+  hit.rm=vec2(cbr.y,rml.x);
+  hit.lift=rml.y;
+  uint flags=item.colorRm.w;
+  hit.pbr=(flags&1u)!=0u;
+  hit.cacheable=(flags&2u)!=0u;
+  vec2 wrg=unpackHalf2x16(item.weightMetal.x),wbm=unpackHalf2x16(item.weightMetal.y),mgb=unpackHalf2x16(item.weightMetal.z);
+  vec3 weight=vec3(wrg,wbm.x);
+  hit.metal=(flags&4u)!=0u?vec4(wbm.y,mgb,1.):vec4(0);
+
+  const bool follow=frame.config.y>0u;
+  skyFromPath=follow;
+  vec3 rad=direct(hit,false);
+  skyFromPath=false;
+  if(follow) {
+    vec3 gDir;
+    vec3 gWeight=materialSample(hit,gDir);
+    if(any(greaterThan(gWeight,vec3(0)))) {
+      vec3 gOrigin=offsetRay(hit.p,hit.ng);
+      traceMask=bounceMask();
+      for(uint l=0u;l<4u;++l) {
+        Hit gh=closest(gOrigin,gDir);
+        if(gh.t>=1e30){rad+=gWeight*environmentRadiance(gDir);break;}
+        if(gh.blended) {
+          if(gh.sheetIndex!=0u)
+            gWeight*=sheetOptics(gh,clamp(abs(dot(gh.n,gDir)),1e-4,1.)).transmission*glassUnder(gh)*glassWeight(gh);
+          else if(!additiveLayer(gh))
+            gWeight*=transmissionColor(glassColor(gh),gh.tinted)*(1-glassCover(gh))*glassUnder(gh);
+          if(!any(greaterThan(gWeight,vec3(0))))break;
+          gOrigin=offsetRay(gh.p,-gh.ng);
+          continue;
+        }
+        rad+=gWeight*gh.emission;
+#ifdef SHARC_QUERY
+        vec3 cached;
+        if(cacheRadiance(gh,1.,true,cached)){rad+=gWeight*cached;break;}
+#endif
+        vec3 sunDir=-frame.lightDirection.xyz;
+        float ndotl=max(0.,dot(gh.n,sunDir));
+        vec3 lit=environmentRadiance(gh.n);
+        if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
+          if(nearest(offsetRay(gh.p,gh.ng),sunDir,1e30,0).surface==~0u)
+            lit+=cloudShadow(gh.p)*ndotl*frame.lightRadiance.rgb/3.14159265;
+        }
+        rad+=gWeight*materialFactor(gh)*lit;
+        break;
+      }
+      traceMask=cameraMask;
+    }
+  }
+  vec4 prev=imageLoad(transparentLight,pixel);
+  imageStore(transparentLight,pixel,vec4(safeRadiance(prev.rgb+weight*rad),1));
+}
+#endif
 #ifdef PSR_PASS
 // NRD sample's delta (mirror) test: smooth metal, or smooth and black.
 bool deltaSurface(Hit hit) {
@@ -4321,6 +4412,75 @@ vec3 psrSecondarySky(vec3 dir,bool includeSun) {
   }
   return sky;
 }
+// Lean secondary surface shading for translucent PSR (shallow water fog,
+// diffuse glass coat, intermediate blended sheets, and SHARC fallback): zero
+// direct()/materialSample() calls so PSR_PASS stays spill-free.
+vec3 psrSecondaryOpaque(Hit hit,bool smoothSharc) {
+  vec3 rad=hit.emission;
+#ifdef SHARC_QUERY
+  if((frame.sharcConfig.x&1u)!=0u) {
+    SharcParameters params=cacheParameters();
+    SharcHitData data=cacheHit(hit);
+    if(smoothSharc) {
+      vec3 p=data.positionWorld,n=data.normalWorld;
+      uint level=HashGridGetLevel(p+vec3(1e-4),params.hashGridParameters);
+      float voxel=HashGridGetVoxelSize(level,params.hashGridParameters);
+      vec3 an=abs(n);
+      int wAxis=an.x>=an.y&&an.x>=an.z?0:an.y>=an.z?1:2;
+      int uAxis=(wAxis+1)%3,vAxis=(wAxis+2)%3;
+      float gu=(p[uAxis]+1e-4)/voxel-.5,gv=(p[vAxis]+1e-4)/voxel-.5;
+      float bu=floor(gu),bv=floor(gv);
+      float fu=gu-bu,fv=gv-bv;
+      float invNw=1/n[wAxis];
+      vec3 sum=vec3(0);float wSum=0;
+      for(int tap=0;tap<4;++tap) {
+        float du=float(tap&1),dv=float(tap>>1);
+        float w=(du>0?fu:1-fu)*(dv>0?fv:1-fv);
+        vec3 q=p;
+        q[uAxis]=(bu+du+.5)*voxel;
+        q[vAxis]=(bv+dv+.5)*voxel;
+        q[wAxis]-=((q[uAxis]-p[uAxis])*n[uAxis]+(q[vAxis]-p[vAxis])*n[vAxis])*invNw;
+        data.positionWorld=q;
+        vec3 cached;
+        if(SharcGetCachedRadiance(params,data,cached,false)&&
+           !any(isnan(cached))&&!any(isinf(cached))) {
+          sum+=cached*w;wSum+=w;
+        }
+      }
+      if(wSum>1e-5)return rad+sum/wSum;
+      data.positionWorld=p;
+    }
+    vec3 cached;
+    if(SharcGetCachedRadiance(params,data,cached,false)&&
+       !any(isnan(cached))&&!any(isinf(cached)))
+      return rad+cached;
+  }
+#endif
+  vec3 sunDir=-frame.lightDirection.xyz;
+  float ndotl=max(0.,dot(hit.n,sunDir));
+  vec3 lit=environmentRadiance(hit.n);
+  if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
+    if(nearest(offsetRay(hit.p,hit.ng),sunDir,1e30,0).surface==~0u)
+      lit+=cloudShadow(hit.p)*ndotl*frame.lightRadiance.rgb/3.14159265;
+  }
+  return rad+materialFactor(hit)*lit;
+}
+void enqueuePsrShade(uint64_t qAddr,ivec2 pixel,Hit hit,vec3 weight) {
+  PsrShadeQueue q=PsrShadeQueue(qAddr);
+  uint capacity=frame.target.x*frame.target.y;
+  uint slot=atomicAdd(q.count,1u);
+  if(slot>=capacity)return;
+  if((slot&63u)==0u)atomicAdd(q.groupsX,1u);
+  uint flags=(hit.pbr?1u:0u)|(hit.cacheable?2u:0u)|(hit.metal.w>0.?4u:0u);
+  PsrShadeItem item;
+  item.pPixel=uvec4(floatBitsToUint(hit.p),uint(pixel.x)|(uint(pixel.y)<<16));
+  item.normals=uvec4(packOctahedral(hit.n),packOctahedral(hit.ng),packOctahedral(hit.wo),packOctahedral(hit.horizon));
+  item.colorRm=uvec4(behindHalves(hit.color.r,hit.color.g),behindHalves(hit.color.b,hit.rm.x),
+                     behindHalves(hit.rm.y,hit.lift),flags);
+  item.weightMetal=uvec4(behindHalves(weight.r,weight.g),behindHalves(weight.b,hit.metal.r),
+                         behindHalves(hit.metal.g,hit.metal.b),0u);
+  q.items[slot]=item;
+}
 // Deterministic analytic specular glints (sun + sphere/spot local lights) on
 // the front glass/water surface: recovers crisp sparkles on smooth glass/water
 // and soft GGX highlights on glossy glass (e.g. phoenix_storms/glass) that a
@@ -4355,7 +4515,7 @@ vec3 psrSpecularGlints(vec3 hitP,vec3 n,vec3 ng,vec3 inDir,vec3 refl,vec3 reflWe
   if(frame.localConfig.x!=0u&&frame.lightNodes!=0&&frame.lightEmitters!=0) {
     LightNodes nodes=LightNodes(frame.lightNodes);
     LightEmitters emitters=LightEmitters(frame.lightEmitters);
-    float coneSin=clamp(.18+4.*rough,.18,.96);
+    float coneSin=clamp(.18+2.*rough,.18,.75);
     float coneCos=sqrt(max(1e-4,1.-coneSin*coneSin));
     float coneTan=coneSin/coneCos,invConeCos=1./coneCos;
     uint stack[16];
@@ -4408,7 +4568,7 @@ vec3 psrSpecularGlints(vec3 hitP,vec3 n,vec3 ng,vec3 inDir,vec3 refl,vec3 reflWe
         float spec=ggxD(NoH,alphaPrime)*ggxG2(NoL,NoV,alpha)/(4.*NoV);
         vec3 rad=emitterRadiance(light,-L)*(eonPi*measure*atten*frame.localScale.x);
         vec3 glint=reflWeight*(spec*rad);
-        if(dot(glint,luma)<=1e-3)continue;
+        if(dot(glint,luma)<=3e-3)continue;
         float dist=dist2*invDist;
         vec3 targetPt=hitP+L*max(dist-radius,0.);
         vec3 endpoint=clearedEndpoint(light,hitP,targetPt);
@@ -4485,28 +4645,10 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
   uvec4 psrResult=uvec4(0);
   bool primaryStored=false;
 
-  // The surface waiting for its light, and the ray gathering light for it.
   rng=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x70737274u));
-  bool litPending=false,litLast=false,gather=false,done=false;
-  Hit litHit=missedHit(direction,1e30);
-  vec3 litWeight=vec3(0),gatherOrigin=vec3(0),gatherDir=vec3(0,0,1),gatherWeight=vec3(0);
-  uint gatherLayers=0u;
 
-  for(uint iter=0u;iter<40u;++iter) {
-    if(litPending) {
-      litPending=false;
-      const bool follow=!litLast&&frame.config.y>0u;
-      skyFromPath=follow; // the scattered ray brings the sky
-      secondaryRadiance+=litWeight*direct(litHit,false);
-      skyFromPath=false;
-      if(follow) {
-        gatherWeight=litWeight*materialSample(litHit,gatherDir);
-        gather=any(greaterThan(gatherWeight,vec3(0)));
-        gatherOrigin=offsetRay(litHit.p,litHit.ng);gatherLayers=0u;
-      }
-    }
-    if(done&&!gather)break;
-    if(phase==1u&&!gather&&!secAimed) {
+  for(uint iter=0u;iter<16u;++iter) {
+    if(phase==1u&&!secAimed) {
       secAimed=true;
       if(secRough>psrMirrorRoughness) {
         float share;
@@ -4514,41 +4656,16 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
         secAtten*=share;
       }
     }
-    if(gather) {
-      traceMask=bounceMask();
-      cameraRay=false;
-    } else if(phase==0u&&primarySteps==0u) {
+    if(phase==0u&&primarySteps==0u) {
       traceMask=frontViewModel?viewModelInstanceMask:cameraMask;
       cameraRay=!frontViewModel&&frame.cameraCull.x!=0u;
     } else {
       traceMask=(phase==1u||reflectedFirst)?bounceMask():cameraMask;
       cameraRay=false;
     }
-    Hit hit=closest(gather?gatherOrigin:qOrigin,gather?gatherDir:qDir);
+    Hit hit=closest(qOrigin,qDir);
     traceMask=cameraMask;
     cameraRay=false;
-
-    if(gather) {
-      if(hit.t>=1e30){secondaryRadiance+=gatherWeight*environmentRadiance(gatherDir);gather=false;continue;}
-      if(hit.blended&&gatherLayers<4u) {
-        ++gatherLayers;
-        if(hit.sheetIndex!=0u)
-          gatherWeight*=sheetOptics(hit,clamp(abs(dot(hit.n,gatherDir)),1e-4,1.)).transmission*glassUnder(hit)*glassWeight(hit);
-        else if(!additiveLayer(hit))
-          gatherWeight*=transmissionColor(glassColor(hit),hit.tinted)*(1-glassCover(hit))*glassUnder(hit);
-        gatherOrigin=offsetRay(hit.p,-hit.ng);
-        gather=any(greaterThan(gatherWeight,vec3(0)));
-        continue;
-      }
-      gather=false;
-#ifdef SHARC_QUERY
-      vec3 cached;
-      if(cacheRadiance(hit,1.,true,cached)){secondaryRadiance+=gatherWeight*cached;continue;}
-#endif
-      // No cell there: its direct light alone.
-      litHit=hit;litWeight=gatherWeight;litPending=litLast=true;
-      continue;
-    }
 
     if(phase==1u) {
       // Phase 1: secondary reflection trace (PSRR, up to 4 layers).
@@ -4560,25 +4677,26 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
           secondaryRadiance+=secAtten*hit.emission;hasSecondary=true;
           secAtten*=o.transmission*glassUnder(hit)*glassWeight(hit);
           qOrigin=sheetOrigin(hit,qDir);
-          if(++secSteps>=4u||max(secAtten.r,max(secAtten.g,secAtten.b))<1e-3)break;
-          continue;
-        }
-        if(hit.tinted&&hit.thick.x>=1&&hit.thick.y!=0) {
+        } else if(hit.tinted&&hit.thick.x>=1&&hit.thick.y!=0) {
           secondaryRadiance+=secAtten*hit.emission;hasSecondary=true;
           vec3 hn=dot(hit.n,qDir)<0?hit.n:-hit.n;
           float f0=(hit.thick.x-1)/(hit.thick.x+1);f0*=f0;
           float fr=f0+(1-f0)*pow(1-clamp(abs(dot(hn,qDir)),0.,1.),5);
           secAtten*=(1-fr)*(hit.thick.y>0?glassColor(hit):vec3(1));
           qOrigin=offsetRay(hit.p,-hit.ng);
-          if(++secSteps>=4u||max(secAtten.r,max(secAtten.g,secAtten.b))<1e-3)break;
-          continue;
+        } else {
+          float a=glassCover(hit);
+          secondaryRadiance+=secAtten*a*psrSecondaryOpaque(hit,true);hasSecondary=true;
+          secAtten*=transmissionColor(glassColor(hit),hit.tinted)*(1-a)*glassUnder(hit);
+          qOrigin=offsetRay(hit.p,-hit.ng);
         }
+        if(++secSteps>=4u||max(secAtten.r,max(secAtten.g,secAtten.b))<1e-3)break;
+        continue;
       }
-      const float a=hit.blended?glassCover(hit):1.;
-      secondaryRadiance+=secAtten*a*hit.emission;hasSecondary=true;
+      secondaryRadiance+=secAtten*hit.emission;hasSecondary=true;
 #ifdef SHARC_QUERY
       // A reflection blurred wider than the cache's cell cannot show it.
-      if(!hit.blended&&secRough>psrMirrorRoughness) {
+      if(secRough>psrMirrorRoughness) {
         const float alpha2=pow(secRough,4);
         vec3 cached;
         if(cacheRadiance(hit,length(hit.p-secHitP)*min(1,2*sqrt(.5*alpha2/max(1-alpha2,1e-6))),false,cached)) {
@@ -4587,12 +4705,16 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
         }
       }
 #endif
-      litHit=hit;litWeight=secAtten*a;litPending=true;litLast=false;
-      if(!hit.blended){done=true;continue;}
-      secAtten*=transmissionColor(glassColor(hit),hit.tinted)*(1-a)*glassUnder(hit);
-      qOrigin=offsetRay(hit.p,-hit.ng);
-      if(++secSteps>=4u||max(secAtten.r,max(secAtten.g,secAtten.b))<1e-3)done=true;
-      continue;
+      uint64_t qAddr=psrShadeQueueAddress();
+      if(qAddr!=0) {
+        float wLuma=dot(secAtten,luma);
+        float chance=(frame.pathConfig.z&0x20000000u)!=0u?clamp(4.*wLuma,.25,1.):1.;
+        if(chance>=1.||random()<chance)
+          enqueuePsrShade(qAddr,pixel,hit,secAtten/chance);
+      } else {
+        secondaryRadiance+=secAtten*psrSecondaryOpaque(hit,true);
+      }
+      break;
     }
 
     // Phase 0: primary surface resolution (PSTR).
@@ -4629,13 +4751,23 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
         if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
         break;
       }
-      // Clear or mid-depth water: its diffuse fog is lit into the secondary light.
+      // Clear or mid-depth water: shade diffuse water fog via SHARC / sun+sky.
       vec3 fogWeight=throughput*wF;
       if(dot(fogWeight,luma)>.001) {
-        litHit=missedHit(waterInDir,1e30);
-        litHit.t=totalDist;litHit.p=waterP;litHit.n=litHit.ng=litHit.horizon=waterNg;
-        litHit.wo=-waterInDir;litHit.color=vec4(waterColor,1);litHit.pbr=false;litHit.rm=vec2(1,0);
-        litWeight=fogWeight;litPending=true;litLast=false;
+        Hit fogHit=missedHit(waterInDir,1e30);
+        fogHit.t=totalDist;fogHit.p=waterP;fogHit.n=fogHit.ng=fogHit.horizon=waterNg;
+        fogHit.wo=-waterInDir;fogHit.color=vec4(waterColor,1);fogHit.pbr=false;fogHit.rm=vec2(1,0);
+        vec3 fogRad=psrSecondaryOpaque(fogHit,false);
+#ifdef SHARC_QUERY
+        if(dot(fogRad,luma)<1e-4&&(frame.sharcConfig.x&1u)!=0u&&hit.t<1e30) {
+          Hit probe=fogHit;probe.p=hit.p;
+          vec3 cached;
+          if(SharcGetCachedRadiance(cacheParameters(),cacheHit(probe),cached,false)&&
+             !any(isnan(cached))&&!any(isinf(cached)))
+            fogRad=cached;
+        }
+#endif
+        secondaryRadiance+=fogWeight*fogRad;
         secondaryDiffGuide+=fogWeight*waterColor;
         hasSecondary=true;
       }
@@ -4664,7 +4796,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       }
       primaryStored=true;
       if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
-      done=true;continue;
+      break;
     }
 
     totalDist+=hit.t;
@@ -4689,7 +4821,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
         psrResult=packPsrTransport(qDir,totalDist,vec3(0));
         primaryStored=true;
         if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
-        done=true;continue;
+        break;
       }
       qOrigin=offsetRay(hit.p,-hit.ng);
       continue;
@@ -4818,19 +4950,14 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       psrResult=(step==0u&&!hasSecondary)?uvec4(0):planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
       primaryStored=true;
       if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
-      done=true;continue;
+      break;
     }
     if(any(greaterThan(hit.emission,vec3(0)))){secondaryRadiance+=throughput*cover*hit.emission;hasSecondary=true;}
     vec3 f=hit.pbr?surfaceFresnel(hit,materialF0(hit),cosTheta):vec3(0);
     vec3 diffWeight=throughput*cover*(hit.pbr?(1-f)*(1-hit.rm.y):vec3(1));
     if(dot(diffWeight,luma)>.001) {
       Hit diffHit=hit;diffHit.emission=vec3(0);diffHit.pbr=false;diffHit.rm=vec2(1,0);
-      // The fog of water over it may wait for light already: one of the two is lit.
-      float keep=litPending?dot(litWeight*litHit.color.rgb,luma):0.,take=dot(diffWeight*diffHit.color.rgb,luma);
-      float chance=litPending?take/max(keep+take,1e-20):1.;
-      if(!litPending||random()<chance){litHit=diffHit;litWeight=diffWeight/max(chance,1e-6);}
-      else litWeight/=max(1-chance,1e-6);
-      litPending=true;litLast=false;
+      secondaryRadiance+=diffWeight*psrSecondaryOpaque(diffHit,false);
       secondaryDiffGuide+=diffWeight*(hit.color.rgb+hit.self);
       hasSecondary=true;
     }
@@ -4859,7 +4986,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       psrResult=packPsrTransport(qDir,totalDist,vec3(0));
       primaryStored=true;
       if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
-      done=true;continue;
+      break;
     }
     qOrigin=offsetRay(hit.p,-ng);
   }
@@ -5921,6 +6048,9 @@ void main() {
 #elif defined(PSR_PASS)
   if(any(greaterThanEqual(pixel,ivec2(frame.target.xy))))return;
   replaceMirror(pixel);
+  return;
+#elif defined(PSR_SHADE_PASS)
+  psrShadeReflection(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);
   return;
 #elif defined(FRONT_GUIDES_PASS)
   if(any(greaterThanEqual(pixel,ivec2(frame.target.xy))))return;

@@ -91,8 +91,9 @@ namespace remix {
   // Its kernels, selected like the pass (selectLightingPipeline).
   std::vector<PathTracer::Gpu::LightingRequest> PathTracer::Gpu::wavefrontRequests() {
     using trace::Stage;
-    const Stage stages[] = {Stage::wavefrontStartTemporal, Stage::wavefrontTraceTemporal, Stage::wavefrontShadeTemporal,
-                            Stage::wavefrontFinishTemporal, Stage::wavefrontTailTemporal, Stage::wavefrontShadowTemporal,
+    const Stage stages[] = {Stage::wavefrontStartTemporal,      Stage::wavefrontTraceTemporal,
+                            Stage::wavefrontShadeTemporal,      Stage::wavefrontFinishTemporal,
+                            Stage::wavefrontTailTemporal,       Stage::wavefrontShadowTemporal,
                             Stage::wavefrontShadeDeferTemporal, Stage::wavefrontSkyTemporal,
                             Stage::wavefrontShadePlainTemporal, Stage::wavefrontShadeDeferPlainTemporal};
     std::vector<LightingRequest> requests;
@@ -172,6 +173,10 @@ namespace remix {
     if (psrCompute)
       pipeline::destroyPipeline(device, psrCompute, nullptr);
     psrCompute = VK_NULL_HANDLE;
+    forgetLightingPipeline(psrShadeCompute);
+    if (psrShadeCompute)
+      pipeline::destroyPipeline(device, psrShadeCompute, nullptr);
+    psrShadeCompute = VK_NULL_HANDLE;
     forgetLightingPipeline(singleTemporalTransparencyCompute);
     if (singleTemporalTransparencyCompute)
       pipeline::destroyPipeline(device, singleTemporalTransparencyCompute, nullptr);
@@ -304,10 +309,18 @@ namespace remix {
         check(pipeline::createPipelineLayout(device, &li, nullptr, &temporalLayout));
         // One batch: the temporal lighting passes compile concurrently.
         const bool separateIndirect = indirectPlanned(options);
-        const TemporalTargets targets{&indirectPass.pipeline, &temporalCompute,    &temporalTransparencyCompute,
-                                      &frontGuidesCompute,    &psrCompute,         &singleTemporalTransparencyCompute,
-                                      &sheetTemporalCompute,  &splitDirectCompute, &restir.initial,
-                                      &restir.spatial,        &confidenceCompute};
+        const TemporalTargets targets{&indirectPass.pipeline,
+                                      &temporalCompute,
+                                      &temporalTransparencyCompute,
+                                      &frontGuidesCompute,
+                                      &psrCompute,
+                                      &psrShadeCompute,
+                                      &singleTemporalTransparencyCompute,
+                                      &sheetTemporalCompute,
+                                      &splitDirectCompute,
+                                      &restir.initial,
+                                      &restir.spatial,
+                                      &confidenceCompute};
         auto requests = temporalRequests(postSplit, postSigma, postLocal, postSplit && options.restir, reblur,
                                          separateIndirect, targets);
         // The camera fog pass (the base layout's, as without the denoiser):
@@ -693,6 +706,7 @@ namespace remix {
     make(trace::Stage::temporalTransparency, t.transparency);
     make(trace::Stage::frontGuides, t.frontGuides);
     make(trace::Stage::psr, t.psr);
+    make(trace::Stage::psrShade, t.psrShade);
     make(trace::Stage::singleTemporalTransparency, t.single);
     make(trace::Stage::sheetLightingTemporal, t.sheet);
     if (split)
@@ -716,9 +730,9 @@ namespace remix {
   void PathTracer::Gpu::prewarmTemporalConfigurations(bool separateIndirect) {
     if (!lightingOptions.precompileConfigurations)
       return;
-    VkPipeline scratch[11] = {};
-    const TemporalTargets targets{&scratch[0], &scratch[1], &scratch[2], &scratch[3], &scratch[4], &scratch[5],
-                                  &scratch[6], &scratch[7], &scratch[8], &scratch[9], &scratch[10]};
+    VkPipeline scratch[12] = {};
+    const TemporalTargets targets{&scratch[0], &scratch[1], &scratch[2], &scratch[3], &scratch[4],  &scratch[5],
+                                  &scratch[6], &scratch[7], &scratch[8], &scratch[9], &scratch[10], &scratch[11]};
     std::vector<LightingRequest> requests;
     // Split lighting implies local lights; ReSTIR and confidence ride along.
     const bool kinds[][3] = {{true, true, true},   {true, false, true},  {false, true, true},

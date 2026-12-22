@@ -50,7 +50,8 @@ namespace remix::trace::detail {
     featureCameraFogPass = 2048,
     // Its scattered light at half resolution (TraceOptions::volumetricHalfResolution, pathtrace.comp cameraFogHalf).
     featureCameraFogHalf = 4096,
-    // The wavefront kernels' turn for the front sheets' paths, and the sheet lighting pass after it (pathtrace.comp sheetRound).
+    // The wavefront kernels' turn for the front sheets' paths, and the sheet lighting pass after it (pathtrace.comp
+    // sheetRound).
     featureSheetRound = 16384,
     // The single-sheet composition over the layered tiles, their layered pixels alone (pathtrace.comp
     // layeredComposition).
@@ -331,7 +332,8 @@ namespace remix::trace::detail {
     // per UV, largest world-unit depth scale (1: off). reliefParams: step LOD
     // scale (0 off), curvature scale (0 off), zero plane (negative: the
     // material's split), indirect shadow footprint scale. reliefShell: the
-    // shell march's hand-off distance (0: no shell march); the rest reserved.
+    // shell march's hand-off distance (0: no shell march); reliefShell[2..3]
+    // hold the uint64 device address of PsrShadeQueue (0: none).
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
   };
@@ -458,7 +460,8 @@ namespace remix {
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline transparencyCompute{}, temporalTransparencyCompute{};
-    VkPipeline singleTransparencyCompute{}, singleTemporalTransparencyCompute{}, frontGuidesCompute{}, psrCompute{};
+    VkPipeline singleTransparencyCompute{}, singleTemporalTransparencyCompute{}, frontGuidesCompute{}, psrCompute{},
+        psrShadeCompute{};
     // The front sheet's lighting (SHEET_LIGHTING_PASS) for the single-sheet
     // composition pass, and its transport (16 bytes a pixel), then the camera
     // fog pass's (CAMERA_FOG_PASS: the media and depth for every composition
@@ -466,6 +469,9 @@ namespace remix {
     VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{};
     bool multiSheetFailed = false; // the multi-sheet pass's compile failed: the composition pass composes layers
     std::unique_ptr<Buffer> sheetResults;
+    // Compacted reflection-shading work queue written by PSR_PASS and
+    // indirect-dispatched by PSR_SHADE_PASS (16-byte header + 64 bytes/pixel).
+    std::unique_ptr<Buffer> psrShadeQueue;
     // rtx.native.pathtrace.splitPrimary: the producer's results for the
     // consumer, 48 bytes a pixel, then the listed launch's arguments and
     // pixels (pathtrace.comp PrimaryLocals).
@@ -507,8 +513,7 @@ namespace remix {
       // shadow rays' region is at least three planes: the records' places.)
       static constexpr size_t wavefrontKernels = 13;
       static constexpr uint32_t wavefrontLocalPlanes = 8, wavefrontPeelPlanes = 3;
-      static VkDeviceSize wavefrontBytes(VkDeviceSize pixels, bool shadows, uint32_t skyRays, bool locals,
-                                         bool peels) {
+      static VkDeviceSize wavefrontBytes(VkDeviceSize pixels, bool shadows, uint32_t skyRays, bool locals, bool peels) {
         return pixels * wavefrontPlanes * 16 + wavefrontQueueHeader + (pixels * 3 * 4 + 15) / 16 * 16 +
                pixels * std::max<VkDeviceSize>(shadows || peels ? 48 : 0, 16 * skyRays) +
                (shadows && locals ? pixels * wavefrontLocalPlanes * 16 : 0) +
@@ -1469,8 +1474,8 @@ namespace remix {
     bool deferLighting = false;
     // A configuration's temporal lighting pipelines, by role.
     struct TemporalTargets {
-      VkPipeline *indirect, *opaque, *transparency, *frontGuides, *psr, *single, *sheet, *splitDirect, *restirInitial,
-          *restirSpatial, *confidence;
+      VkPipeline *indirect, *opaque, *transparency, *frontGuides, *psr, *psrShade, *single, *sheet, *splitDirect,
+          *restirInitial, *restirSpatial, *confidence;
     };
     std::vector<LightingRequest> temporalRequests(bool split, bool sigma, bool local, bool restirPasses, bool reblur,
                                                   bool separateIndirect, const TemporalTargets &targets) const;

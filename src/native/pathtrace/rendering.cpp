@@ -665,8 +665,8 @@ namespace remix {
     // First-hit local shadow rays meet no layer to let light through:
     // without skipBlendedSecondaryRays, none in the scene; with it, none
     // outside the wholly blended instances those rays leave out.
-    localFirstHitActive = localIlluminationActive &&
-                          !(options.skipBlendedSecondaryRays ? flags.shadowBlended : hasBlendedGeometry);
+    localFirstHitActive =
+        localIlluminationActive && !(options.skipBlendedSecondaryRays ? flags.shadowBlended : hasBlendedGeometry);
     frame.splitLocal[0] = splitLightingActive ? options.separateLocalLighting : 0;
     frame.splitLocal[1] = localIlluminationActive && splitFamilies ? torchBvh.active : 0;
     frame.splitLocal[2] = localIlluminationActive && splitFamilies ? emissiveBvh.active : 0;
@@ -954,14 +954,17 @@ namespace remix {
     // both and queried once, through binding 0); bit 2: cull back faces (only
     // one-sided instances enable it, see trace::instanceFlags).
     const bool staticInstances = !tables.staticInputs().empty(), dynamicInstances = !tables.dynamicInputs().empty();
-    frame.target[2] = (topCombined ? uint32_t(staticInstances || dynamicInstances)
-                                   : uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1) |
-                      uint32_t(faceCulling) << 2 |
-                      (options.traversalDebug == 1 ? 8u : options.traversalDebug == 2 ? 16u : 0u) |
-                      // Forced two-state micromaps for shadow rays (shadowFlags, pathtrace.comp).
-                      (options.opacityMicromaps && micromapLevelLimit
-                           ? (options.shadowMicromap2State >= 1 ? 32u : 0u) | (options.shadowMicromap2State >= 2 ? 64u : 0u)
-                           : 0u);
+    frame.target[2] =
+        (topCombined ? uint32_t(staticInstances || dynamicInstances)
+                     : uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1) |
+        uint32_t(faceCulling) << 2 |
+        (options.traversalDebug == 1   ? 8u
+         : options.traversalDebug == 2 ? 16u
+                                       : 0u) |
+        // Forced two-state micromaps for shadow rays (shadowFlags, pathtrace.comp).
+        (options.opacityMicromaps && micromapLevelLimit
+             ? (options.shadowMicromap2State >= 1 ? 32u : 0u) | (options.shadowMicromap2State >= 2 ? 64u : 0u)
+             : 0u);
     frame.target[3] = options.rasterPrimary;
     // Reserved private word; included in scene-change detection. Raw/reference
     // and multi-sample rendering retain one estimator at every surface pixel.
@@ -1013,8 +1016,7 @@ namespace remix {
       frame.reliefConfig[0] = 1u | (d.enableDepthOffset ? 2u : 0u) | (d.enableStableFrame ? 4u : 0u) |
                               (d.enableDirectLighting ? 8u : 0u) | (d.enableIndirectLighting ? 16u : 0u) |
                               (d.enableIndirectHit ? 32u : 0u) | (d.shell.foldGuard ? 64u : 0u) |
-                              (d.shell.shadows ? 128u : 0u) | (d.enablePSR ? 512u : 0u) |
-                              (d.mode == 1 ? 1024u : 0u);
+                              (d.shell.shadows ? 128u : 0u) | (d.enablePSR ? 512u : 0u) | (d.mode == 1 ? 1024u : 0u);
       // Shell shadows may take cone steps only when every cone is
       // conservative (scene::relief::Maps::conservative): coarse cones only,
       // or generated without a ray walk. Decided from the settings, as the
@@ -1144,11 +1146,10 @@ namespace remix {
     // water replace their pixels deterministically (primary transmission +
     // secondary reflection/fog).
     viewEffectsValid = denoiser && psrCompute && options.rasterPrimary;
-    temporalFrame.translucency[2] =
-        denoiser && psrCompute && options.rasterPrimary
-            ? (options.primarySurfaceReplacement ? 1u : 0u) | 2u |
-                  (options.translucentPsr && !options.accumulate ? 4u : 0u)
-            : 0u;
+    temporalFrame.translucency[2] = denoiser && psrCompute && options.rasterPrimary
+                                        ? (options.primarySurfaceReplacement ? 1u : 0u) | 2u |
+                                              (options.translucentPsr && !options.accumulate ? 4u : 0u)
+                                        : 0u;
     temporalFrame.local[0] = denoiser && postLocalDenoise;
     temporalFrame.local[1] = frame.localConfig[0];
     temporalFrame.local[2] = localResponsiveFrames;
@@ -1406,8 +1407,8 @@ namespace remix {
       // pixel), which the front guides pass leaves.
       // (Its records need none of the translucency denoiser's images: the
       // front guides pass leaves them with that denoiser off as well.)
-      const bool sheetResolve = options.sheetResolve && denoiser && hasBlendedGeometry && options.rasterPrimary &&
-                                !debugView;
+      const bool sheetResolve =
+          options.sheetResolve && denoiser && hasBlendedGeometry && options.rasterPrimary && !debugView;
       frame.sparseConfig[2] = sheetResolve;
       const VkDeviceSize bytes = VkDeviceSize(extent.width) * extent.height * (sheetResolve ? 128 : 48);
       if (!sheetResults || sheetResults->size < bytes) {
@@ -1417,6 +1418,22 @@ namespace remix {
         sheetResults = std::move(next);
       }
       frame.sheetResults = sheetResults->address;
+    }
+    const bool psrShadeActive = denoiser && psrCompute && psrShadeCompute && options.rasterPrimary &&
+                                options.translucentPsr && !options.accumulate;
+    if (psrShadeActive) {
+      const VkDeviceSize bytes = 16 + VkDeviceSize(extent.width) * extent.height * 64;
+      if (!psrShadeQueue || psrShadeQueue->size < bytes) {
+        auto next = buffer(bytes,
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                               VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           false);
+        if (psrShadeQueue)
+          retiredBuffers.push_back(std::move(psrShadeQueue));
+        psrShadeQueue = std::move(next);
+      }
+      const uint64_t addr = psrShadeQueue->address;
+      std::memcpy(&frame.reliefShell[2], &addr, sizeof(addr));
     }
     configureSparse(command, frame, options, extent);
     configureSheetTiles(frame, options, extent, denoiser != nullptr);
@@ -1681,11 +1698,32 @@ namespace remix {
     }
     // Also with mirrors off: it resolves painted raster pixels once (replaceMirror).
     if (denoiser && psrCompute && options.rasterPrimary) {
-      gpu::GpuScope scope(command, "Primary surface replacement", extent);
-      bindTrace(command, psrCompute, temporalLayout, defaultFeatures);
-      vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+      if (psrShadeActive) {
+        barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        const uint32_t header[4] = {0, 0, 1, 1};
+        vkCmdUpdateBuffer(command, psrShadeQueue->handle, 0, sizeof(header), header);
+        barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+      }
+      {
+        gpu::GpuScope scope(command, "Primary surface replacement", extent);
+        bindTrace(command, psrCompute, temporalLayout, defaultFeatures);
+        vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+      }
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                  (psrShadeActive ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : VK_PIPELINE_STAGE_NONE),
+              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                  (psrShadeActive ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT : VK_ACCESS_NONE));
+      if (psrShadeActive) {
+        gpu::GpuScope shadeScope(command, "PSR reflection shading", extent);
+        bindSelected(command, selectLightingPipeline(psrShadeCompute));
+        vkCmdDispatchIndirect(command, psrShadeQueue->handle, 4);
+        barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+      }
     }
     if (denoiser && (temporalFrame.translucency[0] || frame.sparseConfig[2])) {
       gpu::GpuScope scope(command, "Translucency front guides", extent);
@@ -1792,155 +1830,173 @@ namespace remix {
       }
       if (wavefront) {
         wavefrontRound = [=, this](uint32_t sheets) {
-        constexpr auto computeWrite = VK_ACCESS_SHADER_WRITE_BIT;
-        constexpr auto computeAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        constexpr auto compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        constexpr auto indirect = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
-        const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
-        const VkDeviceSize header = pixels * IndirectPass::wavefrontPlanes * 16;
-        const VkBuffer paths = indirectPass.paths->handle;
-        const uint32_t screenX = (extent.width + 7) / 8, screenY = (extent.height + 7) / 8;
-        // The queue's counters start at zero (last frame's kernels done with them).
-        barrier(command, compute | indirect, computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        vkCmdFillBuffer(command, paths, header, IndirectPass::wavefrontQueueHeader, 0);
-        barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, compute, computeAccess);
-        // (The sheets' start and finish: over the sheet tiles, as the sheet
-        // lighting pass; the lean start alone, a front sheet being the
-        // G-buffer's.)
-        const auto overScreen = [=, this] {
-          if (sheets && sheetTiles.active)
-            vkCmdDispatchIndirect(command, sheetTiles.buffer->handle, 0);
-          else
+          constexpr auto computeWrite = VK_ACCESS_SHADER_WRITE_BIT;
+          constexpr auto computeAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+          constexpr auto compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+          constexpr auto indirect = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+          const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
+          const VkDeviceSize header = pixels * IndirectPass::wavefrontPlanes * 16;
+          const VkBuffer paths = indirectPass.paths->handle;
+          const uint32_t screenX = (extent.width + 7) / 8, screenY = (extent.height + 7) / 8;
+          // The queue's counters start at zero (last frame's kernels done with them).
+          barrier(command, compute | indirect, computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+          vkCmdFillBuffer(command, paths, header, IndirectPass::wavefrontQueueHeader, 0);
+          barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, compute, computeAccess);
+          // (The sheets' start and finish: over the sheet tiles, as the sheet
+          // lighting pass; the lean start alone, a front sheet being the
+          // G-buffer's.)
+          const auto overScreen = [=, this] {
+            if (sheets && sheetTiles.active)
+              vkCmdDispatchIndirect(command, sheetTiles.buffer->handle, 0);
+            else
+              vkCmdDispatch(command, screenX, screenY, 1);
+          };
+          if (startSplit && !sheets) {
+            {
+              gpu::GpuScope scope(command, "Trace indirect (wavefront start, traced surfaces)", extent);
+              bindTrace(command, startTraced, startTracedLayout, startTracedFeatures);
+              vkCmdDispatch(command, screenX, screenY, 1);
+            }
+            barrier(command, compute, computeWrite, compute, computeAccess);
+            gpu::GpuScope scope(command, "Trace indirect (wavefront start)", extent);
+            bindTrace(command, startRaster, startRasterLayout, startRasterFeatures);
             vkCmdDispatch(command, screenX, screenY, 1);
-        };
-        if (startSplit && !sheets) {
-          {
-            gpu::GpuScope scope(command, "Trace indirect (wavefront start, traced surfaces)", extent);
-            bindTrace(command, startTraced, startTracedLayout, startTracedFeatures);
-            vkCmdDispatch(command, screenX, screenY, 1);
+          } else if (startSplit) {
+            // (A measured sheet's start traces its camera ray for the sheet's
+            // optics: with such materials in the scene, the start that has one.)
+            gpu::GpuScope scope(command, "Sheet paths (wavefront start)", extent);
+            if (frame.sheetMaterials)
+              bindTrace(command, startTraced, startTracedLayout, startTracedFeatures | sheets);
+            else
+              bindTrace(command, startRaster, startRasterLayout, startRasterFeatures | sheets);
+            overScreen();
+          } else {
+            gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront start)" : "Trace indirect (wavefront start)",
+                                extent);
+            bindTrace(command, kernels[0], kernelLayouts[0], kernelFeatures[0] | sheets);
+            overScreen();
           }
+          // The start's sky rays: their arguments (pushed bit 31), then the sky
+          // kernel over the paths that have them.
           barrier(command, compute, computeWrite, compute, computeAccess);
-          gpu::GpuScope scope(command, "Trace indirect (wavefront start)", extent);
-          bindTrace(command, startRaster, startRasterLayout, startRasterFeatures);
-          vkCmdDispatch(command, screenX, screenY, 1);
-        } else if (startSplit) {
-          // (A measured sheet's start traces its camera ray for the sheet's
-          // optics: with such materials in the scene, the start that has one.)
-          gpu::GpuScope scope(command, "Sheet paths (wavefront start)", extent);
-          if (frame.sheetMaterials)
-            bindTrace(command, startTraced, startTracedLayout, startTracedFeatures | sheets);
-          else
-            bindTrace(command, startRaster, startRasterLayout, startRasterFeatures | sheets);
-          overScreen();
-        } else {
-          gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront start)" : "Trace indirect (wavefront start)", extent);
-          bindTrace(command, kernels[0], kernelLayouts[0], kernelFeatures[0] | sheets);
-          overScreen();
-        }
-        // The start's sky rays: their arguments (pushed bit 31), then the sky
-        // kernel over the paths that have them.
-        barrier(command, compute, computeWrite, compute, computeAccess);
-        bindTrace(command, arguments, temporalLayout, 0x80000000u);
-        vkCmdDispatch(command, 1, 1, 1);
-        barrier(command, compute, computeWrite, compute | indirect, computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-        {
-          gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront sky)" : "Trace indirect (wavefront sky)", extent);
-          bindTrace(command, kernels[7], kernelLayouts[7], kernelFeatures[7] | sheets);
-          vkCmdDispatchIndirect(command, paths, header + 144 * 4);
-        }
-        // Each split bounce over the paths the one before left going: its
-        // arguments, the shadow rays of the bounce before, its rays'
-        // receivers, its shading (dispatches of no groups once every path has
-        // ended). Then the tail: the remaining bounces of the few paths left,
-        // in one kernel (each bounce's own kernels cost more in launches and
-        // barriers than its paths do), also after the last bounce: a shade
-        // kernel leaves the layer after a blended one to the next kernels.
-        const uint32_t bounces = std::min(options.bounces, IndirectPass::wavefrontMaxBounces);
-        // A blended layer passed is a turn of the kernels and no bounce: with
-        // such geometry one turn more may be split, or at `bounces` turns the
-        // paths that met a layer are all still going and the tail's (bounces
-        // 1, water over the screen at 285x160: every pixel's path, 1.4 ms).
-        const uint32_t split =
-            std::clamp(options.wavefrontBounces, 1u, std::min(bounces + (hasBlendedGeometry ? 1u : 0u),
-                                                              IndirectPass::wavefrontMaxBounces));
-        for (uint32_t bounce = 0;; ++bounce) {
-          barrier(command, compute, computeWrite, compute, computeAccess);
-          bindTrace(command, arguments, temporalLayout, defaultFeatures);
+          bindTrace(command, arguments, temporalLayout, 0x80000000u);
           vkCmdDispatch(command, 1, 1, 1);
           barrier(command, compute, computeWrite, compute | indirect,
                   computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-          const uint32_t argument = std::min(bounce, IndirectPass::wavefrontMaxBounces - 1);
-          const VkDeviceSize slot = header + (8 + 4 * argument) * 4, shadowSlot = header + (80 + 4 * argument) * 4;
-          if (bounce && localKernel) {
-            // The vertices' local light samples, into their shadow items.
-            {
-              gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront local lights)" : "Trace indirect (wavefront local lights)", extent);
-              bindTrace(command, localKernel, localLayout, localFeatures);
-              vkCmdDispatchIndirect(command, paths, shadowSlot);
-            }
+          {
+            gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront sky)" : "Trace indirect (wavefront sky)",
+                                extent);
+            bindTrace(command, kernels[7], kernelLayouts[7], kernelFeatures[7] | sheets);
+            vkCmdDispatchIndirect(command, paths, header + 144 * 4);
+          }
+          // Each split bounce over the paths the one before left going: its
+          // arguments, the shadow rays of the bounce before, its rays'
+          // receivers, its shading (dispatches of no groups once every path has
+          // ended). Then the tail: the remaining bounces of the few paths left,
+          // in one kernel (each bounce's own kernels cost more in launches and
+          // barriers than its paths do), also after the last bounce: a shade
+          // kernel leaves the layer after a blended one to the next kernels.
+          const uint32_t bounces = std::min(options.bounces, IndirectPass::wavefrontMaxBounces);
+          // A blended layer passed is a turn of the kernels and no bounce: with
+          // such geometry one turn more may be split, or at `bounces` turns the
+          // paths that met a layer are all still going and the tail's (bounces
+          // 1, water over the screen at 285x160: every pixel's path, 1.4 ms).
+          const uint32_t split =
+              std::clamp(options.wavefrontBounces, 1u,
+                         std::min(bounces + (hasBlendedGeometry ? 1u : 0u), IndirectPass::wavefrontMaxBounces));
+          for (uint32_t bounce = 0;; ++bounce) {
+            barrier(command, compute, computeWrite, compute, computeAccess);
+            bindTrace(command, arguments, temporalLayout, defaultFeatures);
+            vkCmdDispatch(command, 1, 1, 1);
             barrier(command, compute, computeWrite, compute | indirect,
                     computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-          }
-          if (bounce && options.wavefrontShadowQueue) {
-            gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront shadow)" : "Trace indirect (wavefront shadow)", extent);
-            bindTrace(command, kernels[5], kernelLayouts[5], kernelFeatures[5]);
-            vkCmdDispatchIndirect(command, paths, shadowSlot);
-          }
-          if (bounce == split) {
+            const uint32_t argument = std::min(bounce, IndirectPass::wavefrontMaxBounces - 1);
+            const VkDeviceSize slot = header + (8 + 4 * argument) * 4, shadowSlot = header + (80 + 4 * argument) * 4;
+            if (bounce && localKernel) {
+              // The vertices' local light samples, into their shadow items.
+              {
+                gpu::GpuScope scope(command,
+                                    sheets ? "Sheet paths (wavefront local lights)"
+                                           : "Trace indirect (wavefront local lights)",
+                                    extent);
+                bindTrace(command, localKernel, localLayout, localFeatures);
+                vkCmdDispatchIndirect(command, paths, shadowSlot);
+              }
+              barrier(command, compute, computeWrite, compute | indirect,
+                      computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+            }
+            if (bounce && options.wavefrontShadowQueue) {
+              gpu::GpuScope scope(
+                  command, sheets ? "Sheet paths (wavefront shadow)" : "Trace indirect (wavefront shadow)", extent);
+              bindTrace(command, kernels[5], kernelLayouts[5], kernelFeatures[5]);
+              vkCmdDispatchIndirect(command, paths, shadowSlot);
+            }
+            if (bounce == split) {
+              barrier(command, compute, computeWrite, compute, computeAccess);
+              gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront tail)" : "Trace indirect (wavefront tail)",
+                                  extent);
+              bindTrace(command, kernels[4], kernelLayouts[4], kernelFeatures[4]);
+              vkCmdDispatchIndirect(command, paths, slot);
+              break;
+            }
             barrier(command, compute, computeWrite, compute, computeAccess);
-            gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront tail)" : "Trace indirect (wavefront tail)", extent);
-            bindTrace(command, kernels[4], kernelLayouts[4], kernelFeatures[4]);
-            vkCmdDispatchIndirect(command, paths, slot);
-            break;
+            {
+              gpu::GpuScope scope(
+                  command, sheets ? "Sheet paths (wavefront trace)" : "Trace indirect (wavefront trace)", extent);
+              bindTrace(command, kernels[1], kernelLayouts[1], kernelFeatures[1]);
+              vkCmdDispatchIndirect(command, paths, slot);
+            }
+            // The trace kernel sorted the paths: those with paint before the
+            // receiver to the painted list (its dispatch at word 152), the rest
+            // for the shade kernel without the paint peel. The two write
+            // different paths.
+            barrier(command, compute, computeWrite, compute | indirect,
+                    computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+            if (peelKernel) {
+              // The painted paths' paint, for the painted shade kernel.
+              {
+                gpu::GpuScope scope(
+                    command, sheets ? "Sheet paths (wavefront paint peel)" : "Trace indirect (wavefront paint peel)",
+                    extent);
+                bindTrace(command, peelKernel, peelLayout, peelFeatures);
+                vkCmdDispatchIndirect(command, paths, header + 152 * 4);
+              }
+              barrier(command, compute, computeWrite, compute | indirect,
+                      computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+            }
+            {
+              gpu::GpuScope scope(command,
+                                  sheets ? "Sheet paths (wavefront shade unpainted)"
+                                         : "Trace indirect (wavefront shade unpainted)",
+                                  extent);
+              const size_t shade = options.wavefrontShadowQueue ? 9 : 8;
+              bindTrace(command, kernels[shade], kernelLayouts[shade], kernelFeatures[shade]);
+              vkCmdDispatchIndirect(command, paths, slot);
+            }
+            {
+              gpu::GpuScope scope(command,
+                                  sheets ? "Sheet paths (wavefront shade painted)"
+                                         : "Trace indirect (wavefront shade painted)",
+                                  extent);
+              const size_t shade = options.wavefrontShadowQueue ? 6 : 2;
+              bindTrace(command, kernels[shade], kernelLayouts[shade], kernelFeatures[shade]);
+              vkCmdDispatchIndirect(command, paths, header + 152 * 4);
+            }
           }
           barrier(command, compute, computeWrite, compute, computeAccess);
           {
-            gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront trace)" : "Trace indirect (wavefront trace)", extent);
-            bindTrace(command, kernels[1], kernelLayouts[1], kernelFeatures[1]);
-            vkCmdDispatchIndirect(command, paths, slot);
+            gpu::GpuScope scope(
+                command, sheets ? "Sheet paths (wavefront finish)" : "Trace indirect (wavefront finish)", extent);
+            bindTrace(command, kernels[3], kernelLayouts[3], kernelFeatures[3] | sheets);
+            overScreen();
           }
-          // The trace kernel sorted the paths: those with paint before the
-          // receiver to the painted list (its dispatch at word 152), the rest
-          // for the shade kernel without the paint peel. The two write
-          // different paths.
-          barrier(command, compute, computeWrite, compute | indirect,
-                  computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-          if (peelKernel) {
-            // The painted paths' paint, for the painted shade kernel.
-            {
-              gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront paint peel)" : "Trace indirect (wavefront paint peel)", extent);
-              bindTrace(command, peelKernel, peelLayout, peelFeatures);
-              vkCmdDispatchIndirect(command, paths, header + 152 * 4);
-            }
-            barrier(command, compute, computeWrite, compute | indirect,
-                    computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-          }
-          {
-            gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront shade unpainted)" : "Trace indirect (wavefront shade unpainted)", extent);
-            const size_t shade = options.wavefrontShadowQueue ? 9 : 8;
-            bindTrace(command, kernels[shade], kernelLayouts[shade], kernelFeatures[shade]);
-            vkCmdDispatchIndirect(command, paths, slot);
-          }
-          {
-            gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront shade painted)" : "Trace indirect (wavefront shade painted)", extent);
-            const size_t shade = options.wavefrontShadowQueue ? 6 : 2;
-            bindTrace(command, kernels[shade], kernelLayouts[shade], kernelFeatures[shade]);
-            vkCmdDispatchIndirect(command, paths, header + 152 * 4);
-          }
-        }
-        barrier(command, compute, computeWrite, compute, computeAccess);
-        {
-          gpu::GpuScope scope(command, sheets ? "Sheet paths (wavefront finish)" : "Trace indirect (wavefront finish)", extent);
-          bindTrace(command, kernels[3], kernelLayouts[3], kernelFeatures[3] | sheets);
-          overScreen();
-        }
         };
         wavefrontRound(0);
       } else {
-        gpu::GpuScope scope(command,
-                            querySharc ? "Trace indirect (separate pass, SHARC query)" : "Trace indirect (separate pass)",
-                            extent);
+        gpu::GpuScope scope(
+            command, querySharc ? "Trace indirect (separate pass, SHARC query)" : "Trace indirect (separate pass)",
+            extent);
         bindTrace(command, indirectPipeline, indirectLayout, indirectFeatures);
         vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
       }
@@ -2259,10 +2315,11 @@ namespace remix {
       guardSky([&] {
         gpu::GpuScope scope(command, "NUMOS composite", extent);
         const auto color = denoiser->image(denoise::Composed), depth = denoiser->image(denoise::OpaqueDepth);
-        const auto transmittance = denoiser->image(denoise::Transmission), background = denoiser->image(denoise::Direct);
+        const auto transmittance = denoiser->image(denoise::Transmission),
+                   background = denoiser->image(denoise::Direct);
         numosSky->recordComposite(command, color.image, color.view, depth.image, depth.view,
                                   numosSky->environmentScale() * skySettings.radianceScale, skySettings.gameSky,
-                {transmittance.image, transmittance.view, background.image, background.view,
+                                  {transmittance.image, transmittance.view, background.image, background.view,
                                    primary[0]->handle, primary[0]->view});
       });
 #endif
@@ -2501,8 +2558,10 @@ namespace remix {
     // then the frame's own (the light tree orders its input itself), kept from
     // frame to frame: what changed is gathered again, and named to the trees.
     auto &spheres = m_gpu->sphereInput;
-    if (options.torchLights) resources.copySphereLights(spheres);
-    else spheres.clear();
+    if (options.torchLights)
+      resources.copySphereLights(spheres);
+    else
+      spheres.clear();
     auto &changes = m_gpu->lightChanges;
     const auto &lights = m_gpu->lightGather.gather(spheres, frame, frame.staticUnits ? &g.statics : nullptr,
                                                    staged.history, {options.emissiveLights, filterEmission}, changes);
