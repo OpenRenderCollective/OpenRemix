@@ -4253,7 +4253,8 @@ void psrShadeReflection(uint id) {
           gOrigin=offsetRay(gh.p,-gh.ng);
           continue;
         }
-        rad+=gWeight*gh.emission;
+        // (Not its emission: direct() above sampled the emissive surfaces, as a
+        // path's bounce leaves them to its light sampling.)
 #ifdef SHARC_QUERY
         vec3 cached;
         if(cacheRadiance(gh,1.,true,cached)){rad+=gWeight*cached;break;}
@@ -4465,21 +4466,73 @@ vec3 psrSecondaryOpaque(Hit hit,bool smoothSharc) {
   }
   return rad+materialFactor(hit)*lit;
 }
-void enqueuePsrShade(uint64_t qAddr,ivec2 pixel,Hit hit,vec3 weight) {
-  PsrShadeQueue q=PsrShadeQueue(qAddr);
-  uint capacity=frame.target.x*frame.target.y;
+// A place in the queue; ~0: full.
+uint reservePsrShade(PsrShadeQueue q) {
   uint slot=atomicAdd(q.count,1u);
-  if(slot>=capacity)return;
+  if(slot>=frame.target.x*frame.target.y)return ~0u;
   if((slot&63u)==0u)atomicAdd(q.groupsX,1u);
+  return slot;
+}
+uvec4 psrShadeWeight(Hit hit,vec3 weight) {
+  return uvec4(behindHalves(weight.r,weight.g),behindHalves(weight.b,hit.metal.r),behindHalves(hit.metal.g,hit.metal.b),0u);
+}
+void storePsrShade(PsrShadeQueue q,uint slot,ivec2 pixel,Hit hit,vec3 weight) {
   uint flags=(hit.pbr?1u:0u)|(hit.cacheable?2u:0u)|(hit.metal.w>0.?4u:0u);
   PsrShadeItem item;
   item.pPixel=uvec4(floatBitsToUint(hit.p),uint(pixel.x)|(uint(pixel.y)<<16));
   item.normals=uvec4(packOctahedral(hit.n),packOctahedral(hit.ng),packOctahedral(hit.wo),packOctahedral(hit.horizon));
   item.colorRm=uvec4(behindHalves(hit.color.r,hit.color.g),behindHalves(hit.color.b,hit.rm.x),
                      behindHalves(hit.rm.y,hit.lift),flags);
-  item.weightMetal=uvec4(behindHalves(weight.r,weight.g),behindHalves(weight.b,hit.metal.r),
-                         behindHalves(hit.metal.g,hit.metal.b),0u);
+  item.weightMetal=psrShadeWeight(hit,weight);
   q.items[slot]=item;
+}
+void enqueuePsrShade(uint64_t qAddr,ivec2 pixel,Hit hit,vec3 weight) {
+  PsrShadeQueue q=PsrShadeQueue(qAddr);
+  uint slot=reservePsrShade(q);
+  if(slot!=~0u)storePsrShade(q,slot,pixel,hit,weight);
+}
+// The painted sheets a pixel looks through (a window's own lit texture) and
+// what its reflection shows share one queue item: two of a pixel would add to
+// its image at once. One surface is drawn by its share of the light and stands
+// for them all. The drawn one waits in the queue, not in registers; its weight
+// is written once all are known (finish).
+struct PsrCoat { uint slot; float sum; vec3 weight; };
+void psrCoatCandidate(uint64_t qAddr,ivec2 pixel,Hit hit,vec3 weight,inout PsrCoat coat) {
+  const vec3 luma=vec3(.2126,.7152,.0722);
+  float share=dot(weight,luma);
+  if(share<=0)return;
+  if((frame.pathConfig.z&0x20000000u)!=0u) {
+    float chance=clamp(4.*share,.25,1.);
+    if(chance<1&&random()>=chance)return;
+    weight/=chance;share/=chance;
+  }
+  share*=dot(hit.color.rgb,luma)+.04;
+  PsrShadeQueue q=PsrShadeQueue(qAddr);
+  if(coat.slot==~0u)coat.slot=reservePsrShade(q);
+  if(coat.slot==~0u)return;
+  coat.sum+=share;
+  if(random()*coat.sum>=share)return;
+  coat.weight=weight/share;
+  // (Weightless until finish: the walk may still give the pixel back.)
+  storePsrShade(q,coat.slot,pixel,hit,vec3(0));
+}
+void psrCoatFinish(uint64_t qAddr,PsrCoat coat) {
+  if(coat.slot==~0u)return;
+  PsrShadeQueue q=PsrShadeQueue(qAddr);
+  vec3 weight=coat.weight*coat.sum;
+  q.items[coat.slot].weightMetal.x=behindHalves(weight.r,weight.g);
+  uint bm=q.items[coat.slot].weightMetal.y;
+  q.items[coat.slot].weightMetal.y=(bm&0xffff0000u)|(packHalf2x16(vec2(weight.b,0))&0xffffu);
+}
+// A sheet whose own paint is lit: a window that is an alpha-blended texture
+// (Portal's), rough or not PBR at all, or thin coloured glass. (Neither its
+// identity nor its history tells it from smoke: a host may submit both anew
+// each frame. A stack deeper than the walk goes back to the sheet passes.)
+// (Under DLSS-RR alone, which denoises the composed frame: NRD filters a
+// painted sheet's light in the sheet passes, and has no input for it here.)
+bool psrPainted(Hit hit) {
+  return temporal.hitDistance.w!=0&&hit.sheetIndex==0u&&hit.film.x==0&&!glassLayers(hit)&&
+         !(hit.tinted&&hit.thick.x>=1);
 }
 // Deterministic analytic specular glints (sun + sphere/spot local lights) on
 // the front glass/water surface: recovers crisp sparkles on smooth glass/water
@@ -4505,8 +4558,7 @@ vec3 psrSpecularGlints(vec3 hitP,vec3 n,vec3 ng,vec3 inDir,vec3 refl,vec3 reflWe
       float spec=ggxD(NoH,alphaSun)*ggxG2(NoL,NoV,alpha)/(4.*NoV);
       vec3 sunGlint=reflWeight*(spec*frame.lightRadiance.rgb);
       if(dot(sunGlint,luma)>1e-3) {
-        if(nearest(offsetRay(hitP,ng),sunDir,1e30,0).surface==~0u)
-          glintSum+=sunGlint*cloudShadow(hitP);
+        glintSum+=sunGlint*cloudShadow(hitP)*shadow(offsetRay(hitP,ng),sunDir);
       }
     }
   }
@@ -4572,10 +4624,8 @@ vec3 psrSpecularGlints(vec3 hitP,vec3 n,vec3 ng,vec3 inDir,vec3 refl,vec3 reflWe
         float dist=dist2*invDist;
         vec3 targetPt=hitP+L*max(dist-radius,0.);
         vec3 endpoint=clearedEndpoint(light,hitP,targetPt);
-        vec3 toEnd=endpoint-hitP;
-        float visDist=length(toEnd);
-        if(visDist<=1e-3||nearest(offsetRay(hitP,ng),toEnd/visDist,max(visDist-1e-3,0.),0).surface==~0u)
-          glintSum+=glint;
+        // (Through the sheets between: a pane's painted layer is in front of it.)
+        glintSum+=glint*localVisibility(offsetRay(hitP,ng),endpoint);
       }
     }
   }
@@ -4644,6 +4694,10 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
   uint phase=0u,primarySteps=0u,secSteps=0u;
   uvec4 psrResult=uvec4(0);
   bool primaryStored=false;
+  PsrCoat coat=PsrCoat(~0u,0,vec3(0));
+  // The front layer is a painted sheet: the first glass behind it (its pane)
+  // is the one whose faint reflection is followed, as a front pane's is.
+  bool painted=false;
 
   rng=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x70737274u));
 
@@ -4706,7 +4760,9 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       }
 #endif
       uint64_t qAddr=psrShadeQueueAddress();
-      if(qAddr!=0) {
+      if(qAddr!=0&&coat.slot!=~0u) {
+        psrCoatCandidate(qAddr,pixel,hit,secAtten,coat);
+      } else if(qAddr!=0) {
         float wLuma=dot(secAtten,luma);
         float chance=(frame.pathConfig.z&0x20000000u)!=0u?clamp(4.*wLuma,.25,1.):1.;
         if(chance>=1.||random()<chance)
@@ -4722,12 +4778,14 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       if(hit.t>=1e30||!hit.blended||additiveLayer(hit)||emitsOnly(hit))return uvec4(0);
       // True optical translucent interfaces (measured dielectric glass sheets
       // and thick glass/water bodies) plus glossy PBR alpha-blended glass (e.g.
-      // Source $translucent 1 + $envmap props like phoenix_storms/glass) use
-      // dual-branch PSR; matte/diffuse alpha-blended sheets (smoke, sprites,
-      // decals) and explicit translucentIndirect tests keep sheet compositing.
+      // Source $translucent 1 + $envmap props like phoenix_storms/glass) and
+      // painted sheets (psrPainted: a window whose glass is an alpha-blended
+      // texture, as Portal's) use dual-branch PSR; additive layers, deep
+      // stacks (smoke) and decals keep sheet compositing.
       bool glossyBlended=!hit.tinted&&hit.pbr&&hit.rm.x<=.45;
       bool opticalSheet=hit.sheetIndex!=0u||(hit.tinted&&hit.thick.x>=1&&hit.thick.y!=0)||glossyBlended;
-      if(!opticalSheet)return uvec4(0);
+      painted=!opticalSheet&&psrPainted(hit);
+      if(!opticalSheet&&!painted)return uvec4(0);
       if(glassLayers(hit)&&(hit.scatter.rgb!=vec3(0)||hit.glass.a<.999))return uvec4(0);
     }
 
@@ -4779,6 +4837,8 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       else throughput*=bodyTransmittance(bodyColor,hit.t,bodyDist);
     }
 
+    // More layers behind a painted sheet than are walked here: the sheet passes'.
+    if(painted&&hit.t<1e30&&hit.blended&&primarySteps>=10u)return uvec4(0);
     if(hit.t>=1e30||!hit.blended||primarySteps>=10u) {
       if(hit.t<1e30&&!hit.blended) {
         totalDist+=hit.t;
@@ -4850,7 +4910,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       }
       vec3 reflWeight=throughput*wR;
       float reflLuma=dot(reflWeight,luma);
-      if(!hasSecRay&&((step==0u&&reflLuma>.001)||reflLuma>.15)) {
+      if(!hasSecRay&&(reflLuma>(step==0u||painted?.001:.15))) {
         hasSecRay=true;secOrigin=offsetRay(hit.p,ng);secDir=refl;secAtten=reflWeight;secInitAtten=reflWeight;
         secHitP=hit.p;secHitN=n;secHitNg=ng;secInDir=qDir;secRough=hit.pbr?hit.rm.x:0.;
         secAnalyticSun=secRough>psrMirrorRoughness;
@@ -4891,7 +4951,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
         }
         vec3 reflWeight=throughput*fresnel*glassUnder(hit);
         float reflLuma=dot(reflWeight,luma);
-        if(!hasSecRay&&((step==0u&&reflLuma>.001)||reflLuma>.15)) {
+        if(!hasSecRay&&(reflLuma>(step==0u||painted?.001:.15))) {
           hasSecRay=true;secOrigin=offsetRay(hit.p,ng);secDir=refl;secAtten=reflWeight;secInitAtten=reflWeight;
           secHitP=hit.p;secHitN=n;secHitNg=ng;secInDir=qDir;secRough=hit.pbr?hit.rm.x:0.;
           secAnalyticSun=secRough>psrMirrorRoughness;
@@ -4921,7 +4981,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       }
       vec3 reflWeight=throughput*wR;
       float reflLuma=dot(reflWeight,luma);
-      if(!hasSecRay&&((step==0u&&reflLuma>.001)||reflLuma>.15)) {
+      if(!hasSecRay&&(reflLuma>(step==0u||painted?.001:.15))) {
         hasSecRay=true;secOrigin=offsetRay(hit.p,ng);secDir=refl;secAtten=reflWeight;secInitAtten=reflWeight;
         secHitP=hit.p;secHitN=n;secHitNg=ng;secInDir=qDir;secRough=hit.pbr?hit.rm.x:0.;
         secAnalyticSun=secRough>psrMirrorRoughness;
@@ -4955,19 +5015,31 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
     if(any(greaterThan(hit.emission,vec3(0)))){secondaryRadiance+=throughput*cover*hit.emission;hasSecondary=true;}
     vec3 f=hit.pbr?surfaceFresnel(hit,materialF0(hit),cosTheta):vec3(0);
     vec3 diffWeight=throughput*cover*(hit.pbr?(1-f)*(1-hit.rm.y):vec3(1));
-    if(dot(diffWeight,luma)>.001) {
+    const bool glossy=hit.pbr&&hit.rm.x<=.45;
+    if(!glossy&&psrPainted(hit)&&psrShadeQueueAddress()!=0) {
+      // Its paint is seen as sharply as any surface: lit as one, both lobes
+      // (psrShadeReflection), not from the radiance cache's cells.
+      if(dot(throughput,luma)*cover>.001) {
+        Hit lit=hit;lit.n=n;lit.ng=ng;lit.wo=-qDir;
+        if(dot(lit.horizon,ng)<=0)lit.horizon=ng;
+        psrCoatCandidate(psrShadeQueueAddress(),pixel,lit,throughput*cover,coat);
+        secondaryDiffGuide+=throughput*cover*(hit.color.rgb+hit.self)*(hit.pbr?1-hit.rm.y:1);
+        if(hit.pbr)secondarySpecGuide+=dot(throughput*cover*f,luma);
+        hasSecondary=true;
+      }
+    } else if(dot(diffWeight,luma)>.001) {
       Hit diffHit=hit;diffHit.emission=vec3(0);diffHit.pbr=false;diffHit.rm=vec2(1,0);
       secondaryRadiance+=diffWeight*psrSecondaryOpaque(diffHit,false);
       secondaryDiffGuide+=diffWeight*(hit.color.rgb+hit.self);
       hasSecondary=true;
     }
-    if(hit.pbr&&hit.rm.x<=.45) {
+    if(glossy) {
       vec3 reflWeight=throughput*cover*f;
       float reflLuma=dot(reflWeight,luma);
       vec3 refl=reflect(qDir,n);
       if(dot(refl,ng)<=0)refl=reflect(qDir,ng);
       refl=normalize(refl);
-      if(!hasSecRay&&((step==0u&&reflLuma>.001)||reflLuma>.15)) {
+      if(!hasSecRay&&(reflLuma>(step==0u||painted?.001:.15))) {
         hasSecRay=true;secOrigin=offsetRay(hit.p,ng);secDir=refl;secAtten=reflWeight;secInitAtten=reflWeight;
         secHitP=hit.p;secHitN=n;secHitNg=ng;secInDir=qDir;secRough=hit.pbr?hit.rm.x:0.;
         secAnalyticSun=secRough>psrMirrorRoughness;
@@ -4991,6 +5063,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
     qOrigin=offsetRay(hit.p,-ng);
   }
 
+  psrCoatFinish(psrShadeQueueAddress(),coat);
   if(hasSecRay) {
     vec3 glints=psrSpecularGlints(secHitP,secHitN,secHitNg,secInDir,secDir,secInitAtten,secRough,secAnalyticSun);
     if(any(greaterThan(glints,vec3(0)))){secondaryRadiance+=glints;hasSecondary=true;}
@@ -5035,11 +5108,13 @@ void replaceMirror(ivec2 pixel) {
     if(kind==2||kind==3||kind==5) {
       bool runPsr=(temporal.translucency.z&4u)!=0u;
       if(runPsr&&kind==2) {
-        // Only glossy PBR alpha-blended glass (e.g. Source $translucent 1 + $envmap
-        // props like phoenix_storms/glass) enters translucent PSR; matte particles,
-        // smoke and sprites skip immediately with zero rays.
+        // Glossy PBR alpha-blended glass (e.g. Source $translucent 1 + $envmap
+        // props like phoenix_storms/glass) enters translucent PSR, and under
+        // DLSS-RR painted sheets (psrPainted); additive layers skip
+        // immediately with zero rays.
         float rough=imageLoad(primaryPbr,pixel).x;
-        runPsr=rough>=0&&rough<=.45;
+        runPsr=(rough>=0&&rough<=.45)||
+               (temporal.hitDistance.w!=0&&imageLoad(primaryAlbedo,pixel).a>0);
       }
       imageStore(psrMirror,pixel,runPsr?replaceTranslucent(pixel,origin,direction,rawKind):uvec4(0));
       return;
