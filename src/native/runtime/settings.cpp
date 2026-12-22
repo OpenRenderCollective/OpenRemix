@@ -406,6 +406,7 @@ namespace remix::config {
         TRACE(viewModel, 0, 1);
         TRACE(viewModelScale, .05f, 1);
         TRACE(primarySurfaceReplacement, 0, 1);
+        TRACE(translucentPsr, 0, 1);
         TRACE(sheetLocalLights, 0, 1);
         TRACE(layerReuse, 0, 1);
         TRACE(shortSheetPaths, 0, 1);

@@ -30,6 +30,9 @@ alpha_frame_benchmark = executable('remix-alpha-frame-benchmark', 'alpha_frame.c
   include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
 benchmark('Alpha frame GPU cost', alpha_frame_benchmark, env : ['REMIX_BENCH_ALPHA=blood'], timeout : 1800,
   verbose : true)
+translucent_psr_benchmark = executable('remix-translucent-psr-benchmark', 'translucent_psr.cpp',
+  include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
+benchmark('Translucent PSR GPU cost', translucent_psr_benchmark, timeout : 600, verbose : true)
 if get_option('gpu_tests')
   measured_sheet_test = executable('remix-measured-sheet-test', 'sheets.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])

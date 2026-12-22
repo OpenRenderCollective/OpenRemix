@@ -300,6 +300,12 @@ namespace remix {
     // replaces it as the pixel's primary surface, so it gets primary-quality
     // lighting and denoising at its mirrored position.
     bool primarySurfaceReplacement = true;
+    // Stochastic primary surface replacement for translucent glass, water and
+    // alpha-blended surfaces (after dxvk-remix PSTR/PSRR): each pixel selects
+    // reflection, transmission (or water fog) with blue noise and resolves to
+    // one opaque or sky primary surface, skipping sheet lighting and multi-layer
+    // passes. Needs raster primary visibility and a denoiser.
+    bool translucentPsr = true;
     // Without traced sheet indirect: PBR sheets (water) also sample local
     // lights at their own surface. Off: sun and sky only there (local light
     // still reaches them through their reflection paths).

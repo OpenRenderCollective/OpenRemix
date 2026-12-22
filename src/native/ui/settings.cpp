@@ -1453,6 +1453,12 @@ namespace remix {
         ImGui::SetTooltip("Smooth metal and smooth black surfaces show the surface they reflect as if it were\n"
                           "directly visible: full direct lighting and denoising instead of a noisy reflection.\n"
                           "Requires raster primary visibility and a denoiser.");
+      ui::Checkbox("Primary surface replacement (glass, water, transparent)", &options.translucentPsr);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Glass, water and translucent surfaces stochastically select reflection or\n"
+                          "transmission per pixel and replace the primary surface, rendering at opaque\n"
+                          "cost instead of shading separate sheet passes. Requires raster primary\n"
+                          "visibility and a denoiser.");
     }
     if (ui::Panel panel{"Shadow terminator and ray offsets"}) {
       ui::Checkbox("Soften shadow terminator", &options.shadowTerminatorSoften);

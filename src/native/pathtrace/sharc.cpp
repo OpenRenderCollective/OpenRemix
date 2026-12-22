@@ -91,6 +91,8 @@ namespace remix {
       return Stage::sharcSheetLighting;
     case Stage::sheetLightingTemporal:
       return Stage::sharcSheetLightingTemporal;
+    case Stage::psr:
+      return Stage::sharcPsr;
     case Stage::orcaSparse:
       return Stage::sharcOrcaSparse;
     default:

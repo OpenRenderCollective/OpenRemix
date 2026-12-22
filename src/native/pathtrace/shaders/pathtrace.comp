@@ -1395,11 +1395,16 @@ Hit rasterSurface(ivec2 pixel, vec3 origin, bool traceCamera) {
   unpackPreviousW(previous.w,hit.ng,hit.historyValid,hit.lift,hit.horizon);
   hit.wo=hit.t<1e30?normalize(origin-hit.p):vec3(0,0,1);
 #if defined(TEMPORAL) && !defined(PSR_PASS)
-  // A surface seen through a mirror (PSR) is viewed from the mirrored eye.
+  // A surface seen through a mirror (PSR) is viewed from the mirrored eye;
+  // through translucent PSR (non-planar), along the arrival ray direction.
   Mirror mirror=loadMirror(pixel);
   if(mirror.replaced&&hit.t<1e30) {
-    vec3 eye=mirrorPoint(mirror,origin);
-    hit.t=length(eye-hit.p);hit.wo=normalize(eye-hit.p);
+    if(mirror.planar) {
+      vec3 eye=mirrorPoint(mirror,origin);
+      hit.t=length(eye-hit.p);hit.wo=normalize(eye-hit.p);
+    } else {
+      hit.t=mirror.d;hit.wo=-mirror.n;
+    }
   }
   // A surface on a screen is viewed from the screen's camera, one through a
   // portal from the camera carried through it.
@@ -2896,7 +2901,7 @@ void addPbrLocalSpecular(ivec2 pixel,Hit hit,vec3 specular,float distance) {
   // SH1 is linear: luminance (YCoCg Y, as NRD packs it) times direction.
   vec3 direction=localLightDirection.xyz/max(localLightDirection.w,1e-20);
   Mirror mirror=loadMirror(pixel);
-  if(mirror.replaced)direction=mirrorVector(mirror,direction);
+  if(mirror.replaced&&mirror.planar)direction=mirrorVector(mirror,direction);
   Screen screen=loadScreen(pixel);
   if(portalView(screen))direction=portalVirtualVector(screen,direction);
   const vec3 luma=vec3(.25,.5,.25);
@@ -3136,7 +3141,7 @@ void indirectSample(ivec2 pixel,uint i,IndirectPrimary p,vec3 sampleLight,vec3 s
   if(temporal.hitDistance.w!=0)return;
   // A surface seen in a mirror is denoised in its virtual space, like its guides.
   Mirror mirror=loadMirror(pixel);
-  if(mirror.replaced)firstDir=mirrorVector(mirror,firstDir);
+  if(mirror.replaced&&mirror.planar)firstDir=mirrorVector(mirror,firstDir);
   Screen screen=loadScreen(pixel);
   if(portalView(screen))firstDir=portalVirtualVector(screen,firstDir);
   float scale=1/float(frame.config.x);
@@ -4166,6 +4171,18 @@ vec3 sheetIndirect(ivec2 pixel,Hit hit,vec3 direction) {
   return vec3(0);
 #endif
 }
+#if defined(PSR_PASS) || defined(TRANSPARENCY_PASS) || defined(CAMERA_FOG_PASS)
+// The reflectance seen along the view of a translucent sheet with a thin film
+// (remixapi_MaterialIridescenceEXT on glass or water): the film over a
+// dielectric of index ior, blended with the bare surface by its strength.
+// What it reflects does not pass: the light through it takes the
+// complementary colour, as through a soap bubble.
+vec3 sheetFilm(Hit hit,float ior) {
+  float cosine=clamp(abs(dot(hit.n,hit.wo)),1e-3,1);
+  float f0=(ior-1)/(ior+1);f0*=f0;
+  return mix(vec3(filmSchlick(f0,cosine)),filmFresnel(cosine,hit.film.y,hit.film.z,vec3(f0)),hit.film.x);
+}
+#endif
 #ifdef PSR_PASS
 // NRD sample's delta (mirror) test: smooth metal, or smooth and black.
 bool deltaSurface(Hit hit) {
@@ -4292,8 +4309,586 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
   imageStore(viewEffects,pixel,effects);
   return packScreen(slot,x.t,portals,chain,tint);
 }
+// Secondary sky evaluation for translucent PSR reflections (environment dome,
+// plus analytic sun disc when no glossy analytic sun glint handles it).
+vec3 psrSecondarySky(vec3 dir,bool includeSun) {
+  vec3 sky=environmentRadiance(dir);
+  if(includeSun&&frame.skyRadiance.w==0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
+    float sunRadius=max(frame.sun.x,.008);
+    if(dot(dir,-frame.lightDirection.xyz)>cos(sunRadius))
+      sky+=frame.lightRadiance.rgb/(3.14159265*sunRadius*sunRadius);
+  }
+  return sky;
+}
+// Deterministic analytic specular glints (sun + sphere/spot local lights) on
+// the front glass/water surface: recovers crisp sparkles on smooth glass/water
+// and soft GGX highlights on glossy glass (e.g. phoenix_storms/glass) that a
+// single mirror geometry ray misses because analytical lights are not in the TLAS.
+vec3 psrSpecularGlints(vec3 hitP,vec3 n,vec3 ng,vec3 inDir,vec3 refl,vec3 reflWeight,float rough,bool analyticSun) {
+  const vec3 luma=vec3(.2126,.7152,.0722);
+  float reflLuma=dot(reflWeight,luma);
+  if(reflLuma<=1e-4)return vec3(0);
+  float NoV=max(1e-4,abs(dot(n,inDir)));
+  float alpha=max(rough*rough,.0005);
+  vec3 glintSum=vec3(0);
+
+  // 1. Broad analytic GGX sun highlight on glossy glass/water (rough > 0.025).
+  if(analyticSun&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
+    vec3 sunDir=-frame.lightDirection.xyz;
+    float NoL=dot(n,sunDir);
+    if(NoL>0&&dot(ng,sunDir)>0) {
+      float sunSin=sin(max(frame.sun.x,.008));
+      float alphaSun=clamp(alpha+.5*sunSin*inversesqrt(max(NoV,.05)),.001,1.);
+      vec3 H=normalize(sunDir-inDir);
+      float NoH=max(0.,dot(n,H));
+      float spec=ggxD(NoH,alphaSun)*ggxG2(NoL,NoV,alpha)/(4.*NoV);
+      vec3 sunGlint=reflWeight*(spec*frame.lightRadiance.rgb);
+      if(dot(sunGlint,luma)>1e-3) {
+        if(nearest(offsetRay(hitP,ng),sunDir,1e30,0).surface==~0u)
+          glintSum+=sunGlint*cloudShadow(hitP);
+      }
+    }
+  }
+
+  // 2. Local sphere/spot lights via cone-culled Light-BVH traversal.
+  if(frame.localConfig.x!=0u&&frame.lightNodes!=0&&frame.lightEmitters!=0) {
+    LightNodes nodes=LightNodes(frame.lightNodes);
+    LightEmitters emitters=LightEmitters(frame.lightEmitters);
+    float coneSin=clamp(.18+4.*rough,.18,.96);
+    float coneCos=sqrt(max(1e-4,1.-coneSin*coneSin));
+    float coneTan=coneSin/coneCos,invConeCos=1./coneCos;
+    uint stack[16];
+    uint sp=1u,visited=0u;
+    stack[0]=0u;
+    while(sp>0u&&visited<64u) {
+      uint idx=stack[--sp];
+      ++visited;
+      LightNode node=nodes.data[idx];
+      vec3 halfSize=.5*(node.maximum.xyz-node.minimumPower.xyz);
+      vec3 delta=.5*(node.maximum.xyz+node.minimumPower.xyz)-hitP;
+      float nodeRad=length(halfSize);
+      if(dot(delta,n)+nodeRad<=0.)continue;
+      float along=dot(delta,refl);
+      if(along+nodeRad<=0.)continue;
+      if(along>0.) {
+        vec3 perp=delta-refl*along;
+        float rBound=along*coneTan+nodeRad*invConeCos;
+        if(dot(perp,perp)>rBound*rBound)continue;
+      } else if(dot(delta,delta)>nodeRad*nodeRad) {
+        continue;
+      }
+      if(node.links.w>1u) {
+        if(sp+2u<=16u) {
+          stack[sp++]=node.links.y;
+          stack[sp++]=node.links.x;
+        }
+        continue;
+      }
+      uint count=min(max(node.links.y,1u),8u);
+      for(uint k=0u;k<count;++k) {
+        LightEmitter light=emitters.data[node.links.z+k];
+        if(light.radiance.w!=0.)continue; // Emissive triangles are already reflected by closest().
+        vec3 lDelta=light.positionRadius.xyz-hitP;
+        float dist2=dot(lDelta,lDelta);
+        float radius=max(light.positionRadius.w,1e-4);
+        float atten=emitterFalloff(light,dist2);
+        if(atten<=0.)continue;
+        float invDist=inversesqrt(max(dist2,1e-8));
+        vec3 L=lDelta*invDist;
+        float NoL=dot(n,L);
+        if(NoL<=0.||dot(ng,L)<=0.)continue;
+        float held2=heldDistance2(light,dist2);
+        float oneMinusCos,measure;
+        sphereLightCone(held2>0.?max(held2,radius*radius*1.0001):dist2,radius,oneMinusCos,measure);
+        float sinRad=clamp(radius*invDist,0.,.999);
+        float alphaPrime=clamp(sqrt(alpha*alpha+.25*sinRad*sinRad/max(NoV,.05)),.001,1.);
+        vec3 H=normalize(L-inDir);
+        float NoH=max(0.,dot(n,H));
+        float spec=ggxD(NoH,alphaPrime)*ggxG2(NoL,NoV,alpha)/(4.*NoV);
+        vec3 rad=emitterRadiance(light,-L)*(eonPi*measure*atten*frame.localScale.x);
+        vec3 glint=reflWeight*(spec*rad);
+        if(dot(glint,luma)<=1e-3)continue;
+        float dist=dist2*invDist;
+        vec3 targetPt=hitP+L*max(dist-radius,0.);
+        vec3 endpoint=clearedEndpoint(light,hitP,targetPt);
+        vec3 toEnd=endpoint-hitP;
+        float visDist=length(toEnd);
+        if(visDist<=1e-3||nearest(offsetRay(hitP,ng),toEnd/visDist,max(visDist-1e-3,0.),0).surface==~0u)
+          glintSum+=glint;
+      }
+    }
+  }
+  return glintSum;
+}
+// Below this roughness translucent PSR reflects as a mirror.
+const float psrMirrorRoughness=.025;
+// The reflection of translucent PSR off a glossy surface: a direction drawn
+// from its visible GGX normals, one a frame, which the denoiser gathers into
+// the blur of the roughness. weight: the direction's share (G2 / G1; the
+// reflectance is the caller's, along the mirror direction).
+vec3 psrGlossyDirection(vec3 n,vec3 ng,vec3 inDir,float rough,out float weight) {
+  const float alpha=rough*rough;
+  const mat3 basis=shadingBasis(n);
+  const vec3 wo=transpose(basis)*-inDir;
+  vec2 u;u.x=random();u.y=random();
+  const vec3 wi=sampleGgx(vec3(wo.xy,max(wo.z,1e-4)),alpha,u);
+  weight=wi.z>0?ggxG2(wi.z,max(wo.z,1e-4),alpha)/max(ggxG1(max(wo.z,1e-4),alpha),1e-6):0;
+  return normalize(aboveSurface(basis*wi,ng));
+}
+// Dual-branch primary surface replacement for optical glass and
+// water (after dxvk-remix PSTR + PSRR): transmission (or TIR reflection / deep
+// water fog) replaces the primary G-buffer with coherent guides and full primary
+// lighting, while what the reflection shows, shallow water fog and a glossy
+// glass's own diffuse coat are lit here and stored in transparentLight for
+// composition.
+// Those surfaces are seen as sharply as directly, so the radiance cache does
+// not answer for them: its cells showed as squares in the glass and the water,
+// dark where a cell reaches behind a wall or has few samples. They take their
+// direct light, and one ray scattered from them (`gather`) the light around
+// them, from the cache where that ray lands. A surface waits in litHit for the
+// loop's one direct() call.
+// All intersections share a single closest() call site so PSR_PASS keeps low
+// register pressure and high occupancy.
+uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
+  const vec3 luma=vec3(.2126,.7152,.0722);
+  float kind=rawKind;
+  if(kind>=16)kind-=16;
+  bool frontViewModel=kind>=8;
+
+  vec3 qOrigin=origin,qDir=direction;
+  vec3 throughput=vec3(1);
+  vec3 secondaryRadiance=vec3(0),secondaryDiffGuide=vec3(0);
+  float secondarySpecGuide=0;
+  bool hasSecondary=false;
+  float totalDist=0;
+  bool planarValid=false,reflectedFirst=false;
+  vec3 planarN=vec3(0,0,1),planarP=vec3(0);
+  bool inBody=frame.cameraMedium.w>0;
+  vec3 bodyColor=vec3(1);float bodyDist=0;
+
+  // Pending Source water depth-fog evaluation (resolved when the refracted ray lands).
+  bool waterPending=false;
+  vec3 waterP=vec3(0),waterN=vec3(0,0,1),waterNg=vec3(0,0,1),waterColor=vec3(0);
+  vec3 waterPrev=vec3(0),waterInDir=vec3(0,0,1),waterFresnel=vec3(0),waterTransScale=vec3(1),waterFogScale=vec3(1);
+  bool waterHistValid=false;
+  float waterBodyY=0,waterFogStart=0;
+
+  // Pending secondary reflection ray (executed in phase 1 through the same closest()).
+  bool hasSecRay=false,secAnalyticSun=false;
+  vec3 secOrigin=vec3(0),secDir=vec3(0,0,1),secAtten=vec3(0),secInitAtten=vec3(0);
+  vec3 secHitP=vec3(0),secHitN=vec3(0,0,1),secHitNg=vec3(0,0,1),secInDir=vec3(0,0,1);
+  float secRough=0;
+  bool secAimed=false;
+
+  uint phase=0u,primarySteps=0u,secSteps=0u;
+  uvec4 psrResult=uvec4(0);
+  bool primaryStored=false;
+
+  // The surface waiting for its light, and the ray gathering light for it.
+  rng=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x70737274u));
+  bool litPending=false,litLast=false,gather=false,done=false;
+  Hit litHit=missedHit(direction,1e30);
+  vec3 litWeight=vec3(0),gatherOrigin=vec3(0),gatherDir=vec3(0,0,1),gatherWeight=vec3(0);
+  uint gatherLayers=0u;
+
+  for(uint iter=0u;iter<40u;++iter) {
+    if(litPending) {
+      litPending=false;
+      const bool follow=!litLast&&frame.config.y>0u;
+      skyFromPath=follow; // the scattered ray brings the sky
+      secondaryRadiance+=litWeight*direct(litHit,false);
+      skyFromPath=false;
+      if(follow) {
+        gatherWeight=litWeight*materialSample(litHit,gatherDir);
+        gather=any(greaterThan(gatherWeight,vec3(0)));
+        gatherOrigin=offsetRay(litHit.p,litHit.ng);gatherLayers=0u;
+      }
+    }
+    if(done&&!gather)break;
+    if(phase==1u&&!gather&&!secAimed) {
+      secAimed=true;
+      if(secRough>psrMirrorRoughness) {
+        float share;
+        qDir=psrGlossyDirection(secHitN,secHitNg,secInDir,secRough,share);
+        secAtten*=share;
+      }
+    }
+    if(gather) {
+      traceMask=bounceMask();
+      cameraRay=false;
+    } else if(phase==0u&&primarySteps==0u) {
+      traceMask=frontViewModel?viewModelInstanceMask:cameraMask;
+      cameraRay=!frontViewModel&&frame.cameraCull.x!=0u;
+    } else {
+      traceMask=(phase==1u||reflectedFirst)?bounceMask():cameraMask;
+      cameraRay=false;
+    }
+    Hit hit=closest(gather?gatherOrigin:qOrigin,gather?gatherDir:qDir);
+    traceMask=cameraMask;
+    cameraRay=false;
+
+    if(gather) {
+      if(hit.t>=1e30){secondaryRadiance+=gatherWeight*environmentRadiance(gatherDir);gather=false;continue;}
+      if(hit.blended&&gatherLayers<4u) {
+        ++gatherLayers;
+        if(hit.sheetIndex!=0u)
+          gatherWeight*=sheetOptics(hit,clamp(abs(dot(hit.n,gatherDir)),1e-4,1.)).transmission*glassUnder(hit)*glassWeight(hit);
+        else if(!additiveLayer(hit))
+          gatherWeight*=transmissionColor(glassColor(hit),hit.tinted)*(1-glassCover(hit))*glassUnder(hit);
+        gatherOrigin=offsetRay(hit.p,-hit.ng);
+        gather=any(greaterThan(gatherWeight,vec3(0)));
+        continue;
+      }
+      gather=false;
+#ifdef SHARC_QUERY
+      vec3 cached;
+      if(cacheRadiance(hit,1.,true,cached)){secondaryRadiance+=gatherWeight*cached;continue;}
+#endif
+      // No cell there: its direct light alone.
+      litHit=hit;litWeight=gatherWeight;litPending=litLast=true;
+      continue;
+    }
+
+    if(phase==1u) {
+      // Phase 1: secondary reflection trace (PSRR, up to 4 layers).
+      if(hit.t>=1e30){secondaryRadiance+=secAtten*psrSecondarySky(qDir,!secAnalyticSun);hasSecondary=true;break;}
+      if(additiveLayer(hit)){secondaryRadiance+=secAtten*hit.emission;hasSecondary=true;qOrigin=offsetRay(hit.p,-hit.ng);if(++secSteps>=4u)break;continue;}
+      if(hit.blended) {
+        if(hit.sheetIndex!=0u) {
+          DielectricSheet o=sheetOptics(hit,clamp(abs(dot(hit.n,qDir)),1e-4,1.));
+          secondaryRadiance+=secAtten*hit.emission;hasSecondary=true;
+          secAtten*=o.transmission*glassUnder(hit)*glassWeight(hit);
+          qOrigin=sheetOrigin(hit,qDir);
+          if(++secSteps>=4u||max(secAtten.r,max(secAtten.g,secAtten.b))<1e-3)break;
+          continue;
+        }
+        if(hit.tinted&&hit.thick.x>=1&&hit.thick.y!=0) {
+          secondaryRadiance+=secAtten*hit.emission;hasSecondary=true;
+          vec3 hn=dot(hit.n,qDir)<0?hit.n:-hit.n;
+          float f0=(hit.thick.x-1)/(hit.thick.x+1);f0*=f0;
+          float fr=f0+(1-f0)*pow(1-clamp(abs(dot(hn,qDir)),0.,1.),5);
+          secAtten*=(1-fr)*(hit.thick.y>0?glassColor(hit):vec3(1));
+          qOrigin=offsetRay(hit.p,-hit.ng);
+          if(++secSteps>=4u||max(secAtten.r,max(secAtten.g,secAtten.b))<1e-3)break;
+          continue;
+        }
+      }
+      const float a=hit.blended?glassCover(hit):1.;
+      secondaryRadiance+=secAtten*a*hit.emission;hasSecondary=true;
+#ifdef SHARC_QUERY
+      // A reflection blurred wider than the cache's cell cannot show it.
+      if(!hit.blended&&secRough>psrMirrorRoughness) {
+        const float alpha2=pow(secRough,4);
+        vec3 cached;
+        if(cacheRadiance(hit,length(hit.p-secHitP)*min(1,2*sqrt(.5*alpha2/max(1-alpha2,1e-6))),false,cached)) {
+          secondaryRadiance+=secAtten*cached;
+          break;
+        }
+      }
+#endif
+      litHit=hit;litWeight=secAtten*a;litPending=true;litLast=false;
+      if(!hit.blended){done=true;continue;}
+      secAtten*=transmissionColor(glassColor(hit),hit.tinted)*(1-a)*glassUnder(hit);
+      qOrigin=offsetRay(hit.p,-hit.ng);
+      if(++secSteps>=4u||max(secAtten.r,max(secAtten.g,secAtten.b))<1e-3)done=true;
+      continue;
+    }
+
+    // Phase 0: primary surface resolution (PSTR).
+    if(primarySteps==0u) {
+      if(hit.t>=1e30||!hit.blended||additiveLayer(hit)||emitsOnly(hit))return uvec4(0);
+      // True optical translucent interfaces (measured dielectric glass sheets
+      // and thick glass/water bodies) plus glossy PBR alpha-blended glass (e.g.
+      // Source $translucent 1 + $envmap props like phoenix_storms/glass) use
+      // dual-branch PSR; matte/diffuse alpha-blended sheets (smoke, sprites,
+      // decals) and explicit translucentIndirect tests keep sheet compositing.
+      bool glossyBlended=!hit.tinted&&hit.pbr&&hit.rm.x<=.45;
+      bool opticalSheet=hit.sheetIndex!=0u||(hit.tinted&&hit.thick.x>=1&&hit.thick.y!=0)||glossyBlended;
+      if(!opticalSheet)return uvec4(0);
+      if(glassLayers(hit)&&(hit.scatter.rgb!=vec3(0)||hit.glass.a<.999))return uvec4(0);
+    }
+
+    if(waterPending) {
+      waterPending=false;
+      float t=hit.t*abs(dot(qDir,waterN))/max(abs(dot(waterInDir,waterN)),.05);
+      float fogClear=hit.t<1e30?clamp((-waterBodyY-t)/max(-waterBodyY-waterFogStart,1e-6),0.,1.):0.;
+      vec3 wT=(1-waterFresnel)*vec3(fogClear)*waterTransScale;
+      vec3 wF=(1-waterFresnel)*vec3(1-fogClear)*waterFogScale;
+      if(fogClear<=.001||dot(wT,luma)<=1e-4) {
+        // Deep murky water: bottom hidden by fog, so primary is diffuse water fog.
+        Hit fogHit;
+        fogHit.t=totalDist;fogHit.p=waterP;fogHit.n=waterNg;fogHit.ng=waterNg;fogHit.horizon=waterNg;
+        fogHit.color=vec4(waterColor,1);fogHit.previousPosition=waterPrev;fogHit.historyValid=waterHistValid;
+        fogHit.lift=0;fogHit.emission=vec3(0);fogHit.self=vec3(0);fogHit.identity=0;
+        fogHit.pbr=false;fogHit.rm=vec2(1,0);fogHit.reliefUv=vec2(0);fogHit.relief=uvec2(0);
+        throughput*=wF;
+        storePrimary(pixel,fogHit,1);
+        psrResult=packPsrTransport(waterInDir,totalDist,throughput);
+        primaryStored=true;
+        if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
+        break;
+      }
+      // Clear or mid-depth water: its diffuse fog is lit into the secondary light.
+      vec3 fogWeight=throughput*wF;
+      if(dot(fogWeight,luma)>.001) {
+        litHit=missedHit(waterInDir,1e30);
+        litHit.t=totalDist;litHit.p=waterP;litHit.n=litHit.ng=litHit.horizon=waterNg;
+        litHit.wo=-waterInDir;litHit.color=vec4(waterColor,1);litHit.pbr=false;litHit.rm=vec2(1,0);
+        litWeight=fogWeight;litPending=true;litLast=false;
+        secondaryDiffGuide+=fogWeight*waterColor;
+        hasSecondary=true;
+      }
+      throughput*=wT;
+    }
+
+    if(inBody&&bodyDist>0) {
+      if(hit.t>=1e30){throughput=vec3(0);}
+      else throughput*=bodyTransmittance(bodyColor,hit.t,bodyDist);
+    }
+
+    if(hit.t>=1e30||!hit.blended||primarySteps>=10u) {
+      if(hit.t<1e30&&!hit.blended) {
+        totalDist+=hit.t;
+        hit.color.a=1;
+        storePrimary(pixel,hit,1);
+        psrResult=planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
+      } else {
+        Hit skyHit;
+        skyHit.p=vec3(0);skyHit.n=vec3(0);skyHit.ng=vec3(0,0,1);skyHit.color=vec4(0);
+        skyHit.previousPosition=vec3(0);skyHit.historyValid=false;skyHit.lift=0;skyHit.horizon=vec3(0,0,1);
+        skyHit.emission=vec3(0);skyHit.self=vec3(0);skyHit.identity=0;skyHit.pbr=false;skyHit.rm=vec2(1,0);
+        skyHit.reliefUv=vec2(0);skyHit.relief=uvec2(0);
+        storePrimary(pixel,skyHit,0);
+        psrResult=planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
+      }
+      primaryStored=true;
+      if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
+      done=true;continue;
+    }
+
+    totalDist+=hit.t;
+    uint step=primarySteps++;
+
+    if(additiveLayer(hit)) {
+      secondaryRadiance+=throughput*hit.emission;hasSecondary=true;
+      qOrigin=offsetRay(hit.p,-hit.ng);
+      continue;
+    }
+    if(emitsOnly(hit)) {
+      float a=hit.color.a;
+      secondaryRadiance+=throughput*a*hit.emission;hasSecondary=true;
+      throughput*=(1-a);
+      if(max(throughput.r,max(throughput.g,throughput.b))<1e-4) {
+        Hit skyHit;
+        skyHit.p=vec3(0);skyHit.n=vec3(0);skyHit.ng=vec3(0,0,1);skyHit.color=vec4(0);
+        skyHit.previousPosition=vec3(0);skyHit.historyValid=false;skyHit.lift=0;skyHit.horizon=vec3(0,0,1);
+        skyHit.emission=vec3(0);skyHit.self=vec3(0);skyHit.identity=0;skyHit.pbr=false;skyHit.rm=vec2(1,0);
+        skyHit.reliefUv=vec2(0);skyHit.relief=uvec2(0);
+        storePrimary(pixel,skyHit,0);
+        psrResult=packPsrTransport(qDir,totalDist,vec3(0));
+        primaryStored=true;
+        if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
+        done=true;continue;
+      }
+      qOrigin=offsetRay(hit.p,-hit.ng);
+      continue;
+    }
+
+    vec3 n=dot(hit.n,qDir)<0?hit.n:-hit.n;
+    vec3 ng=dot(hit.ng,qDir)<0?hit.ng:-hit.ng;
+    float cosTheta=clamp(abs(dot(n,qDir)),1e-4,1.);
+
+    if(hit.sheetIndex!=0u) {
+      // Measured thin dielectric sheet (Source Refract glass spheres/windows).
+      if(any(greaterThan(hit.emission,vec3(0)))){secondaryRadiance+=throughput*hit.emission;hasSecondary=true;}
+      DielectricSheet optics=sheetOptics(hit,cosTheta);
+      vec3 wR=optics.reflection*glassUnder(hit);
+      vec3 wT=optics.transmission*glassUnder(hit)*glassWeight(hit);
+      vec3 reflN=n;
+      vec3 refl=reflect(qDir,n);
+      if(dot(refl,ng)<=0){reflN=ng;refl=reflect(qDir,ng);}
+      refl=normalize(refl);
+      if(dot(wT,luma)<=1e-4) {
+        throughput*=wR;
+        if(step==0u){planarValid=true;planarN=reflN;planarP=hit.p;reflectedFirst=true;}
+        else planarValid=false;
+        qOrigin=offsetRay(hit.p,ng);qDir=refl;
+        continue;
+      }
+      vec3 reflWeight=throughput*wR;
+      float reflLuma=dot(reflWeight,luma);
+      if(!hasSecRay&&((step==0u&&reflLuma>.001)||reflLuma>.15)) {
+        hasSecRay=true;secOrigin=offsetRay(hit.p,ng);secDir=refl;secAtten=reflWeight;secInitAtten=reflWeight;
+        secHitP=hit.p;secHitN=n;secHitNg=ng;secInDir=qDir;secRough=hit.pbr?hit.rm.x:0.;
+        secAnalyticSun=secRough>psrMirrorRoughness;
+        secondarySpecGuide+=reflLuma;
+      }
+      throughput*=wT;
+      planarValid=false;
+      qOrigin=sheetOrigin(hit,qDir);
+      continue;
+    }
+
+    if(hit.tinted&&hit.thick.x>=1&&hit.thick.y!=0) {
+      // Thick translucent body: Source water (thick.y < 0 with fog) or solid glass (thick.y > 0).
+      if(any(greaterThan(hit.emission,vec3(0)))){secondaryRadiance+=throughput*hit.emission;hasSecondary=true;}
+      vec2 body=hit.thick;
+      vec4 refractTint=bodyTint(body,hit.surface);
+      float f0=(body.x-1)/(body.x+1);f0*=f0;
+      vec3 fresnel=hit.film.x>0?sheetFilm(hit,body.x):vec3(f0+(1-f0)*pow(1-cosTheta,5));
+      vec3 only;
+      float ior=dispersedIndex(body.x,hit.optic.x,dispersedColour(pixel),only);
+      bool leaving=inBody;
+      float eta=leaving?ior:1/ior;
+      vec3 bent=refract(qDir,n,eta);
+      bool tir=dot(bent,bent)==0;
+      if(tir)fresnel=vec3(1);else bent=normalize(bent);
+      vec3 reflN=n;
+      vec3 refl=reflect(qDir,n);
+      if(dot(refl,ng)<=0){reflN=ng;refl=reflect(qDir,ng);}
+      refl=normalize(refl);
+
+      if(body.y<0&&!leaving) {
+        if(tir) {
+          throughput*=fresnel*glassUnder(hit);
+          if(step==0u){planarValid=true;planarN=reflN;planarP=hit.p;reflectedFirst=true;}
+          else planarValid=false;
+          qOrigin=offsetRay(hit.p,ng);qDir=refl;
+          continue;
+        }
+        vec3 reflWeight=throughput*fresnel*glassUnder(hit);
+        float reflLuma=dot(reflWeight,luma);
+        if(!hasSecRay&&((step==0u&&reflLuma>.001)||reflLuma>.15)) {
+          hasSecRay=true;secOrigin=offsetRay(hit.p,ng);secDir=refl;secAtten=reflWeight;secInitAtten=reflWeight;
+          secHitP=hit.p;secHitN=n;secHitNg=ng;secInDir=qDir;secRough=hit.pbr?hit.rm.x:0.;
+          secAnalyticSun=secRough>psrMirrorRoughness;
+          secondarySpecGuide+=reflLuma;
+        }
+        waterPending=true;
+        waterP=hit.p;waterN=n;waterNg=ng;waterColor=hit.color.rgb;
+        waterPrev=hit.previousPosition;waterHistValid=hit.historyValid;
+        waterInDir=qDir;waterBodyY=body.y;waterFogStart=refractTint.w;
+        waterFresnel=fresnel;
+        waterTransScale=refractTint.rgb*glassWeight(hit)*glassUnder(hit)*only;
+        waterFogScale=glassUnder(hit);
+        planarValid=false;
+        qOrigin=offsetRay(hit.p,-ng);qDir=bent;
+        continue;
+      }
+
+      // Thick Beer-Lambert glass (body.y > 0) or underwater looking out (leaving).
+      vec3 wR=fresnel*glassUnder(hit);
+      vec3 wT=tir?vec3(0):(1-fresnel)*glassWeight(hit)*glassUnder(hit)*only;
+      if(tir||dot(wT,luma)<=1e-4) {
+        throughput*=wR;
+        if(step==0u){planarValid=true;planarN=reflN;planarP=hit.p;reflectedFirst=true;}
+        else planarValid=false;
+        qOrigin=offsetRay(hit.p,ng);qDir=refl;
+        continue;
+      }
+      vec3 reflWeight=throughput*wR;
+      float reflLuma=dot(reflWeight,luma);
+      if(!hasSecRay&&((step==0u&&reflLuma>.001)||reflLuma>.15)) {
+        hasSecRay=true;secOrigin=offsetRay(hit.p,ng);secDir=refl;secAtten=reflWeight;secInitAtten=reflWeight;
+        secHitP=hit.p;secHitN=n;secHitNg=ng;secInDir=qDir;secRough=hit.pbr?hit.rm.x:0.;
+        secAnalyticSun=secRough>psrMirrorRoughness;
+        secondarySpecGuide+=reflLuma;
+      }
+      throughput*=wT;
+      planarValid=false;
+      qOrigin=offsetRay(hit.p,-ng);qDir=bent;
+      if(body.y>0) {
+        inBody=!leaving;
+        if(inBody){bodyColor=glassColor(hit);bodyDist=body.y;}
+        else bodyDist=0;
+      } else {
+        inBody=false;bodyDist=0;
+      }
+      continue;
+    }
+
+    // Alpha-blended coverage (glossy PBR glass) or zero-thickness tinted sheet.
+    float cover=glassCover(hit);
+    if(cover>=.99) {
+      // Opaque frame/mullion texel on a translucent glass texture: resolve directly
+      // as primary opaque so it gets full primary lighting and zero sheet passes.
+      hit.color.a=1;
+      storePrimary(pixel,hit,1+(step==0u&&frontViewModel?8:0));
+      psrResult=(step==0u&&!hasSecondary)?uvec4(0):planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
+      primaryStored=true;
+      if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
+      done=true;continue;
+    }
+    if(any(greaterThan(hit.emission,vec3(0)))){secondaryRadiance+=throughput*cover*hit.emission;hasSecondary=true;}
+    vec3 f=hit.pbr?surfaceFresnel(hit,materialF0(hit),cosTheta):vec3(0);
+    vec3 diffWeight=throughput*cover*(hit.pbr?(1-f)*(1-hit.rm.y):vec3(1));
+    if(dot(diffWeight,luma)>.001) {
+      Hit diffHit=hit;diffHit.emission=vec3(0);diffHit.pbr=false;diffHit.rm=vec2(1,0);
+      // The fog of water over it may wait for light already: one of the two is lit.
+      float keep=litPending?dot(litWeight*litHit.color.rgb,luma):0.,take=dot(diffWeight*diffHit.color.rgb,luma);
+      float chance=litPending?take/max(keep+take,1e-20):1.;
+      if(!litPending||random()<chance){litHit=diffHit;litWeight=diffWeight/max(chance,1e-6);}
+      else litWeight/=max(1-chance,1e-6);
+      litPending=true;litLast=false;
+      secondaryDiffGuide+=diffWeight*(hit.color.rgb+hit.self);
+      hasSecondary=true;
+    }
+    if(hit.pbr&&hit.rm.x<=.45) {
+      vec3 reflWeight=throughput*cover*f;
+      float reflLuma=dot(reflWeight,luma);
+      vec3 refl=reflect(qDir,n);
+      if(dot(refl,ng)<=0)refl=reflect(qDir,ng);
+      refl=normalize(refl);
+      if(!hasSecRay&&((step==0u&&reflLuma>.001)||reflLuma>.15)) {
+        hasSecRay=true;secOrigin=offsetRay(hit.p,ng);secDir=refl;secAtten=reflWeight;secInitAtten=reflWeight;
+        secHitP=hit.p;secHitN=n;secHitNg=ng;secInDir=qDir;secRough=hit.pbr?hit.rm.x:0.;
+        secAnalyticSun=secRough>psrMirrorRoughness;
+        secondarySpecGuide+=reflLuma;
+      }
+    }
+    throughput*=transmissionColor(glassColor(hit),hit.tinted)*(1-cover)*glassUnder(hit);
+    planarValid=false;
+    if(max(throughput.r,max(throughput.g,throughput.b))<1e-4) {
+      Hit skyHit;
+      skyHit.p=vec3(0);skyHit.n=vec3(0);skyHit.ng=vec3(0,0,1);skyHit.color=vec4(0);
+      skyHit.previousPosition=vec3(0);skyHit.historyValid=false;skyHit.lift=0;skyHit.horizon=vec3(0,0,1);
+      skyHit.emission=vec3(0);skyHit.self=vec3(0);skyHit.identity=0;skyHit.pbr=false;skyHit.rm=vec2(1,0);
+      skyHit.reliefUv=vec2(0);skyHit.relief=uvec2(0);
+      storePrimary(pixel,skyHit,0);
+      psrResult=packPsrTransport(qDir,totalDist,vec3(0));
+      primaryStored=true;
+      if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
+      done=true;continue;
+    }
+    qOrigin=offsetRay(hit.p,-ng);
+  }
+
+  if(hasSecRay) {
+    vec3 glints=psrSpecularGlints(secHitP,secHitN,secHitNg,secInDir,secDir,secInitAtten,secRough,secAnalyticSun);
+    if(any(greaterThan(glints,vec3(0)))){secondaryRadiance+=glints;hasSecondary=true;}
+  }
+
+  if(!primaryStored) {
+    Hit skyHit;
+    skyHit.p=vec3(0);skyHit.n=vec3(0);skyHit.ng=vec3(0,0,1);skyHit.color=vec4(0);
+    skyHit.previousPosition=vec3(0);skyHit.historyValid=false;skyHit.lift=0;skyHit.horizon=vec3(0,0,1);
+    skyHit.emission=vec3(0);skyHit.self=vec3(0);skyHit.identity=0;skyHit.pbr=false;skyHit.rm=vec2(1,0);
+    skyHit.reliefUv=vec2(0);skyHit.relief=uvec2(0);
+    storePrimary(pixel,skyHit,0);
+    psrResult=planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
+  }
+
+  if(hasSecondary) {
+    imageStore(transparentLight,pixel,vec4(safeRadiance(secondaryRadiance),1));
+    if(temporal.hitDistance.w!=0)
+      imageStore(transmittance,pixel,vec4(clamp(secondaryDiffGuide,vec3(0),vec3(1)),clamp(secondarySpecGuide,0.,1.)));
+  }
+
+  return psrResult;
+}
 void replaceMirror(ivec2 pixel) {
   imageStore(viewEffects,pixel,vec4(0));
+  if((temporal.translucency.z&4u)!=0u)imageStore(transparentLight,pixel,vec4(0));
   vec3 origin,direction;
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
   if(imageLoad(primaryNormal,pixel).w>=32) {
@@ -4303,14 +4898,24 @@ void replaceMirror(ivec2 pixel) {
   const bool painted=imageLoad(primaryNormal,pixel).w==4;
   {
     // A sheet (the G-buffer's kinds 2, 3 and 5: blended, tinted, measured) is
-    // no mirror, whatever its ray would find: none is traced for it. A
-    // measured sheet's pixel, or one with a film or a layered material (+16),
-    // had its camera ray traced here to be left out below (glass panes over
-    // the view at 853x480: 1.6 ms of this pass, 0.2 ms without them).
-    float kind=imageLoad(primaryNormal,pixel).w;
+    // no mirror: optical glass and water (kinds 3 and 5) use dual-branch PSR,
+    // while diffuse coverage sheets (kind 2) stay untouched for sheet passes.
+    float rawKind=imageLoad(primaryNormal,pixel).w;
+    float kind=rawKind;
     if(kind>=16)kind-=16;
     if(kind>=8)kind-=8;
-    if(kind==2||kind==3||kind==5){imageStore(psrMirror,pixel,uvec4(0));return;}
+    if(kind==2||kind==3||kind==5) {
+      bool runPsr=(temporal.translucency.z&4u)!=0u;
+      if(runPsr&&kind==2) {
+        // Only glossy PBR alpha-blended glass (e.g. Source $translucent 1 + $envmap
+        // props like phoenix_storms/glass) enters translucent PSR; matte particles,
+        // smoke and sprites skip immediately with zero rays.
+        float rough=imageLoad(primaryPbr,pixel).x;
+        runPsr=rough>=0&&rough<=.45;
+      }
+      imageStore(psrMirror,pixel,runPsr?replaceTranslucent(pixel,origin,direction,rawKind):uvec4(0));
+      return;
+    }
   }
   Hit mirror=rasterPrimary(pixel,origin);
   uvec4 packed=uvec4(0);
@@ -4336,16 +4941,6 @@ void replaceMirror(ivec2 pixel) {
 #endif
 #include "volume.glsl"
 #if defined(TRANSPARENCY_PASS) || defined(CAMERA_FOG_PASS)
-// The reflectance seen along the view of a translucent sheet with a thin film
-// (remixapi_MaterialIridescenceEXT on glass or water): the film over a
-// dielectric of index ior, blended with the bare surface by its strength.
-// What it reflects does not pass: the light through it takes the
-// complementary colour, as through a soap bubble.
-vec3 sheetFilm(Hit hit,float ior) {
-  float cosine=clamp(abs(dot(hit.n,hit.wo)),1e-3,1);
-  float f0=(ior-1)/(ior+1);f0*=f0;
-  return mix(vec3(filmSchlick(f0,cosine)),filmFresnel(cosine,hit.film.y,hit.film.z,vec3(f0)),hit.film.x);
-}
 // A translucent body's share of a pixel (remixapi_MaterialInfoTranslucentEXT
 // without a thin wall, as water): it reflects by Fresnel (Schlick, from its
 // refractive index), and of what enters, the colour to the power of the
@@ -5941,20 +6536,40 @@ void main() {
   vec3 color=opaque?emission+sparseScale*(primaryDirect+materialFactor(primary)*(indirect+local)):imageLoad(rawSky,pixel).rgb;
   pathDebugRecord(0,primary.p,primary.t,vec4(primary.n,primary.pbr?primary.rm.x:-1),
                   vec4(primary.color.rgb,dot(emission,vec3(.2126,.7152,.0722))),vec4(color,0));
+#ifdef TEMPORAL
+  Mirror mirror=loadMirror(pixel);
+#endif
   // A dome shows behind the sky layer: the layer's alpha is minus the share
   // of the dome its draws left (the sky raster clears it to -1 and each draw
   // scales it: raster/pipelines.cpp), and its colour was laid over the
   // clear's, which the dome takes the place of.
-  if(!opaque&&frame.skyRadiance.w!=0) {
+  if(!opaque) {
 #ifdef TEMPORAL
     Screen screen=loadScreen(pixel);
-    if(screen.shown)color=environmentRadiance(primary.p);
-    else
-#endif
-    {
+    if(mirror.replaced) {
+      vec3 skyDir=mirror.planar?mirrorVector(mirror,direction):mirror.n;
+      vec3 env=environmentRadiance(skyDir);
+      if(!mirror.planar&&dot(skyDir,direction)>.999) {
+        if(frame.skyRadiance.w==0)env=imageLoad(rawSky,pixel).rgb;
+        else {
+          float left=-imageLoad(rawSky,pixel).a;
+          env=imageLoad(rawSky,pixel).rgb+(left>0?(env-vec3(.025,.035,.055))*min(left,1.):vec3(0));
+        }
+      }
+      color=env*mirror.reflectance+primary.emission;
+    } else if(frame.skyRadiance.w!=0) {
+      if(screen.shown)color=environmentRadiance(primary.p);
+      else {
+        float left=-imageLoad(rawSky,pixel).a;
+        if(left>0)color+=(environmentRadiance(direction)-vec3(.025,.035,.055))*min(left,1.);
+      }
+    }
+#else
+    if(frame.skyRadiance.w!=0) {
       float left=-imageLoad(rawSky,pixel).a;
       if(left>0)color+=(environmentRadiance(direction)-vec3(.025,.035,.055))*min(left,1.);
     }
+#endif
   }
   if(primary.blended)color=vec3(0);
 #ifndef TEMPORAL
@@ -5985,7 +6600,8 @@ void main() {
   vec4 mv=vec4(0);vec3 N=opaque?primary.n:vec3(0,0,1);
   // Guides of a surface seen in a mirror describe its virtual image behind
   // the mirror plane, which moves with the camera like a real surface would.
-  Mirror mirror=loadMirror(pixel);
+  // Non-planar translucent PSR places its virtual guide at total optical depth
+  // along the primary camera ray.
   vec3 guidePosition=primary.p,guidePrevious=primary.previousPosition;
   // SCCR depth offset: depth and motion at the relief point along the view
   // ray (never nearer than half the mesh's distance); shading keeps the mesh.
@@ -5995,8 +6611,14 @@ void main() {
     z=abs((temporal.view*vec4(guidePosition,1)).z);
   }
   if(mirror.replaced&&opaque) {
-    guidePosition=mirrorPoint(mirror,guidePosition);guidePrevious=mirrorPoint(mirror,guidePrevious);
-    N=mirrorVector(mirror,N);z=abs((temporal.view*vec4(guidePosition,1)).z);
+    if(mirror.planar) {
+      guidePosition=mirrorPoint(mirror,guidePosition);guidePrevious=mirrorPoint(mirror,guidePrevious);
+      N=mirrorVector(mirror,N);
+    } else {
+      guidePosition=origin+direction*mirror.d;
+      guidePrevious=guidePosition+(primary.previousPosition-primary.p);
+    }
+    z=abs((temporal.view*vec4(guidePosition,1)).z);
   }
   // A surface on a screen: its guides are the screen's point (the image moves
   // with the screen), its normal the surface's. One seen through portals from
@@ -6050,7 +6672,7 @@ void main() {
       diffuse=mix(diffuse,mix(stable,vec3(.5),.2),level/(dot(diffuse,vec3(1.0/3.0))+sqrt(level)+1e-7));
     }
     vec3 specular=opaque&&primary.pbr?guideSpecularAlbedo(primary):vec3(0);
-    if(mirror.replaced){diffuse*=mirror.reflectance;specular*=mirror.reflectance;}
+    if(mirror.replaced){diffuse=min(diffuse*mirror.reflectance,vec3(1));specular=min(specular*mirror.reflectance,vec3(1));}
     diffuse*=screenTint(pixel);specular*=screenTint(pixel);
     imageStore(rrDiffuse,pixel,vec4(diffuse,0));
     imageStore(rrSpecular,pixel,vec4(specular,0));
@@ -6104,7 +6726,7 @@ void main() {
   // visible emission so SIGMA/local filtering never shadows or blurs it.
   #ifdef TEMPORAL
   // Denoised lighting takes the mirror's reflectance in composition.
-  if(mirror.replaced){emission*=mirror.reflectance;color*=mirror.reflectance;}
+  if(mirror.replaced&&opaque){emission*=mirror.reflectance;color*=mirror.reflectance;}
   // So does a ray portal's albedo over an opaque surface (screenTint).
   {vec3 tint=screenTint(pixel);emission*=tint;color*=tint;}
   #endif
@@ -6308,6 +6930,22 @@ void main() {
     vec4 behind=imageLoad(meterMaterial,pixel);
     imageStore(meterMaterial,pixel,vec4(transparentMaterial+tint*behind.rgb,behind.a));
   }
+#ifdef TEMPORAL
+  // Dual-branch translucent PSR: fold deterministic secondary reflection and
+  // water-fog radiance (written by PSR_PASS into transparentLight) and its
+  // DLSS-RR guide albedo (in transmittance) before media and composition.
+  if(sheetCount==0u&&(temporal.translucency.z&4u)!=0u) {
+    vec4 psrSecondary=imageLoad(transparentLight,pixel);
+    if(psrSecondary.a>0) {
+      transparent+=psrSecondary.rgb;
+      if(temporal.hitDistance.w!=0) {
+        vec4 psrGuide=imageLoad(transmittance,pixel);
+        transparentDiffuse+=psrGuide.rgb;
+        transparentSpecular+=vec3(psrGuide.a);
+      }
+    }
+  }
+#endif
   // Volumetrics (cameraFog): the medium in front of the first surface that is
   // not a blended sheet, over everything composed here. The material guides
   // stay as they are: the medium has no albedo to demodulate.
@@ -6332,8 +6970,18 @@ void main() {
   // A camera inside a translucent body (under water): its medium up to the
   // first surface, sheet or not, nearest of all. Guides stay on the surfaces.
   if(frame.cameraMedium.w>0) {
+    float mediumDist=firstSheet>=0?firstSheet:mediumFar(pixel,origin,depth);
+#ifdef TEMPORAL
+    if(firstSheet<0&&frame.target.w!=0&&loadMirror(pixel).replaced) {
+      float frontDepth=imageLoad(primaryPosition,pixel).w;
+      if(frontDepth>=0&&frontDepth<1) {
+        vec4 front=frame.inverseCamera*vec4((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frontDepth,1);
+        mediumDist=length(front.xyz/front.w-origin);
+      }
+    }
+#endif
     vec3 mediumTransmittance;
-    vec3 mediumLight=cameraMedium(firstSheet>=0?firstSheet:mediumFar(pixel,origin,depth),mediumTransmittance);
+    vec3 mediumLight=cameraMedium(mediumDist,mediumTransmittance);
     transparent=mediumLight+mediumTransmittance*transparent;tint*=mediumTransmittance;
     fogLight=mediumLight+mediumTransmittance*fogLight;fogTransmittance*=dot(mediumTransmittance,vec3(.2126,.7152,.0722));
   }
@@ -6365,8 +7013,8 @@ void main() {
 #endif
   if(temporal.hitDistance.w!=0) {
     imageStore(composed,pixel,vec4(safeRadiance(foreground+tint*imageLoad(composed,pixel).rgb),1));
-    imageStore(rrDiffuse,pixel,vec4(transparentDiffuse+guideTint*imageLoad(rrDiffuse,pixel).rgb,0));
-    imageStore(rrSpecular,pixel,vec4(transparentSpecular+guideTint*imageLoad(rrSpecular,pixel).rgb,0));
+    imageStore(rrDiffuse,pixel,vec4(min(transparentDiffuse+guideTint*imageLoad(rrDiffuse,pixel).rgb,vec3(1)),0));
+    imageStore(rrSpecular,pixel,vec4(min(transparentSpecular+guideTint*imageLoad(rrSpecular,pixel).rgb,vec3(1)),0));
   }
   imageStore(transparentLight,pixel,vec4(safeRadiance(foreground+tint*imageLoad(primaryPrevious,pixel).rgb),1));
   imageStore(transmittance,pixel,vec4(signedCount<0?vec3(0):tint,opacityProduct));
@@ -6381,6 +7029,15 @@ void main() {
   if(sheetCount!=0&&frame.target.w!=0&&depth<1) {
     vec4 behind=frame.inverseCamera*vec4((vec2(pixel)+vec2(0.5))/vec2(frame.target.xy)*2-1,depth,1);
     opaqueZ=abs((temporal.view*vec4(behind.xyz/behind.w,1)).z);
+  } else if(sheetCount==0&&frame.target.w!=0&&opaqueZ>=500000&&loadMirror(pixel).replaced) {
+    // A PSR-replaced sky reflection/transmission keeps the front surface's
+    // raster depth so host sky passes (NUMOS) do not overwrite it with
+    // forward-camera sky.
+    float frontDepth=imageLoad(primaryPosition,pixel).w;
+    if(frontDepth>=0&&frontDepth<1) {
+      vec4 front=frame.inverseCamera*vec4((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frontDepth,1);
+      opaqueZ=abs((temporal.view*vec4(front.xyz/front.w,1)).z);
+    }
   } else if(sheetCount!=0) {
     opaqueZ=1e10;
     vec2 centerNdc=(vec2(pixel)+vec2(0.5))/vec2(frame.target.xy)*2-1;

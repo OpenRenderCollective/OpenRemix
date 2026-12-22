@@ -116,19 +116,27 @@ vec3 decodeNormal(vec2 e) {
   vec3 n=vec3(e,1-abs(e.x)-abs(e.y));float t=clamp(-n.z,0,1);
   n.xy+=mix(vec2(t),vec2(-t),greaterThanEqual(n.xy,vec2(0)));return normalize(n);
 }
-struct Mirror { vec3 n; float d; vec3 reflectance; bool replaced; };
+struct Mirror { vec3 n; float d; vec3 reflectance; bool replaced; bool planar; };
 Mirror loadMirror(ivec2 p) {
-  Mirror m=Mirror(vec3(0,0,1),0,vec3(1),false);
-  if((temporal.translucency.z&1u)==0u)return m;
+  Mirror m=Mirror(vec3(0,0,1),0,vec3(1),false,true);
+  if((temporal.translucency.z&5u)==0u)return m;
   uvec4 v=imageLoad(psrMirror,p);
-  if(v.w==0u||(v.w>>16)==0xffffu)return m; // none, or a screen (pathtrace.comp loadScreen)
+  uint tag=v.w>>16;
+  if(v.w==0u||tag==0xffffu)return m; // none, or a screen (pathtrace.comp loadScreen)
   m.n=decodeNormal(unpackSnorm2x16(v.x));m.d=uintBitsToFloat(v.y);
-  m.reflectance=vec3(unpackHalf2x16(v.z),unpackHalf2x16(v.w).x);m.replaced=true;
+  m.reflectance=vec3(unpackHalf2x16(v.z),unpackHalf2x16(v.w).x);
+  m.replaced=true;m.planar=tag!=0x4000u;
   return m;
 }
 uvec4 packMirror(vec3 n,vec3 point,vec3 reflectance) {
+  vec3 r=clamp(reflectance,vec3(0),vec3(65504));
   return uvec4(packSnorm2x16(encodeNormal(n)),floatBitsToUint(dot(n,point)),
-               packHalf2x16(reflectance.rg),packHalf2x16(vec2(reflectance.b,1)));
+               packHalf2x16(r.rg),packHalf2x16(vec2(r.b,1)));
+}
+uvec4 packPsrTransport(vec3 direction,float distance,vec3 weight) {
+  vec3 w=clamp(weight,vec3(0),vec3(65504));
+  return uvec4(packSnorm2x16(encodeNormal(direction)),floatBitsToUint(distance),
+               packHalf2x16(w.rg),packHalf2x16(vec2(w.b,2)));
 }
 // What a ray portal over an opaque surface shows takes the surface's albedo
 // (its texture and vertex colour), as through coloured glass: a screen record
