@@ -2785,6 +2785,7 @@ vec3 continuation(Hit primary,out vec3 firstDirection,out float pathDistance) {
 #if defined(TRANSPARENCY_PASS) && defined(SINGLE_SHEET_PASS)
 // A deeper measured sheet cannot reuse diffuse paint lighting while the
 // multi-sheet pipeline prepares. Keep its specular-only reference estimator.
+// (Also a layer the front one's light does not fit: layerLightFits.)
 vec3 measuredSheetLighting(Hit hit) {
   vec3 light=hit.emission;
   uint samples=max(frame.config.x,1u);
@@ -4941,6 +4942,29 @@ void replaceMirror(ivec2 pixel) {
 #endif
 #include "volume.glsl"
 #if defined(TRANSPARENCY_PASS) || defined(CAMERA_FOG_PASS)
+// The light layer reuse (rtx.native.pathtrace.layerReuse) hands to the layers
+// behind the front one: its diffuse light per unit diffuse albedo and its
+// reflection per unit reflectance. Its whole light per unit albedo made a
+// reflection off dark glass many times too bright on what is behind it (a
+// lamp's cover seen through a black pane shone white). diffuse below 0: the
+// layer has no diffuse part to tell it from (a metal), and a layer behind that
+// has one is lit itself. A measured sheet hands on its light as it is.
+struct LayerLight { vec3 diffuse,reflection; };
+bool layerDiffuse(Hit hit) { return hit.sheetIndex==0u&&any(greaterThan(materialDiffuseAlbedo(hit),vec3(2e-3))); }
+vec3 layerReflectance(Hit hit) { return surfaceFresnel(hit,materialF0(hit),clamp(abs(dot(hit.n,hit.wo)),0,1)); }
+LayerLight layerLight(Hit hit,vec3 light,vec3 specular) {
+  if(hit.sheetIndex!=0u)return LayerLight(light,light);
+  const vec3 albedo=materialDiffuseAlbedo(hit);
+  const bool known=all(greaterThan(albedo,vec3(2e-3)));
+  if(!hit.pbr)return known?LayerLight(light/albedo,light/albedo):LayerLight(vec3(-1),vec3(-1));
+  specular=clamp(specular,vec3(0),light);
+  return LayerLight(known?(light-specular)/albedo:vec3(-1),specular/max(layerReflectance(hit),vec3(.04)));
+}
+bool layerLightFits(LayerLight l,Hit hit) { return l.reflection.x>=0&&(l.diffuse.x>=0||!layerDiffuse(hit)); }
+vec3 layerLit(LayerLight l,Hit hit,out vec3 specular) {
+  specular=hit.sheetIndex!=0u?l.reflection:hit.pbr?l.reflection*layerReflectance(hit):vec3(0);
+  return specular+max(l.diffuse,vec3(0))*materialDiffuseAlbedo(hit);
+}
 // A translucent body's share of a pixel (remixapi_MaterialInfoTranslucentEXT
 // without a thin wall, as water): it reflects by Fresnel (Schlick, from its
 // refractive index), and of what enters, the colour to the power of the
@@ -6806,10 +6830,11 @@ void main() {
   bool frontLit=false;
 #endif
   // With layer reuse (rtx.native.pathtrace.layerReuse), every layer behind
-  // the front one takes the front layer's whole light per unit material
-  // factor: one set of light samples and paths per pixel, however many
-  // layers (dxvk-remix and the NRD sample light no glass layer at all).
-  vec3 reusedLight=vec3(-1);
+  // the front one takes the front layer's light (layerLight): one set of
+  // light samples and paths per pixel, however many layers (dxvk-remix and
+  // the NRD sample light no glass layer at all).
+  const bool layerReuse=(frame.pathConfig.z&4u)!=0;
+  LayerLight reusedLight=LayerLight(vec3(-1),vec3(-1));
   // Traversal is deterministic and consumes no RNG. Shade front-to-back
   // immediately, keeping only the current sheet live across continuation rays.
   for(uint layer=0;layer<sheetCount;++layer) {
@@ -6835,8 +6860,9 @@ void main() {
                                  surfaceSpecular,surfaceDistance)+hit.emission;
         vec3 factor=materialFactor(hit);
         // Deeper layers take its direct light per unit albedo, or with layer
-        // reuse (pathConfig.z bit 2) its whole light, PBR or not.
-        if((!hit.pbr||(frame.pathConfig.z&4u)!=0)&&all(greaterThan(factor,vec3(1e-3))))
+        // reuse its light, PBR or not.
+        if(layerReuse)reusedLight=layerLight(hit,max(surfaceLight-hit.emission,vec3(0)),surfaceSpecular);
+        else if(!hit.pbr&&all(greaterThan(factor,vec3(1e-3))))
           reusedDirect=max(surfaceLight-hit.emission,vec3(0))/factor;
 #ifdef TEMPORAL
         if(sheetCount==1)frontRadiance(hit,pixel,max(surfaceLight-hit.emission,vec3(0)),surfaceSpecular,surfaceDistance);
@@ -6844,8 +6870,11 @@ void main() {
       } else {
 #ifndef SINGLE_FRONT_PASS
         // multiSheetFallback: deeper sheets take the front sheet's light.
-        surfaceLight=hit.sheetIndex!=0u?measuredSheetLighting(hit):
-            (reusedDirect.x>=0?reusedDirect*materialFactor(hit):vec3(0))+hit.emission;
+        vec3 reusedSpecular;
+        // (With layer reuse, one the front sheet's light does not fit is lit itself.)
+        surfaceLight=hit.sheetIndex!=0u||(layerReuse&&!layerLightFits(reusedLight,hit))?measuredSheetLighting(hit):
+            (layerReuse?layerLit(reusedLight,hit,reusedSpecular):
+             reusedDirect.x>=0?reusedDirect*materialFactor(hit):vec3(0))+hit.emission;
 #else
         surfaceLight=hit.emission; // (no deeper sheet here)
 #endif
@@ -6854,7 +6883,7 @@ void main() {
       // One continuation call site: sample 0 lights the sheet itself, unless
       // a deeper sheet reuses the front one's light (layer reuse) or a
       // deeper non-PBR sheet its direct light.
-      bool reuseAll=(frame.pathConfig.z&4u)!=0&&reusedLight.x>=0;
+      bool reuseAll=layerReuse&&layerLightFits(reusedLight,hit);
       bool reuse=reuseAll||((frame.pathConfig.z&1u)==0&&!hit.pbr&&reusedDirect.x>=0);
       bool tail=!reuseAll&&((frame.pathConfig.z&1u)!=0||hit.pbr);
       uint samples=tail?frame.config.x:0u;
@@ -6874,12 +6903,12 @@ void main() {
       }
       skipSheetLocal=false;
       vec3 factor=materialFactor(hit);
-      if(reuseAll){directLight=reusedLight*factor;surfaceSpecular=vec3(0);}
+      if(reuseAll)directLight=layerLit(reusedLight,hit,surfaceSpecular);
       else if(reuse)directLight=reusedDirect*factor;
       else if(!hit.pbr&&all(greaterThan(factor,vec3(1e-3))))reusedDirect=directLight/factor;
       surfaceLight+=directLight;
       if(!tail&&!reuseAll)surfaceLight+=factor*sheetIndirect(pixel,hit,direction);
-      if((frame.pathConfig.z&4u)!=0&&reusedLight.x<0&&all(greaterThan(factor,vec3(1e-3))))reusedLight=surfaceLight/factor;
+      if(layerReuse&&!reuseAll)reusedLight=layerLight(hit,surfaceLight,surfaceSpecular);
       surfaceLight+=hit.emission;
 #endif
       // (An OpenPBR glass: its coverage with the share that does not transmit, less what its layers take.)
