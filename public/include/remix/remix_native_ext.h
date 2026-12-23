@@ -2113,6 +2113,10 @@ typedef struct remixapi_MaterialBlendModulationEXT {
 // at the mesh's coordinates). With blend modulation the scroll must be 0 and
 // the mask's transform is kept as half floats too (each value at most 65504).
 // The light a material casts is estimated without it (as if white).
+// On a screen (remixapi_MaterialInfoScreenCameraEXT) it multiplies the
+// camera's picture instead, in the final image as the view's tint does
+// (remixapi_MaterialInfoViewEffectsEXT): a security monitor's noise or scan
+// lines stay sharp at any rate.
 // Not with a gradient map, a portal rim, SolidEnergy, a thin film or a
 // portal; the texture is named as material textures are and required; every
 // value finite and at most 65504 in magnitude (kept as half floats). Path

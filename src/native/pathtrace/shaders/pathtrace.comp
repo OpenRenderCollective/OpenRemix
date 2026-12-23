@@ -4349,22 +4349,31 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
   // tint joins the record's; the rest the final composite applies
   // (upscale.frag viewEffects: the layout). The tint colours what saturation
   // and contrast have made of the view (a grey picture stays tinted): with
-  // either, the composite applies it too, after them.
-  uvec4 effects=uvec4(0);
+  // either, the composite applies it too, after them. So it does what a
+  // second texture (colorModulation: noise, scan lines) makes of a screen's
+  // picture: past the upscaler, which would average a moving one away.
+  vec3 viewTint=vec3(1);
+  float viewSaturation=1,viewContrast=0,viewAberration=0;
+  bool viewed=false,modulated=false;
   if((s.state.w&(1u<<29))!=0u) {
     vec2 rg=unpackHalf2x16(s.gradient.y),bs=unpackHalf2x16(s.gradient.z),ca=unpackHalf2x16(s.gradient.w);
-    vec3 viewTint=vec3(rg,bs.x);
-    uvec3 last=uvec3(255u);
-    if(bs.y!=1||ca.x!=0)last=uvec3(round(clamp(viewTint,0,1)*255));
-    else tint*=viewTint;
-    effects=uvec4(packHalf2x16(vec2(bs.y,0)),packHalf2x16(vec2(ca.x,0)),last.r|last.g<<8,
-      last.b|uint(ceil(clamp(ca.y/8,0,1)*127))<<8|0x8000u);
+    viewTint=vec3(rg,bs.x);viewSaturation=bs.y;viewContrast=ca.x;viewAberration=ca.y;
+    viewed=true;
   }
   if(code!=0u&&frame.screenCameras[(code-1u)*4u].w!=0) {
     slot=code-1u;uint tri=x.primitive*3;
   vec3 w=vec3(1-x.bary.x-x.bary.y,x.bary);
-  vec2 uv=s.vertices.v[s.indices.i[tri]].uv.xy*w.x+s.vertices.v[s.indices.i[tri+1]].uv.xy*w.y+
-    s.vertices.v[s.indices.i[tri+2]].uv.xy*w.z;
+  vec2 uv0=s.vertices.v[s.indices.i[tri]].uv.xy,uv1=s.vertices.v[s.indices.i[tri+1]].uv.xy,
+    uv2=s.vertices.v[s.indices.i[tri+2]].uv.xy;
+  vec2 uv=uv0*w.x+uv1*w.y+uv2*w.z;
+  if((s.material.x&65536u)!=0u) {
+    vec3 a=s.vertices.v[s.indices.i[tri]].position.xyz;
+    hitFootprint(direction,x.t,x.model*vec4(s.vertices.v[s.indices.i[tri+1]].position.xyz-a,0),
+      x.model*vec4(s.vertices.v[s.indices.i[tri+2]].position.xyz-a,0),uv1-uv0,uv2-uv0);
+    viewTint*=colorModulation(s,uv);
+    uvGradX=uvGradY=vec2(0);
+    viewed=modulated=true;
+  }
   // The image repeats, as a texture does (an HL2 func_monitor's brush
   // coordinates tile it across the screen's faces).
   uv=fract(uv);
@@ -4373,6 +4382,14 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
     ndc.y*frame.screenCameras[slot*4u+2u].xyz);
     eye=frame.screenCameras[slot*4u].xyz;
   } else if(!teleport(x.surface,origin+direction*x.t,eye,seen,portals,chain))return uvec4(0);
+  uvec4 effects=uvec4(0);
+  if(viewed) {
+    uvec3 last=uvec3(255u);
+    if(modulated||viewSaturation!=1||viewContrast!=0)last=uvec3(round(clamp(viewTint,0,1)*255));
+    else tint*=viewTint;
+    effects=uvec4(packHalf2x16(vec2(viewSaturation,0)),packHalf2x16(vec2(viewContrast,0)),last.r|last.g<<8,
+      last.b|uint(ceil(clamp(viewAberration/8,0,1)*127))<<8|0x8000u);
+  }
   // The camera sees reflection-only instances too: what only it sees is
   // hidden from the main camera that way (remixapi_CameraScreensEXT); a
   // portal's rays see the player's own body.

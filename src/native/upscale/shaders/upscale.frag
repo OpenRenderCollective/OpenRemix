@@ -7,7 +7,7 @@ layout(binding=1,r32f) readonly uniform image2D stableDepth;
 // The view effects of what screens and portals show (render resolution; 0
 // elsewhere; remixapi_MaterialInfoViewEffectsEXT): x saturation and y contrast
 // (half floats), z the tint's red and green and w bits 0-7 its blue (0-255;
-// white where the lighting took it), w bits 8-14 the chromatic aberration (127:
+// with a screen's second texture in it; white where the lighting took it), w bits 8-14 the chromatic aberration (127:
 // 8 pixels of a 1920-wide output), bit 15 set.
 layout(binding=2,rgba16ui) readonly uniform uimage2D viewEffects;
 // display and the nits: displayColor (pathtrace/shaders/display.glsl).
@@ -59,7 +59,7 @@ void main() {
   // The tint is linear: on the encoded colour, encoded as it is.
   const float saturation=unpackHalf2x16(effects.x).x,contrast=unpackHalf2x16(effects.y).x;
   const vec3 tint=vec3(effects.z&255u,effects.z>>8,effects.w&255u)/255.;
-  const bool effected=effects.w!=0u&&(saturation!=1||contrast!=0);
+  const bool effected=effects.w!=0u&&(saturation!=1||contrast!=0||tint!=vec3(1));
   if(effected&&(settings.display&1u)!=0u)color=viewColor(color,saturation,contrast,tint);
   color=displayColor(color,settings.display,settings.peakNits,settings.paperWhiteNits);
   if(effected&&(settings.display&1u)==0u)color=viewColor(clamp(color,0,1),saturation,contrast,pow(tint,vec3(1/2.2)));
