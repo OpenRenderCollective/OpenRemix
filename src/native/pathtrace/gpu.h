@@ -915,7 +915,7 @@ namespace remix {
     scene::LightBvh::Ranges changedEmitters, changedNodes; // upload scratch
     std::vector<uint8_t> lightUploadPacking;
     struct LightGuiding {
-      static constexpr uint32_t capacity = 65536;
+      static constexpr uint32_t capacity = 131072; // 16-byte units, two per cell (light_guiding.glsl)
       // Behind each bank's slots and counters: a rebuilt tree's leaf remap
       // (LightBvh::leafRemap), written into the read bank for one frame.
       static constexpr uint32_t remapCapacity = 1u << 18;

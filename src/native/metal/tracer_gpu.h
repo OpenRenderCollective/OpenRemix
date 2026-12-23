@@ -243,7 +243,7 @@ namespace remix::metal {
     // Local light guiding (pathtrace/light_guiding.cpp): learned visibility per
     // world cell, two banks (read last frame's, train this frame's).
     struct LightGuiding {
-      static constexpr uint32_t capacity = 65536;
+      static constexpr uint32_t capacity = 131072; // 16-byte units, two per cell (light_guiding.glsl)
       std::shared_ptr<Buffer> history[2];
       uint32_t writeIndex = 0;
       bool valid = false, active = false;

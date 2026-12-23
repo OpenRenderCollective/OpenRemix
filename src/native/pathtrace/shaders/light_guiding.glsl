@@ -62,21 +62,89 @@ uint guideLeaf(uint stored) {
   uint old=stored-1u;
   return old<count?LightGuideCache(frame.lightGuideRead).data[frame.lightGuideConfig.x+1u+old/4u][old%4u]:0u;
 }
+// A cell's lights: the four best seen, each leaf in the place its index hashes
+// to, so a light keeps its place while it is seen and never displaces one in
+// another. A single best light changed from frame to frame wherever several
+// were near equal or seen by few of the cell's trainers, and with it the
+// noise of the whole cell at once: a denoiser took that for flickering light
+// (shadows above all, where most samples are guided).
+// A slot is two uvec4: key, base draws, their visibility (of 255), unused; and
+// per place the light's score << 20 | leaf + 1.
+layout(buffer_reference,std430,buffer_reference_align=4) buffer LightGuideWords { uint data[]; };
+uint lightGuideSlot(uint key) { return (key&(frame.lightGuideConfig.x/2u-1u))*2u; }
+uint lightGuidePlace(uint leaf) { return hash(leaf^0x6c656166u)&3u; }
+// Takes the key's slot of the write bank, bringing what the read bank knows of
+// the cell: false when another cell has it (a collision loses guidance, never
+// energy). Through atomics: others may already be adding to the slot.
+bool lightGuideClaim(uint key) {
+  LightGuideCache next=LightGuideCache(frame.lightGuideWrite);
+  uint slot=lightGuideSlot(key),owner=atomicCompSwap(next.data[slot].x,0u,key);
+  if(owner!=0u)return owner==key;
+  if(frame.lightGuideRead==0)return true;
+  LightGuideCache read=LightGuideCache(frame.lightGuideRead);
+  uvec4 previous=read.data[slot];
+  if(previous.x!=key)return true;
+  // A bounded amount of evidence: with one frame's base draws alone, enabling
+  // the guide removes most of them and can disable it on the next frame.
+  uint retained=min(previous.y,256u);
+  atomicAdd(next.data[slot].y,retained);
+  atomicAdd(next.data[slot].z,previous.y>0u?uint(round(float(previous.z)*float(retained)/float(previous.y))):0u);
+  // Scores decay (an eighth of an octave every fourth frame, not all cells at
+  // once), so that newly visible lights take over from ones no longer seen;
+  // cached visibility never substitutes for a shadow ray.
+  uvec4 lights=read.data[slot+1u];
+  uint decay=((frame.config.z+(key>>16))&3u)==0u?1u:0u;
+  LightGuideWords words=LightGuideWords(frame.lightGuideWrite);
+  for(uint k=0;k<4u;++k) {
+    uint score=lights[k]>>20,leaf=guideLeaf(lights[k]&0xfffffu);
+    if(leaf!=0u&&score>decay)atomicMax(words.data[(slot+1u)*4u+lightGuidePlace(leaf-1u)],((score-decay)<<20)|leaf);
+  }
+  return true;
+}
+// The cell's usable lights and the share of its guided samples each has (the
+// last lightGuideProposal's).
+uvec4 lightGuideLeaves=uvec4(0xffffffffu);vec4 lightGuideShares=vec4(0);
+float lightGuideShare(uint leaf) { return dot(lightGuideShares,vec4(equal(lightGuideLeaves,uvec4(leaf)))); }
+// The probability of a guided sample, and the light (preferred) this pixel's
+// guided samples take: chosen by share, anew per pixel and frame.
 float lightGuideProposal(LightNodes nodes,Hit hit,uint state,out uint preferred,bool resampled) {
-  preferred=0;
+  preferred=0;lightGuideLeaves=uvec4(0xffffffffu);lightGuideShares=vec4(0);
   if(frame.lightGuideRead==0)return 0;
-  uint key=lightGuideQueryKey(hit,state);
-  uvec4 previous=LightGuideCache(frame.lightGuideRead).data[key&(frame.lightGuideConfig.x-1)];
-  if(previous.x!=key||previous.y==0||previous.z<4)return 0;
-  float blocked=clamp(1-float(previous.w)/(255*float(previous.z)),0,1);
+  uint key=lightGuideQueryKey(hit,state),slot=lightGuideSlot(key);
+  LightGuideCache read=LightGuideCache(frame.lightGuideRead);
+  uvec4 previous=read.data[slot];
+  if(previous.x!=key)return 0;
+  // A cell looked up is kept, whether or not one of its few trainers falls in
+  // it this frame.
+  if(LightGuideCache(frame.lightGuideWrite).data[slot].x==0u)lightGuideClaim(key);
+  if(previous.y<4u)return 0;
+  float blocked=clamp(1-float(previous.z)/(255*float(previous.y)),0,1);
   // RIS winner visibility is a heuristic for whether guiding is useful, not
   // an estimate of base occlusion. Avoid concentrating proposals in fully
   // visible scenes, where whole-tree stratification already has low variance.
-  float mixWeight=.75*(resampled?smoothstep(.02,.2,blocked):blocked);
+  float mixWeight=.75*(resampled?smoothstep(.02,.2,blocked):blocked)*min(float(previous.y)/32.,1.);
   if(mixWeight<.05)return 0;
-  preferred=guideLeaf(previous.y&0xfffffu)-1u;
-  if(preferred>=frame.lightGuideConfig.y||nodes.data[preferred].links.w!=1||
-     nodeWeight(nodes,preferred,hit.p,hit.n)<=0)return 0;
+  uvec4 lights=read.data[slot+1u];
+  float total=0;
+  for(uint k=0;k<4u;++k) {
+    uint leaf=guideLeaf(lights[k]&0xfffffu)-1u;
+    if(leaf>=frame.lightGuideConfig.y||nodes.data[leaf].links.w!=1||nodeWeight(nodes,leaf,hit.p,hit.n)<=0)continue;
+    // The root of the contribution: a light strong somewhere in the cell does
+    // not take every sample where it is shadowed.
+    float weight=sqrt(uintBitsToFloat(min(lights[k]>>20,0x7f7u)<<20));
+    lightGuideLeaves[k]=leaf;lightGuideShares[k]=weight;total+=weight;
+  }
+  if(!(total>0))return 0;
+  lightGuideShares/=total;
+  uint pickState=hash(state^0x7069636bu);
+  float u=lightRandom(pickState);
+  bool picked=false;
+  for(uint k=0;k<4u&&!picked;++k) {
+    if(lightGuideShares[k]<=0)continue;
+    preferred=lightGuideLeaves[k];
+    picked=u<lightGuideShares[k];
+    u-=lightGuideShares[k];
+  }
   return mixWeight;
 }
 float lightBasePdf(LightNodes nodes,Hit hit,uint preferred) {
@@ -107,34 +175,18 @@ void trainLightGuide(uint key,uint leaf,bool guided,vec3 visibility,vec3 physica
   atomicAdd(next.data[capacity].x,1u);
   if(guided)atomicAdd(next.data[capacity].y,1u);
   if(visible>0)atomicAdd(next.data[capacity].z,1u);
-  uint slot=key&(capacity-1),owner=atomicCompSwap(next.data[slot].x,0u,key);
-  if(owner!=0&&owner!=key)return; // A collision loses guidance, never energy.
-  // Carry a bounded amount of evidence into an observed cell. With only one
-  // frame of base feedback, enabling the guide removes most base observations
-  // and can disable the same guide on the next frame. Initialize through
-  // atomics: other trainers may already be adding to this newly claimed slot.
-  if(owner==0&&frame.lightGuideRead!=0) {
-    uvec4 previous=LightGuideCache(frame.lightGuideRead).data[slot];
-    if(previous.x==key) {
-      uint retained=min(previous.z,resampled?256u:32u);
-      atomicAdd(next.data[slot].z,retained);
-      atomicAdd(next.data[slot].w,previous.z>0?uint(round(float(previous.w)*float(retained)/float(previous.z))):0u);
-      // Decay the old contribution score, so a newly visible emitter can
-      // replace it; cached visibility never substitutes for a shadow ray.
-      uint score=previous.y>>20,leaf=guideLeaf(previous.y&0xfffffu);
-      if(score>1&&leaf!=0u)atomicMax(next.data[slot].y,((score-1u)<<20)|leaf);
-    }
-  }
+  if(!lightGuideClaim(key))return;
+  uint slot=lightGuideSlot(key);
   // Ordinary guiding estimates the blocked fraction only from base draws.
   // RIS instead counts winner observations for confidence; its bounded mixture
   // never interprets these visibility counts as base-distribution evidence.
   if(!guided||resampled) {
-    atomicAdd(next.data[slot].z,1u);
-    atomicAdd(next.data[slot].w,uint(round(visible*255)));
+    atomicAdd(next.data[slot].y,1u);
+    atomicAdd(next.data[slot].z,uint(round(visible*255)));
   }
   float contribution=dot(physical*visibility,vec3(.2126,.7152,.0722));
   if(contribution>0) {
-    uint score=min(floatBitsToUint(contribution)>>20,0xfffu);
-    atomicMax(next.data[slot].y,(score<<20)|(leaf+1u));
+    uint score=min(floatBitsToUint(contribution)>>20,0x7f7u);
+    atomicMax(LightGuideWords(frame.lightGuideWrite).data[(slot+1u)*4u+lightGuidePlace(leaf)],(score<<20)|(leaf+1u));
   }
 }

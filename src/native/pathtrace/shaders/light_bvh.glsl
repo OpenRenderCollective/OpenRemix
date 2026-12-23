@@ -829,7 +829,8 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
       lightWalkPair(nodes,hit.p,hit.n,u,next,index,selectionPdf,pendingIndex,pendingPdf);
     }
     // Full mixture PDF, including the BVH component even for a guided draw.
-    selectionPdf=(1-guideMix)*selectionPdf+(index==preferred?guideMix:0);
+    // (over every light the guide may have given a pixel, not this one's alone).
+    selectionPdf=(1-guideMix)*selectionPdf+(guideMix>0?guideMix*lightGuideShare(index):0);
     if(selectionPdf<=0)continue;
     float share;uint emitter=leafEmitter(emitters,nodes.data[index].links,state,share);
     selectionPdf*=share;
