@@ -1095,6 +1095,125 @@ int main() {
             "Lights at rest, enough to matter, did not join the static part");
     std::printf("Settling: a few lights at rest wait in the dynamic part of a large hierarchy passed\n");
   }
+  // Another level's lights in the places of the last one's (LightGather gives
+  // a new sphere light the place longest unlit): to the hierarchy they moved.
+  // Its static part, grouped by where they were, must be built again once
+  // they are at rest, or a light is chosen almost blindly for as long as the
+  // level is played. One lamp carried about is not worth that build.
+  {
+    constexpr uint32_t kLamps = 160, kTriangles = 2 * LightBvh::kSmallBuild;
+    std::mt19937 random(77);
+    const auto level = [&](float offset) {
+      std::vector<SphereLight> lamps(kLamps);
+      for (uint32_t i = 0; i < kLamps; ++i) {
+        auto &light = lamps[i];
+        light.id = 1 + i;
+        light.radius = 2;
+        for (unsigned c = 0; c < 3; ++c)
+          light.position[c] = offset + float(random() % 4000);
+        std::fill_n(light.radiance, 3, 50.f + float(random() % 100));
+      }
+      return lamps;
+    };
+    std::vector<SphereLight> input = level(0);
+    const auto next = level(500);
+    for (uint32_t i = 0; i < kTriangles; ++i) {
+      SphereLight light;
+      light.id = 100000 + i;
+      light.triangle = 1;
+      light.group = 1 + i / 64;
+      light.rank = i % 64;
+      light.radius = 1;
+      for (unsigned c = 0; c < 3; ++c)
+        light.position[c] = float((i / 64 * (c * 37 + 11)) % 97) * 40 + float(i % 64) * (c == 0);
+      for (unsigned v = 0; v < 3; ++v)
+        for (unsigned c = 0; c < 3; ++c)
+          light.corners[v][c] = light.position[c] + (v == c ? 1.f : 0.f);
+      std::fill_n(light.radiance, 3, .1f);
+      input.push_back(light);
+    }
+    // The variance of one light sampled by the hierarchy, relative to the
+    // squared light, over receivers near the lamps (unshadowed).
+    const auto noise = [&](const LightBvh &bvh) {
+      double sum = 0;
+      for (uint32_t r = 0; r < kLamps; ++r) {
+        const float n[3] = {0, 0, 1};
+        const float p[3] = {input[r].position[0] + 30, input[r].position[1], input[r].position[2] - 80};
+        double first = 0, second = 0;
+        std::function<void(uint32_t, double)> walk = [&](uint32_t index, double probability) {
+          const auto &node = bvh.nodes()[index];
+          if (node.links[3] == 1) {
+            const auto &light = bvh.lights()[node.links[2]];
+            if (light.triangle || light.radiance[0] <= 0 || light.position[2] <= p[2])
+              return;
+            double d2 = 0;
+            for (unsigned c = 0; c < 3; ++c)
+              d2 += double(light.position[c] - p[c]) * (light.position[c] - p[c]);
+            const double value = light.radiance[0] * (light.position[2] - p[2]) / (d2 * std::sqrt(d2));
+            first += value;
+            second += value * value / probability;
+            return;
+          }
+          const double a = LightBvh::weight(bvh.nodes()[node.links[0]], p, n);
+          const double b = LightBvh::weight(bvh.nodes()[node.links[1]], p, n);
+          if (a > 0)
+            walk(node.links[0], probability * a / (a + b));
+          if (b > 0)
+            walk(node.links[1], probability * b / (a + b));
+        };
+        walk(0, 1);
+        sum += second / (first * first) - 1;
+      }
+      return sum / kLamps;
+    };
+    LightBvh hinted, compared;
+    uint64_t serial = 0;
+    const auto update = [&](uint32_t changed) {
+      LightBvh::InputChanges changes;
+      changes.serial = ++serial;
+      changes.previous = serial - 1;
+      if (changed)
+        changes.ranges.emplace_back(0, changed);
+      hinted.update(input, &changes);
+      compared.update(input);
+      require(hinted.builds == compared.builds && hinted.generation == compared.generation,
+              "Hinted updates of moved lights differ from comparing all");
+    };
+    constexpr uint64_t kWait = LightBvh::kBuildInterval + 2 * LightBvh::kSettle + 2;
+    for (uint64_t step = 0; step < kWait; ++step)
+      update(0);
+    const uint64_t builds = compared.builds;
+    const double before = noise(compared);
+    // One lamp, moved and put down.
+    for (uint64_t step = 0; step < 2 * kWait; ++step) {
+      if (step < 20)
+        input[5].position[0] += 3;
+      update(step < 20 ? 6 : 0);
+    }
+    require(compared.builds == builds, "A carried lamp rebuilt a large light hierarchy");
+    // The next level, one lamp of which keeps moving.
+    std::copy(next.begin(), next.end(), input.begin());
+    update(kLamps);
+    const double taken = noise(compared);
+    for (uint64_t step = 0; step < kWait; ++step) {
+      input[7].position[0] += step % 2 ? 4.f : -4.f;
+      update(8);
+    }
+    const double after = noise(compared);
+    LightBvh fresh;
+    fresh.update(input);
+    std::printf("Places taken over by another level: variance %.2f before, %.2f taken over, %.2f after %llu updates "
+                "(%.2f built anew)\n",
+                before, taken, after, (unsigned long long)kWait, noise(fresh));
+    std::fflush(stdout);
+    require(compared.builds == builds + 1, "The lights of another level did not take one build");
+    // (The moving lamp waits in the dynamic part, which costs a little.)
+    require(after < 1.5 * noise(fresh), "The lights of another level kept the last one's hierarchy");
+    // That lamp at rest too: not worth a build by itself.
+    for (uint64_t step = 0; step < 2 * kWait; ++step)
+      update(0);
+    require(compared.builds == builds + 1, "One lamp at rest rebuilt a large light hierarchy");
+  }
   // Orientation cone bounds: bright narrow spotlights pointing away must be
   // culled conservatively while wide fill lights at the same fixture keep high
   // selection probability and every in-cone light keeps nonzero support.

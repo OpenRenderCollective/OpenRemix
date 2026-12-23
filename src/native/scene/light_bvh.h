@@ -198,6 +198,14 @@ namespace remix::scene {
     // each time.) A hierarchy of at most kSmallBuild emitters is always built:
     // its build is cheap.
     static constexpr uint32_t kSettleShare = 64, kSmallBuild = 4096;
+    // The static part is grouped by where its lights were when it was built.
+    // Once one in kDisplacedShare of its lit sphere lights (at least two; in
+    // a hierarchy of at most kSmallBuild emitters, one) rests elsewhere it is
+    // built again: another level's lights take the places of the last one's
+    // (LightGather::SpherePlace), and refits of the old groups gave boxes
+    // over the whole level, all alike to a receiver. Every map light then
+    // flickered, its light sampled with some 60 times the variance.
+    static constexpr uint32_t kDisplacedShare = 8;
 
   private:
     std::vector<MovedLight> m_moved;
@@ -273,6 +281,12 @@ namespace remix::scene {
     // waiting: the lights at rest or coming to it in the dynamic part (not
     // those of dynamic instances); settled: those of them at rest.
     uint64_t due(uint64_t oldest, uint64_t newest, uint32_t stale, uint32_t waiting, uint32_t settled) const;
+    // The update a build is due in for the static sphere lights elsewhere
+    // than the last one had them (kDisplacedShare). input: also with the lights
+    // m_changed names there, not yet in their slots (updateChanged).
+    uint64_t displacedDue(std::span<const SphereLight> input = {});
+    std::vector<std::array<float, 3>> m_builtAtPosition; // per static sphere light's slot
+    std::vector<uint64_t> m_displaced; // its scratch: when those lights last moved
     // m_order by (type, identity) of the input; radix sort on these.
     void sortOrder(std::span<const SphereLight> lights);
     std::vector<std::pair<uint64_t, uint32_t>> m_sortKeys, m_sortSpare;

@@ -260,6 +260,38 @@ namespace remix::scene {
     return ~0ull;
   }
 
+  uint64_t LightBvh::displacedDue(std::span<const SphereLight> input) {
+    // Static slots are in key order: the sphere lights come first, in the
+    // slots as in m_changed.
+    m_displaced.clear();
+    uint32_t spheres = 0;
+    size_t c = 0;
+    for (uint32_t slot = 0; slot < m_staticReal && !m_lights[slot].triangle; ++slot) {
+      const SphereLight *light = &m_lights[slot];
+      uint64_t stamp = m_stamps[slot];
+      if (!input.empty()) {
+        while (c < m_changed.size() && m_slotOf[m_changed[c].second] < slot)
+          ++c;
+        if (c < m_changed.size() && m_slotOf[m_changed[c].second] == slot) {
+          light = &input[m_changed[c].first];
+          if (!sameGeometry(*light, m_lights[slot]))
+            stamp = m_update;
+        }
+      }
+      if (!lit(*light))
+        continue;
+      ++spheres;
+      if (!std::equal(light->position, light->position + 3, m_builtAtPosition[slot].begin()))
+        m_displaced.push_back(stamp);
+    }
+    const size_t enough = m_emitters.size() <= kSmallBuild ? 1 : std::max(2u, spheres / kDisplacedShare);
+    if (m_displaced.size() < enough)
+      return ~0ull;
+    // Once that many of them are at rest (others may go on moving).
+    std::nth_element(m_displaced.begin(), m_displaced.begin() + (enough - 1), m_displaced.end());
+    return std::max(m_builtAt + kBuildInterval, m_displaced[enough - 1] + kSettle);
+  }
+
   // The input comes a surface draw at a time (a run of one group): the runs
   // are sorted, and each run's emitters placed by rank. Where that does not
   // hold (a group in two runs, ranks that are not 0..n-1), every emitter is
@@ -664,8 +696,10 @@ namespace remix::scene {
         reason = FirstDynamic; // the hierarchy gains its dynamic part
       else if (m_update >= due(oldest, newest, stale, waiting, settled))
         reason = oldest != ~0ull && m_update >= due(oldest, newest, 0, waiting, settled) ? Settled : Retired;
+      else if (m_update >= displacedDue())
+        reason = Settled; // (elsewhere than the static part has them)
       if (reason == None && unchanged) {
-        m_due = std::min(due(oldest, newest, stale, waiting, settled), nextStale);
+        m_due = std::min({due(oldest, newest, stale, waiting, settled), displacedDue(), nextStale});
         finish();
         return false;
       }
@@ -789,7 +823,7 @@ namespace remix::scene {
     }
     if (geometryChanged)
       ++visibilityGeneration;
-    m_due = std::min(due(oldest, newest, stale, waiting, settled), nextStale);
+    m_due = std::min({due(oldest, newest, stale, waiting, settled), displacedDue(), nextStale});
     mark(7);
     active = instanceLights = 0;
     for (const auto &light : m_lights)
@@ -894,7 +928,7 @@ namespace remix::scene {
         }
       }
     }
-    if (m_update >= due(oldest, newest, m_stale, waiting, settled))
+    if (m_update >= due(oldest, newest, m_stale, waiting, settled) || m_update >= displacedDue(input))
       return false;
     mark(2);
 
@@ -947,7 +981,7 @@ namespace remix::scene {
     mark(6);
     if (geometryChanged)
       ++visibilityGeneration;
-    m_due = std::min(due(oldest, newest, m_stale, waiting, settled), m_nextStale);
+    m_due = std::min({due(oldest, newest, m_stale, waiting, settled), displacedDue(), m_nextStale});
 
     // significance: each changed light's energy and share of the change.
     for (size_t k = 0; k < m_changed.size(); ++k) {
@@ -1129,7 +1163,7 @@ namespace remix::scene {
           ++waiting;
           settled += m_stamps[m_staticCount + d] + kSettle <= m_update;
         }
-      m_due = std::min(due(oldest, newest, m_stale, waiting, settled), m_nextStale);
+      m_due = std::min({due(oldest, newest, m_stale, waiting, settled), displacedDue(), m_nextStale});
     }
     ++g_lightChurn.rebuilds;
     g_lightChurn.added += count;
@@ -1382,6 +1416,9 @@ namespace remix::scene {
       bounds(0);
     }
     m_builtAt = m_update;
+    m_builtAtPosition.clear();
+    for (uint32_t slot = 0; slot < m_staticReal && !m_lights[slot].triangle; ++slot)
+      m_builtAtPosition.push_back({m_lights[slot].position[0], m_lights[slot].position[1], m_lights[slot].position[2]});
     m_structure = m_changing;
     m_leafRemap.clear();
     if (!oldLeaves.empty()) {
