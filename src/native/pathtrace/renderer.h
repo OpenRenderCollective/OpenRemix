@@ -108,6 +108,7 @@ namespace remix {
     void setUpAxis(const scene::UpAxisDetector &detector);
     VkExtent2D renderExtent() const;
     void setPostProcessing(postfx::Renderer *renderer, bool retainExposure = false);
+    postfx::Renderer &postProcessing() const; // the one the last prepare() recorded
     // The display target is UNORM (SDR) or float (HDR10): the composite writes
     // gamma 2.2 values.
     void configureTarget(VkRenderPass pass, VkExtent2D extent, VkFormat depthFormat, VkImageView depthView);

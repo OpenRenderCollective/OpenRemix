@@ -1,6 +1,9 @@
 postfx_cpu_test = executable('remix-postfx-cpu-test', 'meter.cpp',
   '../../src/native/runtime/settings.cpp', include_directories : native_include)
 test('Exposure math, bloom sizing and profile defaults', postfx_cpu_test)
+lens_test = executable('remix-lens-test', 'lens.cpp', '../../src/native/postfx/lens.cpp',
+  include_directories : native_include)
+test('Lens prescriptions, ghosts and coatings', lens_test)
 if get_option('gpu_tests')
   postfx_gpu_test = executable('remix-postfx-gpu-test', 'gpu.cpp',
     include_directories : test_includes, dependencies : [vulkan_dep, threads_dep],

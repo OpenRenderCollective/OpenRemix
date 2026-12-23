@@ -120,6 +120,8 @@ namespace remix::ui {
     bool motionBlur = false;  // the backend has the motion blur pass
     bool convolutionBloom = false; // the backend has the convolution bloom
     std::string convolutionFailure;
+    bool lensFlare = false; // the backend has the lens flares
+    std::string lensFlareFailure;
     std::string failure;
   };
 

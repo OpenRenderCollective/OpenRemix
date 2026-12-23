@@ -148,6 +148,8 @@ namespace remix {
     result.motionBlur = true;
     result.convolutionBloom = true;
     result.convolutionFailure = post.convolutionFailure;
+    result.lensFlare = true;
+    result.lensFlareFailure = post.lensFlareFailure;
     return result;
   }
 
