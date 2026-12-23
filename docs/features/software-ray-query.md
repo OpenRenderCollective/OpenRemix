@@ -38,6 +38,13 @@ uses it, and those stay off there.
   committed in traversal, instance masks and flags, ray flags, front faces.
   Bindings 0 and 1 are the top levels' first words instead of acceleration
   structures.
+- The front face is the extension's: the one whose normal `e1 x e2`, in the
+  bottom level's own coordinates, points towards the ray's origin, reversed
+  by the instance's `TRIANGLE_FLIP_FACING` flag. With the opposite rule the
+  one-sided instances traced with back-face culling (Source displacements)
+  and one-sided sheets were only seen from behind. A candidate as far as the
+  committed hit is still reported, for sheets drawn on a surface's own
+  triangles.
 - One traversal stack serves every query of a shader. A stack in each query
   gave each of the megakernel's 132 inlined query sites its own storage: on a
   Quadro T1000 the tracing passes took 31.8 ms with it and 13.2 ms without.
