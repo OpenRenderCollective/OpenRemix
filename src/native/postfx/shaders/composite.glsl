@@ -4,10 +4,12 @@ layout(set=1,binding=1) uniform sampler2D bloomImage;
 // chromatic aberration (fraction of the width at its left and right edges);
 // glare: the convolution bloom's blend, the display's UV scale on its image,
 // threshold; glareSource: knee, limit, z > 0: its sky mask applies
-// (postfx/convolution.h).
-layout(set=1,binding=2,std140) uniform PostSettings { vec4 values; vec4 lens; vec4 glare; vec4 glareSource; } postSettings;
+// (postfx/convolution.h); flare: x the lens flares' intensity here, y theirs
+// where they are added over the finished frame instead (lens_flare_over.frag).
+layout(set=1,binding=2,std140) uniform PostSettings { vec4 values; vec4 lens; vec4 glare; vec4 glareSource; vec4 flare; } postSettings;
 layout(set=1,binding=3) uniform sampler2D convolutionImage;
 layout(set=1,binding=4) uniform sampler2D convolutionMask; // 0 on masked sky, which keeps its light
+layout(set=1,binding=5) uniform sampler2D flareImage; // the lens flares' ghosts (postfx/lens_flare.h)
 #include "glare.glsl"
 // Lens chromatic aberration: where the red and blue channels of the pixel at
 // `pixel` (of an image `size` pixels) are read, displaced outward and inward
@@ -33,6 +35,19 @@ vec3 convolutionSpread(vec2 at) {
   float weight=w12.x*w0.y+w0.x*w12.y+w12.x*w12.y+w3.x*w12.y+w12.x*w3.y;
   return max(sum/weight,vec3(0));
 }
+// The lens's ghosts at `uv`: light on top, a small fraction of what the lights send.
+vec3 flareLight(float intensity,vec2 uv) {
+  return intensity>0 ? intensity*min(textureLod(flareImage,uv,0).rgb,vec3(65504)) : vec3(0);
+}
+vec3 exposed(vec3 color) {
+  float automatic=postSettings.values.z>0 ? postState.exposureState.x : 1;
+  return color*(postSettings.values.x*automatic);
+}
+// Per-channel contrast around middle grey, before the tonemapper (w: the
+// exponent; 0 off).
+vec3 contrasted(vec3 color) {
+  return postSettings.values.w>0 ? pow(max(color,vec3(0))/.18,vec3(postSettings.values.w))*.18 : color;
+}
 vec3 postColor(vec3 color, vec2 uv) {
   if(postSettings.values.y>0)
     color=mix(color,textureLod(bloomImage,uv,0).rgb,postSettings.values.y);
@@ -44,11 +59,5 @@ vec3 postColor(vec3 color, vec2 uv) {
     color+=postSettings.glare.x*(spread-spreads*glareSource(color,postSettings.glare.w,postSettings.glareSource.x,
                                                             postSettings.glareSource.y));
   }
-  float automatic=postSettings.values.z>0 ? postState.exposureState.x : 1;
-  color*=postSettings.values.x*automatic;
-  // Per-channel contrast around middle grey, before the tonemapper (w: the
-  // exponent; 0 off).
-  if(postSettings.values.w>0)
-    color=pow(max(color,vec3(0))/.18,vec3(postSettings.values.w))*.18;
-  return color;
+  return contrasted(exposed(color+flareLight(postSettings.flare.x,uv)));
 }

@@ -148,6 +148,7 @@ namespace remix {
     out.scene = accel ? accel->handle : VK_NULL_HANDLE;
     return out;
   }
+  postfx::Renderer &PathTracer::postProcessing() const { return *m_gpu->postProcessing; }
   void PathTracer::setPostProcessing(postfx::Renderer *renderer, bool retainExposure) {
     m_gpu->postProcessing = renderer ? renderer : m_gpu->postFallback.get();
     m_gpu->retainPostExposure = retainExposure;

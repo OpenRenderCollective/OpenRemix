@@ -1680,7 +1680,13 @@ namespace remix {
       const bool xrResolve = xrResolving();
       // Particles draw between the world and the view model (with frame
       // generation, after the frame it takes, as the UI).
-      const bool split = halos || masks || hudless || particles || rasterSky || xrResolve;
+      // Lens flares are the camera's: over whatever is drawn onto the traced
+      // image, under the HUD. The composite leaves them out of such a frame
+      // (and of neural uplift's, which may keep its image for later frames).
+      const bool lensFlare = !m_loading && m_pathTracer && m_snapshotSupported &&
+                             (halos || particles || m_traceOptions.neuralUplift || raster.hasDraws(1, 2)) &&
+                             m_pathTracer->postProcessing().deferLensFlare(m_renderPass, targetFormat);
+      const bool split = halos || masks || hudless || particles || rasterSky || xrResolve || lensFlare;
       // The host's screen-space passes (remixapi_HostPassEXT) take the frame,
       // view model included, between render passes before its UI layer.
       const bool hostPasses = !m_loading && m_snapshotSupported && m_hostPasses.pending();
@@ -1811,13 +1817,22 @@ namespace remix {
       }
       if (particles && !hudless)
         drawParticles(buffer, pass);
-      if (split && !hudless && !hudApart && !xrResolve) {
+      if (split && !hudless && !hudApart && !xrResolve && !lensFlare) {
         gpu::GpuScope overlay(buffer, "Raster overlay (view model, HUD)", m_swapchainExtent);
         raster.record(buffer, false, true, nullptr, {}, 2, 3);
       } else if (split) {
         {
           gpu::GpuScope overlay(buffer, "Raster overlay (view model)", m_swapchainExtent);
           raster.record(buffer, false, true, nullptr, {}, 2, 2);
+        }
+        if (lensFlare) {
+          gpu::GpuScope flareTime(buffer, "Lens flare over raster", m_swapchainExtent);
+          // The scene's depth stays in the target's depth attachment.
+          vkCmdEndRenderPass(buffer);
+          m_pathTracer->postProcessing().captureLensFlareTarget(buffer, target, layout);
+          pass.renderPass = m_resumePass;
+          vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+          m_pathTracer->postProcessing().drawLensFlare(buffer, displayOutput());
         }
         if (xrResolve) {
           // The scene's depth stays in the target's depth attachment.
