@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
   }
   ok(api.SetConfigVariable("rtx.native.backend", "pathtrace"));
   ok(api.SetConfigVariable("rtx.native.vsync", "0"));
+  ok(api.SetConfigVariable("rtx.native.asyncPresent", "0")); // a capture or statistic is its own frame's
   auto config = [&](const char *key, const char *value) {
     ok(api.SetConfigVariable((std::string("rtx.native.pathtrace.") + key).c_str(), value));
   };
@@ -167,9 +168,11 @@ int main(int argc, char **argv) {
   });
   auto capture = [&](const std::string &name, int radius = 12) {
     auto file = (directory / (name + ".png")).string();
-    ok(remix::test::requestScreenshot(api, file.c_str(), frame));
+    std::filesystem::file_time_type previous;
+    ok(remix::test::requestScreenshot(api, file.c_str(), frame, &previous));
     frame();
     frame();
+    ok(remix::test::waitForScreenshot(api, file.c_str(), previous));
     int w, h, n;
     auto data = stbi_load(file.c_str(), &w, &h, &n, 4);
     require(data, "Torch capture unavailable");

@@ -56,6 +56,7 @@ int main(int argc, char **argv) {
   require(api.SetConfigVariable("rtx.native.pathtrace.sky", "2") == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS,
           "Invalid sky toggle accepted");
   ok(api.SetConfigVariable("rtx.native.vsync", "False"));
+  ok(api.SetConfigVariable("rtx.native.asyncPresent", "0")); // a capture or statistic is its own frame's
   ok(api.SetConfigVariable("rtx.native.pathtrace.sharc", "0"));
   uint64_t next = 100;
   auto material = [&](remixapi_Float3D color, float alpha, bool cutout = false) {
@@ -191,9 +192,11 @@ int main(int argc, char **argv) {
   double redError = 0;
   auto readback = [&](const std::string &name) {
     const auto file = (directory / (name + ".png")).string();
-    ok(remix::test::requestScreenshot(api, file.c_str(), frame));
+    std::filesystem::file_time_type previous;
+    ok(remix::test::requestScreenshot(api, file.c_str(), frame, &previous));
     frame();
     frame();
+    ok(remix::test::waitForScreenshot(api, file.c_str(), previous));
     int width, height, channels;
     auto pixels = stbi_load(file.c_str(), &width, &height, &channels, 4);
     require(pixels, "Missing local-light screenshot");
