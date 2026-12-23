@@ -399,8 +399,10 @@ typedef struct remixapi_InstanceInfoBackdropEXT {
 //   such a view too.
 // Saturation and contrast apply to the displayed (SDR-encoded) colour, as a
 // game's shader sees its camera's image; with an HDR output, to the exposed
-// linear colour. Tint applies in the view's lighting, saturation, contrast and
-// the aberration to the final image (after upscaling).
+// linear colour. Saturation, contrast and the aberration apply to the final
+// image (after upscaling). So does the tint of a view with a saturation or
+// contrast, after them, as MonitorScreen's $tint (saturation 0: a picture in
+// shades of the tint); alone, it applies in the view's lighting.
 #define REMIXAPI_STRUCT_TYPE_MATERIAL_VIEW_EFFECTS_EXT ((remixapi_StructType)0x7fff107A)
 typedef struct remixapi_MaterialInfoViewEffectsEXT {
   remixapi_StructType sType;

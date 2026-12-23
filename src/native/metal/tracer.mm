@@ -404,7 +404,7 @@ namespace remix::metal {
     for (unsigned i = 0; i < 7; ++i)
       primary[i] = texture2d(device, primaryFormats[i], i == 4 ? configuration.displayWidth : width,
                              i == 4 ? configuration.displayHeight : height, MTLTextureUsageRenderTarget | storage);
-    viewEffects = texture2d(device, MTLPixelFormatRGBA16Float, width, height, storage);
+    viewEffects = texture2d(device, MTLPixelFormatRGBA16Uint, width, height, storage);
     history.clear();
     stats.accumulationCount = 0;
   }

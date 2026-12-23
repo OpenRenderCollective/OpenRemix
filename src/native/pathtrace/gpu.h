@@ -761,9 +761,9 @@ namespace remix {
     // stable depth, emission, PBR, SCCR relief record (primaryRelief).
     std::unique_ptr<Image> primary[8];
     // Render resolution, written by the primary surface replacement pass: the
-    // effects of the view a screen or portal shows at each pixel (chromatic
-    // aberration in pixels of a 1920-wide output, saturation, contrast; w 1),
-    // 0 elsewhere. The final composite applies them
+    // effects of the view a screen or portal shows at each pixel (saturation,
+    // contrast, tint and chromatic aberration; packed as upscale.frag reads
+    // them), 0 elsewhere. The final composite applies them
     // (remixapi_MaterialInfoViewEffectsEXT).
     std::unique_ptr<Image> viewEffects;
     bool viewEffectsValid = false;
