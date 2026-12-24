@@ -230,6 +230,9 @@ int main(int argc, char **argv) {
     ok(api.SetConfigVariable((std::string("rtx.native.pathtrace.") + name).c_str(), value));
   };
   config("sharc", "0");
+  // Found from the camera's first frames otherwise: that began the
+  // accumulation anew when the pipelines were ready at once.
+  config("volumetricUpAxis", "2");
   // The sheets here trace their own indirect light, whatever the default.
   config("translucentIndirect", "1");
   config("localLights", "0");
