@@ -1270,11 +1270,14 @@ bool portalTeleport(uint surface,vec3 p,inout vec3 origin,inout vec3 direction,i
 // on from its partner, as a camera ray does, so what lies past the portal
 // lights what is in front of it (a window onto another place).
 Hit secondaryHit(vec3 origin,vec3 direction) {
-  traceMask=bounceMask();Hit hit=closest(origin,direction,1e30,false);
+  traceMask=bounceMask();Hit hit;
   uint portals=0u,chain=0u;
-  while(hit.t<1e30&&hit.surface>=0&&
-        portalTeleport(uint(hit.surface),hit.p,origin,direction,portals,chain,frame.rayPortalConfig.z))
+  // One site of the walk for the ray and for what it becomes past a portal.
+  for(;;) {
     hit=closest(origin,direction,1e30,false);
+    if(!(hit.t<1e30&&hit.surface>=0&&
+         portalTeleport(uint(hit.surface),hit.p,origin,direction,portals,chain,frame.rayPortalConfig.z)))break;
+  }
   traceMask=cameraMask;return hit;
 }
 // (Also in the volume update pass: its cells' sun and sky rays pass portals.)

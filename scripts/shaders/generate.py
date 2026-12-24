@@ -435,6 +435,17 @@ def _software_stages():
 
 _software_stages()
 
+# What spirv-opt does to a software twin: -O's passes within each function,
+# none that inlines. -O itself runs out of IDs and memory with the traversal
+# inlined at every query site, and the driver, which inlines them all, takes
+# twice as long over glslang's own output (docs/features/software-ray-query.md).
+SOFTWARE_PASSES = ['--eliminate-dead-functions', '--private-to-local', '--eliminate-local-single-block',
+                   '--eliminate-local-single-store', '--eliminate-dead-code-aggressive', '--scalar-replacement=100',
+                   '--convert-local-access-chains', '--eliminate-local-single-block', '--eliminate-local-single-store',
+                   '--ssa-rewrite', '--ccp', '--eliminate-dead-code-aggressive', '--eliminate-dead-branches',
+                   '--merge-blocks', '--simplify-instructions', '--redundancy-elimination', '--vector-dce',
+                   '--eliminate-dead-inserts', '--eliminate-dead-code-aggressive', '--compact-ids']
+
 
 def depfile_inputs(text):
     """Decode glslang's Make paths before resolving Windows drive letters."""
@@ -523,9 +534,12 @@ def compile_stage(backend, stage, temporary, cache, identity, statistics, pool):
     peak = glslang(['--target-env', environment, *defines, '-I' + str(ROOT/'third_party/nrd/Shaders'),
                     '-I' + str(ROOT/'third_party/sharc/include'), str(source)], binary)
     optimization = None
-    # The software twins are not optimized: with the traversal inlined at each
-    # of the megakernel's query sites, spirv-opt -O runs out of IDs and memory.
+    # The software twins are optimized within their functions only: with the
+    # traversal inlined at each of the megakernel's query sites, spirv-opt -O
+    # runs out of IDs and memory.
     software = backend == 'pathtrace' and stage in SOFTWARE_STAGES
+    if OPTIMIZE and software:
+        optimization = SOFTWARE_PASSES
     if OPTIMIZE and not software and (backend in OPTIMIZED or backend in INLINED or (backend, stage) in INLINED_STAGES):
         if backend == 'pathtrace':
             # Optimize per-function without exhaustive inlining so specialization
@@ -545,7 +559,7 @@ def compile_stage(backend, stage, temporary, cache, identity, statistics, pool):
         runs = optimization_runs(backend, optimization)
         for i, flags in enumerate(runs):
             optimized = binary.with_suffix(f'.opt{i}.spv')
-            used = pool.run(estimate_segment(backend, stage, statistics, i, len(runs)),
+            used = pool.run(2**30 if software else estimate_segment(backend, stage, statistics, i, len(runs)),
                             ['spirv-opt', *flags, '--target-env=' + environment, str(binary), '-o', str(optimized)])
             segments.append(used)
             binary = optimized

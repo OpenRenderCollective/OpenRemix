@@ -48,10 +48,12 @@ uses it, and those stay off there.
 - One traversal stack serves every query of a shader. A stack in each query
   gave each of the megakernel's 132 inlined query sites its own storage: on a
   Quadro T1000 the tracing passes took 31.8 ms with it and 13.2 ms without.
-- The twins are not optimized: `spirv-opt -O` runs out of IDs and memory on
-  them (27 GB reached). The driver's first compile of a stage takes minutes
-  and is cached; frames are rasterized until the requested configuration is
-  ready.
+- The twins are optimized within each function and nothing is inlined
+  (`SOFTWARE_PASSES` in `scripts/shaders/generate.py`): `spirv-opt -O` runs
+  out of IDs and memory on them (27 GB reached). The driver inlines every
+  call itself; its first compile of a stage takes minutes and is cached, and
+  frames are rasterized until the requested configuration is ready. See the
+  measurements below for what was tried.
 - The static and the dynamic scene share one query call site
   (`SOFTWARE_SCENES` in `pathtrace.comp`): a loop over the structure mask
   where the hardware stages query each scene in turn. The traversal is
@@ -100,6 +102,34 @@ in the configuration directory writes each pipeline's compile time to
 | a query site for each scene | 402 s | single-sheet transparency 398 s, indirect 165 s | 12.4 ms |
 | one site for both | 185 s | single-sheet transparency about 184 s, indirect 81 s | 9.9 ms |
 | and one query and one Hit site in `closest()` | 72 s | indirect and local lighting 32 s | 8.6 ms |
+
+A month of work on the path tracer later (December 2026) the same run took
+484 s: the stages had grown 1.5 to 2.5 times (the single-sheet transparency
+stage alone compiled for 483 s, 0.54 million instructions once inlined, the
+traversal 30 times). Timed on that stage by itself:
+
+| module | driver compile |
+|---|---|
+| glslang's output, as shipped until then | 326 to 369 s |
+| optimized within each function (`SOFTWARE_PASSES`) | 163 s |
+| the same with debug names stripped, or returns merged | 162 s, 173 s |
+| functions under 300 instructions inlined by `spirv-opt -O`, the others by the driver | 185 s |
+| the same at 1000 instructions | 348 s |
+| every function `DontInline` | 95 s |
+| one function `DontInline` (the traversal, or one of `main`'s callees) | over 900 s |
+
+The driver honours `DontInline`, and a frame of the bench scene then takes
+110 s instead of 45 ms: no use. With `SOFTWARE_PASSES` the first traced
+frame comes after 270 s (single-sheet transparency 254 s, on the critical
+path by itself), and the frame takes 22 ms where it took 45 (the separate
+indirect pass 12.2 ms from 32.5). With one site of the walk in `nextLayer`,
+one `nextLayer` in the layers' loop and one in `secondaryHit` (0.44 million
+instructions in that stage, the traversal 24 times) it came after 177 s,
+and after 136 s (that stage 121 s, the frame 18.8 ms) on the tree whose
+pipelines specialize paint and displacement away. What is left in that
+stage twice: `cameraHit` in `primarySurface` and in `thickSheet`,
+`closestGeometry` (the composition's depth and the opaque depth behind
+sheets), `shadow` in the sheet's own lighting.
 
 Six workers compile for all of that time; ten made it slower (429 s). The
 lean variants added 39 minutes of compile summed over the workers after the
