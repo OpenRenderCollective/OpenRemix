@@ -2223,10 +2223,18 @@ float cacheDirectionWeight(Hit hit,vec3 total,vec3 specular) {
 }
 float cacheFootprint(Hit origin) {
   if(!origin.pbr)return 1;
-  // SHARC integration guide's GGX cone diameter / distance. The mixture
-  // estimator carries both lobes, so use its narrower (specular) footprint.
+  // SHARC integration guide's GGX cone diameter / distance.
   float alpha2=pow(origin.rm.x,4);
   return min(1,2*sqrt(.5*alpha2/max(1-alpha2,1e-6)));
+}
+// A bounce dominated by the diffuse lobe spans the hemisphere (1.0); only
+// specular-dominated directions keep the narrow GGX cone. Using this for
+// mixture sampling (DLSS-RR primary lobe=-1, and all secondary bounces) keeps
+// sharp reflections crisp while letting diffuse bounces off glossy PBR
+// surfaces query SHARC instead of ping-ponging inside enclosed rooms.
+float bounceFootprint(Hit origin,float specularShare) {
+  if(!origin.pbr)return 1;
+  return mix(1.,cacheFootprint(origin),clamp(specularShare,0.,1.));
 }
 // The cache cell of a hit: hashed slightly above the surface along its
 // geometric normal facing the viewer. Axis-aligned walls often lie exactly on
@@ -2377,7 +2385,7 @@ bool wavefrontSkyTraining=false;uint wavefrontSkyFace=0u,wavefrontSkyKey=0u,wave
 struct PathState {
   vec3 origin,direction,throughput,emissiveWeight,result,previousVertex,specularWeight,weight;
   vec3 factor; // the first vertex's material factor (roulette)
-  float pathDistance,diffuseMotion,footprintScale,specularShare;
+  float pathDistance,diffuseMotion,footprintScale,footprint,specularShare;
   uint rouletteState,bounce,layers;
   bool atPrimary,dead,shortPath,going;
   bool dispersed; // the path passes one colour alone (dispersedIndex)
@@ -2508,12 +2516,14 @@ PathState pathStart(Hit primary,inout int lobe,inout float probability,bool ligh
   }
   s.result=result;
   s.previousVertex=primary.p;
-  // A diffuse-lobe ray has the footprint of a diffuse surface.
+  // A diffuse-lobe ray has the footprint of a diffuse surface (including
+  // mixture sampling under DLSS-RR where lobe == -1).
 #ifdef SHARC_QUERY
-  s.footprintScale=lobe==0?1.:cacheFootprint(primary);
+  s.footprintScale=bounceFootprint(primary,s.specularShare);
 #else
   s.footprintScale=1;
 #endif
+  s.footprint=0;
   s.diffuseMotion=0;
   s.bounce=0;s.layers=0;s.dispersed=false;
   s.atPrimary=lightPrimary;
@@ -2636,22 +2646,23 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
 #endif
 #ifdef SHARC_QUERY
     vec3 cached;
+    const float pathFootprint=s.footprint+length(hit.p-s.previousVertex)*s.footprintScale;
 #ifdef ORCA_SPARSE_PASS
     // Sparse paths measure the first vertex themselves; only tails use SHARC.
-    if(s.bounce>0&&cacheRadiance(hit,length(hit.p-s.previousVertex)*s.footprintScale,false,cached)) {
+    if(s.bounce>0&&cacheRadiance(hit,pathFootprint,false,cached)) {
 #else
     // A short path takes the cache however narrow it is, except at the first
     // hit of a reflection sharper than the cell there: a smooth sheet (glass)
     // would mirror the cells themselves, squares of light over the reflected
     // room. That hit is lit directly and the path goes one segment further,
     // where the cache answers under the hit's own scattering.
-    const float pathFootprint=length(hit.p-s.previousVertex)*s.footprintScale;
     if(s.shortPath&&s.bounce==0&&((frame.sharcConfig.x&1u)!=0u||frame.sharcConfig.w!=0u)&&
        (frame.sharcConfig.x&8u)==0u&&cacheSurface(hit)&&!cacheFootprintFits(hit,pathFootprint))shortEnds=false;
     if(cacheRadiance(hit,pathFootprint,shortEnds,cached)) {
 #endif
       s.result+=s.throughput*cached;profilePath(7u);break; // Cached outgoing radiance already includes this hit's direct light.
     }
+    s.footprint=pathFootprint;
 #endif
     }
     // The one direct() call: the primary's own light, or a vertex's. Its
@@ -2706,18 +2717,19 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
     s.emissiveWeight=pathEmissiveSpecular(hit)?s.throughput*hitSpecular:vec3(0);
     emissiveSpecularFromPaths=savedFromPaths;
     // A diffusely sampled continuation ends the distance as well.
+    const float hitSpecularShare=dot(hitSpecular,luma)/max(dot(hitWeight,luma),1e-20);
 #if defined(WAVEFRONT_DEFER_SHADOWS) && WAVEFRONT_PASS==3
     {
-      const float sampledMotion=1-dot(hitSpecular,luma)/max(dot(hitWeight,luma),1e-20);
+      const float sampledMotion=1-hitSpecularShare;
       s.diffuseMotion+=sampledMotion;
       if(wavefrontLocalPending)wavefrontLocalSampled(sampledMotion);
     }
 #else
-    s.diffuseMotion+=1-dot(hitSpecular,luma)/max(dot(hitWeight,luma),1e-20);
+    s.diffuseMotion+=1-hitSpecularShare;
 #endif
     s.throughput*=hitWeight;s.previousVertex=hit.p;s.origin=offsetRay(hit.p,hit.ng);leavingNormal=hit.ng;s.layers=0;
 #ifdef SHARC_QUERY
-    s.footprintScale=cacheSpread(s.footprintScale,cacheFootprint(hit));
+    s.footprintScale=cacheSpread(s.footprintScale,bounceFootprint(hit,hitSpecularShare));
 #endif
     if(!any(greaterThan(s.throughput,vec3(0)))){profilePath(6u);break;}
     if(enableRussianRoulette&&frame.pathConfig.x!=0&&s.bounce>=frame.pathConfig.y) {
@@ -3004,7 +3016,8 @@ void updateCache(ivec2 pixel) {
     vec3 weight=materialSample(hit,direction,specularWeight);
     if(store)SharcSetRadianceDirectionWeight(state,cacheDirectionWeight(hit,weight,specularWeight));
     SharcSetThroughput(state,weight);
-    previousVertex=hit.p;footprintScale=cacheSpread(footprintScale,cacheFootprint(hit));
+    const float updateSpecularShare=dot(specularWeight,vec3(.2126,.7152,.0722))/max(dot(weight,vec3(.2126,.7152,.0722)),1e-20);
+    previousVertex=hit.p;footprintScale=cacheSpread(footprintScale,bounceFootprint(hit,updateSpecularShare));
     origin=offsetRay(hit.p,hit.ng);leavingNormal=hit.ng;layers=0;
     if(!any(greaterThan(weight,vec3(0))))break;
   }
@@ -3260,7 +3273,7 @@ void storePath(uint index,PathState s) {
   wavefrontStore(4u,index,uvec4(packHalves(s.emissiveWeight.r,s.emissiveWeight.g),packHalves(s.emissiveWeight.b,coneSpread),
                                packHalves(s.diffuseMotion,s.footprintScale),leaving?packSnorm2x16(encodeGeometricNormal(leavingNormal)):0u));
   wavefrontStore(5u,index,uvec4(packHalves(previous.x,previous.y),packHalves(previous.z,s.factor.r),
-                               packHalves(s.factor.g,s.factor.b),floatBitsToUint(coneWidth)));
+                               packHalves(s.factor.g,s.factor.b),packHalves(coneWidth,s.footprint)));
 }
 // traced: the pixel has a path (else only rng is set).
 PathState loadPath(uint index,out bool traced) {
@@ -3281,7 +3294,8 @@ PathState loadPath(uint index,out bool traced) {
   leavingNormal=(flags&32u)!=0u?decodeGeometricNormal(unpackSnorm2x16(c.w)):vec3(0);
   c=wavefrontLoad(5u,index);
   h0=unpackHalf2x16(c.x);h1=unpackHalf2x16(c.y);h2=unpackHalf2x16(c.z);
-  s.previousVertex=s.origin+vec3(h0,h1.x);s.factor=vec3(h1.y,h2);coneWidth=uintBitsToFloat(c.w);
+  vec2 h3=unpackHalf2x16(c.w);
+  s.previousVertex=s.origin+vec3(h0,h1.x);s.factor=vec3(h1.y,h2);coneWidth=h3.x;s.footprint=h3.y;
   return s;
 }
 // Whether the path takes another step (the trace kernel's ray first).
