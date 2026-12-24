@@ -271,6 +271,9 @@ bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
 // color: what the surface reflects. self: the part of its colour that emits
 // instead (remixapi_MaterialInfoSelfIlluminationEXT), set with the emission.
 struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; vec2 reliefUv; uvec2 relief; uint layers; vec3 sheen; vec4 coat; vec3 coatN; vec3 specularColor; vec3 shape; vec3 tangent; vec4 glass; vec3 under; vec2 optic; vec4 scatter; vec3 coatT; };
+// Multiplicative paint over a translucent surface (closest()'s tint: a crack or
+// a bullet hole on a window): it only colours what is seen through it.
+bool paintTint(Hit hit) { return hit.tinted&&hit.decalMode!=0u; }
 // An additively blended layer (scene.glsl additiveHit): zero coverage, its
 // emission added whole and everything behind it passed. A coverage layer
 // never has zero coverage (visibleAlpha; the G-buffer keeps at least 1/255).
@@ -4722,6 +4725,9 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
   // The front layer is a painted sheet: the first glass behind it (its pane)
   // is the one whose faint reflection is followed, as a front pane's is.
   bool painted=false;
+  // Multiplicative paint in front of all (paintTint): not a layer of its own,
+  // it tints what the glass behind it passes and reflects alike.
+  bool tintFront=false;
 
   rng=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x70737274u));
 
@@ -4798,6 +4804,14 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
     }
 
     // Phase 0: primary surface resolution (PSTR).
+    // (One tint holds every layer of paint there: the next query passes them,
+    // passOriginPaint.)
+    if(primarySteps==0u&&!tintFront&&hit.t<1e30&&paintTint(hit)) {
+      tintFront=true;
+      totalDist+=hit.t;throughput*=hit.color.rgb;
+      qOrigin=offsetRay(hit.p,-hit.ng);
+      continue;
+    }
     if(primarySteps==0u) {
       if(hit.t>=1e30||!hit.blended||additiveLayer(hit)||emitsOnly(hit))return uvec4(0);
       // True optical translucent interfaces (measured dielectric glass sheets
@@ -5031,7 +5045,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       // as primary opaque so it gets full primary lighting and zero sheet passes.
       hit.color.a=1;
       storePrimary(pixel,hit,1+(step==0u&&frontViewModel?8:0));
-      psrResult=(step==0u&&!hasSecondary)?uvec4(0):planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
+      psrResult=(step==0u&&!hasSecondary&&!tintFront)?uvec4(0):planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
       primaryStored=true;
       if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
       break;
@@ -5121,6 +5135,15 @@ void replaceMirror(ivec2 pixel) {
     return;
   }
   const bool painted=imageLoad(primaryNormal,pixel).w==4;
+  Hit mirror;
+  // Paint is resolved first: multiplicative paint over glass (paintTint) goes
+  // the glass's way, or its quad stood out as a square of the pane without
+  // the reflection around it. (One call of replaceTranslucent: it is inlined.)
+  bool tintedSheet=false;
+  if(painted) {
+    mirror=rasterPrimary(pixel,origin);
+    tintedSheet=(temporal.translucency.z&4u)!=0u&&mirror.t<1e30&&paintTint(mirror);
+  }
   {
     // A sheet (the G-buffer's kinds 2, 3 and 5: blended, tinted, measured) is
     // no mirror: optical glass and water (kinds 3 and 5) use dual-branch PSR,
@@ -5129,7 +5152,7 @@ void replaceMirror(ivec2 pixel) {
     float kind=rawKind;
     if(kind>=16)kind-=16;
     if(kind>=8)kind-=8;
-    if(kind==2||kind==3||kind==5) {
+    if(kind==2||kind==3||kind==5||tintedSheet) {
       bool runPsr=(temporal.translucency.z&4u)!=0u;
       if(runPsr&&kind==2) {
         // Glossy PBR alpha-blended glass (e.g. Source $translucent 1 + $envmap
@@ -5140,11 +5163,15 @@ void replaceMirror(ivec2 pixel) {
         runPsr=(rough>=0&&rough<=.45)||
                (temporal.hitDistance.w!=0&&imageLoad(primaryAlbedo,pixel).a>0);
       }
-      imageStore(psrMirror,pixel,runPsr?replaceTranslucent(pixel,origin,direction,rawKind):uvec4(0));
-      return;
+      uvec4 replaced=runPsr?replaceTranslucent(pixel,origin,direction,rawKind):uvec4(0);
+      // (A tint over a sheet that is not replaced stays a tint: stored below.)
+      if(!tintedSheet||replaced.w!=0u) {
+        imageStore(psrMirror,pixel,replaced);
+        return;
+      }
     }
   }
-  Hit mirror=rasterPrimary(pixel,origin);
+  if(!painted)mirror=rasterPrimary(pixel,origin);
   uvec4 packed=uvec4(0);
   if((temporal.translucency.z&1u)!=0u&&mirror.t<1e30&&!mirror.blended&&!mirror.decal&&deltaSurface(mirror)) {
     vec3 reflected=reflect(-mirror.wo,mirror.n);
