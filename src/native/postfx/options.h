@@ -37,27 +37,6 @@ namespace remix::postfx {
     bool skyMask = false;
   };
 
-  // Lens flares (postfx/lens_flare.h): the ghosts of bright lights, traced
-  // through a lens's surfaces.
-  struct LensFlareOptions {
-    float intensity = 1; // 1: what the lens really reflects
-    uint32_t lens = 0;   // a built-in one (optics::builtin)
-    std::string path;    // a prescription file in its place; empty: none
-    // What flares: luminance after exposure above threshold, each pixel capped
-    // at limit (before exposure; 0: no cap).
-    float threshold = 4, limit = 0;
-    uint32_t lights = 4, ghosts = 48; // the most at once, of each
-    // The surfaces' anti-reflection coating (0: bare glass), the wavelength it
-    // is made for (nm), and how much that differs between surfaces.
-    float coating = 1, coatingWavelength = 550, coatingVariation = .15f;
-    float dispersion = 1; // 1: the glasses' own
-    // The aperture: f-number, blades (below 3: a circle), their bow toward the
-    // circle and rotation in degrees.
-    float stop = 4;
-    uint32_t blades = 6;
-    float roundness = .1f, rotation = 15;
-  };
-
   // Renderer-neutral inputs to the shared exposure/bloom/display preparation.
   // Meter inputs and their interpretation remain explicit at initialization.
   struct Options {
@@ -71,8 +50,6 @@ namespace remix::postfx {
     float chromaticAberrationAmount = .002f;
     bool convolutionBloom = false;
     ConvolutionOptions convolution;
-    bool lensFlare = false;
-    LensFlareOptions flare;
   };
   // Both renderer option types use this mapping. Effects without renderer
   // controls stay disabled, rather than inheriting another renderer's defaults.
@@ -120,25 +97,6 @@ namespace remix::postfx {
       c.kernelPath = source.convolutionKernelPath;
       c.kernelIsAperture = source.convolutionKernelIsAperture;
       c.skyMask = source.convolutionSkyMask;
-    }
-    if constexpr (requires { source.lensFlare; }) {
-      result.lensFlare = source.lensFlare;
-      auto &f = result.flare;
-      f.intensity = source.lensFlareIntensity;
-      f.lens = source.lensFlareLens;
-      f.path = source.lensFlareLensPath;
-      f.threshold = source.lensFlareThreshold;
-      f.limit = source.lensFlareLimit;
-      f.lights = source.lensFlareLights;
-      f.ghosts = source.lensFlareGhosts;
-      f.coating = source.lensFlareCoating;
-      f.coatingWavelength = source.lensFlareCoatingWavelength;
-      f.coatingVariation = source.lensFlareCoatingVariation;
-      f.dispersion = source.lensFlareDispersion;
-      f.stop = source.lensFlareStop;
-      f.blades = source.lensFlareBlades;
-      f.roundness = source.lensFlareRoundness;
-      f.rotation = source.lensFlareRotation;
     }
     return result;
   }

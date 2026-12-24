@@ -367,27 +367,6 @@ namespace remix::config {
                             s.trace.convolutionKernelPath = std::string(text);
                             return true;
                           }});
-        TRACE(lensFlare, 0, 1);
-        TRACE(lensFlareIntensity, 0, 1000);
-        TRACE(lensFlareLens, 0, 2);
-        TRACE(lensFlareThreshold, 0, 1e4);
-        TRACE(lensFlareLimit, 0, 1e6);
-        TRACE(lensFlareLights, 1, 8);
-        TRACE(lensFlareGhosts, 1, 128);
-        TRACE(lensFlareCoating, 0, 1);
-        TRACE(lensFlareCoatingWavelength, 380, 780);
-        TRACE(lensFlareCoatingVariation, 0, .5);
-        TRACE(lensFlareDispersion, 0, 8);
-        TRACE(lensFlareStop, .5, 64);
-        TRACE(lensFlareBlades, 0, 32);
-        TRACE(lensFlareRoundness, 0, 1);
-        TRACE(lensFlareRotation, -360, 360);
-        result.push_back({"rtx.native.pathtrace.lensFlareLensPath",
-                          [](const Settings &s) { return s.trace.lensFlareLensPath; },
-                          [](Settings &s, std::string_view text) {
-                            s.trace.lensFlareLensPath = std::string(text);
-                            return true;
-                          }});
         TRACE(motionBlur, 0, 1);
         TRACE(motionBlurShutter, 0, 1);
         TRACE(motionBlurSamples, 3, 64);

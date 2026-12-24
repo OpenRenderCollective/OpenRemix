@@ -104,9 +104,6 @@ namespace remix {
                 VkExtent2D skyExtent = {}, int firstLayer = 0, int lastLayer = 3,
                 int part = 0); // Inside render pass, before ImGui.
 
-    // Whether the last prepare() made draws of these layers.
-    bool hasDraws(int firstLayer, int lastLayer) const;
-
     // Masked overlays (remixapi_InstanceInfoMaskEXT, masked UI commands).
     // maskRuns: coverage passes the last prepare() made; zero when the frame
     // has none. Such a frame records layers 0-1 part 1 (every world draw that
