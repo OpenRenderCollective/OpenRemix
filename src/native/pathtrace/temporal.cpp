@@ -221,6 +221,7 @@ namespace remix {
     temporalLayout = VK_NULL_HANDLE;
     denoiser.reset();
     postAttempted = false;
+    prewarmConfigurationsPending = false;
     postFailure.clear();
   }
   void PathTracer::Gpu::beginFrame(const TraceOptions &options) {
@@ -326,12 +327,22 @@ namespace remix {
         // The camera fog pass (the base layout's, as without the denoiser):
         // the composition stages compose no media without it.
         requests.push_back({trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false});
+        // Prefetch sheet-tile composition passes on idle workers during Wave 1
+        // so Frame 1 gets them without waiting (never blocks activation).
+        if (options.sheetTiles) {
+          requests.push_back(
+              {trace::Stage::sheetTiles, layout, &sheetTiles.classify, false, false, false, false, false, true});
+          requests.push_back({trace::Stage::plainCompositionTemporal, temporalLayout, &sheetTiles.plainTemporal, false,
+                              false, false, false, false, true});
+          requests.push_back({trace::Stage::frontCompositionTemporal, temporalLayout, &sheetTiles.frontTemporal, false,
+                              false, false, false, false, true});
+        }
         // The wavefront kernels compile with the pass they replace.
         if (separateIndirect && options.wavefrontIndirect && options.samples == 1)
           for (const auto &request : wavefrontRequests())
             requests.push_back(request);
         awaitLightingPipelines(requests);
-        prewarmTemporalConfigurations(separateIndirect);
+        prewarmConfigurationsPending = lightingOptions.precompileConfigurations;
         denoiser = std::move(next);
         return;
       } catch (VkResult r) {
@@ -683,10 +694,10 @@ namespace remix {
     auto make = [&](trace::Stage stage, VkPipeline *out) {
       // The multi-sheet pass compiles in the background: the composition
       // pass composes layered pixels from the front sheet's light meanwhile.
-      requests.push_back({lightingStage(stage), temporalLayout, out,
-                          out == t.opaque || out == t.splitDirect || out == t.indirect, true, out == t.splitDirect,
-                          out != t.psr && out != t.frontGuides, separateIndirect && out == t.opaque,
-                          out == t.transparency});
+      requests.push_back(
+          {lightingStage(stage), temporalLayout, out, out == t.opaque || out == t.splitDirect || out == t.indirect,
+           true, out == t.splitDirect, out != t.psr && out != t.frontGuides, separateIndirect && out == t.opaque,
+           out == t.transparency, out == t.opaque || out == t.splitDirect, out == t.opaque || out == t.sheet});
     };
     // The separate indirect pass and its consumer compile together.
     if (separateIndirect && !*t.indirect)
@@ -703,7 +714,8 @@ namespace remix {
       make(trace::Stage::sigmaTemporal, t.opaque);
     else
       make(trace::Stage::temporal, t.opaque);
-    make(trace::Stage::temporalTransparency, t.transparency);
+    if (!lightingOptions.layerReuse)
+      make(trace::Stage::temporalTransparency, t.transparency);
     make(trace::Stage::frontGuides, t.frontGuides);
     make(trace::Stage::psr, t.psr);
     make(trace::Stage::psrShade, t.psrShade);
@@ -734,15 +746,19 @@ namespace remix {
     const TemporalTargets targets{&scratch[0], &scratch[1], &scratch[2], &scratch[3], &scratch[4],  &scratch[5],
                                   &scratch[6], &scratch[7], &scratch[8], &scratch[9], &scratch[10], &scratch[11]};
     std::vector<LightingRequest> requests;
-    // Split lighting implies local lights; ReSTIR and confidence ride along.
+    const bool allowSplit = lightingOptions.emissiveLights || lightingOptions.restir;
+    const bool allowRestir = lightingOptions.restir;
     const bool kinds[][3] = {{true, true, true},   {true, false, true},  {false, true, true},
                              {false, false, true}, {false, true, false}, {false, false, false}};
-    for (const auto &[split, sigma, local] : kinds)
-      for (auto &request :
-           temporalRequests(split, sigma, local, split, postCapabilities.reblurShSupported, separateIndirect, targets))
+    for (const auto &[split, sigma, local] : kinds) {
+      if (split && !allowSplit)
+        continue;
+      for (auto &request : temporalRequests(split, sigma, local, split && allowRestir,
+                                            postCapabilities.reblurShSupported, separateIndirect, targets))
         if (std::none_of(requests.begin(), requests.end(),
                          [&](const LightingRequest &r) { return r.stage == request.stage; }))
           requests.push_back(request);
+    }
     prewarmingLighting = true;
     struct Reset {
       bool &flag;

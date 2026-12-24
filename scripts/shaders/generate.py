@@ -27,9 +27,11 @@ OUTPUT = ROOT / '_work/shaders/src/native'
 # Every file a glslang compile read (--depfile).
 DEPENDENCIES = set()
 _dependencies_lock = threading.Lock()
-# Backends whose SPIR-V is optimized with spirv-opt -O (fully inlined) and stored
-# XZ-compressed in embedded.bin. Inlined modules are ~10x larger, but NVIDIA's
-# driver compiles them about twice as fast; the runtime decompresses on use.
+# Backends whose SPIR-V is optimized with spirv-opt (per-function, without
+# exhaustive inlining) and stored XZ-compressed in embedded.bin. Leaving
+# function boundaries intact keeps SPIR-V 5-10x smaller so Vulkan specialization
+# constants prune dead branches before the driver's own inliner runs, cutting
+# cold compile times ~1.6x and GPU local-memory spills 2-9x.
 OPTIMIZED = {'pathtrace'}
 # Offline transport benefits from inlining too, but retains its word-array ABI.
 INLINED = {'bake'}
@@ -58,6 +60,10 @@ O_PASSES = ['--wrap-opkill', '--eliminate-dead-branches', '--merge-return', '--i
             '--eliminate-dead-branches', '--simplify-instructions', '--if-conversion', '--copy-propagate-arrays',
             '--reduce-load-size', '--eliminate-dead-code-aggressive', '--merge-blocks', '--redundancy-elimination',
             '--eliminate-dead-branches', '--merge-blocks', '--simplify-instructions']
+# Per-function performance passes for pathtrace (same as spirv-opt -O without
+# --inline-entry-points-exhaustive and premature --loop-unroll, so specialization
+# constants eliminate dead paths before the driver inlines).
+PATHTRACE_O_PASSES = [p for p in O_PASSES if p not in ('--inline-entry-points-exhaustive', '--loop-unroll')]
 # Split at the two redundancy eliminations, the peaks (10 and 6 GB against 3 GB for the rest).
 O_SEGMENTS = [O_PASSES[:21], O_PASSES[21:22], O_PASSES[22:40], O_PASSES[40:41], O_PASSES[41:]]
 # Whether the tools' spirv-opt is the revision O_PASSES was read from (main()).
@@ -521,14 +527,12 @@ def compile_stage(backend, stage, temporary, cache, identity, statistics, pool):
     # of the megakernel's query sites, spirv-opt -O runs out of IDs and memory.
     software = backend == 'pathtrace' and stage in SOFTWARE_STAGES
     if OPTIMIZE and not software and (backend in OPTIMIZED or backend in INLINED or (backend, stage) in INLINED_STAGES):
-        optimization = ['-O']
         if backend == 'pathtrace':
-            # Inlining combined material paths can exhaust temporary IDs even
-            # when dead-code removal leaves a small final module. Compact the
-            # result before validating it against the normal SPIR-V limits.
-            # The bound only has to hold -O's largest intermediate (its SSA
-            # rewrite takes about twenty IDs for each instruction it leaves).
-            optimization = ['--max-id-bound=268435456', '-O', '--compact-ids']
+            # Optimize per-function without exhaustive inlining so specialization
+            # constants prune dead code before driver inlining and codegen.
+            optimization = ['--max-id-bound=268435456', *PATHTRACE_O_PASSES, '--compact-ids']
+        else:
+            optimization = ['-O']
     recipe = f'{environment} {optimization} {"xz" if backend in OPTIMIZED else "words"}'
     name = stage_cache.key(identity, recipe, binary.read_bytes())
     cached = cache.get(name)
@@ -582,8 +586,7 @@ def estimate_segment(backend, stage, statistics, index, count):
     if largest:
         return margin(largest[index])
     if backend in OPTIMIZED:
-        # The largest stage's (temporal): its segments' peaks, or 11 GB in one run.
-        return (4, 11, 1, 7, 1)[index] * 2**30 if count == len(O_SEGMENTS) else 12 * 2**30
+        return 512 * 2**20
     return 3 * 2**30
 
 

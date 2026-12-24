@@ -115,16 +115,21 @@ namespace remix {
     // specialized so (guidingCapable). A consumer of the separate indirect
     // pass is specialized so from the start (its inline variant is the
     // fallback).
+    const bool baseSubsurface = software || lightingOptions.subsurface;
+    const bool baseDisplacement = software || lightingOptions.displacement.on();
     const VkSpecializationMapEntry baseEntries[] = {{1, 0, sizeof(VkBool32)},
                                                     {12, sizeof(VkBool32), sizeof(VkBool32)},
-                                                    {9, 2 * sizeof(VkBool32), sizeof(VkBool32)}};
-    std::vector<std::array<VkBool32, 3>> baseConstants;
+                                                    {9, 2 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                    {15, 3 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                    {19, 4 * sizeof(VkBool32), sizeof(VkBool32)}};
+    std::vector<std::array<VkBool32, 5>> baseConstants;
     for (const auto &request : requests)
       baseConstants.push_back({VkBool32(request.supportsGuiding), VkBool32(lightingOptions.shadowEarlyOut),
-                               VkBool32(request.separateIndirect)});
+                               VkBool32(request.separateIndirect), VkBool32(baseSubsurface),
+                               VkBool32(baseDisplacement)});
     std::vector<VkSpecializationInfo> baseSpecializations;
     for (const auto &constants : baseConstants)
-      baseSpecializations.push_back({3, baseEntries, sizeof(constants), constants.data()});
+      baseSpecializations.push_back({5, baseEntries, sizeof(constants), constants.data()});
     // Embedded stages decompress on first use; decode the batch concurrently.
     std::vector<std::future<trace::ShaderCode>> decoding;
     for (const auto &request : requests)
@@ -161,8 +166,12 @@ namespace remix {
       entry.supportsGuiding = requests[i].supportsGuiding;
       entry.supportsRoulette = requests[i].supportsRoulette;
       entry.splitDirect = requests[i].splitDirect;
+      entry.supportsSplit = requests[i].supportsSplit || requests[i].splitDirect;
+      entry.supportsSplitPrimary = requests[i].supportsSplitPrimary;
       entry.baseEarlyOut = lightingOptions.shadowEarlyOut;
       entry.baseSeparateIndirect = requests[i].separateIndirect;
+      entry.baseNoSubsurface = !baseSubsurface;
+      entry.baseNoDisplacement = !baseDisplacement;
       entry.variants = requests[i].variants;
       return entry;
     };
@@ -170,10 +179,11 @@ namespace remix {
       // Another configuration's pipelines (prewarmTemporalConfigurations):
       // compiled on idle workers, kept by the pipeline service, never awaited.
       pipeline::prefetchComputePipelines(device, uint32_t(infos.size()), infos.data(), true);
+      const bool prewarmSplitRoles = lightingOptions.emissiveLights || lightingOptions.restir;
       for (size_t i = 0; i < requests.size(); ++i)
         if (requests[i].variants) {
           auto source = describe(i);
-          prewarmLightingVariants(source, true);
+          prewarmLightingVariants(source, prewarmSplitRoles);
         }
       return;
     }

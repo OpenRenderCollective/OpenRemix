@@ -169,10 +169,10 @@ namespace remix::pipeline {
         // A Background job: for a helper with no Parallel job to take, or the
         // first worker with nothing queued at all (a waiting Serial job must
         // not wait for it too).
-        // Two workers (one with few) stay out of Background work, so a
-        // compile wanted now never waits for a prewarmed one to finish.
+        // Keep half the workers free from Background work, so a compile wanted
+        // now (scene variants, frame-1 passes) never waits behind prewarms.
         auto takeBackground = [&] {
-          const auto limit = std::max<size_t>(1, workers.size() > 2 ? workers.size() - 2 : 1);
+          const auto limit = std::max<size_t>(1, workers.size() / 2);
           return !background.empty() && active.size() - foregroundActive < limit &&
                  (!primary || std::none_of(
                                   pending.begin(), pending.end(),

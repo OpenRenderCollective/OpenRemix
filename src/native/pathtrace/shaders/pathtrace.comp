@@ -1255,10 +1255,10 @@ void endNextLayer(){tieStep=rayOnly;rayMinimum=0;rayOnly=false;} // (layerOnlyKe
 // raster's depth test kept in front. A ray the layers bend (`straight` false:
 // a thick body's refraction) or a dielectric sheet's goes on from the layer.
 Hit nextLayer(Hit hit,vec3 from,vec3 direction,bool straight) {
-  if(!straight||hit.sheetIndex!=0u)return cameraHit(sheetOrigin(hit,direction),direction);
-  beginNextLayer(hit,from,direction);
-  Hit next=cameraHit(from,direction);
-  endNextLayer();
+  bool stepped=straight&&hit.sheetIndex==0u;
+  if(stepped)beginNextLayer(hit,from,direction);
+  Hit next=cameraHit(stepped?from:sheetOrigin(hit,direction),direction);
+  if(stepped)endNextLayer();
   return next;
 }
 // Bounce rays may ignore blended layers (frame.pathConfig.w; see
@@ -7099,11 +7099,7 @@ void main() {
     // behind it: nothing to light, no transmittance.
     if(additiveLayer(hit)) {
       transparent+=tint*hit.emission;
-#ifndef SINGLE_FRONT_PASS
-      if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
-#endif
-      continue;
-    }
+    } else {
     const vec3 entering=layerDirection;
     vec3 surfaceSpecular=vec3(0);
 #ifdef SINGLE_SHEET_PASS
@@ -7207,6 +7203,7 @@ void main() {
       transparent+=tint*(sheetSpecular+hit.color.a*(surfaceLight-sheetSpecular));
       tint*=through;opacityProduct*=hit.sheetIndex!=0u?dot(through,vec3(.2126,.7152,.0722)):1-hit.color.a;
     straight=straight&&layerDirection==entering;
+    }
 #ifndef SINGLE_FRONT_PASS
     if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
 #endif

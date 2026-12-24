@@ -668,19 +668,17 @@ void splitLocalLighting(Hit hit,uint state,uint samples,out vec3 torch,out vec3 
     uint phase=hash(frame.config.z+i*0x9e3779b9u)&1u;
     bool chooseTorch=frame.splitLocal.x==2||!both||((uint(shadingPixel.x)+uint(shadingPixel.y)+phase)&1u)==0u;
     float scale=frame.splitLocal.x==1&&both?2:1;
-    if(hasTorch&&chooseTorch) {
+    [[dont_unroll]] for(uint family=0u;family<2u;++family) {
+      bool run=family==0u?(hasTorch&&chooseTorch):(hasEmission&&(frame.splitLocal.x==2||!both||!chooseTorch));
+      if(!run)continue;
       float distance;vec3 specular;
-      vec3 value=familyLocalLighting(LightNodes(frame.torchNodes),LightEmitters(frame.torchEmitters),
-          hit,hash(state^0x746f7263u),distance,false,128u+i*8u,specular,0)*scale;
-      oneTorchSpecular=specular*scale;
-      oneTorch=value;torchDistance+=distance;torchWeight+=distance>0?1:0;
-    }
-    if(hasEmission&&(frame.splitLocal.x==2||!both||!chooseTorch)) {
-      float distance;vec3 specular;
-      vec3 value=familyLocalLighting(LightNodes(frame.emissiveNodes),LightEmitters(frame.emissiveEmitters),
-          hit,hash(state^0xe315ac47u),distance,true,256u+i*8u,specular,0)*scale;
-      oneEmissionSpecular=specular*scale;
-      oneEmission=value;emissionDistance+=distance;emissionWeight+=distance>0?1:0;
+      vec3 value=familyLocalLighting(
+          LightNodes(family==0u?frame.torchNodes:frame.emissiveNodes),
+          LightEmitters(family==0u?frame.torchEmitters:frame.emissiveEmitters),
+          hit,hash(state^(family==0u?0x746f7263u:0xe315ac47u)),distance,family!=0u,
+          (family==0u?128u:256u)+i*8u,specular,0)*scale;
+      if(family==0u){oneTorchSpecular=specular*scale;oneTorch=value;torchDistance+=distance;torchWeight+=distance>0?1:0;}
+      else{oneEmissionSpecular=specular*scale;oneEmission=value;emissionDistance+=distance;emissionWeight+=distance>0?1:0;}
     }
     float limitScale=fireflyScale(hit,oneTorch+oneEmission,frame.firefly.x);
     torch+=oneTorch*limitScale;emission+=oneEmission*limitScale;

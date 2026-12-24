@@ -551,8 +551,12 @@ namespace remix {
       bool supportsRoulette = true;
       bool preferFirstHit = true;
       bool splitDirect = false;          // the split direct pass: combined-mode variants
+      bool supportsSplit = false;        // stage actually uses enableSplitLighting (opaque / splitDirect)
+      bool supportsSplitPrimary = false; // stage uses primaryRole=1/2 when splitPrimary is enabled
       bool baseEarlyOut = false;         // the source's shadowEarlyOut specialization
       bool baseSeparateIndirect = false; // the source consumes the separate indirect pass
+      bool baseNoSubsurface = false;     // the source's subsurfaceCapable=false specialization
+      bool baseNoDisplacement = false;   // the source's displacementCapable=false specialization
       bool variants = true;              // selected through selectLightingPipeline: variants prewarmed
     };
     std::unordered_map<VkPipeline, LightingPipeline> lightingPipelines;
@@ -584,7 +588,8 @@ namespace remix {
     // The options the lighting pipelines were last configured with
     // (beginFrame): the settings the scene variants are prewarmed for.
     TraceOptions lightingOptions{};
-    bool prewarmPending = false; // a variant setting changed: prewarm after the frame's requests
+    bool prewarmPending = false;               // a variant setting changed: prewarm after the frame's requests
+    bool prewarmConfigurationsPending = false; // defer cross-configuration prewarm until after first frame
     // On a SHARC-capable device the cache-querying stages are the only
     // lighting family (lightingStage): the query is gated per frame, the
     // registers are the same (168 measured) and the compiles halve.
@@ -1455,9 +1460,11 @@ namespace remix {
       VkPipeline *out = nullptr;
       bool supportsGuiding = true, supportsRoulette = true;
       bool splitDirect = false;
-      bool variants = true;          // selected through selectLightingPipeline: prewarm its variants
-      bool separateIndirect = false; // an opaque pass built as the separate indirect pass's consumer
-      bool background = false;       // compiled off the awaited batch; requested again when needed
+      bool variants = true;              // selected through selectLightingPipeline: prewarm its variants
+      bool separateIndirect = false;     // an opaque pass built as the separate indirect pass's consumer
+      bool background = false;           // compiled off the awaited batch; requested again when needed
+      bool supportsSplit = false;        // stage uses enableSplitLighting (opaque / splitDirect)
+      bool supportsSplitPrimary = false; // stage uses primaryRole=1/2 when splitPrimary is enabled
     };
     // Decompresses and compiles the requests whose pipeline does not exist yet
     // as one batch, concurrently on the compiler workers, and registers each as a lighting

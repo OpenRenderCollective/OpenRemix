@@ -2294,6 +2294,10 @@ namespace remix {
         if (entry.variants)
           prewarmLightingVariants(entry);
     }
+    if (prewarmConfigurationsPending && denoiser) {
+      prewarmConfigurationsPending = false;
+      prewarmTemporalConfigurations(indirectPlanned(options));
+    }
     if (timestamps) {
       vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, timestamps, 3);
       timingPending = true;
