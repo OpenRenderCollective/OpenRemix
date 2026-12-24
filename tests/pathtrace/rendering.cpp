@@ -15,6 +15,7 @@
 namespace {
   void require(bool value, const char *message) {
     if (!value) {
+      std::fflush(stdout);
       std::fprintf(stderr, "%s\n", message);
       std::exit(1);
     }
@@ -49,6 +50,7 @@ int main(int argc, char **argv) {
   // These fixtures measure the unexposed lighting/display contract.
   ok(api.SetConfigVariable("rtx.native.pathtrace.autoExposure", "0"));
   ok(api.SetConfigVariable("rtx.native.pathtrace.bloom", "0"));
+  ok(api.SetConfigVariable("rtx.native.pathtrace.prism", "0"));
   ok(api.SetConfigVariable("rtx.native.pathtrace.upscaler", "off"));
   const bool normalAnimation = argc > 2 && std::string(argv[2]) == "normal-animation";
   if (normalAnimation) {

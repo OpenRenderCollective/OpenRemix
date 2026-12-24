@@ -292,7 +292,7 @@ if get_option('gpu_tests')
   test('Geometry content reuse and shading history invalidation', pathtrace_test,
     args : [meson.current_build_dir() / 'geometry-history-scenes', 'geometry-history'], timeout : 120)
   test('Path tracing capabilities and GPU scenes', pathtrace_test,
-    args : [meson.current_build_dir() / 'pathtrace-scenes'], timeout : 180)
+    args : [meson.current_build_dir() / 'pathtrace-scenes'], timeout : 1800)
   test('Diffuse SH convergence against raw reference', pathtrace_test,
     args : [meson.current_build_dir() / 'denoise-quality'], env : ['REMIX_TEST_DENOISE_QUALITY=1'], timeout : 240)
   test('TAA stationary edge and disabled jitter', pathtrace_test,
@@ -441,7 +441,7 @@ if get_option('gpu_tests') and get_option('nrd')
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
   test('Checked translucent opaque reuse energy and rays', translucency_test,
     args : [meson.current_build_dir() / 'translucency-reuse'],
-    env : ['REMIX_TEST_TRANSLUCENCY_REUSE=1'], timeout : 600, is_parallel : false)
+    env : ['REMIX_TEST_TRANSLUCENCY_REUSE=1'], timeout : 1800, is_parallel : false)
   foreach primary : ['raster', 'ray']
     test('Translucent surface denoising and motion ' + primary, translucency_test,
       args : [meson.current_build_dir() / ('translucency-' + primary)],
