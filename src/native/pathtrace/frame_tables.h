@@ -29,6 +29,7 @@
 #include "pathtrace/tlas_policy.h"
 #include "platform/timing.h"
 #include "platform/workers.h"
+#include "scene/caustic_body.h"
 #include "scene/static_scene.h"
 #include "scene/temporal.h"
 #include "scene/trace_frame.h"
@@ -958,6 +959,13 @@ namespace remix::trace {
       size_t surface = 0, primary = 0, bytes = 0, materials = 0; // materials: first entry in m_placementSlots
     };
 
+    // A surface that bends light together by its shape (scene/caustic_body.h).
+    static bool focuses(const scene::Draw &draw) {
+      const auto &material = *draw.material;
+      return material.transmission && material.causticBody && !material.fogBody && !material.rayPortal &&
+             draw.blend.enabled && !draw.decal && !draw.wound && (!draw.bones || draw.bones->empty()) && draw.surface &&
+             scene::causticBody(*draw.surface).solid;
+    }
     // Whether shadow rays left without wholly blended instances
     // (skipBlendedSecondaryRays, InstanceInput::blended) still meet a blended
     // layer of this instance: one beside an opaque surface or drawing caustics.
@@ -1284,6 +1292,16 @@ namespace remix::trace {
           std::all_of(instance.begin(), instance.end(), [](const auto &surface) {
             return surface.draw.blend.enabled && !surface.draw.decal && !surface.draw.material->caustics;
           })};
+      if (!geometry.deform && !draw.viewModel && !draw.reflectionOnly &&
+          std::any_of(instance.begin(), instance.end(), [](const auto &surface) { return focuses(surface.draw); })) {
+        input.causticSurfaces = uint32_t(groupCount(instance, view));
+        std::copy_n(geometry.buildLow.begin(), 3, input.causticBounds.begin());
+        std::copy_n(geometry.buildHigh.begin(), 3, input.causticBounds.begin() + 3);
+        const auto body = instance.size() == 1 ? scene::causticBody(*draw.surface)
+                                               : scene::CausticBody{true, .5f * geometry.diagonal, 0};
+        input.causticRadius = body.radius;
+        input.causticRound = body.round;
+      }
       input.viewModel = draw.viewModel;
       input.reflectionOnly = draw.reflectionOnly;
       input.cameraOnly = std::all_of(instance.begin(), instance.end(), [](const auto &surface) {

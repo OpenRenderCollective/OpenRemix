@@ -1434,8 +1434,10 @@ Hit rasterPrimary(ivec2 pixel, vec3 origin) {
 // Geometry diagnostics show the first visible sheet. Lighting and temporal
 // guides belong to the opaque receiver behind transparent sheets.
 vec3 reliefDebug(Hit hit,uint view);
+vec3 causticDebug(Hit hit);
 vec3 debugGeometry(Hit hit,ivec2 pixel) {
   uint view=frame.splitLocal.w;
+  if(view==24u)return hit.t==1e30?vec3(0):causticDebug(hit);
   if(view>=16u)return hit.t==1e30?vec3(0):reliefDebug(hit,view);
   if(view>=8&&view!=12&&view!=14&&view!=15)return debugUnavailable(pixel); // filled by temporal composition when available
   if(hit.t==1e30)return vec3(0);
@@ -1939,6 +1941,7 @@ vec3 diffuseDirection(vec3 n) {
 }
 #include "brdf.glsl"
 #include "fireflies.glsl"
+#include "caustics.glsl"
 #include "visibility.glsl"
 // The sun and sky through ray portals (frame.rayPortalConfig.w: some pair is
 // open; z: rayPortalLightTeleports): when the first surface toward the sun or
@@ -1970,6 +1973,7 @@ vec3 shadow(vec3 origin,vec3 direction) {
   // One query site for the layers of every leg (each inlined copy is a set of
   // queries): a blocked leg whose first surface opens a portal starts over
   // from its partner.
+  if(causticBlocker(origin,direction)<1e30)return vec3(0);
   vec3 start=origin,transmission=vec3(1);
   uint portalsLeft=sunPortalsLeft();
   for (uint layer=0;layer<32+8;++layer) {
@@ -2079,13 +2083,15 @@ vec3 sunVisibility(Hit receiver,ivec2 pixel,out float blockerDistance) {
   // from its partner (the blocker distances are the last leg's).
   vec3 start=origin,cloud=transmission;
   uint portalsLeft=sunPortalsLeft();
+  float body=causticBlocker(origin,direction);
   for(uint layer=0;layer<32+8;++layer) {
     VisibilityHit hit=visibilityHit(origin,direction,false);
+    if(body<1e30&&distance+hit.t>=body){blockerDistance=min(body,65000);return vec3(0);}
     if(hit.t==1e30)return transmission;
     distance+=hit.t;
     if(hit.blocked) {
       if(portalsLeft==0u||!sunThroughPortal(start,direction)){blockerDistance=min(distance,65000);return vec3(0);}
-      --portalsLeft;origin=start;transmission=cloud;distance=0;blockerDistance=65504;
+      --portalsLeft;origin=start;transmission=cloud;distance=0;blockerDistance=65504;body=1e30;
       continue;
     }
     vec3 tint=hit.transmission;
@@ -2157,6 +2163,11 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
     regirLookup=true;
 #else
     regirLookup=!primary;
+#ifdef PSR_SHADE_PASS
+    causticLamps=true; // seen in a mirror
+#else
+    causticLamps=primary;
+#endif
     local=materialFactor(hit)*localLighting(hit,rng,primary?max(1u,(frame.pathConfig.z>>24)&31u):1u,distance,false,specular,primary?frame.firefly.x:0);
     regirLookup=true;
 #endif
@@ -2181,12 +2192,17 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
     }
     float relief=reliefShellShadow(hit,direction,reliefCoarse);
     weight*=relief;lobeSpecular*=relief;
+    // The sun a glass body bends here (caustics.glsl), from around the sun: the diffuse part alone.
+    if(source==0&&frame.causticSuns!=0u&&!hit.blended)
+      local+=max(weight-lobeSpecular,vec3(0))*causticGain(hit.p,hit.ng)*cloudShadow(hit.p);
 #ifdef WAVEFRONT_DEFER_SHADOWS
     if(source==0)wavefrontSun=weight*cloudShadow(hit.p);
     else{wavefrontSky=weight*environmentRadiance(direction);wavefrontSkyDirection=direction;}
     continue;
 #endif
+    causticShadows=source==0;
     vec3 visibility=relief>.001?shadow(reliefShadowOrigin(hit),direction):vec3(0);
+    causticShadows=false;
     if(source==0)visibility*=cloudShadow(hit.p);
     if(source==1)visibility*=environmentRadiance(direction);
     local+=weight*visibility;specular+=lobeSpecular*visibility;
@@ -3497,6 +3513,7 @@ void wavefrontShadow() {
   for(uint source=0u;source<2u;++source) {
     vec3 weight=source==0u?sun:sky;
     if(!any(greaterThan(weight,vec3(0))))continue;
+    causticShadows=source==0u;
     light+=weight*shadow(origin,source==0u?-frame.lightDirection.xyz:skyDirection);
   }
   uvec4 c=items.v[2u*frame.wavefrontStride+id];
@@ -5142,6 +5159,9 @@ void replaceMirror(ivec2 pixel) {
   imageStore(psrMirror,pixel,packed);
 }
 #endif
+#if defined(CAUSTIC_TRACE_PASS) || defined(CAUSTIC_RESOLVE_PASS)
+#include "caustic_trace.glsl"
+#endif
 #include "volume.glsl"
 #if defined(TRANSPARENCY_PASS) || defined(CAMERA_FOG_PASS)
 // The light layer reuse (rtx.native.pathtrace.layerReuse) hands to the layers
@@ -6100,6 +6120,14 @@ void main() {
 #elif defined(REGIR_PRESAMPLE_PASS)
   regirPresample(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);
   return;
+#elif defined(CAUSTIC_TRACE_PASS)
+#ifndef SOFTWARE_RAY_QUERY // (caustics.cpp: hardware ray queries only)
+  causticTrace(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);
+#endif
+  return;
+#elif defined(CAUSTIC_RESOLVE_PASS)
+  causticResolve(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);
+  return;
 #elif defined(VOLUME_UPDATE_PASS)
   // Rows of 32768 groups (volume.cpp recordVolume): one row of 65535 at most
   // held too few threads for the largest of raster fog's maps.
@@ -6710,7 +6738,7 @@ void main() {
     NRD_MaterialFactors(primary.n,primary.wo,materialDiffuseAlbedo(primary),
       materialF0(primary),primary.rm.x,diffuseFactor,specularFactor);
 #endif
-  vec3 sunTransmittance=vec3(1),unshadowedDirect=vec3(0);float blockerDistance=65504;
+  vec3 sunTransmittance=vec3(1),unshadowedDirect=vec3(0),causticDirect=vec3(0);float blockerDistance=65504;
   if(primary.t<1e30&&!primary.blended&&sparseLaunch!=2u) {
     // Subsurface scattering (subsurface.glsl): for the share its weight gives,
     // the sun and the local lights are gathered where the diffusion profile
@@ -6719,14 +6747,25 @@ void main() {
     // side (which also takes its own sun shadow).
     Hit lit=primary;vec3 sssTint=vec3(1);float sssSpecular=1;bool sssMoved=false;
     if(subsurfaceCapable&&primary.sss.w!=0&&random()<abs(primary.sss.w))sssMoved=subsurfaceMove(lit,sssTint,sssSpecular);
+    causticShadows=true;
     sunTransmittance=sunVisibility(primary,pixel,blockerDistance);
     // Through to the far side (no reflection): that side's own sun shadow.
     if(sssSpecular==0)sunTransmittance=shadow(offsetRay(lit.p,lit.ng),-frame.lightDirection.xyz);
+    causticShadows=false;
     {
       vec3 diffuse,specular;materialLobes(lit,-frame.lightDirection.xyz,diffuse,specular);
       // A point the profile moved to has no terminator of its own to soften.
       unshadowedDirect=(sssTint*diffuse*(sssMoved?1.:terminatorSoften(lit,-frame.lightDirection.xyz))+sssSpecular*specular)*
                        max(0,dot(lit.n,-frame.lightDirection.xyz))*frame.lightRadiance.rgb;
+      // The sun glass bodies bend here (caustics.glsl): smooth already, and
+      // past the sun's own light, it stays out of the shadow filter.
+      if(frame.causticSuns!=0u)
+        causticDirect=sssTint*diffuse*max(0,dot(lit.n,-frame.lightDirection.xyz))*frame.lightRadiance.rgb*
+                      causticGain(lit.p,lit.ng)*cloudShadow(lit.p);
+      // The shadow filter holds at most one: what a water surface's waves
+      // focus past it (causticTint) is the unshadowed light's.
+      float focused=max(1.,max(sunTransmittance.r,max(sunTransmittance.g,sunTransmittance.b)));
+      sunTransmittance/=focused;unshadowedDirect*=focused;
     }
     primaryDirect=unshadowedDirect*sunTransmittance;
     if(primaryConsumer) {
@@ -6762,6 +6801,7 @@ void main() {
   // A selected pixel stands for the unlit ones around it: its lighting counts
   // once per pixel it represents. Emission and sky are exact at every pixel.
   float sparseScale=sparseLaunch==1u?256.0/float(frame.sparseConfig.y):1.0;
+  emission+=sparseScale*causticDirect;
   vec3 color=opaque?emission+sparseScale*(primaryDirect+materialFactor(primary)*(indirect+local)):imageLoad(rawSky,pixel).rgb;
   pathDebugRecord(0,primary.p,primary.t,vec4(primary.n,primary.pbr?primary.rm.x:-1),
                   vec4(primary.color.rgb,dot(emission,vec3(.2126,.7152,.0722))),vec4(color,0));

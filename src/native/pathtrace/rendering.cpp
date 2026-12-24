@@ -1044,6 +1044,10 @@ namespace remix {
     append(&lightBvh.generation, sizeof(lightBvh.generation));
     append(&integrator, sizeof(integrator));
     append(&options.validation, sizeof(options.validation));
+    // (Their place in the frame is filled only once it is traced: configureCaustics.)
+    append(&options.causticsQuality, sizeof(options.causticsQuality));
+    append(&options.causticsLamps, sizeof(options.causticsLamps));
+    append(&options.causticsDispersion, sizeof(options.causticsDispersion));
     append(&options.localGuiding, sizeof(options.localGuiding));
     append(&options.shadowEarlyOut, sizeof(options.shadowEarlyOut));
     append(&options.emissiveSolidAngleSampling, sizeof(options.emissiveSolidAngleSampling));
@@ -1084,7 +1088,7 @@ namespace remix {
     // An unchanged world can reuse its cached output once both histories are warm.
     // The host's paint is no part of the signature: it is drawn while there is
     // any, and the first frame without it is traced.
-    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !profileEveryFrame &&
+    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !profileEveryFrame && !caustics.pending &&
         !std::getenv("REMIX_PATH_LINEAR_CAPTURE") && !options.accumulate && !debugView &&
         !postProcessing->needsGuide() && denoiser && !denoiser->statistics().redrawRequested && !history.reset() &&
         !((upscaler || options.neuralUplift) && reconstructionWarmFrames < 128) &&
@@ -1362,6 +1366,7 @@ namespace remix {
     configureRestir(frame, options, extent);
     configureLocalProbes(frame, options, extent);
     configureRegir(frame, options);
+    configureCaustics(frame, options);
     configureOrca(frame, options);
     if (options.pbrLocalReuse) {
       const uint32_t settings[] = {options.localSamples,
@@ -1610,6 +1615,7 @@ namespace remix {
     lap(breakdown.primaryMilliseconds);
     stageTime(4);
     recordRegir(command);
+    recordCaustics(command);
     recordVolume(command);
     recordSharc(command);
     recordXrEyes(command);

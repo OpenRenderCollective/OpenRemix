@@ -497,6 +497,7 @@ vec3 smallLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint sta
     vec3 estimate=selected.physical/pdf;
     vec3 visibility=sampleVisibility(hit,selected.endpoint,estimate);
     noteLocalProbe(visibility,estimate);
+    if(angular||causticLamps)visibility*=causticLens(hit,selected.endpoint);
     vec3 contribution=estimate*visibility,specularContribution=selected.specular/pdf*visibility;
     clampLighting(hit,contribution,specularContribution,threshold);
     result+=contribution;specular+=specularContribution;
@@ -618,6 +619,7 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
     vec3 estimate=selected.physical*(total/(float(count)*localLuminance(selected.physical)));
     vec3 visibility=localVisibility(shadowOrigin(hit),selected.endpoint)*reliefShadow(hit,normalize(selected.endpoint-hit.p));
     noteLocalProbe(visibility,estimate);
+    visibility*=causticLens(hit,selected.endpoint);
     vec3 contribution=estimate*visibility,specularContribution=selected.specular*(total/(float(count)*localLuminance(selected.physical)))*visibility;
     clampLighting(hit,contribution,specularContribution,threshold);
     result+=contribution;specular+=specularContribution;
@@ -879,6 +881,7 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
     vec3 estimate=physical/selectionPdf;
     vec3 visibility=sampleVisibility(hit,endpoint,estimate);
     noteLocalProbe(visibility,estimate);
+    if(useGuiding||causticLamps)visibility*=causticLens(hit,endpoint);
     vec3 contribution=estimate*visibility,specularContribution=physicalSpecular/selectionPdf*visibility;
     pathDebugRecord(pathDebugVertex?4:2,endpoint,float(emitter),vec4(estimate,selectionPdf),vec4(visibility,distance),vec4(physical,0));
     clampLighting(hit,contribution,specularContribution,threshold);

@@ -1,0 +1,496 @@
+// The sun through a glass ball, by the caustic maps (pathtrace/caustics.cpp):
+// an orthographic camera looks along +z at a floor, the ball behind the eye.
+#include "runtime/prepared.h"
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <remix/remix_native_ext.h>
+#include <string>
+#include <vector>
+
+namespace {
+  constexpr int width = 256, height = 128;
+  void require(bool value, const char *message) {
+    if (!value) {
+      std::fprintf(stderr, "%s\n", message);
+      std::exit(1);
+    }
+  }
+  void ok(remixapi_ErrorCode result) { require(!result, "Caustics test API failure"); }
+  void environment(const char *name, const char *value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    *value ? setenv(name, value, 1) : unsetenv(name);
+#endif
+  }
+} // namespace
+
+int main(int argc, char **argv) {
+  require(argc == 2, "Supply capture directory");
+  std::setvbuf(stdout, nullptr, _IONBF, 0); // the numbers of a failed run too
+  const auto directory = std::filesystem::absolute(argv[1]);
+  std::filesystem::create_directories(directory);
+  remixapi_Interface api{};
+  remixapi_InitializeLibraryInfo init{};
+  init.sType = REMIXAPI_STRUCT_TYPE_INITIALIZE_LIBRARY_INFO;
+  init.version = REMIXAPI_VERSION_MAKE(0, 1003, 0);
+  ok(remixapi_InitializeLibrary(&init, &api));
+  remixapi_StartupInfo startup{};
+  startup.sType = REMIXAPI_STRUCT_TYPE_STARTUP_INFO;
+#if !defined(_WIN32)
+  startup.windowWidth = width;
+  startup.windowHeight = height;
+#endif
+  ok(api.Startup(&startup));
+  auto set = [&](const char *key, const char *value) { ok(api.SetConfigVariable(key, value)); };
+  auto trace = [&](const char *key, const char *value) {
+    set((std::string("rtx.native.pathtrace.") + key).c_str(), value);
+  };
+  set("rtx.native.hdr", "0");
+  set("rtx.native.asyncPresent", "0");
+  set("rtx.native.lowLatency", "0");
+  set("rtx.native.gpuPassTimers", "1");
+  int windowCount = 0;
+  SDL_Window **windows = SDL_GetWindows(&windowCount);
+  require(windowCount > 0 && windows, "Caustics test window");
+  const bool benchmark = std::getenv("REMIX_TEST_CAUSTICS_BENCHMARK");
+  SDL_SetWindowSize(windows[0], benchmark ? 1920 : width, benchmark ? 1080 : height);
+  SDL_free(windows);
+  trace("autoExposure", "0");
+  trace("bloom", "0");
+  trace("taa", "0"); // it averages compressed colours: the brightest light would not add up
+  trace("upscaler", "off");
+  trace("sceneScale", "1");
+  remixapi_BackendCapabilitiesEXT caps{};
+  caps.structSize = sizeof(caps);
+  ok(remixapi_GetBackendCapabilitiesEXT(&caps));
+  if (!(caps.supportedBackends & 2)) {
+    std::printf("Caustics unavailable: %s\n", caps.unavailableReason);
+    ok(api.Shutdown());
+    return 77;
+  }
+  set("rtx.native.backend", "pathtrace");
+  trace("bounces", benchmark ? "2" : "0");
+
+  uint64_t next = 100;
+  auto material = [&](void *extension) {
+    remixapi_MaterialInfo info{};
+    info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+    info.pNext = extension;
+    info.hash = next++;
+    remixapi_MaterialHandle handle{};
+    ok(api.CreateMaterial(&info, &handle));
+    return handle;
+  };
+  remixapi_MaterialInfoOpaqueEXT opaque{};
+  opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
+  opaque.albedoConstant = {.5f, .5f, .5f};
+  opaque.opacityConstant = 1;
+  opaque.roughnessConstant = 1;
+  opaque.alphaTestType = 7;
+  const auto white = material(&opaque);
+  auto glassMaterial = [&](bool thin) {
+    remixapi_MaterialInfoTranslucentEXT glass{};
+    glass.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
+    glass.refractiveIndex = 1.5f;
+    glass.transmittanceColor = {1, 1, 1};
+    glass.transmittanceMeasurementDistance = thin ? .01f : 1.f;
+    glass.thinWallThickness_hasvalue = thin;
+    glass.thinWallThickness_value = .01f;
+    return material(&glass);
+  };
+  const auto body = glassMaterial(false), sheet = glassMaterial(true);
+  auto mesh = [&](std::vector<remixapi_HardcodedVertex> vertices, std::vector<uint32_t> indices,
+                  remixapi_MaterialHandle mat) {
+    remixapi_MeshInfoSurfaceTriangles surface{};
+    surface.vertices_values = vertices.data();
+    surface.vertices_count = vertices.size();
+    surface.indices_values = indices.data();
+    surface.indices_count = indices.size();
+    surface.material = mat;
+    remixapi_MeshInfo info{};
+    info.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO;
+    info.hash = next++;
+    info.surfaces_values = &surface;
+    info.surfaces_count = 1;
+    remixapi_MeshHandle handle{};
+    ok(api.CreateMesh(&info, &handle));
+    return handle;
+  };
+  auto quad = [&](float x0, float x1, float y0, float y1) {
+    std::vector<remixapi_HardcodedVertex> v(4);
+    for (int i = 0; i < 4; ++i) {
+      v[i].position[0] = i == 0 || i == 3 ? x0 : x1;
+      v[i].position[1] = i < 2 ? y0 : y1;
+      v[i].normal[2] = -1;
+      v[i].color = 0xffffffff;
+    }
+    return mesh(v, {0, 1, 2, 0, 2, 3}, white);
+  };
+  constexpr float radius = .4f, pi = 3.14159265f;
+  auto ball = [&](remixapi_MaterialHandle mat, int rings = 48) {
+    const int around = 2 * rings;
+    std::vector<remixapi_HardcodedVertex> v;
+    std::vector<uint32_t> indices;
+    for (int i = 0; i <= rings; ++i)
+      for (int j = 0; j <= around; ++j) {
+        const float a = pi * float(i) / rings, b = 2 * pi * float(j % around) / around;
+        const float r = i == 0 || i == rings ? 0 : std::sin(a);
+        const float n[3] = {r * std::cos(b), r * std::sin(b), std::cos(a)};
+        remixapi_HardcodedVertex vertex{};
+        for (int c = 0; c < 3; ++c) {
+          vertex.normal[c] = n[c];
+          vertex.position[c] = n[c] * radius;
+        }
+        vertex.texcoord[0] = float(j) / around;
+        vertex.texcoord[1] = float(i) / rings;
+        vertex.color = 0xffffffff;
+        v.push_back(vertex);
+      }
+    for (uint32_t i = 0; i < uint32_t(rings); ++i)
+      for (uint32_t j = 0; j < uint32_t(around); ++j) {
+        const uint32_t a = i * (around + 1) + j, b = a + around + 1;
+        indices.insert(indices.end(), {a, b, b + 1, a, b + 1, a + 1});
+      }
+    return mesh(v, indices, mat);
+  };
+  const auto floor = quad(-4, 4, -4, 4), nearFloor = quad(-4, 4, -4, 4), farFloor = quad(-4, 4, -4, 4),
+             patch = quad(-.65f, .05f, -.7f, .7f);
+  const auto solidBall = ball(body), thinBall = ball(sheet), coarseBall = ball(body, 10);
+
+  remixapi_CameraEnvironmentEXT cameraEnvironment{};
+  cameraEnvironment.sType = REMIXAPI_STRUCT_TYPE_CAMERA_ENVIRONMENT_EXT;
+  cameraEnvironment.enabled = 1;
+  remixapi_CameraTemporalEXT epoch{};
+  epoch.sType = REMIXAPI_STRUCT_TYPE_CAMERA_TEMPORAL_EXT;
+  epoch.worldEpoch = 1;
+  epoch.pNext = &cameraEnvironment;
+  remixapi_CameraInfo camera{};
+  camera.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO;
+  camera.pNext = &epoch;
+  for (int i = 0; i < 4; ++i)
+    camera.view[i][i] = camera.projection[i][i] = 1;
+  auto makeSun = [&](remixapi_Float3D direction) {
+    remixapi_LightInfoDistantEXT distant{};
+    distant.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISTANT_EXT;
+    distant.direction = direction;
+    distant.angularDiameterDegrees = .5f;
+    remixapi_LightInfo light{};
+    light.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
+    light.pNext = &distant;
+    light.hash = next++;
+    light.radiance = {pi, pi, pi};
+    remixapi_LightHandle handle{};
+    ok(api.CreateLight(&light, &handle));
+    return handle;
+  };
+  const auto above = makeSun({0, 0, 1}), slanted = makeSun({.6f, 0, .8f});
+
+  remixapi_LightInfoSphereEXT bulb{};
+  bulb.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT;
+  bulb.position = {0, 0, -1.6f};
+  bulb.radius = .02f;
+  bulb.volumetricRadianceScale = 1;
+  remixapi_LightInfo bulbInfo{};
+  bulbInfo.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
+  bulbInfo.pNext = &bulb;
+  bulbInfo.hash = next++;
+  bulbInfo.radiance = {2500, 2500, 2500};
+  remixapi_LightHandle lamp{};
+  ok(api.CreateLight(&bulbInfo, &lamp));
+
+  struct Placed {
+    remixapi_MeshHandle mesh;
+    float x, z;
+    bool dynamic;
+  };
+  std::vector<Placed> scene;
+  auto sun = above;
+  unsigned refresh = 0;
+  auto frame = remix::test::preparedFrame([&] {
+    trace("emissiveSolidAngleSampling", (++refresh & 1) ? "1" : "0"); // keeps frames fresh, as in shadows.cpp
+    ok(api.PumpEvents());
+    ok(api.SetupCamera(&camera));
+    ok(api.DrawLightInstance(sun));
+    for (const auto &placed : scene) {
+      remixapi_InstanceIdentityEXT identity{};
+      identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+      identity.instanceId = reinterpret_cast<uintptr_t>(placed.mesh);
+      identity.rasterVisible = 1;
+      identity.classification = placed.dynamic;
+      remixapi_InstanceInfo instance{};
+      instance.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+      instance.pNext = &identity;
+      instance.mesh = placed.mesh;
+      instance.doubleSided = 1;
+      for (int i = 0; i < 3; ++i)
+        instance.transform.matrix[i][i] = 1;
+      instance.transform.matrix[0][3] = placed.x;
+      instance.transform.matrix[2][3] = placed.z;
+      ok(api.DrawInstance(&instance));
+    }
+    ok(api.Present(nullptr));
+  });
+  if (benchmark) {
+    // Median GPU times at 1080p, every frame drawn: the frame, the pass that
+    // fills the maps, and the sun's shadows and lighting around it.
+    auto measure = [&](const char *name, auto &&move) {
+      for (int i = 0; i < 200; ++i) {
+        move(i);
+        frame();
+      }
+      std::vector<double> total, maps;
+      std::map<std::string, std::vector<double>> passes;
+      uint64_t last = 0;
+      for (int i = 200; total.size() < 400 && i < 4000; ++i) {
+        move(i);
+        frame();
+        remixapi_GpuPassTimingsEXT timings{};
+        timings.structSize = sizeof(timings);
+        ok(remixapi_GetGpuPassTimingsEXT(&timings));
+        if (!timings.available || timings.frame == last || timings.passCount < 8)
+          continue;
+        last = timings.frame;
+        double pass = 0;
+        for (uint32_t k = 0; k < timings.passCount; ++k)
+          passes[timings.passes[k].name].push_back(timings.passes[k].selfMilliseconds);
+        for (uint32_t k = 0; k < timings.passCount; ++k)
+          if (std::strstr(timings.passes[k].name, "Caustics"))
+            pass += timings.passes[k].milliseconds;
+        total.push_back(timings.frameMilliseconds);
+        maps.push_back(pass);
+      }
+      require(total.size() >= 100, "Too few benchmark frames");
+      auto median = [](std::vector<double> v) {
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2];
+      };
+      std::printf("BENCH %-22s frame %.3f ms, caustic pass %.4f ms, %zu frames\n", name, median(total), median(maps),
+                  total.size());
+      if (std::strcmp(std::getenv("REMIX_TEST_CAUSTICS_BENCHMARK"), "passes") == 0)
+        for (const auto &[pass, times] : passes)
+          if (median(times) > .05)
+            std::printf("  %-54s %.3f\n", pass.c_str(), median(times));
+    };
+    // The floor drifts in every scene, so no frame is a reused image.
+    auto drift = [&](int i) { scene[0].x = .1f * std::sin(float(i) * .05f); };
+    for (int round = 0; round < (std::strcmp(std::getenv("REMIX_TEST_CAUSTICS_BENCHMARK"), "passes") ? 3 : 1);
+         ++round) {
+      scene = {{floor, 0, .2f, true}};
+      measure("no glass", drift);
+      scene = {{floor, 0, .2f, true}, {solidBall, 0, -.41f, true}};
+      measure("one still ball", drift);
+      const auto swing = [&](int i) {
+        drift(i);
+        scene[1].x = .4f * std::sin(float(i) * .03f);
+      };
+      measure("one moving ball", swing);
+      trace("causticsDispersion", "1");
+      measure("moving, dispersion", swing);
+      trace("causticsDispersion", "0");
+      scene[1].x = 0;
+      trace("caustics", "0");
+      measure("one ball, caustics off", drift);
+      trace("caustics", "1");
+      sun = lamp;
+      measure("one ball, lamp", drift);
+      trace("causticsLamps", "0");
+      measure("one ball, lamps off", drift);
+      trace("causticsLamps", "1");
+      sun = above;
+    }
+    ok(api.Shutdown());
+    return 0;
+  }
+  using Image = std::vector<std::array<float, 3>>;
+  auto capture = [&](const char *name, int frames) {
+    for (int i = 0; i < frames; ++i)
+      frame();
+    const auto path = (directory / (std::string(name) + ".pfm")).string();
+    environment("REMIX_PATH_LINEAR_CAPTURE", path.c_str());
+    frame();
+    environment("REMIX_PATH_LINEAR_CAPTURE", "");
+    frame();
+    frame();
+    std::ifstream file(path, std::ios::binary);
+    std::string magic;
+    int w = 0, h = 0;
+    float scale = 0;
+    file >> magic >> w >> h >> scale;
+    file.get();
+    require(file.good() && magic == "PF" && w == width && h == height, "Caustics capture header");
+    Image pixels(size_t(w) * h);
+    file.read(reinterpret_cast<char *>(pixels.data()), std::streamsize(pixels.size() * sizeof(pixels[0])));
+    require(file.good(), "Caustics capture pixels");
+    return pixels;
+  };
+  // The mean over a rectangle of the view, in the floor's units.
+  auto mean = [](const Image &image, float x0, float x1, float y0, float y1, int channel = 1) {
+    double sum = 0;
+    int count = 0;
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x) {
+        const float u = (float(x) + .5f) / width * 2 - 1, v = (float(y) + .5f) / height * 2 - 1;
+        if (u >= x0 && u < x1 && v >= y0 && v < y1)
+          sum += image[size_t(y) * width + x][size_t(channel)], ++count;
+      }
+    return float(sum / std::max(count, 1));
+  };
+  constexpr float floorDepth = .2f, ballDepth = -.41f;
+
+  // The passes compile in the background: wait until the ball's light shows.
+  scene = {{floor, 0, floorDepth, false}};
+  const auto bare = capture("bare", 60);
+  const float lit = mean(bare, -.9f, .9f, -.9f, .9f);
+  std::printf("bare floor %.4f\n", lit);
+  require(lit > .01f, "The floor is not lit");
+  scene.push_back({solidBall, 0, ballDepth, true});
+  Image image;
+  float centre = 0;
+  for (int tries = 0; tries < 200 && centre < 1.5f; ++tries) {
+    image = capture("ball", 80);
+    centre = mean(image, -.04f, .04f, -.04f, .04f) / lit;
+  }
+  const float ring = mean(image, .27f, .33f, -.05f, .05f) / lit, outside = mean(image, .6f, .9f, -.5f, .5f) / lit;
+  std::printf("ball: centre %.3f, ring %.3f, outside %.3f\n", centre, ring, outside);
+  remixapi_GpuPassTimingsEXT timings{};
+  timings.structSize = sizeof(timings);
+  ok(remixapi_GetGpuPassTimingsEXT(&timings));
+  for (uint32_t i = 0; timings.available && i < timings.passCount; ++i)
+    if (std::strstr(timings.passes[i].name, "Caustics"))
+      std::printf("%s: %.3f ms\n", timings.passes[i].name, timings.passes[i].milliseconds);
+  require(centre > 1.5f, "The ball does not focus the sun");
+  require(ring < .35f, "The ball casts no shadow around its focus");
+  require(std::abs(outside - 1) < .03f, "The floor beside the ball changed");
+
+  // Close behind the ball its light is still wide enough for the pixels to
+  // sum: all that falls on it but the reflections at its two surfaces (83%).
+  scene.front() = {nearFloor, 0, .02f, false};
+  image = capture("near", 80);
+  const float through = mean(image, -.7f, .7f, -.7f, .7f) / lit, disc = pi * radius * radius / (1.4f * 1.4f);
+  const float passed = (through - (1 - disc)) / disc;
+  std::printf("near: passed %.3f\n", passed);
+  require(passed > .71f && passed < .95f, "The ball loses or makes light");
+  scene.front() = {floor, 0, floorDepth, false};
+
+  scene.back().x = .5f;
+  image = capture("moved", 12);
+  const float left = mean(image, -.04f, .04f, -.04f, .04f) / lit, moved = mean(image, .46f, .54f, -.04f, .04f) / lit;
+  std::printf("moved: old place %.3f, new place %.3f\n", left, moved);
+  require(moved > 1.5f && std::abs(left - 1) < .05f, "The focus did not follow the ball");
+
+  // A moving body's light has no time to average: its rays must not show as
+  // waves. The mean difference from the light at rest, over the bare floor's.
+  scene.front() = {farFloor, 0, .5f, false};
+  // Nor may the colours of a dispersive one part into specks: the same of how
+  // far red and blue are apart.
+  for (int variant = 0; variant < 4; ++variant) {
+    const auto moving = variant & 1 ? coarseBall : solidBall;
+    const bool dispersive = variant >= 2;
+    const std::string name = std::string(dispersive ? "dispersive-" : "") + (variant & 1 ? "coarse" : "smooth");
+    trace("causticsDispersion", dispersive ? "1" : "0");
+    scene.back() = {moving, 0, ballDepth, true};
+    const auto still = capture((name + "-still").c_str(), 100);
+    for (int i = 40; i > 0; --i) {
+      scene.back().x = .01f * float(i);
+      frame();
+    }
+    scene.back().x = 0;
+    image = capture((name + "-moving").c_str(), 0);
+    double difference = 0, tint = 0;
+    int count = 0;
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x) {
+        const float u = (float(x) + .5f) / width * 2 - 1, v = (float(y) + .5f) / height * 2 - 1;
+        if (u * u + v * v < .36f * .36f && u * u + v * v > .1f * .1f) {
+          const auto &a = image[size_t(y) * width + x], &b = still[size_t(y) * width + x];
+          difference += std::abs(a[1] - b[1]) / lit;
+          tint += std::abs((a[0] - a[2]) - (b[0] - b[2])) / lit;
+          ++count;
+        }
+      }
+    difference /= count;
+    tint /= count;
+    std::printf("%s ball moving: %.4f from its light at rest, %.4f in colour\n", name.c_str(), difference, tint);
+    require(difference < .03, "The rays of a moving body show");
+    require(tint < .03, "The colours of a moving body's rays show");
+  }
+  trace("causticsDispersion", "0");
+  scene.front() = {floor, 0, floorDepth, false};
+
+  scene.back() = {thinBall, 0, ballDepth, true};
+  image = capture("thin", 80);
+  const float thin = mean(image, -.04f, .04f, -.04f, .04f) / lit;
+  std::printf("thin-walled material: centre %.3f\n", thin);
+  require(thin > 1.5f, "A closed ball of a thin-walled glass does not focus the sun");
+
+  // A patch takes the light: none of it reaches the floor in its shadow.
+  sun = slanted;
+  scene = {{floor, 0, .8f, false}, {patch, 0, floorDepth, false}, {solidBall, -.76f, ballDepth, true}};
+  image = capture("patch", 80);
+  const float on = mean(image, -.36f, -.24f, -.05f, .05f) / lit, under = mean(image, .15f, .4f, -.2f, .2f) / lit;
+  std::printf("patch: on it %.3f, on the floor in its shadow %.3f\n", on, under);
+  require(on > 1.f && under < .02f, "The ball's light passes an opaque surface");
+
+  // Dispersion: blue bends more than red, and neither gains or loses light.
+  sun = above;
+  trace("causticsDispersion", "1");
+  scene = {{nearFloor, 0, .02f, false}, {solidBall, 0, ballDepth, true}};
+  image = capture("dispersion", 100);
+  float core[3], all[3];
+  for (int c = 0; c < 3; ++c) {
+    core[c] = mean(image, -.05f, .05f, -.05f, .05f, c) / lit;
+    all[c] = mean(image, -.7f, .7f, -.7f, .7f, c) / lit;
+  }
+  std::printf("dispersion: core %.2f %.2f %.2f, all %.3f %.3f %.3f\n", core[0], core[1], core[2], all[0], all[1],
+              all[2]);
+  require(core[2] > core[0] * 1.1f, "Dispersion does not part the colours");
+  require(std::abs(all[2] / all[0] - 1) < .04f && std::abs(all[1] / through - 1) < .04f,
+          "Dispersion makes or loses light");
+  trace("causticsDispersion", "0");
+
+  // A lamp, without a sun.
+  sun = lamp;
+  scene = {{floor, 0, floorDepth, false}};
+  const auto bareLamp = capture("lamp-bare", 80);
+  auto lampShare = [&](float x0, float x1, float y0, float y1) {
+    return mean(image, x0, x1, y0, y1) / mean(bareLamp, x0, x1, y0, y1);
+  };
+  scene.push_back({solidBall, 0, ballDepth, true});
+  image = capture("lamp-ball", 80);
+  const float lampCentre = lampShare(-.03f, .03f, -.03f, .03f), lampRing = lampShare(.3f, .38f, -.05f, .05f),
+              lampOutside = lampShare(.75f, .95f, -.5f, .5f);
+  std::printf("lamp: centre %.3f, ring %.3f, outside %.3f\n", lampCentre, lampRing, lampOutside);
+  require(lampCentre > 2.f, "The ball does not focus a lamp");
+  require(lampRing < .35f, "The ball casts no shadow from a lamp");
+  require(std::abs(lampOutside - 1) < .05f, "A lamp's light beside the ball changed");
+  trace("causticsLamps", "0");
+  float lampOff = 0;
+  for (int i = 0; i < 2; ++i) { // the denoiser's history of the spot fades
+    image = capture("lamp-off", 80);
+    lampOff = lampShare(-.03f, .03f, -.03f, .03f);
+    std::printf("lamps through glass off: centre %.3f\n", lampOff);
+  }
+  require(std::abs(lampOff - 1) < .05f, "Lamps are focused while that is off");
+  trace("causticsLamps", "1");
+
+  sun = above;
+  trace("caustics", "0");
+  scene = {{floor, 0, floorDepth, false}, {solidBall, 0, ballDepth, true}};
+  image = capture("off", 80);
+  const float off = mean(image, -.04f, .04f, -.04f, .04f) / lit;
+  std::printf("caustics off: centre %.3f\n", off);
+  require(off < 1.02f, "Caustics are drawn while off");
+  ok(api.Shutdown());
+  std::puts("Glass caustics passed");
+  return 0;
+}
