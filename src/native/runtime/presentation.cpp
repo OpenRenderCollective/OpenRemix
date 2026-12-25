@@ -1783,6 +1783,9 @@ namespace remix {
         scope.close();
         if (rasterSky)
           compositeRasterSky(buffer, raster, pass);
+      } else if (!m_loading && !split && !hudless && !hudApart && !xrResolve) {
+        // Scene disabled (rtx.native.scene.enabled = 0): keep drawing the HUD / main menu layer.
+        drawUiLayer([&] { raster.record(buffer, false, true, nullptr, {}, 3, 3); });
       }
       scope.close();
       if (masks) {
