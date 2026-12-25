@@ -50,8 +50,10 @@ Each Present, before the frame's snapshot (`runtime/physics.cpp`):
 The path tracer marches camera rays through the boxes in the camera fog pass
 (`pathtrace/shaders/flow_volume.glsl`): smoke extinction and single
 scattering of the folded light (the scene's shadow on the sun from raster
-fog's sun map where it runs, else one ray a box), and blackbody emission from
-temperature. Smoke does not yet shadow surfaces.
+fog's sun map where it runs, else one ray a box), the sky's and the lamps'
+light where the smoke is, shadowed by the scene (the volumetrics' cells, lit
+while there is smoke; until they hold samples, the sky if straight up is
+open), and blackbody emission from temperature. Smoke does not yet shadow surfaces.
 
 If Flow cannot start (no Vulkan device match, a creation failure) the feature
 switches itself off and says why in the log; rendering goes on.

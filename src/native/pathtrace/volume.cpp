@@ -18,6 +18,7 @@ namespace remix {
     std::fill_n(frame.volumeConfig, 4, 0u);
     std::fill_n(frame.volumeFrame, 4, 0u);
     v.active = false;
+    v.lightAddress = 0;
     v.glowThreads = 0;
     v.spriteThreads = 0;
     // The update pass, compiled in the background: false until it is ready.
@@ -126,6 +127,7 @@ namespace remix {
       std::copy_n(reset ? frame.eye : v.eye, 3, target.volumePrevious);
       target.volumeEye[3] = target.volumePrevious[3] = 0;
       std::copy_n(frame.eye, 3, v.eye);
+      v.lightAddress = cellBuffer->address;
       valid = true;
       return true;
     };

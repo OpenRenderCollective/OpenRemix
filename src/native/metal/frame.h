@@ -149,7 +149,7 @@ namespace remix::metal::trace {
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
     // Flow's fire and smoke (pathtrace/gpu.h): not traced here.
-    uint64_t flowCells = 0, flowReserved = 0;
+    uint64_t flowCells = 0, flowLight = 0;
     uint32_t flowConfig[4] = {};
     float flowMedium[4] = {};
     float flowBoxes[8][4][4] = {};

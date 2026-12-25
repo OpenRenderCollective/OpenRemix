@@ -1494,7 +1494,16 @@ namespace remix {
     }
     configureSparse(command, frame, options, extent);
     configureSheetTiles(frame, options, extent, denoiser != nullptr);
-    configureVolume(command, frame, options, resources.litOverlays());
+    // Flow's smoke takes the scene's light from the same cells as LIT sprites
+    // (flow_volume.glsl flowSceneLight).
+    configureVolume(command, frame, options, resources.litOverlays() || frame.flowConfig[0] != 0);
+    frame.flowLight = 0;
+    if (frame.flowConfig[0] && volume.lightAddress) {
+      frame.flowLight = volume.lightAddress;
+      const uint32_t grid = volume.cellsPerSide | volume.levels << 16;
+      std::memcpy(&frame.flowBoxes[0][2][2], &volume.cellUnits, 4);
+      std::memcpy(&frame.flowBoxes[0][2][3], &grid, 4);
+    }
     beginRayProfile(command, frame);
     beginPathInspector(command, frame);
     frame.config[2] = uint32_t(sequence++);

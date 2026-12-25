@@ -347,7 +347,11 @@ namespace remix::trace::detail {
     // (cells along z, first cell, 0, 0) as bits, and its fire's power (rgb,
     // per steradian) with w the fire light's scale (scene::FlowVolumeBox).
     // flowEmission: the temperature to radiance table (rgb, w temperature).
-    uint64_t flowCells = 0, flowReserved = 0;
+    // flowLight: the volumetrics' cells (volume.glsl; 0: none lit this frame),
+    // the scene's light at the smoke. The first box's two spare words describe
+    // them: the finest cell's size in world units, and cells a side with the
+    // levels in the upper half.
+    uint64_t flowCells = 0, flowLight = 0;
     uint32_t flowConfig[4] = {};
     float flowMedium[4] = {};
     alignas(16) float flowBoxes[scene::flowVolumeSlots][4][4] = {};
@@ -1052,6 +1056,9 @@ namespace remix {
       bool valid = false; // the cells belong to `eye` and the sizes below
       uint32_t cellsPerSide = 0, levels = 0, counter = 0;
       float cellUnits = 0, eye[3] = {};
+      // This frame's lit cells (0: none; the sizes above are theirs): Flow's smoke
+      // reads them (Frame::flowLight).
+      uint64_t lightAddress = 0;
       VkDeviceSize bytes = 0; // requested size of `cells`
       const char *inactiveReason = "not requested";
       // Raster fog's glow (volume_policy.h rasterGlowFrame): the update

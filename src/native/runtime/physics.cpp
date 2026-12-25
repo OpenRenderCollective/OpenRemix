@@ -385,7 +385,10 @@ namespace remix {
       sphere.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT;
       sphere.position = {g.centre[0], g.centre[1], g.centre[2]};
       sphere.radius = g.radius;
-      sphere.volumetricRadianceScale = 1;
+      // Into fog, where there is any. Not into the cells that light the smoke
+      // otherwise: it has its fire's light already (lightFlowVolume), and the
+      // cells' average would keep it glowing seconds after the fire.
+      sphere.volumetricRadianceScale = settings.trace.volumetrics ? 1.f : 0.f;
       remixapi_LightInfo info{};
       info.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
       info.pNext = &sphere;
