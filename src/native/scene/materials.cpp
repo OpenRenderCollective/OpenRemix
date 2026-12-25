@@ -726,7 +726,8 @@ namespace remix {
     if (previous == m_materials.end() || !equal(*previous->second, *material)) {
       if (previous != m_materials.end()) {
         previous->second->retired = true;
-        ++m_retireGeneration;
+        if (previous->second->retained)
+          ++m_retireGeneration;
       }
       m_materials[info.hash] = std::move(material);
       ++m_resourceGeneration;
@@ -738,6 +739,7 @@ namespace remix {
 
   void NativeResources::refreshRelief() {
     std::unordered_map<const Material *, std::shared_ptr<Material>> replaced;
+    bool retiredRetained = false;
     for (auto &[hash, material] : m_materials) {
       if (!material->heightTexture)
         continue;
@@ -745,11 +747,13 @@ namespace remix {
       if (field.texture == material->reliefField && field.cones == material->reliefCones)
         continue;
       auto fresh = std::make_shared<Material>(*material);
+      fresh->retained = false;
       fresh->reliefField = field.texture;
       fresh->reliefCones = field.cones;
       if (m_concurrentConsumer)
         fresh->emissionCache.clear();
       material->retired = true;
+      retiredRetained |= material->retained;
       replaced[material.get()] = fresh;
       material = std::move(fresh);
     }
@@ -758,7 +762,8 @@ namespace remix {
     for (auto &[hash, material] : m_modMaterials)
       if (auto it = replaced.find(material.get()); it != replaced.end())
         material = it->second;
-    ++m_retireGeneration;
+    if (retiredRetained)
+      ++m_retireGeneration;
     ++m_resourceGeneration;
     ++m_modGeneration;
   }
@@ -767,7 +772,8 @@ namespace remix {
     setMaterialReflection(key(handle), {});
     if (auto it = m_materials.find(key(handle)); it != m_materials.end()) {
       it->second->retired = true;
-      ++m_retireGeneration;
+      if (it->second->retained)
+        ++m_retireGeneration;
       m_materials.erase(it);
       textureCounters.materialsDestroyed.fetch_add(1, std::memory_order_relaxed);
     }

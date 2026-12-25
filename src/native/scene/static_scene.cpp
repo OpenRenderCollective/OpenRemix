@@ -78,13 +78,22 @@ namespace remix::scene {
       slots.pop_back();
     }
     for (uint32_t i = 0; i < count; ++i) {
-      const bool reuse = i < slots.size();
-      const uint32_t slot = reuse ? slots[i] : allocate();
-      if (!reuse)
+      const auto *records = entry.records.data() + size_t(i) * surfaces;
+      bool reuse = i < slots.size();
+      if (reuse) {
+        const auto &existing = m_units[slots[i]];
+        if (existing.id != records[0].instanceId || existing.index != records[0].instanceIndex) {
+          removeUnit(slots[i]);
+          slots[i] = allocate();
+          reuse = false;
+        }
+      }
+      const uint32_t slot = i < slots.size() ? slots[i] : allocate();
+      if (i >= slots.size())
         slots.push_back(slot);
       auto &unit = m_units[slot];
       if (reuse) {
-        // Rebuilt in place: the key is the handle's, so the order stays.
+        // Rebuilt in place: the key is unchanged, so the order stays.
         if (!unit.singular) {
           --m_tracedUnits;
           m_tracedSurfaces -= unit.surfaces.size();
@@ -94,7 +103,6 @@ namespace remix::scene {
       } else {
         m_orderDirty = true;
       }
-      const auto *records = entry.records.data() + size_t(i) * surfaces;
       unit.handle = entry.handle;
       unit.id = records[0].instanceId;
       unit.index = records[0].instanceIndex;

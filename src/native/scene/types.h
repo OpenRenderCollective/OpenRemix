@@ -421,6 +421,9 @@ namespace remix {
       // Set once the handle stops resolving to this object (replaced or
       // destroyed), so retained instances know to resolve the handle again.
       bool retired = false;
+      // Referenced by at least one retained instance: retiring it invalidates
+      // retained freshRetire checks. Transient objects skip that walk.
+      bool retained = false;
     };
     // Whether the path tracer displaces surfaces of the material (SCCR): a
     // relief field and a depth, on an opaque material whose look has no
@@ -492,6 +495,7 @@ namespace remix {
       bool motionCorrespondence = false;
       std::vector<std::shared_ptr<Surface>> surfaces;
       bool retired = false; // See Material::retired.
+      bool retained = false; // See Material::retained.
       struct Release {
         // Release: the mesh expired first, for a reader on another thread.
         ~Release() { meshReleases.fetch_add(1, std::memory_order_release); }

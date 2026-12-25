@@ -133,9 +133,12 @@ namespace remix {
     e.records = std::move(records);
     e.resolved = std::move(resolved);
     e.mesh = mesh->second;
+    e.mesh->retained = true;
+    for (const auto &material : e.resolved)
+      material->retained = true;
     e.surfaceCount = uint32_t(surfaces);
     e.watch = !complete;
-    e.staticEligible = !e.callerIdentity && staticTraceEligible(e.records);
+    e.staticEligible = staticTraceEligible(e.records);
     e.staticEmissive = std::any_of(e.records.begin(), e.records.end(), [](const Draw &draw) {
       const auto &emission = draw.material->emission;
       return draw.traced() && (emission[0] > 0 || emission[1] > 0 || emission[2] > 0);
@@ -179,7 +182,7 @@ namespace remix {
     e.description.classification = classification;
     for (auto &record : e.records)
       record.classification = classification;
-    e.staticEligible = !e.callerIdentity && staticTraceEligible(e.records);
+    e.staticEligible = staticTraceEligible(e.records);
     e.staticEmissive = std::any_of(e.records.begin(), e.records.end(), [](const Draw &draw) {
       const auto &emission = draw.material->emission;
       return draw.traced() && (emission[0] > 0 || emission[1] > 0 || emission[2] > 0);
