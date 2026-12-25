@@ -47,6 +47,7 @@ namespace remix::api {
         std::strcmp(key, "rtx.native.vramStatistics") == 0 ||
         std::strcmp(key, "rtx.native.meshes.refreshInPlace") == 0 || std::strcmp(key, "rtx.native.hostPasses") == 0 ||
         std::strcmp(key, "rtx.native.scene.persistentStatic") == 0 ||
+        std::strcmp(key, "rtx.native.scene.enabled") == 0 ||
         std::strcmp(key, "rtx.native.scene.blendedCutouts") == 0 ||
         std::strcmp(key, "rtx.native.scene.rasterVisibilityCulling") == 0 ||
         std::strcmp(key, "rtx.native.scene.persistentStaticValidation") == 0 ||
