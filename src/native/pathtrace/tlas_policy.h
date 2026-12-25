@@ -63,10 +63,14 @@ namespace remix::trace {
   // View models: only camera rays (and rays of paths that start on one)
   // include this bit; no other instance carries it.
   constexpr uint8_t viewModelInstanceMask = 64;
-  // Reflection-only instances (Draw::reflectionOnly): only bounce rays include
-  // this bit; no other instance carries it. Reflection-only paint carries
-  // decalInstanceMask instead (pathtrace.comp closest() gates it).
+  // Reflection-only instances (Draw::reflectionOnly): only bounce and screen
+  // camera rays include these bits; no other instance carries them. Blended
+  // reflection-only instances carry their own bit so skipBlendedSecondaryRays
+  // excludes them from bounce and shadow rays just like ordinary blended
+  // instances while screen cameras still see them. Reflection-only paint
+  // carries decalInstanceMask instead (pathtrace.comp closest() gates it).
   constexpr uint8_t reflectionOnlyInstanceMask = 16;
+  constexpr uint8_t reflectionOnlyBlendedInstanceMask = 2;
   // The opaque world, which NUMOS's sky traces for the haze's shadows and its
   // ground probes: NUMOS's shaders hard-code this bit (OBJECT_MASK_OPAQUE).
   // Blended, decal, view-model and reflection-only instances lack it.
@@ -76,11 +80,12 @@ namespace remix::trace {
   // (they teleport at an opening); shadow, light-visibility and bounce rays
   // pass through, as through the open doorway an opening stands in.
   constexpr uint8_t cameraOnlyInstanceMask = 128;
-  constexpr uint8_t allInstancesMask = 0xff & ~viewModelInstanceMask & ~reflectionOnlyInstanceMask,
-                    staticInstanceMask = 1, dynamicInstanceMask = 2, blendedInstanceMask = 4, decalInstanceMask = 32;
-  inline uint8_t instanceMask(bool combined, bool dynamic) {
-    return !combined ? allInstancesMask
-                     : (dynamic ? dynamicInstanceMask : staticInstanceMask) | skyOccluderInstanceMask;
+  constexpr uint8_t allInstancesMask =
+                        0xff & ~viewModelInstanceMask & ~reflectionOnlyInstanceMask & ~reflectionOnlyBlendedInstanceMask,
+                    opaqueInstanceMask = 1, staticInstanceMask = 1, dynamicInstanceMask = 1, blendedInstanceMask = 4,
+                    decalInstanceMask = 32;
+  inline uint8_t instanceMask(bool combined, bool /*dynamic*/) {
+    return !combined ? allInstancesMask : opaqueInstanceMask | skyOccluderInstanceMask;
   }
   // rtx.native.pathtrace.combinedTlas: one TLAS over the static instances
   // followed by the dynamic ones. Any static change rebuilds it (as it

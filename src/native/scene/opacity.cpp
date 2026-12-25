@@ -387,13 +387,28 @@ namespace remix::scene {
           auto &memo = layers[{key, texture.get()}];
           if (!sameOwner(memo.texture, texture) || memo.level != micromapLevel || memo.triangles.size() >= 65536)
             memo = {texture, micromapLevel, {}};
+          if (memo.scrolling) {
+            if (cache.entries.size() >= 8)
+              cache.entries.clear();
+            cache.entries.insert_or_assign(key, Entry{texture, result, std::move(regions), 0});
+            return result;
+          }
           using Clock = std::chrono::steady_clock;
           const auto began = Clock::now();
           memo.deadline = began + std::chrono::duration_cast<Clock::duration>(
                                       std::chrono::duration<double, std::milli>(std::max(layerBudgetLeft, 0.)));
           memo.cut = false;
-          result->micromap = bakeMicromap(texelMargin, micromapLevel, draw, uv, *result, proof, usesTexture, &memo);
+          result->micromap =
+              bakeMicromap(texelMargin, micromapLevel, draw, uv, *result, proof, usesTexture, &memo, layerFrame);
           layerBudgetLeft -= std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+          if (memo.missFrames >= 6 && memo.hits * 8 < memo.misses && (memo.misses >= 16 || memo.cut)) {
+            memo.scrolling = true;
+            memo.triangles.clear();
+            if (cache.entries.size() >= 8)
+              cache.entries.clear();
+            cache.entries.insert_or_assign(key, Entry{texture, result, std::move(regions), 0});
+            return result;
+          }
           // (Cut short: found again by no one, and baked on when next drawn.)
           if (memo.cut)
             return result;
@@ -503,7 +518,7 @@ namespace remix::scene {
                                                                     const Draw &draw, const std::array<float, 4> &uv,
                                                                     const OpacityPartition &partition,
                                                                     const TextureEntries *texture, bool usesTexture,
-                                                                    LayerMemo *memo) {
+                                                                    LayerMemo *memo, uint64_t frameIndex) {
     using M = OpacityMicromap;
     // A blended layer is never proved opaque: its instance is forced
     // non-opaque, and every ray that meets it treats it as a layer (shadow
@@ -566,6 +581,8 @@ namespace remix::scene {
         signature.assign(reinterpret_cast<const char *>(uvs.data()), sizeof(uvs));
         signature.append(reinterpret_cast<const char *>(alphas.data()), sizeof(alphas));
         if (const auto found = memo->triangles.find(signature); found != memo->triangles.end()) {
+          if (found->second.bakedFrame < frameIndex)
+            ++memo->hits;
           apply(found->second, triangle);
           continue;
         }
@@ -574,6 +591,11 @@ namespace remix::scene {
           micromap->indices[triangle] = M::FullyUnknownOpaque;
           memo->cut = true;
           continue;
+        }
+        ++memo->misses;
+        if (memo->lastMissFrame != frameIndex) {
+          memo->lastMissFrame = frameIndex;
+          ++memo->missFrames;
         }
       }
       // About two micro-triangles per texel, up to the level setting: finer
@@ -667,10 +689,21 @@ namespace remix::scene {
           std::fill_n(states.begin() + index * span, span, state);
           return;
         }
-        for (uint32_t child = 0; child < 4; ++child)
+        if (memo && at <= 4 && std::chrono::steady_clock::now() >= memo->deadline) {
+          memo->cut = true;
+          return;
+        }
+        for (uint32_t child = 0; child < 4; ++child) {
           self(self, at + 1, index * 4 + child);
+          if (memo && memo->cut)
+            return;
+        }
       };
       prove(prove, 0, 0);
+      if (memo && memo->cut) {
+        micromap->indices[triangle] = M::FullyUnknownOpaque;
+        continue;
+      }
       BakedTriangle baked;
       for (uint8_t state : states)
         ++baked.counts[state];
@@ -687,8 +720,10 @@ namespace remix::scene {
           baked.packed[i / 4] = char(uint8_t(baked.packed[i / 4]) | states[i] << (2 * (i % 4)));
       }
       apply(baked, triangle);
-      if (memo)
+      if (memo) {
+        baked.bakedFrame = frameIndex;
         memo->triangles.emplace(signature, std::move(baked));
+      }
     }
     // Nothing proved: traversal would run every alpha test anyway.
     if (!proved)
@@ -821,6 +856,7 @@ namespace remix::scene {
 
   size_t OpacityCache::collectMicromaps() {
     layerBudgetLeft = layerBudgetMs;
+    ++layerFrame;
     if (!baker)
       return 0;
     std::vector<Baker::Done> finished;

@@ -351,7 +351,7 @@ uint shadowFlags() {
 // Instance mask for closestGeometry: camera and transparency rays see every
 // instance but view models, which cameraHit looks for on its own first
 // (secondaryHit narrows it).
-const uint cameraMask=0xffu&~viewModelInstanceMask&~reflectionOnlyInstanceMask;
+const uint cameraMask=0xffu&~viewModelInstanceMask&~reflectionOnlyInstanceMask&~reflectionOnlyBlendedInstanceMask;
 uint traceMask=cameraMask;
 // remixapi_InstanceInfoMaskEXT CUT: the camera does not see an instance where
 // its mask group's coverage is set. pixelCut: the coverage at this pixel's
@@ -1178,7 +1178,7 @@ Hit cameraHit(vec3 origin,vec3 direction) {
       if(screenSheets||!(backdropPortal<hit.t))break;
       backdropQuery=true;
     }
-    traceMask=pass==0u?viewModelInstanceMask:screenSheets?cameraMask|reflectionOnlyInstanceMask:cameraMask;
+    traceMask=pass==0u?viewModelInstanceMask:screenSheets?cameraMask|reflectionOnlyInstanceMask|reflectionOnlyBlendedInstanceMask:cameraMask;
     hit=closest(origin,direction);
     if(pass==0u&&hit.t<1e30){viewModelPath=true;break;}
   }
@@ -4416,7 +4416,7 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
   // behind it walked and composed along this line by the passes after
   // (primarySurface, screenSheets). A screen's camera passes glass (a camera
   // prop's own lens is in front of it).
-  traceMask=cameraMask|reflectionOnlyInstanceMask;
+  traceMask=cameraMask|reflectionOnlyInstanceMask|reflectionOnlyBlendedInstanceMask;
   Hit hit;uint layers=0u;
   for(uint step=0u;step<17u;++step) {
     passOriginPaint=false;hit=closest(eye,seen);passOriginPaint=true;

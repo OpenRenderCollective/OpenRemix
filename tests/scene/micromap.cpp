@@ -405,6 +405,46 @@ int main() {
             "Installed micromap of the replaced texture differs from the synchronous bake");
     require(!superseded.find(draw, identity), "The superseded texture's partition survived");
   }
+  // Scrolling-UV transient blended layers stop baking synchronously after
+  // several frames of pure misses, while static-UV quads keep reusing the memo.
+  {
+    OpacityCache scrollingCache;
+    scrollingCache.setMicromapLevel(4);
+    for (int frame = 0; frame < 8; ++frame) {
+      scrollingCache.collectMicromaps();
+      // Even when the same scrolled quad repeats many times within one frame
+      // (like 30 snow sheets at the same animation timestamp), zero cross-frame
+      // reuse across frames trips the scrolling detector.
+      for (int copy = 0; copy < 4; ++copy) {
+        auto scroll = blended;
+        scroll.surface = std::make_shared<Surface>();
+        for (int q = 0; q < 4; ++q) {
+          const float o = float(frame * 4 + q) * .031f;
+          const uint32_t base = uint32_t(scroll.surface->vertices.size());
+          scroll.surface->vertices.push_back({{0, 0, 0}, {.05f + o, .05f}, {1, 1, 1, 1}});
+          scroll.surface->vertices.push_back({{1, 0, 0}, {.95f + o, .05f}, {1, 1, 1, 1}});
+          scroll.surface->vertices.push_back({{0, 1, 0}, {.05f + o, .95f}, {1, 1, 1, 1}});
+          scroll.surface->indices.insert(scroll.surface->indices.end(), {base, base + 1, base + 2});
+        }
+        const auto p = scrollingCache.partition(scroll, identity);
+        if (frame < 5)
+          require(p->micromap != nullptr, "Early frames of blended layer did not bake");
+        if (frame == 7)
+          require(p->micromap == nullptr, "Scrolling-UV blended layer kept baking after pure-miss frames");
+      }
+    }
+    // Static-UV transient blended quads keep getting micromaps across frames.
+    OpacityCache staticLayer;
+    staticLayer.setMicromapLevel(4);
+    for (int frame = 0; frame < 6; ++frame) {
+      staticLayer.collectMicromaps();
+      auto particle = blended;
+      particle.surface = std::make_shared<Surface>(*blended.surface);
+      const auto p = staticLayer.partition(particle, identity);
+      require(p->micromap != nullptr && p->micromap->transparent > 0,
+              "Static-UV transient blended layer lost its micromap");
+    }
+  }
   std::puts("PASS");
   return 0;
 }

@@ -172,23 +172,28 @@ const uint viewModelInstanceMask=64u;
 // Instance mask bit of reflection-only instances (the player's own body):
 // bounce rays see them, camera rays do not, shadow and light-visibility rays
 // only with rtx.native.pathtrace.playerModelShadows (pathConfig.w bit 16).
+// Blended reflection-only instances carry their own bit so
+// skipBlendedSecondaryRays excludes them from bounce and shadow rays too.
 const uint reflectionOnlyInstanceMask=16u;
+const uint reflectionOnlyBlendedInstanceMask=2u;
+const uint blendedInstanceMask=4u;
 // Set when the camera's primary surface is a view model: the rays of its path
 // see view models too (they shadow themselves); every other ray passes them.
 bool viewModelPath=false;
 // The instance mask of shadow, light-visibility and bounce rays.
 uint secondaryMask(){return (frame.pathConfig.w&0xffu)|(viewModelPath?viewModelInstanceMask:0u);}
+uint reflectionOnlySecondaryMask(){return reflectionOnlyInstanceMask|((frame.pathConfig.w&blendedInstanceMask)!=0u?reflectionOnlyBlendedInstanceMask:0u);}
 // Bounce (reflection and indirect) rays: the secondary mask plus reflection-only instances,
 // except on a view model's path: the player's own body, drawn around the camera, flickered in
 // the weapon's reflections and bounced light onto it.
-uint bounceMask(){return secondaryMask()|(viewModelPath?0u:reflectionOnlyInstanceMask);}
+uint bounceMask(){return secondaryMask()|(viewModelPath?0u:reflectionOnlySecondaryMask());}
 // Shadow and light-visibility rays pass paint (each query skips decal
 // surfaces): instances of decals alone are left out of their traversal, so a
 // ray leaving a painted wall does not visit every quad of paint above it.
 const uint decalInstanceMask=32u;
 // With playerModelShadows the player's own body shadows the scene, not the
 // view model it holds (the hand is inside that body).
-uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath?reflectionOnlyInstanceMask:0u);}
+uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath?reflectionOnlySecondaryMask():0u);}
 layout(set=0,binding=6) uniform sampler2D textures[4096];
 // remixapi_InstanceInfoMaskEXT CUT: the camera does not see a surface where
 // its mask group's coverage is set (state.w bits 16-21: the group). Coverage
