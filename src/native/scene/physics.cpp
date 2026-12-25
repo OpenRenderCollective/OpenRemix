@@ -194,7 +194,7 @@ namespace remix::scene {
     m_maxSources = std::clamp(settings.maxSources, 1u, maxSourcesLimit);
     const double linger = std::max(settings.linger, 0.f);
     for (auto &g : m_groups)
-      g.idle += seconds;
+      g.idle += seconds, g.age += seconds;
     auto gather = [&](const std::vector<VolumeSource> &sources, bool flame) {
       std::vector<uint64_t> seen; // flame groups met this frame
       for (const auto &source : sources) {
@@ -257,6 +257,7 @@ namespace remix::scene {
   }
 
   remixapi_PhysicsCapabilitiesEXT PhysicsRegistry::capabilities() const {
+    m_asked = true;
     std::lock_guard lock(m_mutex);
     remixapi_PhysicsCapabilitiesEXT out{};
     out.sType = REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT;

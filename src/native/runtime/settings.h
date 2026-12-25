@@ -51,7 +51,10 @@ namespace remix::config {
     uint32_t maxExplosions = 8;
     float linger = 8;          // seconds an explosion stays after its source stops
     float cellSize = .04f;     // metres
-    uint32_t maxBlocks = 1536; // Flow's sparse blocks (0.36 MB of video memory each, taken at once)
+    uint32_t maxBlocks = 2560; // Flow's sparse blocks (0.36 MB of video memory each, taken at once)
+    // Make the simulations ready when a host asks for physics effects, not at
+    // the first explosion or fire (which would wait a third of a second).
+    bool warmStart = true;
     // Simulation steps a second: the volume changes at most this often (a
     // game at 120 fps shows smoother smoke at 120, for twice Flow's GPU time).
     float stepsPerSecond = 60;
@@ -66,7 +69,7 @@ namespace remix::config {
     // Volume sources (the game's sprites, remixapi_EmitVolumeSourcesEXT): at
     // most this many a frame; each one's sphere per sprite half-size, and its
     // heat and smoke at density 1.
-    uint32_t maxSources = 256;
+    uint32_t maxSources = 1024;
     float spriteScale = .39f, spriteHeat = 4, spriteSmoke = 4;
     // Keep the smoke out of the scene's geometry near each explosion.
     bool collision = true;
@@ -74,7 +77,7 @@ namespace remix::config {
     // (linear RGB), and the most march steps along a camera ray through a box
     // (one a cell, up to these).
     float smokeDensity = 3.5f;
-    float smokeColor[3] = {.13f, .12f, .105f};
+    float smokeColor[3] = {.38f, .35f, .31f};
     uint32_t marchSteps = 128;
     // Emission: Flow temperature to blackbody (see scene::FlowEmission).
     float temperatureMax = 2, ignition = .1f, kelvinMin = 1000, kelvinMax = 2600, emissionScale = 40;

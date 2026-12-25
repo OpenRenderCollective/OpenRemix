@@ -170,9 +170,39 @@ namespace remix::physics {
     return std::unique_ptr<FlowSimulation>(new FlowSimulation(std::move(state)));
   }
 
+  void FlowSimulation::warm(const FlowSettings &settings) {
+    scene::PhysicsFrame frame;
+    frame.enabled = true;
+    frame.seconds = 1. / 60;
+    frame.metersPerUnit = 1;
+    frame.sourcesVisible = true;
+    scene::VolumeSource source;
+    source.flags = REMIXAPI_VOLUME_SOURCE_SMOKE_EXT;
+    source.radius = source.density = .2f;
+    frame.sources.push_back(source);
+    FlowTriangles triangle;
+    triangle.positions = {0, 0, 0, .1f, 0, 0, 0, .1f, 0};
+    FlowScene scene;
+    scene.collision = &triangle;
+    scene.collisionVersion = ~0ull;
+    // The passes are not all met in the first step (nothing to advect yet).
+    for (int i = 0; i < 6; ++i) {
+      step(frame, settings, scene);
+      m_state->device->waitIdle(m_state->queue);
+    }
+    frame.sources.clear();
+    frame.sourcesVisible = false;
+    step(frame, settings, {}); // idle: cleared when the first effect comes
+  }
+
   std::shared_ptr<const scene::FlowVolume> FlowSimulation::step(const scene::PhysicsFrame &frame,
                                                                 const FlowSettings &settings, const FlowScene &scene) {
     auto &s = *m_state;
+    // REMIX_FLOW_PROFILE=1: the step's CPU phases, every 60 steps.
+    static const bool profile = [] {
+      const char *v = std::getenv("REMIX_FLOW_PROFILE");
+      return v && *v == '1';
+    }();
     const auto begin = std::chrono::steady_clock::now();
     if (frame.empty() || !frame.enabled) {
       // Nothing left to show: the grid is cleared when the next explosion comes.
@@ -194,6 +224,9 @@ namespace remix::physics {
         s.grid->resetGrid(s.context, s.flowGrid, &gridDesc);
       s.maxLocations = maxLocations;
     }
+    if (profile && s.version == 0)
+      std::fprintf(stderr, "[remix] Flow grid in %.0f ms\n",
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
     const float unitsPerWorld = frame.metersPerUnit * unitsPerMeter;
     float up[3] = {};
     up[std::min(frame.upAxis, 2u)] = 1;
@@ -212,7 +245,12 @@ namespace remix::physics {
     // A slow frame catches up by at most a few steps (no spiral of ever longer frames).
     layer.maxStepsPerSimulate = 4;
     auto &advection = layer.advection;
-    advection.smoke.fade = std::max(settings.smokeFade, 0.f);
+    // A grid that fills up clears sooner: many explosions at once share it,
+    // and the old ones' smoke makes room for the new (past the limit, Flow
+    // lets go of the blocks that hold the least).
+    const float full = float(m_report.activeBlocks) / float(maxLocations);
+    const float crowded = std::clamp((full - .55f) / .25f, 0.f, 1.f);
+    advection.smoke.fade = std::max(settings.smokeFade, 0.f) + 1.75f * crowded * crowded;
     advection.coolingRate = std::max(settings.coolingRate, 0.f);
     advection.buoyancyPerTemp = settings.buoyancy;
     // Dust is heavier than air: it sinks, and spreads where the ground stops it.
@@ -229,6 +267,9 @@ namespace remix::physics {
     // Smooth interpolation, and vorticity that favours no axis: what the
     // grid would print into the flow as stripes and flat faces.
     advection.cubicDensity = advection.cubicVelocity = NV_FLOW_TRUE;
+    // Only the blocks the smoke is about to enter, not every block's six
+    // neighbours: the same smoke in about a fifth fewer blocks.
+    layer.summaryAllocate.neighborReach = .1f;
     auto &vorticity = layer.vorticity;
     vorticity.isotropic = NV_FLOW_TRUE;
     vorticity.forceScale = std::max(settings.vorticity, 0.f);
@@ -368,7 +409,11 @@ namespace remix::physics {
         // frame to frame): two waves that seldom peak together.
         const float phase = p.position.x * .13f + p.position.y * .17f + p.position.z * .11f;
         const float wave = .5f + .25f * float(std::sin(s.time * 13 + phase) + std::sin(s.time * 21.7 + phase * 1.7));
-        const float strength = density * (1 - std::clamp(settings.flameFlicker, 0.f, 1.f) * (1 - wave));
+        // A new fire catches at once, and flickers once it burns.
+        const bool kindling = std::any_of(frame.groups.begin(), frame.groups.end(),
+                                          [&](const scene::SourceGroup &g) { return g.id == src.group && g.age < .4; });
+        const float flicker = kindling ? 0.f : std::clamp(settings.flameFlicker, 0.f, 1.f);
+        const float strength = density * (1 - flicker * (1 - wave));
         p.radius = std::max(src.radius * unitsPerWorld * settings.flameScale, layer.densityCellSize * 1.5f);
         p.temperature = settings.flameHeat * std::min(strength, 1.f);
         p.fuel = settings.flameFuel * strength;
@@ -376,8 +421,8 @@ namespace remix::physics {
         // once: it is soon somewhere else.
         const bool moving = speed > layer.densityCellSize;
         p.coupleRateVelocity = moving ? 20.f : 0.f;
-        p.coupleRateTemperature = moving ? 40.f : 10.f;
-        p.coupleRateFuel = moving ? 40.f : 10.f;
+        p.coupleRateTemperature = moving || kindling ? 40.f : 10.f;
+        p.coupleRateFuel = moving || kindling ? 40.f : 10.f;
       }
       if (src.flags & REMIXAPI_VOLUME_SOURCE_FIRE_EXT) {
         p.temperature = settings.spriteHeat * density;
@@ -508,12 +553,7 @@ namespace remix::physics {
     NvFlowUint64 flushed = 0;
     s.device->flush(s.queue, &flushed, nullptr, nullptr);
     s.flushed = flushed;
-    // REMIX_FLOW_PROFILE=1: the step's CPU phases, every 60 steps.
-    static const bool profile = [] {
-      const char *v = std::getenv("REMIX_FLOW_PROFILE");
-      return v && *v == '1';
-    }();
-    if (profile && s.version % 60 == 0) {
+    if (profile && (s.version <= 3 || s.version % 60 == 0)) {
       using ms = std::chrono::duration<double, std::milli>;
       const auto end = std::chrono::steady_clock::now();
       std::fprintf(stderr, "[remix] Flow step %llu: params %.2f simulate %.2f readback %.2f flush %.2f ms\n",

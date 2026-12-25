@@ -1,6 +1,7 @@
 #pragma once
 #include <remix/remix_physics_ext.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -47,7 +48,7 @@ namespace remix::scene {
   struct SourceGroup {
     uint64_t id = 0;
     float min[3] = {}, max[3] = {};
-    double idle = 0;
+    double idle = 0, age = 0; // since its last source, and its first
     // Of flame sources: the bounds are the last frame's with any (a fire moves).
     bool flame = false;
   };
@@ -127,9 +128,9 @@ namespace remix::scene {
     uint64_t version = 0;                                             // changes when they do
     std::array<std::array<float, 4>, flowEmissionEntries> emission{}; // flowEmissionTable
     float temperatureMax = 2;
-    float smokeDensity = 3.5f;                 // extinction per metre at density 1
-    float smokeColor[3] = {.13f, .12f, .105f}; // the smoke's albedo: dust, light enough to show its shape
-    uint32_t marchSteps = 128;                 // at most, through a box
+    float smokeDensity = 3.5f;                // extinction per metre at density 1
+    float smokeColor[3] = {.38f, .35f, .31f}; // the smoke's albedo: dust, light enough to show its shape
+    uint32_t marchSteps = 128;                // at most, through a box
   };
 
   class PhysicsRegistry {
@@ -163,6 +164,8 @@ namespace remix::scene {
     // REMIXAPI_PHYSICS_*_EXT the runtime offers now.
     void setCapabilities(uint32_t flags, uint32_t maxExplosions);
     remixapi_PhysicsCapabilitiesEXT capabilities() const;
+    // Whether a host has asked for them: it means to use the effects.
+    bool asked() const { return m_asked; }
     remixapi_PhysicsStatisticsEXT statistics() const;
 
     // The developer UI's test explosion: asked for here, placed in front of
@@ -179,6 +182,7 @@ namespace remix::scene {
       bool cancelled = false;
     };
     mutable std::mutex m_mutex;
+    mutable std::atomic<bool> m_asked{false};
     std::vector<Entry> m_entries;                  // oldest first
     std::vector<VolumeSource> m_sources, m_flames; // since the last publish
     uint32_t m_maxSources = 256;

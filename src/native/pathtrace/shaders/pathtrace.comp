@@ -225,6 +225,7 @@ void pathDebugRecord(float kind,vec3 a,float aw,vec4 b,vec4 c,vec4 d) {
   records.data[i*4]=vec4(a,aw);records.data[i*4+1]=b;records.data[i*4+2]=c;records.data[i*4+3]=vec4(d.xyz,kind);
 }
 uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16); }
+#include "flow_shadow.glsl"
 float random() { rng = hash(rng + 0x9e3779b9u); return float(rng >> 8) * (1.0 / 16777216.0); }
 #include "ray_profile.glsl"
 // A wounded gradient map's blood follows the wound's W (woundTerm): surfaceHit
@@ -2070,7 +2071,7 @@ vec3 sunVisibility(Hit receiver,ivec2 pixel,out float blockerDistance) {
   // SCCR self-shadow first: the relief may hide the sun before any ray.
   float relief=reliefShellShadow(receiver,direction,false);
   if(relief<=.001)return vec3(0);
-  vec3 transmission=vec3(cloudShadow(receiver.p)*relief),origin=reliefShadowOrigin(receiver);
+  vec3 transmission=vec3(cloudShadow(receiver.p)*flowShadow(receiver.p,direction)*relief),origin=reliefShadowOrigin(receiver);
   float distance=0;blockerDistance=65504;
 #ifndef SIGMA_PASS
   // Only SIGMA reads the blocker distance. Without it this is the same
@@ -2183,6 +2184,7 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
       weight=materialSample(hit,direction,lobeSpecular);
     }
     float relief=reliefShellShadow(hit,direction,reliefCoarse);
+    if(relief>.001)relief*=flowShadow(hit.p,direction);
     weight*=relief;lobeSpecular*=relief;
 #ifdef WAVEFRONT_DEFER_SHADOWS
     if(source==0)wavefrontSun=weight*cloudShadow(hit.p);
@@ -4281,7 +4283,7 @@ void psrShadeReflection(uint id) {
         vec3 lit=environmentRadiance(gh.n);
         if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
           if(nearest(offsetRay(gh.p,gh.ng),sunDir,1e30,0).surface==~0u)
-            lit+=cloudShadow(gh.p)*ndotl*frame.lightRadiance.rgb/3.14159265;
+            lit+=cloudShadow(gh.p)*flowShadow(gh.p,sunDir)*ndotl*frame.lightRadiance.rgb/3.14159265;
         }
         rad+=gWeight*materialFactor(gh)*lit;
         break;
@@ -4503,7 +4505,7 @@ vec3 psrSecondaryOpaque(Hit hit,bool smoothSharc) {
   vec3 lit=environmentRadiance(hit.n);
   if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
     if(nearest(offsetRay(hit.p,hit.ng),sunDir,1e30,0).surface==~0u)
-      lit+=cloudShadow(hit.p)*ndotl*frame.lightRadiance.rgb/3.14159265;
+      lit+=cloudShadow(hit.p)*flowShadow(hit.p,sunDir)*ndotl*frame.lightRadiance.rgb/3.14159265;
   }
   return rad+materialFactor(hit)*lit;
 }
@@ -4599,7 +4601,7 @@ vec3 psrSpecularGlints(vec3 hitP,vec3 n,vec3 ng,vec3 inDir,vec3 refl,vec3 reflWe
       float spec=ggxD(NoH,alphaSun)*ggxG2(NoL,NoV,alpha)/(4.*NoV);
       vec3 sunGlint=reflWeight*(spec*frame.lightRadiance.rgb);
       if(dot(sunGlint,luma)>1e-3) {
-        glintSum+=sunGlint*cloudShadow(hitP)*shadow(offsetRay(hitP,ng),sunDir);
+        glintSum+=sunGlint*cloudShadow(hitP)*flowShadow(hitP,sunDir)*shadow(offsetRay(hitP,ng),sunDir);
       }
     }
   }

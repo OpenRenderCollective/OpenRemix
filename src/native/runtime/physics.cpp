@@ -11,9 +11,11 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <unordered_map>
 
 namespace remix {
@@ -179,6 +181,11 @@ namespace remix {
   struct RemixNativeRuntime::PhysicsRuntime {
 #if REMIX_HAS_FLOW
     std::unique_ptr<physics::FlowSimulation> simulation, fires; // explosions; steady flames
+    struct Started {
+      std::unique_ptr<physics::FlowSimulation> simulation;
+      std::string error;
+    };
+    std::future<Started> starting, firesStarting; // those being made ready
 #endif
     bool failed = false, firesFailed = false;
     std::vector<remixapi_LightHandle> lights; // runtime-owned, by slot
@@ -280,26 +287,57 @@ namespace remix {
 
     uint32_t flags = 0;
 #if REMIX_HAS_FLOW
-    auto start = [&](std::unique_ptr<physics::FlowSimulation> &simulation, bool &failed, const char *what) {
-      VkPhysicalDeviceIDProperties id{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
-      VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
-      uint8_t uuid[16] = {};
+    // A simulation takes a third of a second to start (its device, memory and
+    // pipelines): on a thread of its own as soon as a host asks for physics
+    // effects, so that the first explosion does not wait. One that comes
+    // sooner does.
+    using Started = PhysicsRuntime::Started;
+    auto begin = [&](std::future<Started> &starting, uint32_t maxBlocks, float cellSize) {
+      std::array<uint8_t, 16> uuid{};
       if (m_physicalDevice) {
+        VkPhysicalDeviceIDProperties id{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
         vkGetPhysicalDeviceProperties2(m_physicalDevice, &properties);
-        std::copy(std::begin(id.deviceUUID), std::end(id.deviceUUID), uuid);
+        std::copy(std::begin(id.deviceUUID), std::end(id.deviceUUID), uuid.begin());
       }
-      std::string error;
-      simulation = physics::FlowSimulation::create(uuid, error);
+      physics::FlowSettings warm;
+      warm.maxBlocks = maxBlocks;
+      warm.cellSize = cellSize;
+      starting = std::async(std::launch::async, [uuid, warm] {
+        uint8_t id[16];
+        std::copy(uuid.begin(), uuid.end(), id);
+        Started started;
+        started.simulation = physics::FlowSimulation::create(id, started.error);
+        if (started.simulation)
+          started.simulation->warm(warm);
+        return started;
+      });
+    };
+    auto start = [&](std::unique_ptr<physics::FlowSimulation> &simulation, std::future<Started> &starting, bool &failed,
+                     bool needed, uint32_t maxBlocks, float cellSize, const char *what) {
+      if (simulation || failed)
+        return;
+      if (!starting.valid()) {
+        if (!needed && !(p.warmStart && traced && registry.asked()))
+          return;
+        begin(starting, maxBlocks, cellSize);
+      }
+      if (!needed && starting.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+      Started started = starting.get();
+      simulation = std::move(started.simulation);
       if (!simulation) {
         failed = true;
-        std::fprintf(stderr, "[remix] Flow %s are off: %s\n", what, error.c_str());
+        std::fprintf(stderr, "[remix] Flow %s are off: %s\n", what, started.error.c_str());
       }
     };
     const auto flames = frame.flameFrame();
-    if (publish.enabled && !frame.empty() && !state.simulation)
-      start(state.simulation, state.failed, "explosions");
-    if (publish.enabled && p.fire.enabled && !flames.empty() && !state.fires && !state.firesFailed)
-      start(state.fires, state.firesFailed, "fires");
+    if (publish.enabled) {
+      start(state.simulation, state.starting, state.failed, !frame.empty(), p.maxBlocks, p.cellSize, "explosions");
+      if (p.fire.enabled)
+        start(state.fires, state.firesStarting, state.firesFailed, !flames.empty(), p.fire.maxBlocks, p.fire.cellSize,
+              "fires");
+    }
     if (!p.fire.enabled)
       state.fires.reset(); // its memory with it
     if (state.simulation || state.fires) {

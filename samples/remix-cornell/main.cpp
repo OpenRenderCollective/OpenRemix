@@ -265,6 +265,18 @@ int main(int argc, char **argv) {
 #endif
   const bool fire = std::getenv("FIRE") != nullptr;
 #if defined(_WIN32)
+  const auto capabilitiesOf = reinterpret_cast<PFN_remixapi_GetPhysicsCapabilitiesEXT>(
+      GetProcAddress(library, "remixapi_GetPhysicsCapabilitiesEXT"));
+#else
+  const auto capabilitiesOf =
+      reinterpret_cast<PFN_remixapi_GetPhysicsCapabilitiesEXT>(dlsym(library, "remixapi_GetPhysicsCapabilitiesEXT"));
+#endif
+  if (capabilitiesOf && (fire || explodeFrame >= 0)) {
+    remixapi_PhysicsCapabilitiesEXT capabilities = {};
+    capabilities.sType = REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT;
+    capabilitiesOf(&capabilities); // the simulations start now
+  }
+#if defined(_WIN32)
   const auto emit =
       reinterpret_cast<PFN_remixapi_EmitVolumeSourcesEXT>(GetProcAddress(library, "remixapi_EmitVolumeSourcesEXT"));
 #else
@@ -285,11 +297,19 @@ int main(int argc, char **argv) {
   for (unsigned frame = 0; !status && (!maxFrames || frame < maxFrames); ++frame) {
     if (!check(api.PumpEvents(), "PumpEvents"))
       break;
-    if (explode && long(frame) == explodeFrame) {
+    // BURST=n,k: n explosions, k frames apart, side by side (one: EXPLODE alone).
+    static const auto burst = [] {
+      std::pair<long, long> b{1, 1};
+      if (const char *v = std::getenv("BURST"))
+        std::sscanf(v, "%ld,%ld", &b.first, &b.second);
+      return b;
+    }();
+    const long since = long(frame) - explodeFrame, shot = since / std::max(burst.second, 1L);
+    if (explode && explodeFrame >= 0 && since >= 0 && since % std::max(burst.second, 1L) == 0 && shot < burst.first) {
       remixapi_ExplosionInfoEXT info = {};
       info.sType = REMIXAPI_STRUCT_TYPE_EXPLOSION_INFO_EXT;
-      info.position = {-.45f, -.75f, .45f};
-      info.radius = .45f;
+      info.position = {-.45f + .3f * float(shot % 4), -.75f, .45f - .25f * float(shot / 4 % 3)};
+      info.radius = std::getenv("RADIUS") ? float(std::atof(std::getenv("RADIUS"))) : .45f;
       info.energy = 1;
       info.smoke = 1;
       check(explode(&info, nullptr), "CreateExplosionEXT");

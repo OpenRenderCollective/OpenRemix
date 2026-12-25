@@ -54,7 +54,8 @@ scattering of the sun (the scene's shadow on it from raster fog's sun map
 where it runs, else one ray a box), the fire's glow, the sky's and the lamps'
 light where the smoke is, shadowed by the scene (the volumetrics' cells, lit
 while there is smoke; until they hold samples, the sky if straight up is
-open), and blackbody emission from temperature. Smoke does not yet shadow surfaces.
+open), and blackbody emission from temperature. Smoke
+shadows surfaces from the sun and the sky (`pathtrace/shaders/flow_shadow.glsl`), not yet from lamps.
 While there is fire or smoke the pass runs at full resolution
 (`volumetricHalfResolution` applies to fog, and to a traced medium).
 
@@ -92,7 +93,8 @@ switches itself off and says why in the log; rendering goes on.
 | `maxExplosions` | 8 | Live explosions at most (1–64). |
 | `linger` | 8 | Seconds an explosion stays after its source stops. |
 | `cellSize` | 0.04 | Metres a simulation cell. |
-| `maxBlocks` | 1536 | Flow's sparse blocks (32×16×16 cells each, 0.36 MB of video memory, all taken at the start). One explosion fills 100–200. |
+| `maxBlocks` | 2560 | Flow's sparse blocks (32×16×16 cells each, 0.36 MB of video memory, all taken at the start). One explosion fills 100–500, by its size. As they fill up, smoke fades sooner; past three quarters the faintest blocks go first, so a new explosion always has room. |
+| `warmStart` | 1 | Start the simulations in the background once a host asks for the capabilities, so the first explosion or fire doesn't wait for them. |
 | `stepsPerSecond` | 60 | Simulation steps a second: the volume changes at most this often. |
 | `smokeFade`, `coolingRate`, `buoyancy`, `vorticity` | 0.25, 20, 2, 5 | Flow's advection: smoke fade per second, cooling, lift per temperature, vorticity confinement. |
 | `turbulence` | 10 | Curl noise stirring the fire and the smoke, m/s²: a smooth ball at 0, billows higher up. |
@@ -103,10 +105,10 @@ switches itself off and says why in the log; rendering goes on.
 | `dustWeight`, `burnRate`, `heatPerBurn` | 0.5, 1.2, 2.18 | The dust's weight (it settles and spreads), how fast the fuel burns, the heat it gives. |
 | `dustSpread`, `columnRise` | 1, 1 | The ground ring's outward and the column's upward speed. |
 | `collision` | 1 | Keep the smoke out of the scene's geometry near each explosion. |
-| `maxSources` | 256 | Volume sources a frame (1–1024). |
+| `maxSources` | 1024 | Volume sources a frame (1–1024). |
 | `spriteScale`, `spriteHeat`, `spriteSmoke` | 0.39, 4, 4 | A source's sphere per sprite half size, its heat and smoke at density 1. |
 | `smokeDensity` | 3.5 | Extinction per metre at smoke density 1. |
-| `smokeColor.r`, `.g`, `.b` | 0.13, 0.12, 0.105 | The smoke's albedo: near 0 its own shading, and with it its shape, is lost. |
+| `smokeColor.r`, `.g`, `.b` | 0.38, 0.35, 0.31 | The smoke's albedo: near 0 its own shading, and with it its shape, is lost. |
 | `marchSteps` | 128 | Samples at most along a camera ray through a box; one a cell up to that. |
 | `temperatureMax`, `ignition` | 2, 0.1 | Flow's temperatures mapped to the emission table. |
 | `kelvinMin`, `kelvinMax` | 1000, 2600 | The fire's colour from ignition to `temperatureMax`. |

@@ -15,16 +15,6 @@
 // raster fog's sun map where it runs, else one ray a box. The sky's and the
 // lamps' light at the smoke, shadowed by the scene, comes from the
 // volumetrics' cells (flowSceneLight), lit while there is smoke to see.
-layout(buffer_reference,std430,buffer_reference_align=4) buffer FlowCells { uint data[]; };
-uvec3 flowDims(uint box) { // bricks
-  return uvec3(floatBitsToUint(frame.flowBoxes[box*5u].w),floatBitsToUint(frame.flowBoxes[box*5u+1u].w),
-               floatBitsToUint(frame.flowBoxes[box*5u+2u].x));
-}
-// The map's word for a brick of a box: 0 far from anything, 1 empty beside
-// one that is not, else where the brick is, from the map's start.
-uint flowBrick(uint first,uvec3 n,ivec3 b) {
-  return FlowCells(frame.flowCells).data[first+(uint(b.z)*n.y+uint(b.y))*n.x+uint(b.x)];
-}
 // The cell at c of a box: (smoke, temperature) and (sun, sky) transmittance.
 bool flowCell(uint first,uvec3 n,float contrast,ivec3 c,out vec2 st,out vec2 lit) {
   st=vec2(0);lit=vec2(1);
@@ -46,16 +36,6 @@ vec3 flowEmission(float temperature) {
   float x=clamp(temperature/max(uintBitsToFloat(frame.flowConfig.z),1e-3),0,1)*15;
   uint i=min(uint(x),14u);
   return mix(frame.flowEmission[i].rgb,frame.flowEmission[i+1u].rgb,x-float(i));
-}
-// The stretch [t0, t1] of a ray inside a box, within [0, far].
-bool flowClip(uint box,vec3 origin,vec3 direction,float far,out float t0,out float t1) {
-  vec3 lo=frame.flowBoxes[box*5u].xyz,hi=frame.flowBoxes[box*5u+1u].xyz;
-  vec3 inv=1/(abs(direction)+1e-12)*sign(direction+1e-30);
-  vec3 a=(lo-origin)*inv,b=(hi-origin)*inv;
-  vec3 near3=min(a,b),far3=max(a,b);
-  t0=max(max(near3.x,near3.y),max(near3.z,0));
-  t1=min(min(far3.x,far3.y),min(far3.z,far));
-  return t1>t0;
 }
 // A level of the cells that light the smoke (frame.flowLight, volume.glsl's
 // layout) at p: the whole light and the sky's share of it, each a mean over
@@ -115,7 +95,9 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
   const float g=.3;
   float cosine=dot(direction,toSun);
   float phase=(1-g*g)/(12.566371*pow(max(1+g*g-2*g*cosine,1e-4),1.5));
-  vec3 sun=frame.lightRadiance.rgb*phase;
+  // (lightRadiance is the sun's irradiance over pi; the march below takes
+  // light as 4 pi times the mean over the sphere.)
+  vec3 sun=frame.lightRadiance.rgb*(phase*.25);
   // The sky's light without the cells: as far as straight up is open.
   vec3 openSky=max(frame.skyRadiance.rgb,frame.lightRadiance.rgb*.02);
   vec3 up=vec3(0);up[uint(frame.upAxis)]=1;
@@ -201,7 +183,7 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
           // than its spread, through the box's mean smoke.
           float spread=max(glow.w,cellSize)*metersPerUnit,d=length(p-glow.xyz)*metersPerUnit;
           float reach=max(d,spread);
-          scattered+=fire.rgb*(exp(-frame.flowMedium.x*shape.y*max(d-spread,0.))/(12.566371*reach*reach));
+          scattered+=fire.rgb*(exp(-frame.flowMedium.x*shape.y*max(d-spread,0.))/(157.91367*reach*reach)); // (4 pi)^2
         }
       }
       // The emission is the fire's own, unattenuated within its step.

@@ -16,7 +16,7 @@
 namespace remix::physics {
   struct FlowSettings {
     float cellSize = .04f;      // metres
-    uint32_t maxBlocks = 1536;  // Flow's sparse locations
+    uint32_t maxBlocks = 2560;  // Flow's sparse locations
     float stepsPerSecond = 60;  // simulation steps a second (the volume changes at most this often)
     float smokeFade = .25f;     // per second
     float coolingRate = 20.f;   // temperature, exponential per second
@@ -80,6 +80,10 @@ namespace remix::physics {
     ~FlowSimulation();
     FlowSimulation(const FlowSimulation &) = delete;
     FlowSimulation &operator=(const FlowSimulation &) = delete;
+
+    // Runs a few steps of nothing much, so that the grid's memory and the
+    // pipelines are there before the first effect. Any thread, before step().
+    void warm(const FlowSettings &settings);
 
     // One frame's step. Returns the newest volume read back (null while
     // nothing is visible); an empty frame stops stepping and clears the grid.
