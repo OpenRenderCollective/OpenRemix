@@ -57,10 +57,11 @@ checks them against NUMOS's pass table and struct layouts (not its SPIR-V hashes
 a Remix-only slangc build). Only NRD's DXC SPIR-V (`denoise/shaders/nrd_embedded.h`),
 FSR 3.1's (`upscale/shaders/fsr31.h`) and the blue-noise tables stay committed; check them with
 `generate.py nrd --check` / `fsr31 --check`.
-Path-tracing SPIR-V is optimized with `spirv-opt -O` (inlined modules compile about twice as
-fast on NVIDIA) and stored as XZ streams in `pathtrace/shaders/embedded.bin`; `embedded.h`
-indexes them, `embedded_data.cpp` embeds the blob and `trace::shader()` decompresses a stage on
-first use (vendored XZ Embedded).
+Path-tracing SPIR-V is optimized per-function with `spirv-opt` (`PATHTRACE_O_PASSES`, without
+exhaustive inlining so specialization constants prune dead branches before driver inlining) and
+stored as XZ streams in `pathtrace/shaders/embedded.bin`; `embedded.h` indexes them,
+`embedded_data.cpp` embeds the blob and `trace::shader()` decompresses a stage on first use
+(vendored XZ Embedded).
 `spirv-opt` is most of the build's time (minutes and several GB for the largest stages), so
 `scripts/shaders/stage_cache.py` keeps each finished stage in `_work/shader-cache`, keyed by its
 unoptimized SPIR-V and the tools: a stage whose SPIR-V did not change is not optimized again
@@ -89,3 +90,49 @@ summaries and the captures needed to support them. Clean up disposable captures 
 from your own run once verified, and check available space before long runs.
 Legacy reports in `docs/` remain local and ignored. Do not force-add reports or link tracked guides
 to local testing evidence. Historical report paths describe the recorded revisions.
+
+## Performance guidelines for PRs
+
+- **Shader compilation & pipeline variants:**
+  - Prefer push-constant feature bits (`features.bits`) over new Vulkan specialization constants
+    for runtime toggles unless specialization removes significant register pressure or dead paths;
+    every specialization dimension multiplies cold compile time.
+  - Keep `pathtrace` SPIR-V optimized per-function (`PATHTRACE_O_PASSES` in
+    `scripts/shaders/generate.py`, without `--inline-entry-points-exhaustive` or premature
+    `--loop-unroll`) so specialization constants prune dead code before driver inlining.
+  - Keep Wave 1 startup/activation free of optional or prewarmed pipelines, coalesce pipeline
+    cache saves, and run cache I/O / prewarms on `Background` workers so foreground compiles are
+    never starved.
+- **Shader register pressure & traversal hot paths:**
+  - Large path-tracer stages (`sharcIndirectTemporal`, `sharcPsr`) sit near the 255-register cap;
+    avoid duplicating `closest()`, `direct()`, or `materialSample()` call sites in megakernel
+    passes. Offload sparse secondary shading to compacted indirect dispatches (as in
+    `PSR_SHADE_PASS`) instead of spilling the primary/traversal pass.
+  - Keep per-ray mask helpers (`secondaryMask()`, `bounceMask()`, `shadowMask()` in `scene.glsl`)
+    branchless and cheap.
+- **TLAS instance masks & alpha traversal:**
+  - Ensure `skipBlendedSecondaryRays` applies to *all* blended instances, including
+    `reflectionOnly` draws (`reflectionOnlyBlendedInstanceMask`). Never let a visibility role bit
+    override blended filtering and expose transparent sheets to bounce, PSR gather, or SHARC
+    update rays.
+- **SHARC footprint & path termination:**
+  - Account for BRDF mixture sampling (e.g., DLSS-RR where `primaryLobe()` returns `-1`) and
+    secondary bounces by weighting SHARC footprints by the sampled lobe (`bounceFootprint`) and
+    accumulating spread across bounces, so enclosed rooms converge into SHARC instead of
+    ping-ponging to `maxBounces`.
+- **CPU scene preparation & retained static scenes:**
+  - Preserve persistent static scene eligibility for retained instances (including caller-identified
+    instances) and track retained vs. transient ownership on meshes/materials so destroying
+    transient resources does not bump `m_retireGeneration` or force per-frame static rebuilds.
+  - Any time-budgeted synchronous CPU cache/bake (e.g., `OpacityCache::LayerMemo`) must guarantee
+    forward progress on static geometry (never abort mid-triangle and discard work without
+    caching, which causes infinite per-frame livelocks) while detecting and skipping scrolling-UV
+    transient meshes via cross-frame reuse tracking.
+- **Benchmarking & verification:**
+  - For performance PRs, check GPU pass timers (`rtx.native.gpuPassTimers = 1`), CPU
+    `scene preparation` (mean and slowest `frame`), frame pacing, and `REMIX_RAY_PROFILE` on both
+    the target scene and at least one contrasting regression scene (e.g., dense opaque props and
+    heavy alpha/mirror views).
+  - Visually compare before/after screenshots for any shader, PSR, SHARC, or traversal change,
+    and run the relevant unit/GPU tests (`tlas-policy`, `opacity`, `micromap`, `static-scene`,
+    `retained`, `translucency`, `opacity-micromap`).
