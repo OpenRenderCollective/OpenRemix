@@ -111,6 +111,9 @@ namespace remix::config {
     // Honour remixapi_MeshInfoDeformEXT: a deformed mesh keeps its update
     // lineage, so the tracer refits its BLAS instead of rebuilding.
     bool refreshGeometry = true;
+    // Render the 3D scene (path tracer / Forward+ / raster world). When false,
+    // only the clear color, 2D UI layer, and host passes are rendered.
+    bool sceneEnabled = true;
     // Blended draws of cutout textures are drawn alpha-tested (NativeResources::buildDraws).
     bool blendedCutouts = true;
     // Trace retained static instances from the path tracer's own copy of
