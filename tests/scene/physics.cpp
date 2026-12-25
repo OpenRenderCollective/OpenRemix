@@ -1,6 +1,6 @@
 // Physics effects' registry (scene/physics.h): validation, lifetimes,
-// budgets, statistics, volume sources and their groups, splashes, and the
-// emission table.
+// budgets, statistics, volume sources and their groups, and the emission
+// table.
 #include "scene/physics.h"
 #include <cmath>
 #include <cstdio>
@@ -213,50 +213,6 @@ int main() {
     registry.emit(many.data(), 2);
     require(registry.publish(off).sources.empty(), "A disabled frame had sources");
     require(registry.publish(step(.1, 1)).sources.empty(), "Sources outlived their frame");
-  }
-  {
-    // Splashes: validated, published once PhysX takes them, at most a frame's worth.
-    remix::scene::PhysicsRegistry registry;
-    remixapi_SplashInfoEXT splash{};
-    splash.sType = REMIXAPI_STRUCT_TYPE_SPLASH_INFO_EXT;
-    splash.position = {1, 2, 3};
-    splash.radius = 4;
-    splash.energy = 1;
-    require(!remix::scene::validateSplash(splash), "A valid splash was refused");
-    auto bad = splash;
-    bad.kind = 3;
-    require(remix::scene::validateSplash(bad) && registry.spawn(bad) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS,
-            "An unknown splash kind was taken");
-    bad = splash;
-    bad.energy = 20;
-    require(remix::scene::validateSplash(bad), "A splash's energy past 10 was taken");
-    bad = splash;
-    bad.radius = 0;
-    require(remix::scene::validateSplash(bad), "A splash of no size was taken");
-    bad = splash;
-    bad.velocity.y = std::numeric_limits<float>::quiet_NaN();
-    require(remix::scene::validateSplash(bad), "A splash moving at NaN was taken");
-    require(registry.spawn(splash) == REMIXAPI_ERROR_CODE_SUCCESS, "A splash failed");
-    auto settings = step(.1, 1);
-    require(registry.publish(settings).splashes.empty(), "Splashes were published without PhysX");
-    registry.spawn(splash);
-    settings.splashes = true;
-    auto frame = registry.publish(settings);
-    require(frame.splashes.size() == 1 && approx(frame.splashes[0].position[1], 2) && frame.empty(),
-            "The splash was not published alone (or woke the explosions)");
-    require(registry.publish(settings).splashes.empty(), "A splash outlived its frame");
-    for (uint32_t i = 0; i < remix::scene::maxSplashesPerFrame + 10; ++i)
-      registry.spawn(splash);
-    require(registry.publish(settings).splashes.size() == remix::scene::maxSplashesPerFrame,
-            "A frame took more splashes than its limit");
-    require(registry.statistics().splashRequested == 2 + remix::scene::maxSplashesPerFrame + 10,
-            "The splashes requested were not counted");
-    remix::scene::PhysicsRegistry::SplashReport report;
-    report.splashes = 2;
-    report.particles = 300;
-    registry.report(report);
-    const auto statistics = registry.statistics();
-    require(statistics.splashes == 2 && statistics.particles == 300, "The splash report was not kept");
   }
   std::puts("physics registry ok");
 }

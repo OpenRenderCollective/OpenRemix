@@ -30,20 +30,6 @@ namespace remix::scene {
     return nullptr;
   }
 
-  const char *validateSplash(const remixapi_SplashInfoEXT &info) {
-    if (info.sType != REMIXAPI_STRUCT_TYPE_SPLASH_INFO_EXT)
-      return "wrong sType";
-    if (info.kind > REMIXAPI_SPLASH_WAKE_EXT)
-      return "unknown kind";
-    if (!finite(info.position) || !finite(info.velocity))
-      return "position or velocity not finite";
-    if (!std::isfinite(info.radius) || info.radius <= 0)
-      return "radius not above 0";
-    if (!std::isfinite(info.energy) || info.energy < .1f || info.energy > 10)
-      return "energy outside 0.1..10";
-    return nullptr;
-  }
-
   const char *validateVolumeSource(const remixapi_VolumeSourceEXT &source) {
     if (source.sType != REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_EXT)
       return "wrong sType";
@@ -126,8 +112,6 @@ namespace remix::scene {
     m_sources.clear();
     m_groups.clear();
     m_sinceSource = 1e30;
-    m_splashes.clear();
-    m_splashTestRequested = false;
     m_frame = 0;
     m_flags = 0;
     m_statistics = {};
@@ -152,24 +136,6 @@ namespace remix::scene {
       s.group = in.group;
       m_sources.push_back(s);
     }
-    return REMIXAPI_ERROR_CODE_SUCCESS;
-  }
-
-  remixapi_ErrorCode PhysicsRegistry::spawn(const remixapi_SplashInfoEXT &info) {
-    if (validateSplash(info))
-      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-    std::lock_guard lock(m_mutex);
-    ++m_statistics.splashRequested;
-    if (m_splashes.size() >= maxSplashesPerFrame)
-      return REMIXAPI_ERROR_CODE_SUCCESS;
-    Splash s;
-    s.kind = info.kind;
-    s.seed = info.seed;
-    s.position[0] = info.position.x, s.position[1] = info.position.y, s.position[2] = info.position.z;
-    s.velocity[0] = info.velocity.x, s.velocity[1] = info.velocity.y, s.velocity[2] = info.velocity.z;
-    s.radius = info.radius;
-    s.energy = info.energy;
-    m_splashes.push_back(s);
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
@@ -235,10 +201,6 @@ namespace remix::scene {
       frame.sourcesVisible = m_sinceSource <= linger;
     }
     m_sources.clear();
-    // Splashes go to the simulation, or nowhere: a splash is never late.
-    if (settings.splashes)
-      frame.splashes.swap(m_splashes);
-    m_splashes.clear();
     // Disabled, explosions still age (and end) but none is simulated.
     m_statistics.explosions = uint32_t(frame.explosions.size());
     return frame;
@@ -250,14 +212,6 @@ namespace remix::scene {
     m_statistics.volumeBytes = report.volumeBytes;
     m_statistics.latencyFrames = report.latencyFrames;
     m_statistics.simulateMilliseconds = report.milliseconds;
-  }
-
-  void PhysicsRegistry::report(const SplashReport &report) {
-    std::lock_guard lock(m_mutex);
-    m_statistics.splashes = report.splashes;
-    m_statistics.particles = report.particles;
-    m_statistics.sprayParticles = report.spray;
-    m_statistics.splashMilliseconds = report.milliseconds;
   }
 
   void PhysicsRegistry::setCapabilities(uint32_t flags, uint32_t maxExplosions) {
@@ -295,21 +249,6 @@ namespace remix::scene {
       return false;
     request = m_test;
     m_testRequested = false;
-    return true;
-  }
-
-  void PhysicsRegistry::requestSplashTest(const SplashTestRequest &request) {
-    std::lock_guard lock(m_mutex);
-    m_splashTest = request;
-    m_splashTestRequested = true;
-  }
-
-  bool PhysicsRegistry::takeSplashTestRequest(SplashTestRequest &request) {
-    std::lock_guard lock(m_mutex);
-    if (!m_splashTestRequested)
-      return false;
-    request = m_splashTest;
-    m_splashTestRequested = false;
     return true;
   }
 

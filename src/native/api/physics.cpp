@@ -56,9 +56,3 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_EmitVolumeSourcesEXT(const re
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   return physicsCall([&](auto &physics) { return physics.emit(sources, count); });
 }
-
-REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SpawnSplashEXT(const remixapi_SplashInfoEXT *info) {
-  if (!info)
-    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-  return physicsCall([&](auto &physics) { return physics.spawn(*info); });
-}

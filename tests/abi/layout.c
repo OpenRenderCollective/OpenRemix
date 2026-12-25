@@ -107,11 +107,7 @@ _Static_assert(sizeof(remixapi_PhysicsCapabilitiesEXT) == 24, "Physics capabilit
 _Static_assert(sizeof(remixapi_ExplosionInfoEXT) == 64, "Explosion ABI");
 _Static_assert(offsetof(remixapi_ExplosionInfoEXT, position) == 20, "Explosion position");
 _Static_assert(offsetof(remixapi_ExplosionInfoEXT, velocity) == 48, "Explosion velocity");
-_Static_assert(sizeof(remixapi_PhysicsStatisticsEXT) == 64 && offsetof(remixapi_PhysicsStatisticsEXT, splashes) == 40,
-               "Physics statistics ABI");
-_Static_assert(sizeof(remixapi_SplashInfoEXT) == 56 && offsetof(remixapi_SplashInfoEXT, radius) == 44 &&
-                   offsetof(remixapi_SplashInfoEXT, seed) == 52,
-               "Splash info ABI");
+_Static_assert(sizeof(remixapi_PhysicsStatisticsEXT) == 40, "Physics statistics ABI");
 _Static_assert(sizeof(remixapi_VolumeSourceEXT) == 64 && offsetof(remixapi_VolumeSourceEXT, density) == 48 &&
                    offsetof(remixapi_VolumeSourceEXT, group) == 56,
                "Volume source ABI");

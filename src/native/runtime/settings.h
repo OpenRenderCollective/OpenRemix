@@ -78,22 +78,6 @@ namespace remix::config {
     float temperatureMax = 2, ignition = .1f, kelvinMin = 1000, kelvinMax = 2600, emissionScale = 40;
     // The explosion's sphere light: its power over the volume's emitted power.
     float lightScale = 1;
-    // Splashes (physics/physx_world.h SplashSettings): PhysX on CUDA.
-    bool splashEnabled = true;
-    float splashSpacing = .05f; // metres between the water's particles
-    uint32_t splashMaxParticles = 32768, splashMaxSpray = 16384;
-    float splashLifetime = 4, splashSpeed = 1, splashAmount = 1;
-    float splashViscosity = .001f, splashSurfaceTension = .00704f, splashCohesion = .0704f, splashVorticity = 10;
-    float splashSprayThreshold = 60, splashSprayLifetime = 1.2f;
-    bool splashCollision = true;
-    // The water drawn as one surface (an isosurface of its particles), not a drop each.
-    bool splashSurface = true;
-    float splashSurfaceDistance = 2, splashSurfaceAnisotropy = 5;
-    uint32_t splashSurfaceSmoothing = 4, splashSurfaceMaxTriangles = 262144;
-    // How the water is drawn: each particle a drop (an icosahedron) of this size over
-    // its own (three quarters of the spacing), of water; the spray as white flecks.
-    float splashDropScale = 1, splashSprayScale = 1;
-    float splashSprayColor[3] = {.8f, .82f, .85f};
     bool operator==(const PhysicsSettings &) const = default;
   };
   // OpenXR stereo (runtime/xr_session.h, scene/stereo.h). The world is traced

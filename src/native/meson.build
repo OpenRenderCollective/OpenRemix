@@ -68,8 +68,7 @@ if metal_backend
     install : true)
   subdir_done()
 endif
-shell_deps = [sdl3_dep, vulkan_dep, threads_dep, imgui_dep, nrd_dep, fsr_dep, dlss_dep, xess_dep, numos_dep, openxr_dep, flow_dep,
-  declare_dependency(compile_args : physx_enabled ? ['-DREMIX_HAS_PHYSX=1'] : [])]
+shell_deps = [sdl3_dep, vulkan_dep, threads_dep, imgui_dep, nrd_dep, fsr_dep, dlss_dep, xess_dep, numos_dep, openxr_dep, flow_dep]
 shell_args = ['-DREMIX_LIBRARY_EXPORTS=1', '-DREMIX_HAS_FORWARD=' + (get_option('forward') ? '1' : '0')] + cpp.get_supported_arguments('-Wno-missing-field-initializers', '-Wno-unused-parameter')
 subdir('platform')
 subdir('api')

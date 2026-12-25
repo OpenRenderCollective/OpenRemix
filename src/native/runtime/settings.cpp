@@ -779,30 +779,6 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.kelvinMax", FIELD(physics.kelvinMax), 500, 10000));
         result.push_back(scalar("rtx.native.physics.flow.emissionScale", FIELD(physics.emissionScale), 0, 10000));
         result.push_back(scalar("rtx.native.physics.flow.lightScale", FIELD(physics.lightScale), 0, 100));
-        result.push_back(scalar("rtx.native.physics.splash.enabled", FIELD(physics.splashEnabled), 0, 1));
-        result.push_back(scalar("rtx.native.physics.splash.spacing", FIELD(physics.splashSpacing), 0.01, 0.5));
-        result.push_back(scalar("rtx.native.physics.splash.maxParticles", FIELD(physics.splashMaxParticles), 256, 1048576));
-        result.push_back(scalar("rtx.native.physics.splash.maxSpray", FIELD(physics.splashMaxSpray), 0, 1048576));
-        result.push_back(scalar("rtx.native.physics.splash.lifetime", FIELD(physics.splashLifetime), 0.25, 30));
-        result.push_back(scalar("rtx.native.physics.splash.speed", FIELD(physics.splashSpeed), 0, 10));
-        result.push_back(scalar("rtx.native.physics.splash.amount", FIELD(physics.splashAmount), 0.1, 4));
-        result.push_back(scalar("rtx.native.physics.splash.viscosity", FIELD(physics.splashViscosity), 0, 10));
-        result.push_back(scalar("rtx.native.physics.splash.surfaceTension", FIELD(physics.splashSurfaceTension), 0, 10));
-        result.push_back(scalar("rtx.native.physics.splash.cohesion", FIELD(physics.splashCohesion), 0, 10));
-        result.push_back(scalar("rtx.native.physics.splash.vorticity", FIELD(physics.splashVorticity), 0, 100));
-        result.push_back(scalar("rtx.native.physics.splash.sprayThreshold", FIELD(physics.splashSprayThreshold), 0, 10000));
-        result.push_back(scalar("rtx.native.physics.splash.sprayLifetime", FIELD(physics.splashSprayLifetime), 0, 10));
-        result.push_back(scalar("rtx.native.physics.splash.collision", FIELD(physics.splashCollision), 0, 1));
-        result.push_back(scalar("rtx.native.physics.splash.surface", FIELD(physics.splashSurface), 0, 1));
-        result.push_back(scalar("rtx.native.physics.splash.surfaceDistance", FIELD(physics.splashSurfaceDistance), 0.5, 4));
-        result.push_back(scalar("rtx.native.physics.splash.surfaceAnisotropy", FIELD(physics.splashSurfaceAnisotropy), 0, 10));
-        result.push_back(scalar("rtx.native.physics.splash.surfaceSmoothing", FIELD(physics.splashSurfaceSmoothing), 0, 16));
-        result.push_back(scalar("rtx.native.physics.splash.surfaceMaxTriangles", FIELD(physics.splashSurfaceMaxTriangles), 4096, 2097152));
-        result.push_back(scalar("rtx.native.physics.splash.dropScale", FIELD(physics.splashDropScale), 0.1, 4));
-        result.push_back(scalar("rtx.native.physics.splash.sprayScale", FIELD(physics.splashSprayScale), 0.1, 4));
-        result.push_back(scalar("rtx.native.physics.splash.sprayColor.r", FIELD(physics.splashSprayColor[0]), 0, 1));
-        result.push_back(scalar("rtx.native.physics.splash.sprayColor.g", FIELD(physics.splashSprayColor[1]), 0, 1));
-        result.push_back(scalar("rtx.native.physics.splash.sprayColor.b", FIELD(physics.splashSprayColor[2]), 0, 1));
         result.push_back({"rtx.hideInstanceTextures",
             [](const Settings &s) {
               std::string text;

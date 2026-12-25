@@ -524,7 +524,7 @@ namespace remix::ui {
     ImGui::PopID();
   }
 
-  // Physics effects (remix_physics_ext.h): NVIDIA Flow's explosions, PhysX's splashes.
+  // Physics effects (remix_physics_ext.h): NVIDIA Flow's explosions.
   static void drawPhysics(config::PhysicsSettings &physics) {
     ui::Panel panel{"Physics"};
     if (!panel)
@@ -590,55 +590,9 @@ namespace remix::ui {
       registry.requestTest(test);
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("An explosion in front of the camera.");
-    ImGui::SeparatorText("Splashes");
-    Checkbox("PhysX splashes", &physics.splashEnabled);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Simulate the API's splashes as PhysX water particles on the GPU (CUDA).");
-    if (physics.splashEnabled && !(statistics.flags & REMIXAPI_PHYSICS_GPU_PARTICLES_EXT))
-      ImGui::TextWrapped("PhysX's GPU particles are unavailable: no CUDA, or PhysXGpu_64 is not beside the runtime (see the log).");
-    SliderFloat("Particle spacing", &physics.splashSpacing, .02f, .2f, "%.3f m", ImGuiSliderFlags_Logarithmic);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The water's particles at rest: finer is smoother and costs more particles. Applies once no water is in the air.");
-    SliderFloat("Splash speed", &physics.splashSpeed, 0.f, 3.f, "%.2f");
-    SliderFloat("Splash amount", &physics.splashAmount, .1f, 4.f, "%.2f");
-    SliderFloat("Splash life", &physics.splashLifetime, .5f, 10.f, "%.1f s");
-    SliderFloat("Cohesion", &physics.splashCohesion, 0.f, 1.f, "%.4f", ImGuiSliderFlags_Logarithmic);
-    SliderFloat("Surface tension", &physics.splashSurfaceTension, 0.f, .1f, "%.5f", ImGuiSliderFlags_Logarithmic);
-    SliderFloat("Viscosity", &physics.splashViscosity, 0.f, 1.f, "%.4f", ImGuiSliderFlags_Logarithmic);
-    SliderFloat("Spray threshold", &physics.splashSprayThreshold, 1.f, 2000.f, "%.0f", ImGuiSliderFlags_Logarithmic);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The water's kinetic energy from which it sheds spray: lower is more spray.");
-    Checkbox("Water surface", &physics.splashSurface);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Draw the water as one smooth surface around its particles (applies once no water is in the air).");
-    if (physics.splashSurface) {
-      SliderFloat("Surface distance", &physics.splashSurfaceDistance, .5f, 4.f, "%.2f");
-      SliderFloat("Surface stretch", &physics.splashSurfaceAnisotropy, 0.f, 10.f, "%.1f");
-      int smoothing = int(physics.splashSurfaceSmoothing);
-      if (SliderInt("Surface smoothing", &smoothing, 0, 16))
-        physics.splashSurfaceSmoothing = uint32_t(smoothing);
-    }
-    SliderFloat("Drop size", &physics.splashDropScale, .25f, 3.f, "%.2f");
-    SliderFloat("Spray size", &physics.splashSprayScale, .25f, 3.f, "%.2f");
-    Checkbox("Splashes collide with the scene", &physics.splashCollision);
-    static scene::PhysicsRegistry::SplashTestRequest splashTest;
-    static int splashKind = 0;
-    ImGui::Combo("Kind", &splashKind, "Impact\0Plume\0Wake\0");
-    splashTest.kind = uint32_t(splashKind);
-    SliderFloat("Splash energy", &splashTest.energy, .1f, 10.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-    SliderFloat("Splash distance", &splashTest.distanceMeters, 1.f, 30.f, "%.1f m");
-    SliderFloat("Below the camera", &splashTest.depthMeters, 0.f, 5.f, "%.2f m");
-    if (ImGui::Button("Splash"))
-      registry.requestSplashTest(splashTest);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("A splash ahead of the camera, on a surface below it.");
     ImGui::SeparatorText("Statistics");
     ImGui::Text("Explosions: %u live, %u requested, %u dropped", statistics.explosions, statistics.requested,
                 statistics.dropped);
-    ImGui::Text("Splashes: %u live, %u requested; %u water, %u spray particles", statistics.splashes,
-                statistics.splashRequested, statistics.particles, statistics.sprayParticles);
-    if (statistics.splashMilliseconds > 0)
-      ImGui::Text("Splash step %.2f ms", statistics.splashMilliseconds);
     ImGui::Text("Blocks: %u, volume %.2f MB, latency %u frames", statistics.activeBlocks,
                 statistics.volumeBytes / 1048576.0, statistics.latencyFrames);
     if (statistics.simulateMilliseconds > 0)

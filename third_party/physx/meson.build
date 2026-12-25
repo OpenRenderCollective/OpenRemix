@@ -71,36 +71,3 @@ if flow_enabled
   install_data('PhysX/LICENSE.md', rename : 'PhysX.md', install_dir : licenses)
   install_data('README.remix.md', rename : 'PhysX-provenance.md', install_dir : licenses)
 endif
-
-# PhysX's CPU libraries (scripts/common/build-physx.py, -Dphysx_root): linked statically.
-# PhysXGpu (CUDA) is not linked: PhysX loads it at run time from beside the runtime, so a
-# machine without it, or without CUDA, runs with the feature off.
-physx_dep = declare_dependency()
-physx_root = get_option('physx_root')
-physx_found = physx_root != '' and fs.exists(physx_root / 'include/PxPhysicsAPI.h')
-if get_option('physx').enabled() and not physx_found
-  error('-Dphysx=enabled needs -Dphysx_root, a prefix built by scripts/common/build-physx.py')
-endif
-physx_enabled = physx_found and not get_option('physx').disabled() and not metal_backend
-if physx_enabled
-  physx_libraries = []
-  foreach name : ['PhysXExtensions', 'PhysX', 'PhysXPvdSDK', 'PhysXCooking', 'PhysXCommon', 'PhysXFoundation']
-    physx_libraries += cpp.find_library(name + '_static_64', dirs : physx_root / 'lib', static : true)
-  endforeach
-  physx_system = [threads_dep]
-  if system != 'windows'
-    physx_system += [cpp.find_library('dl', required : false)]
-  endif
-  # The libraries' configuration (their PxConfig.h is empty): static, release. Only the
-  # file that includes PhysX takes these (physics/physx_world.cpp).
-  # Its headers as system ones (the prefix may lie in the source tree, as _work/ does,
-  # where include_directories takes no absolute path).
-  physx_include = cpp.get_argument_syntax() == 'msvc' ? '-imsvc' : '-isystem'
-  physx_dep = declare_dependency(dependencies : physx_libraries + physx_system,
-    compile_args : [physx_include + physx_root / 'include', '-DREMIX_HAS_PHYSX=1', '-DPX_PHYSX_STATIC_LIB', '-DNDEBUG'])
-  if not flow_enabled
-    licenses = get_option('datadir') / 'remix/licenses'
-    install_data('PhysX/LICENSE.md', rename : 'PhysX.md', install_dir : licenses)
-    install_data('README.remix.md', rename : 'PhysX-provenance.md', install_dir : licenses)
-  endif
-endif

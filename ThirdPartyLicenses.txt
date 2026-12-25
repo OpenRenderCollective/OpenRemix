@@ -162,7 +162,7 @@ MIT License
 OpenUSD blackbody color table and spline (Pixar): src/native/scene/OpenUSD-LICENSE.txt.
 Optional OpenUSD 25.11 USD parser: Tomorrow Open Source Technology License 1.0.
 
-NVIDIA PhysX 5.9.1 SDK and NVIDIA Flow 2.2.0 (optional, -Dflow, -Dphysx; PhysXGpu_64 built from the same sources), tag 110.3-omni-and-physx-5.9.1
+NVIDIA Flow 2.2.0 (optional, -Dflow), from the NVIDIA PhysX repository, tag 110.3-omni-and-physx-5.9.1
 Copyright (c) 2008-2025 NVIDIA Corporation. All rights reserved.
 BSD 3-Clause license: third_party/physx/PhysX/LICENSE.md; distributed as PhysX.md.
 Includes NanoVDB's PNanoVDB.h as vendored in that repository (no separate notice; covered by its LICENSE.md).

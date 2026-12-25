@@ -6,17 +6,14 @@
 #include <mutex>
 #include <vector>
 
-// Physics effects (remix_physics_ext.h): the CPU registry of explosions and
-// splashes the API and the developer UI share, published each Present to the
-// simulations (physics/flow_simulation.h, physics/physx_world.h), and the
-// volume the Flow simulation hands the renderer (FlowVolume). No GPU state
-// lives here.
+// Physics effects (remix_physics_ext.h): the CPU registry of explosions the
+// API and the developer UI share, published each Present to the simulation
+// (physics/flow_simulation.h), and the volume the simulation hands the
+// renderer (FlowVolume). No GPU state lives here.
 namespace remix::scene {
   inline constexpr uint32_t maxExplosionsLimit = 64;
   // Volume sources a frame takes at most (rtx.native.physics.flow.maxSources).
   inline constexpr uint32_t maxSourcesLimit = 1024;
-  // Splashes a frame takes at most: the rest are dropped.
-  inline constexpr uint32_t maxSplashesPerFrame = 64;
   // Volume boxes a frame traces (pathtrace Frame.flowBoxes).
   inline constexpr uint32_t flowVolumeSlots = 8;
   // Entries of the temperature to radiance table (Frame.flowEmission).
@@ -25,7 +22,6 @@ namespace remix::scene {
   // A null message: valid.
   const char *validateExplosion(const remixapi_ExplosionInfoEXT &info);
   const char *validateVolumeSource(const remixapi_VolumeSourceEXT &source);
-  const char *validateSplash(const remixapi_SplashInfoEXT &info);
 
   struct Explosion {
     uint64_t handle = 0;
@@ -54,13 +50,6 @@ namespace remix::scene {
     double idle = 0;
   };
 
-  // A splash spawned since the previous frame (remixapi_SplashInfoEXT), world units.
-  struct Splash {
-    uint32_t kind = REMIXAPI_SPLASH_IMPACT_EXT, seed = 0;
-    float position[3] = {}, velocity[3] = {};
-    float radius = 1, energy = 1;
-  };
-
   struct PhysicsFrame {
     bool enabled = false;
     double seconds = 0; // since the previous frame
@@ -73,8 +62,6 @@ namespace remix::scene {
     // Whether any source's smoke may still be visible (one emitted within
     // the linger time): the simulation keeps stepping.
     bool sourcesVisible = false;
-    // Splashes spawned this frame (the splash simulation's; Flow ignores them).
-    std::vector<Splash> splashes;
     bool empty() const { return explosions.empty() && sources.empty() && !sourcesVisible; }
   };
 
@@ -139,8 +126,6 @@ namespace remix::scene {
     // This frame's volume sources, added to those of earlier calls since the
     // last publish (past maxSources, dropped).
     remixapi_ErrorCode emit(const remixapi_VolumeSourceEXT *sources, uint32_t count);
-    // A splash at the next publish (past maxSplashesPerFrame, dropped).
-    remixapi_ErrorCode spawn(const remixapi_SplashInfoEXT &info);
     // Every explosion and statistic gone (Shutdown).
     void reset();
 
@@ -149,7 +134,6 @@ namespace remix::scene {
       double seconds = 0;
       uint32_t maxExplosions = 8;
       uint32_t maxSources = 256;
-      bool splashes = false; // the splash simulation runs: splashes are published
       // Seconds an explosion stays after its source stops (its smoke fades).
       float linger = 8;
       float metersPerUnit = 1;
@@ -163,11 +147,6 @@ namespace remix::scene {
       float milliseconds = 0;
     };
     void report(const SimulationReport &report);
-    struct SplashReport {
-      uint32_t splashes = 0, particles = 0, spray = 0;
-      float milliseconds = 0;
-    };
-    void report(const SplashReport &report);
     // REMIXAPI_PHYSICS_*_EXT the runtime offers now.
     void setCapabilities(uint32_t flags, uint32_t maxExplosions);
     remixapi_PhysicsCapabilitiesEXT capabilities() const;
@@ -180,13 +159,6 @@ namespace remix::scene {
     };
     void requestTest(const TestRequest &request);
     bool takeTestRequest(TestRequest &request);
-    // The UI's test splash: in front of the camera, on the surface below it.
-    struct SplashTestRequest {
-      uint32_t kind = REMIXAPI_SPLASH_IMPACT_EXT;
-      float energy = 1, distanceMeters = 5, depthMeters = 1.5f;
-    };
-    void requestSplashTest(const SplashTestRequest &request);
-    bool takeSplashTestRequest(SplashTestRequest &request);
 
   private:
     struct Entry {
@@ -196,7 +168,6 @@ namespace remix::scene {
     mutable std::mutex m_mutex;
     std::vector<Entry> m_entries; // oldest first
     std::vector<VolumeSource> m_sources; // since the last publish
-    std::vector<Splash> m_splashes;      // since the last publish
     uint32_t m_maxSources = 256;
     std::vector<SourceGroup> m_groups;
     double m_sinceSource = 1e30; // seconds since a frame had a source
@@ -206,8 +177,6 @@ namespace remix::scene {
     remixapi_PhysicsStatisticsEXT m_statistics{};
     bool m_testRequested = false;
     TestRequest m_test;
-    bool m_splashTestRequested = false;
-    SplashTestRequest m_splashTest;
   };
 
   // The process's registry: the API, the UI and the runtime.

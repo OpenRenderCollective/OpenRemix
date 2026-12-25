@@ -1,5 +1,5 @@
-// Optional physics effects: NVIDIA Flow fire and smoke, PhysX water splashes. No change to the retained
-// API table or layouts.
+// Optional physics effects: NVIDIA Flow fire and smoke. No change to the retained API table or
+// layouts.
 #pragma once
 #include "remix_c.h"
 
@@ -26,15 +26,6 @@
 // shows nothing (the runtime was built without Flow, its device could not be
 // created, or rtx.native.physics.flow.enabled is 0).
 //
-// Splashes (SpawnSplashEXT): water thrown up where something meets a water
-// surface, simulated by PhysX as a position-based fluid on the GPU (CUDA) with
-// its spray, colliding with the scene around it, and drawn as drops of water
-// (traced like any other mesh: reflected, refracted, shadowed). The game's
-// surface stays as it is: what falls back through it is gone. Without
-// GPU_PARTICLES (no CUDA, PhysX's GPU library PhysXGpu_64 missing beside the
-// runtime, or rtx.native.physics.splash.enabled 0) SpawnSplashEXT succeeds
-// and shows nothing: keep the game's own splash.
-//
 // Units are the scene's (the camera's world units). The simulation runs in
 // metres through rtx.native.pathtrace.sceneScale (metres per unit), its
 // buoyancy along the scene's up axis (rtx.native.pathtrace.volumetricUpAxis).
@@ -44,8 +35,6 @@ typedef uint64_t remixapi_ExplosionHandleEXT; // 0: none
 // tracer draws them (the raster backend shows only their light).
 #define REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT 0x1u
 #define REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT 0x2u
-// GPU_PARTICLES: splashes are simulated (PhysX on CUDA) and drawn.
-#define REMIXAPI_PHYSICS_GPU_PARTICLES_EXT 0x4u
 
 #define REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT ((remixapi_StructType)0x7fff1051)
 typedef struct remixapi_PhysicsCapabilitiesEXT {
@@ -103,28 +92,6 @@ typedef struct remixapi_VolumeSourceEXT {
   uint64_t group;
 } remixapi_VolumeSourceEXT;
 
-// IMPACT: something falling or shot into the water: a crown of drops around
-// it and a jet up from where it went in. PLUME: a blast at or under the
-// surface: a tall column of water and a wide skirt. WAKE: a body moving along
-// the surface: low spray thrown ahead and to the sides of its motion.
-#define REMIXAPI_SPLASH_IMPACT_EXT 0u
-#define REMIXAPI_SPLASH_PLUME_EXT 1u
-#define REMIXAPI_SPLASH_WAKE_EXT 2u
-
-#define REMIXAPI_STRUCT_TYPE_SPLASH_INFO_EXT ((remixapi_StructType)0x7fff1054)
-typedef struct remixapi_SplashInfoEXT {
-  remixapi_StructType sType;
-  const void *pNext;
-  uint32_t kind;             // REMIXAPI_SPLASH_*_EXT
-  remixapi_Float3D position; // world, on the water's surface (its height there)
-  remixapi_Float3D velocity; // the impactor's, units/s (0: straight down)
-  float radius;              // the impactor's size, units, > 0
-  // Scale of the splash, 0.1..10 (1: a body falling in from a few metres; a
-  // bullet 0.2, a grenade's blast 4): how much water and how fast it flies.
-  float energy;
-  uint32_t seed;
-} remixapi_SplashInfoEXT;
-
 // Live counts are the last completed frame's.
 typedef struct remixapi_PhysicsStatisticsEXT {
   uint64_t structSize;     // caller sets to at least sizeof; written back
@@ -136,11 +103,6 @@ typedef struct remixapi_PhysicsStatisticsEXT {
   uint32_t volumeBytes;    // the volume uploaded for the last frame
   uint32_t latencyFrames;  // frames between a simulation step and the frame that shows it
   float simulateMilliseconds; // CPU time of the last step (Flow's GPU work runs on its own queue)
-  uint32_t splashes;       // whose water is still in the air
-  uint32_t splashRequested; // spawned since Startup
-  uint32_t particles;      // water particles simulated
-  uint32_t sprayParticles; // PhysX's diffuse (spray) particles
-  float splashMilliseconds; // the splashes' last step, wall time (PhysX's GPU work included)
 } remixapi_PhysicsStatisticsEXT;
 
 #ifdef __cplusplus
@@ -174,12 +136,6 @@ typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_EmitVolumeSourcesEXT)(cons
                                                                            uint32_t count);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_EmitVolumeSourcesEXT(const remixapi_VolumeSourceEXT *sources,
                                                                        uint32_t count);
-// A splash at the next frame (nothing to destroy: it ends when its water has
-// fallen back). Invalid arguments: a null info, a wrong sType, an unknown
-// kind, values that are not finite or outside the ranges above. Past
-// rtx.native.physics.splash.maxParticles the oldest splash goes first.
-typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SpawnSplashEXT)(const remixapi_SplashInfoEXT *info);
-REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SpawnSplashEXT(const remixapi_SplashInfoEXT *info);
 #ifdef __cplusplus
 }
 #endif

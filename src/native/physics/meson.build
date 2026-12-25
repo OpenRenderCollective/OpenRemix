@@ -1,7 +1,6 @@
-# Physics effects (scene/physics.h): NVIDIA Flow's simulation and its volume,
-# and PhysX's splashes. Built only with Flow (third_party/physx, -Dflow) and
-# PhysX (-Dphysx_root); the runtime then defines REMIX_HAS_FLOW and
-# REMIX_HAS_PHYSX and owns a FlowSimulation and a PhysXWorld.
+# Physics effects (scene/physics.h): NVIDIA Flow's simulation and its volume.
+# Built only with Flow (third_party/physx, -Dflow); the runtime then defines
+# REMIX_HAS_FLOW and owns a FlowSimulation.
 physics_libraries = []
 if flow_enabled
   physics_includes = [remix_public_include, native_include,
@@ -18,15 +17,4 @@ if flow_enabled
     cpp_args : cpp.get_supported_arguments('-Wno-missing-field-initializers'),
     gnu_symbol_visibility : 'hidden', pic : true)
   physics_libraries = [physics_library, flow_volume_library]
-endif
-if physx_enabled
-  # The scene's triangles (flow_scene.cpp) come with Flow's volume library; without Flow,
-  # compiled here.
-  physx_sources = ['physx_world.cpp'] + (flow_enabled ? [] : ['flow_scene.cpp'])
-  physx_library = static_library('remix_physx', physx_sources,
-    include_directories : [remix_public_include, native_include], dependencies : physx_dep,
-    link_with : flow_enabled ? [flow_volume_library] : [],
-    cpp_args : cpp.get_supported_arguments('-Wno-missing-field-initializers'),
-    gnu_symbol_visibility : 'hidden', pic : true)
-  physics_libraries += [physx_library]
 endif
