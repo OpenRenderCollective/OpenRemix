@@ -1,6 +1,6 @@
 # Physics effects
 
-Explosions: fire and smoke simulated by NVIDIA Flow 2.2 (from NVIDIA's PhysX
+Explosions and burning things: fire and smoke simulated by NVIDIA Flow 2.2 (from NVIDIA's PhysX
 repository, `third_party/physx`), drawn by the path tracer as an emissive,
 scattering medium and lit by a sphere light at each fire. The runtime owns the
 simulation; the host asks for explosions through `remix_physics_ext.h`.
@@ -9,10 +9,10 @@ simulation; the host asks for explosions through `remix_physics_ext.h`.
 
 | Call | |
 |---|---|
-| `remixapi_GetPhysicsCapabilitiesEXT` | `FLOW_VOLUMES`: explosions are simulated. `TRACED_VOLUMES`: the path tracer draws them (raster draws only their light). `maxExplosions`. |
+| `remixapi_GetPhysicsCapabilitiesEXT` | `FLOW_VOLUMES`: explosions are simulated. `TRACED_VOLUMES`: the path tracer draws them (raster draws only their light). `FLAME_SOURCES`: steady fires are simulated too. `maxExplosions`. |
 | `remixapi_CreateExplosionEXT` | Starts an explosion at the next frame: position, radius (the fireball's reach), energy 0.1–10 (1: a grenade), duration 0.02–2 s (0: 0.15), smoke 0–4, inherited velocity, seed; flags `NO_LIGHT`, `NO_SMOKE`, `UNDERWATER`, `SOURCES`. The handle out may be null: explosions end by themselves. |
 | `remixapi_DestroyExplosionEXT` | Stops the source at once; its smoke lingers and fades as any other's. |
-| `remixapi_EmitVolumeSourcesEXT` | This frame's volume sources: the game's own fire and smoke sprites (centre, half size, velocity, density 0–4; `FIRE`, `SMOKE`; a host group id), each emitting for one step. An explosion created with `SOURCES` adds only what the sprites lack (the dust along the ground, the light, the scene's collision). |
+| `remixapi_EmitVolumeSourcesEXT` | This frame's volume sources: the game's own fire and smoke sprites (centre, half size, velocity, density 0–4; `FIRE`, `SMOKE`; a host group id), each emitting for one step. An explosion created with `SOURCES` adds only what the sprites lack (the dust along the ground, the light, the scene's collision). `FLAME` alone: the base of a fire that goes on burning (see Fires). |
 | `remixapi_GetPhysicsStatisticsEXT` | Live, requested and dropped explosions; Flow's blocks, the volume's bytes, latency in frames, the step's CPU time. |
 
 Units are the scene's; `rtx.native.pathtrace.sceneScale` gives metres per
@@ -55,6 +55,27 @@ light where the smoke is, shadowed by the scene (the volumetrics' cells, lit
 while there is smoke; until they hold samples, the sky if straight up is
 open), and blackbody emission from temperature. Smoke does not yet shadow surfaces.
 
+## Fires
+
+A source with `REMIXAPI_VOLUME_SOURCE_FLAME_EXT`, passed again each frame, is
+the base of a steady fire (a campfire, a burning prop): `radius` the burning
+spot's, `density` its strength, `velocity` that of what burns. Flow has one
+set of combustion numbers a simulation, and an explosion's (cooling at once,
+heavy smoke) put a steady flame out within centimetres, so fires run in a
+second, smaller simulation with their own (`rtx.native.physics.flow.fire.*`).
+Both volumes are joined for the renderer (`joinFlowVolumes`; while both run,
+each has half the boxes), and share the emission table: a fire's temperatures
+take their place on it through `glow` and `contrast`.
+
+A fire's sphere light ignores what stands within the fire (its shadow
+clearance): the middle of a burning prop's flames is inside the prop. Only
+the static scene stops a fire's flames, not the thing that burns, and the
+scene is gathered again when a fire has moved out of what was.
+
+Hosts pass a few sources a fire, at its base or on the burning model's
+surface; the simulation makes the flames above them. Without
+`FLAME_SOURCES`, keep drawing the game's own.
+
 If Flow cannot start (no Vulkan device match, a creation failure) the feature
 switches itself off and says why in the log; rendering goes on.
 
@@ -88,16 +109,28 @@ switches itself off and says why in the log; rendering goes on.
 | `emissionScale` | 40 | Radiance per metre at `temperatureMax`. |
 | `lightScale` | 1 | The sphere lights' power over the volume's emitted power. |
 
+### `rtx.native.physics.flow.fire.`
+
+| Setting | Default | |
+|---|---|---|
+| `enabled` | 1 | Simulate steady fires (the `FLAME_SOURCES` capability). |
+| `cellSize`, `maxBlocks` | 0.035, 1024 | Metres a cell, Flow's sparse blocks. |
+| `coolingRate`, `buoyancy`, `vorticity` | 3, 13, 3 | As the explosions'. |
+| `burnRate`, `heatPerBurn`, `smokePerBurn`, `smokeFade` | 1, 2, 1.5, 0.6 | As the explosions'. |
+| `heat`, `fuel` | 1, 2 | A source's at density 1; more fuel: taller flames. |
+| `sourceScale`, `flicker` | 0.7, 0.7 | A source's sphere over its radius, and how unevenly it burns. |
+| `glow`, `contrast` | 1.4, 2.2 | The temperatures on the emission table, and how much the hottest gas stands out. |
+
 The developer panel's Sky & effects tab has a **Physics** section with these,
 the statistics and an **Explode** button (an explosion in front of the camera).
 
 ## Testing
 
-- `tests/scene/physics.cpp`: validation, lifetimes, budgets, sources and
-  groups, the emission table.
+- `tests/scene/physics.cpp`: validation, lifetimes, budgets, sources, flames
+  and groups, the emission table.
 - `tests/physics/flow_volume.cpp`: boxes, coarsening, glows, light, the
-  scene's triangles, NanoVDB refusal.
-- `samples/remix-cornell`: `EXPLODE=N` starts an explosion on the floor at
+  scene's triangles, NanoVDB refusal, joined volumes, two builds at once.
+- `samples/remix-cornell`: `FIRE=1` keeps a fire burning on the floor. `EXPLODE=N` starts an explosion on the floor at
   frame N and prints the statistics; `REMIX_FLOW_PROFILE=1` prints the
   step's CPU phases and each gathered site.
 

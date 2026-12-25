@@ -32,8 +32,15 @@ namespace remix::physics {
 
   struct FlowVolumeLimits {
     uint32_t maxCells = 128 * 128 * 128; // a box's cells, coarsened by 2 until within
+    uint32_t maxBoxes = scene::flowVolumeSlots;
     float smokeThreshold = 1e-3f, temperatureThreshold = .02f;
     scene::FlowEmission emission;
+    // The volume's temperatures over the simulation's: where on the emission
+    // table's curve they glow (a steady flame is cooler than a blast).
+    float temperatureScale = 1;
+    // Above 1, only the hottest gas glows at full: licks of flame stand out
+    // of the warm gas between them (the temperature, 0..1, to this power).
+    float temperatureContrast = 1;
     float metersPerUnit = 1;
     // Lighting folded into each cell (lightFlowVolume): the direction to the
     // sun (unit, world), the up axis (the sky's), extinction per metre at
@@ -43,6 +50,10 @@ namespace remix::physics {
     float smokeDensity = 1.5f;
   };
   scene::FlowVolume buildFlowVolume(const FlowLeaves &leaves, const FlowVolumeLimits &limits);
+  // Two simulations' volumes as one (either may be null), at most
+  // scene::flowVolumeSlots boxes, a's first. Boxes of the two may overlap.
+  std::shared_ptr<const scene::FlowVolume> joinFlowVolumes(const std::shared_ptr<const scene::FlowVolume> &a,
+                                                           const std::shared_ptr<const scene::FlowVolume> &b);
   // Each cell's light (scene::FlowVolume cells' second word): the sun's and
   // the sky's transmittance through the box's smoke (a sweep through its
   // cells from the light's side), and the box's fire's light on it.

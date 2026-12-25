@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -172,8 +174,7 @@ int main() {
     region.min[0] = region.min[1] = -2, region.min[2] = -1;
     region.max[0] = region.max[1] = 2, region.max[2] = 3;
     FlowTriangles triangles;
-    require(cropTriangles(positions, 3, 7, indices, 9, 0, identity, region, triangles, 100) &&
-                triangles.count() == 2,
+    require(cropTriangles(positions, 3, 7, indices, 9, 0, identity, region, triangles, 100) && triangles.count() == 2,
             "The floor was not kept and the far wall dropped");
     const float origin[3] = {0, 0, 1.5f}, down[3] = {0, 0, -1}, up[3] = {0, 0, 1};
     require(approx(castRay(triangles, origin, down, 5), 1.5f, 1e-4f), "The ground was not found below");
@@ -191,6 +192,46 @@ int main() {
     local.max[0] = local.max[1] = local.max[2] = 1;
     const auto moved = transformBounds(local, raised);
     require(approx(moved.min[2], 10, 1e-5f) && approx(moved.max[2], 11, 1e-5f), "Bounds did not follow the model");
+  }
+  {
+    // Two simulations' volumes as one: b's boxes after a's, their cells moved.
+    FlowLeaves one, two;
+    one.leaves.push_back(leaf(0, 0, 0, 1, 0));
+    two.leaves.push_back(leaf(80, 0, 0, 2, 1));
+    FlowVolumeLimits hot;
+    hot.temperatureScale = .5f;
+    const auto a = std::make_shared<remix::scene::FlowVolume>(buildFlowVolume(one, {}));
+    const auto b = std::make_shared<remix::scene::FlowVolume>(buildFlowVolume(two, hot));
+    require(joinFlowVolumes(a, nullptr) == a && joinFlowVolumes(nullptr, b) == b, "A lone volume was not itself");
+    const auto both = joinFlowVolumes(a, b);
+    require(both->boxes.size() == 2 && both->glows.size() == 2 && both->boxes[1].offset == 512,
+            "Volumes were not joined");
+    require(approx(cellSmoke(*both, 0, 1, 1, 1), 1, 1e-3f) && approx(cellSmoke(*both, 1, 7, 7, 7), 2, 1e-3f),
+            "A joined volume's cells were not its own");
+    require(approx(fromHalf(uint16_t(b->cells[0] >> 16)), .5f, 1e-3f), "The temperature was not scaled");
+    // The boxes a volume may have.
+    FlowLeaves many;
+    for (int i = 0; i < 6; ++i)
+      many.leaves.push_back(leaf(i * 80, 0, 0, 1, 0));
+    FlowVolumeLimits few;
+    few.maxBoxes = 2;
+    require(buildFlowVolume(many, few).boxes.size() == 2, "The box limit was not kept");
+  }
+  {
+    // Two simulations build at once (each on a thread of its own).
+    FlowLeaves big;
+    for (int i = 0; i < 64; ++i)
+      big.leaves.push_back(leaf((i % 4) * 8, (i / 4 % 4) * 8, (i / 16) * 8, .5f, 1));
+    const auto expected = buildFlowVolume(big, {}).cells;
+    bool same[2] = {true, true};
+    auto build = [&](int k) {
+      for (int i = 0; i < 100; ++i)
+        same[k] &= buildFlowVolume(big, {}).cells == expected;
+    };
+    std::thread other(build, 1);
+    build(0);
+    other.join();
+    require(same[0] && same[1], "Two builds at once disturbed each other");
   }
   std::puts("flow volume ok");
 }

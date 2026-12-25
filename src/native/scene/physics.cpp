@@ -2,13 +2,14 @@
 #include "scene/blackbody.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace remix::scene {
   namespace {
-    constexpr uint32_t knownFlags =
-        REMIXAPI_EXPLOSION_NO_LIGHT_EXT | REMIXAPI_EXPLOSION_NO_SMOKE_EXT | REMIXAPI_EXPLOSION_UNDERWATER_EXT |
-        REMIXAPI_EXPLOSION_SOURCES_EXT;
-    constexpr uint32_t sourceFlags = REMIXAPI_VOLUME_SOURCE_FIRE_EXT | REMIXAPI_VOLUME_SOURCE_SMOKE_EXT;
+    constexpr uint32_t knownFlags = REMIXAPI_EXPLOSION_NO_LIGHT_EXT | REMIXAPI_EXPLOSION_NO_SMOKE_EXT |
+                                    REMIXAPI_EXPLOSION_UNDERWATER_EXT | REMIXAPI_EXPLOSION_SOURCES_EXT;
+    constexpr uint32_t sourceFlags =
+        REMIXAPI_VOLUME_SOURCE_FIRE_EXT | REMIXAPI_VOLUME_SOURCE_SMOKE_EXT | REMIXAPI_VOLUME_SOURCE_FLAME_EXT;
     bool finite(const remixapi_Float3D &v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
   } // namespace
 
@@ -35,6 +36,8 @@ namespace remix::scene {
       return "wrong sType";
     if (!(source.flags & sourceFlags) || (source.flags & ~sourceFlags))
       return "no or unknown flags";
+    if ((source.flags & REMIXAPI_VOLUME_SOURCE_FLAME_EXT) && source.flags != REMIXAPI_VOLUME_SOURCE_FLAME_EXT)
+      return "FLAME with FIRE or SMOKE";
     if (!finite(source.position) || !finite(source.velocity))
       return "position or velocity not finite";
     if (!std::isfinite(source.radius) || source.radius <= 0)
@@ -42,6 +45,20 @@ namespace remix::scene {
     if (!std::isfinite(source.density) || source.density < 0 || source.density > 4)
       return "density outside 0..4";
     return nullptr;
+  }
+
+  PhysicsFrame PhysicsFrame::flameFrame() const {
+    PhysicsFrame out;
+    out.enabled = enabled;
+    out.seconds = seconds;
+    out.frame = frame;
+    out.metersPerUnit = metersPerUnit;
+    out.upAxis = upAxis;
+    out.sources = flames;
+    out.sourcesVisible = flamesVisible;
+    std::copy_if(groups.begin(), groups.end(), std::back_inserter(out.groups),
+                 [](const SourceGroup &g) { return g.flame; });
+    return out;
   }
 
   std::array<std::array<float, 4>, flowEmissionEntries> flowEmissionTable(const FlowEmission &emission) {
@@ -110,8 +127,9 @@ namespace remix::scene {
     std::lock_guard lock(m_mutex);
     m_entries.clear();
     m_sources.clear();
+    m_flames.clear();
     m_groups.clear();
-    m_sinceSource = 1e30;
+    m_sinceSource = m_sinceFlame = 1e30;
     m_frame = 0;
     m_flags = 0;
     m_statistics = {};
@@ -125,8 +143,11 @@ namespace remix::scene {
       if (validateVolumeSource(sources[i]))
         return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     std::lock_guard lock(m_mutex);
-    for (uint32_t i = 0; i < count && m_sources.size() < m_maxSources; ++i) {
+    for (uint32_t i = 0; i < count; ++i) {
       const auto &in = sources[i];
+      auto &list = in.flags & REMIXAPI_VOLUME_SOURCE_FLAME_EXT ? m_flames : m_sources;
+      if (list.size() >= m_maxSources)
+        continue;
       VolumeSource s;
       s.flags = in.flags;
       s.position[0] = in.position.x, s.position[1] = in.position.y, s.position[2] = in.position.z;
@@ -134,7 +155,7 @@ namespace remix::scene {
       s.radius = in.radius;
       s.density = in.density;
       s.group = in.group;
-      m_sources.push_back(s);
+      list.push_back(s);
     }
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
@@ -174,33 +195,48 @@ namespace remix::scene {
     const double linger = std::max(settings.linger, 0.f);
     for (auto &g : m_groups)
       g.idle += seconds;
-    for (const auto &source : m_sources) {
-      if (!source.group)
-        continue;
-      auto found = std::find_if(m_groups.begin(), m_groups.end(),
-                                [&](const SourceGroup &g) { return g.id == source.group; });
-      if (found == m_groups.end()) {
-        SourceGroup g;
-        g.id = source.group;
-        for (int k = 0; k < 3; ++k)
-          g.min[k] = g.max[k] = source.position[k];
-        m_groups.push_back(g);
-        found = m_groups.end() - 1;
+    auto gather = [&](const std::vector<VolumeSource> &sources, bool flame) {
+      std::vector<uint64_t> seen; // flame groups met this frame
+      for (const auto &source : sources) {
+        if (!source.group)
+          continue;
+        auto found = std::find_if(m_groups.begin(), m_groups.end(),
+                                  [&](const SourceGroup &g) { return g.id == source.group && g.flame == flame; });
+        const bool added = found == m_groups.end();
+        if (added) {
+          SourceGroup g;
+          g.id = source.group;
+          g.flame = flame;
+          m_groups.push_back(g);
+          found = m_groups.end() - 1;
+        }
+        const bool first = flame && std::find(seen.begin(), seen.end(), source.group) == seen.end();
+        if (first)
+          seen.push_back(source.group);
+        if (added || first)
+          for (int k = 0; k < 3; ++k)
+            found->min[k] = found->max[k] = source.position[k];
+        found->idle = 0;
+        for (int k = 0; k < 3; ++k) {
+          found->min[k] = std::min(found->min[k], source.position[k] - source.radius);
+          found->max[k] = std::max(found->max[k], source.position[k] + source.radius);
+        }
       }
-      found->idle = 0;
-      for (int k = 0; k < 3; ++k) {
-        found->min[k] = std::min(found->min[k], source.position[k] - source.radius);
-        found->max[k] = std::max(found->max[k], source.position[k] + source.radius);
-      }
-    }
+    };
+    gather(m_sources, false);
+    gather(m_flames, true);
     std::erase_if(m_groups, [&](const SourceGroup &g) { return g.idle > linger; });
     m_sinceSource = m_sources.empty() ? m_sinceSource + seconds : 0;
+    m_sinceFlame = m_flames.empty() ? m_sinceFlame + seconds : 0;
     if (settings.enabled) {
       frame.sources.swap(m_sources);
       frame.groups = m_groups;
       frame.sourcesVisible = m_sinceSource <= linger;
+      frame.flames.swap(m_flames);
+      frame.flamesVisible = m_sinceFlame <= linger;
     }
     m_sources.clear();
+    m_flames.clear();
     // Disabled, explosions still age (and end) but none is simulated.
     m_statistics.explosions = uint32_t(frame.explosions.size());
     return frame;

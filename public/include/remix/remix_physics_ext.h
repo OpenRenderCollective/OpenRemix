@@ -35,6 +35,10 @@ typedef uint64_t remixapi_ExplosionHandleEXT; // 0: none
 // tracer draws them (the raster backend shows only their light).
 #define REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT 0x1u
 #define REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT 0x2u
+// FLAME_SOURCES: volume sources take REMIXAPI_VOLUME_SOURCE_FLAME_EXT
+// (rtx.native.physics.flow.fire.enabled). Without it, leave steady fires to
+// the game's own sprites.
+#define REMIXAPI_PHYSICS_FLAME_SOURCES_EXT 0x4u
 
 #define REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT ((remixapi_StructType)0x7fff1051)
 typedef struct remixapi_PhysicsCapabilitiesEXT {
@@ -76,6 +80,13 @@ typedef struct remixapi_ExplosionInfoEXT {
 // opacity). Both may be set.
 #define REMIXAPI_VOLUME_SOURCE_FIRE_EXT 0x1u
 #define REMIXAPI_VOLUME_SOURCE_SMOKE_EXT 0x2u
+// FLAME: the base of a fire that goes on burning (a campfire, a burning
+// prop), passed again each frame while it burns. Simulated apart from the
+// explosions, with a steady flame's own cooling, lift and smoke
+// (rtx.native.physics.flow.fire.*). radius is the burning spot's (not
+// scaled); density its strength (1: full). Not with FIRE or SMOKE. Its
+// group's scene is found again as the group moves.
+#define REMIXAPI_VOLUME_SOURCE_FLAME_EXT 0x4u
 
 #define REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_EXT ((remixapi_StructType)0x7fff1053)
 typedef struct remixapi_VolumeSourceEXT {

@@ -779,6 +779,22 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.kelvinMax", FIELD(physics.kelvinMax), 500, 10000));
         result.push_back(scalar("rtx.native.physics.flow.emissionScale", FIELD(physics.emissionScale), 0, 10000));
         result.push_back(scalar("rtx.native.physics.flow.lightScale", FIELD(physics.lightScale), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.fire.enabled", FIELD(physics.fire.enabled), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.fire.cellSize", FIELD(physics.fire.cellSize), 0.02, 1));
+        result.push_back(scalar("rtx.native.physics.flow.fire.maxBlocks", FIELD(physics.fire.maxBlocks), 64, 16384));
+        result.push_back(scalar("rtx.native.physics.flow.fire.coolingRate", FIELD(physics.fire.coolingRate), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.fire.buoyancy", FIELD(physics.fire.buoyancy), 0, 40));
+        result.push_back(scalar("rtx.native.physics.flow.fire.vorticity", FIELD(physics.fire.vorticity), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.fire.burnRate", FIELD(physics.fire.burnRate), 0.05, 20));
+        result.push_back(scalar("rtx.native.physics.flow.fire.heatPerBurn", FIELD(physics.fire.heatPerBurn), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.fire.smokePerBurn", FIELD(physics.fire.smokePerBurn), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.fire.smokeFade", FIELD(physics.fire.smokeFade), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.fire.heat", FIELD(physics.fire.heat), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.fire.fuel", FIELD(physics.fire.fuel), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.fire.glow", FIELD(physics.fire.glow), 0, 4));
+        result.push_back(scalar("rtx.native.physics.flow.fire.contrast", FIELD(physics.fire.contrast), 0.5, 4));
+        result.push_back(scalar("rtx.native.physics.flow.fire.sourceScale", FIELD(physics.fire.sourceScale), 0.1, 3));
+        result.push_back(scalar("rtx.native.physics.flow.fire.flicker", FIELD(physics.fire.flicker), 0, 1));
         result.push_back({"rtx.hideInstanceTextures",
             [](const Settings &s) {
               std::string text;

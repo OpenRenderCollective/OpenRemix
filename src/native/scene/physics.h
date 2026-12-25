@@ -29,9 +29,9 @@ namespace remix::scene {
     float position[3] = {}; // world units
     float velocity[3] = {}; // world units/s
     float radius = 1, energy = 1, duration = .15f, smoke = 1;
-    double age = 0;         // seconds since it started, at this frame
-    bool emitting = false;  // its source runs this frame
-    bool started = false;   // its first frame
+    double age = 0;        // seconds since it started, at this frame
+    bool emitting = false; // its source runs this frame
+    bool started = false;  // its first frame
   };
 
   // One frame's volume source (remixapi_VolumeSourceEXT), world units.
@@ -48,6 +48,8 @@ namespace remix::scene {
     uint64_t id = 0;
     float min[3] = {}, max[3] = {};
     double idle = 0;
+    // Of flame sources: the bounds are the last frame's with any (a fire moves).
+    bool flame = false;
   };
 
   struct PhysicsFrame {
@@ -57,11 +59,16 @@ namespace remix::scene {
     float metersPerUnit = 1;
     uint32_t upAxis = 2;
     std::vector<Explosion> explosions; // emitting or still visible
-    std::vector<VolumeSource> sources;  // emitting this frame
-    std::vector<SourceGroup> groups;    // seen within the linger time
+    std::vector<VolumeSource> sources; // emitting this frame
+    std::vector<SourceGroup> groups;   // seen within the linger time
     // Whether any source's smoke may still be visible (one emitted within
     // the linger time): the simulation keeps stepping.
     bool sourcesVisible = false;
+    // The frame's flame sources (VOLUME_SOURCE_FLAME), likewise.
+    std::vector<VolumeSource> flames;
+    bool flamesVisible = false;
+    // The flames alone, as the frame of a simulation of their own.
+    PhysicsFrame flameFrame() const;
     bool empty() const { return explosions.empty() && sources.empty() && !sourcesVisible; }
   };
 
@@ -74,8 +81,8 @@ namespace remix::scene {
   struct FlowVolumeBox {
     float min[3] = {}, max[3] = {};
     uint32_t dims[3] = {};
-    uint32_t offset = 0;   // first cell in FlowVolume::cells (in cells: two words each)
-    float fireScale = 0;   // the fire light's 12 bits at full: per square metre (1 / (4 pi d^2), shadowed)
+    uint32_t offset = 0; // first cell in FlowVolume::cells (in cells: two words each)
+    float fireScale = 0; // the fire light's 12 bits at full: per square metre (1 / (4 pi d^2), shadowed)
   };
   inline constexpr uint32_t flowCellWords = 2;
   struct FlowVolume {
@@ -111,10 +118,10 @@ namespace remix::scene {
   // What a frame traces of the simulation (NativeResources::flowRender): the
   // volume and how it is drawn (runtime/physics.cpp from the settings).
   struct FlowRender {
-    std::shared_ptr<const FlowVolume> volume; // null: nothing to trace
+    std::shared_ptr<const FlowVolume> volume;                         // null: nothing to trace
     std::array<std::array<float, 4>, flowEmissionEntries> emission{}; // flowEmissionTable
     float temperatureMax = 2;
-    float smokeDensity = .92f; // extinction per metre at density 1
+    float smokeDensity = .92f;                   // extinction per metre at density 1
     float smokeColor[3] = {.022f, .022f, .022f}; // the smoke's albedo: dark, sooty
     uint32_t marchSteps = 48;
   };
@@ -124,7 +131,7 @@ namespace remix::scene {
     remixapi_ErrorCode create(const remixapi_ExplosionInfoEXT &info, remixapi_ExplosionHandleEXT *out);
     remixapi_ErrorCode destroy(remixapi_ExplosionHandleEXT handle);
     // This frame's volume sources, added to those of earlier calls since the
-    // last publish (past maxSources, dropped).
+    // last publish (past maxSources, dropped; flames are counted apart).
     remixapi_ErrorCode emit(const remixapi_VolumeSourceEXT *sources, uint32_t count);
     // Every explosion and statistic gone (Shutdown).
     void reset();
@@ -166,11 +173,11 @@ namespace remix::scene {
       bool cancelled = false;
     };
     mutable std::mutex m_mutex;
-    std::vector<Entry> m_entries; // oldest first
-    std::vector<VolumeSource> m_sources; // since the last publish
+    std::vector<Entry> m_entries;                  // oldest first
+    std::vector<VolumeSource> m_sources, m_flames; // since the last publish
     uint32_t m_maxSources = 256;
     std::vector<SourceGroup> m_groups;
-    double m_sinceSource = 1e30; // seconds since a frame had a source
+    double m_sinceSource = 1e30, m_sinceFlame = 1e30; // seconds since a frame had one
     remixapi_ExplosionHandleEXT m_next = 1;
     uint64_t m_frame = 0;
     uint32_t m_flags = 0, m_maxExplosions = 8;

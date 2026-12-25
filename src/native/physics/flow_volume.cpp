@@ -17,8 +17,8 @@ namespace remix::physics {
   namespace {
     // A few threads for the volume's per-cell loops: a large cloud is half a
     // million cells and more, and its volume should keep up with every
-    // simulation step. One build runs at a time (the simulation's builder
-    // thread), which joins in. Never destroyed: its threads wait until the
+    // simulation step. The builds of two simulations (each on its builder
+    // thread, which joins in) take turns loop by loop. Never destroyed: its threads wait until the
     // process ends (joining them as a library unloads could deadlock).
     class CellPool {
     public:
@@ -32,6 +32,7 @@ namespace remix::physics {
           f(0, n);
           return;
         }
+        std::lock_guard turn(m_turn);
         const size_t parts = (m_threads.size() + 1) * 4;
         {
           std::lock_guard guard(m_lock);
@@ -77,6 +78,7 @@ namespace remix::physics {
         }
       }
       std::vector<std::thread> m_threads;
+      std::mutex m_turn; // one loop at a time
       std::mutex m_lock;
       std::condition_variable m_wake, m_done;
       const std::function<void(size_t, size_t)> *m_task = nullptr;
@@ -214,7 +216,7 @@ namespace remix::physics {
           continue;
         const pnanovdb_address_t address = pnanovdb_leaf_get_table_address(type, buf, leaf, n);
         values[n] = type == PNANOVDB_GRID_TYPE_FLOAT ? pnanovdb_read_float(buf, address)
-                                                    : fromHalf(uint16_t(pnanovdb_read_half(buf, address)));
+                                                     : fromHalf(uint16_t(pnanovdb_read_half(buf, address)));
       }
     }
     return true;
@@ -228,7 +230,8 @@ namespace remix::physics {
     for (uint32_t i = 0; i < leaves.size(); ++i) {
       const auto &l = leaves[i];
       for (uint32_t n = 0; n < 512; ++n)
-        if (l.smoke[n] > limits.smokeThreshold || l.temperature[n] > limits.temperatureThreshold) {
+        if (l.smoke[n] > limits.smokeThreshold ||
+            l.temperature[n] * limits.temperatureScale > limits.temperatureThreshold) {
           active.push_back(i);
           break;
         }
@@ -279,12 +282,13 @@ namespace remix::physics {
             clusters.erase(clusters.begin() + j);
             merging = true;
           }
-      if (!merging && clusters.size() > scene::flowVolumeSlots) {
+      if (!merging && clusters.size() > std::clamp(limits.maxBoxes, 1u, scene::flowVolumeSlots)) {
         size_t bi = 0, bj = 1;
         uint64_t best = UINT64_MAX;
         for (size_t i = 0; i < clusters.size(); ++i)
           for (size_t j = i + 1; j < clusters.size(); ++j) {
-            const uint64_t growth = clusters[i].merged(clusters[j]).volume() - clusters[i].volume() - clusters[j].volume();
+            const uint64_t growth =
+                clusters[i].merged(clusters[j]).volume() - clusters[i].volume() - clusters[j].volume();
             if (growth < best)
               best = growth, bi = i, bj = j;
           }
@@ -326,7 +330,8 @@ namespace remix::physics {
         if (!inside)
           return;
         for (uint32_t n = 0; n < 512; ++n) {
-          const uint32_t x = uint32_t(l.origin[0] - lo[0]) + (n >> 6), y = uint32_t(l.origin[1] - lo[1]) + ((n >> 3) & 7),
+          const uint32_t x = uint32_t(l.origin[0] - lo[0]) + (n >> 6),
+                         y = uint32_t(l.origin[1] - lo[1]) + ((n >> 3) & 7),
                          z = uint32_t(l.origin[2] - lo[2]) + (n & 7);
           const size_t at = (size_t(z / factor) * box.dims[1] + y / factor) * box.dims[0] + x / factor;
           smoke[at] += l.smoke[n];
@@ -357,7 +362,10 @@ namespace remix::physics {
         double w0 = 0, c0[3] = {}, s0 = 0, p0[3] = {};
         for (size_t at = begin; at < end; ++at) {
           const float s = factor > 1 ? smoke[at] * share : smoke[at];
-          const float t = factor > 1 ? temperature[at] * share : temperature[at];
+          float t = factor > 1 ? temperature[at] * share : temperature[at];
+          if (limits.temperatureContrast != 1)
+            t = std::pow(std::max(t, 0.f), limits.temperatureContrast);
+          t *= limits.temperatureScale;
           volume.cells[(size_t(box.offset) + at) * scene::flowCellWords] =
               uint32_t(toHalf(std::max(s, 0.f))) | (uint32_t(toHalf(std::max(t, 0.f))) << 16);
           if (t <= limits.emission.ignition)
@@ -394,6 +402,21 @@ namespace remix::physics {
     }
     lightFlowVolume(volume, limits);
     return volume;
+  }
+
+  std::shared_ptr<const scene::FlowVolume> joinFlowVolumes(const std::shared_ptr<const scene::FlowVolume> &a,
+                                                           const std::shared_ptr<const scene::FlowVolume> &b) {
+    if (!a || !b)
+      return a ? a : b;
+    auto out = std::make_shared<scene::FlowVolume>(*a);
+    const uint32_t first = uint32_t(out->cells.size() / scene::flowCellWords);
+    out->cells.insert(out->cells.end(), b->cells.begin(), b->cells.end());
+    for (size_t i = 0; i < b->boxes.size() && out->boxes.size() < scene::flowVolumeSlots; ++i) {
+      out->boxes.push_back(b->boxes[i]);
+      out->boxes.back().offset += first;
+      out->glows.push_back(b->glows[i]);
+    }
+    return out;
   }
 
   std::vector<float> sweepDepth(const std::vector<float> &density, const uint32_t dims[3], const float toLight[3]) {
@@ -492,8 +515,8 @@ namespace remix::physics {
               d2 += (p[k] - glow.centre[k]) * (p[k] - glow.centre[k]);
             const float d = std::sqrt(d2) * limits.metersPerUnit;
             const float reach = std::max(d, spread);
-            fireLight[at] = std::exp(-limits.smokeDensity * mean * std::max(d - spread, 0.f)) /
-                            (12.566371f * reach * reach);
+            fireLight[at] =
+                std::exp(-limits.smokeDensity * mean * std::max(d - spread, 0.f)) / (12.566371f * reach * reach);
             most = std::max(most, fireLight[at]);
           }
           std::lock_guard guard(sums);

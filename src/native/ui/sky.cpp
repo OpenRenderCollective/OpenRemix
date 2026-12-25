@@ -67,10 +67,10 @@ namespace remix::ui {
         return 5;
       if (any({"cloudShadow", "cloudVoxelShadows", "cloudVoxelGrid", "cloudSkyAmbient"}))
         return 6;
-      if (any({"cloudTemporal", "cloudHistory", "cloudSpatial", "cloudMarch", "cloudPerformance", "cloudViewSamples",
-               "cloudViewStep", "cloudSecondary", "cloudDetailLod", "cloudLightingLod", "nvdfStepScale",
-               "nubis3AdaptiveStep", "nubis3Jitter", "cloudRenderRT", "cloudWeatherJump", "cloudFullRate",
-               "cloudQuarterMarch", "cloudCrossTile", "cloudEmptyPixel", "qualityLevel"}))
+      if (any({"cloudTemporal",    "cloudHistory",       "cloudSpatial",   "cloudMarch",      "cloudPerformance",
+               "cloudViewSamples", "cloudViewStep",      "cloudSecondary", "cloudDetailLod",  "cloudLightingLod",
+               "nvdfStepScale",    "nubis3AdaptiveStep", "nubis3Jitter",   "cloudRenderRT",   "cloudWeatherJump",
+               "cloudFullRate",    "cloudQuarterMarch",  "cloudCrossTile", "cloudEmptyPixel", "qualityLevel"}))
         return 7;
       if (any({"cloud", "nvdf", "nubis3"}))
         return 3;
@@ -549,7 +549,8 @@ namespace remix::ui {
       ImGui::SetTooltip("The simulation's cell: finer is sharper and costs more blocks.");
     SliderFloat("Steps a second", &physics.stepsPerSecond, 15.f, 240.f, "%.0f");
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Simulation steps a second: the smoke moves at most this often. Higher is smoother and costs more GPU time.");
+      ImGui::SetTooltip(
+          "Simulation steps a second: the smoke moves at most this often. Higher is smoother and costs more GPU time.");
     SliderFloat("Smoke linger", &physics.linger, 0.f, 30.f, "%.1f s");
     SliderFloat("Smoke fade", &physics.smokeFade, 0.f, 4.f, "%.2f");
     Checkbox("Collide with the scene", &physics.collision);
@@ -574,6 +575,34 @@ namespace remix::ui {
     SliderFloat("Sprite size", &physics.spriteScale, .1f, 2.f, "%.2f");
     SliderFloat("Sprite heat", &physics.spriteHeat, 0.f, 4.f, "%.2f");
     SliderFloat("Sprite smoke", &physics.spriteSmoke, 0.f, 4.f, "%.2f");
+    ImGui::SeparatorText("Fires");
+    Checkbox("Flow fires", &physics.fire.enabled);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Simulate the game's steady fires too (burning props, env_fire). Off: the game's own sprites.");
+    if (physics.fire.enabled) {
+      ImGui::PushID("Fire");
+      SliderFloat("Cell size", &physics.fire.cellSize, .03f, .2f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      SliderFloat("Glow", &physics.fire.glow, 0.f, 2.f, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How hot the flames look: dim red to bright yellow.");
+      SliderFloat("Contrast", &physics.fire.contrast, .5f, 4.f, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much the hottest licks stand out of the rest of the fire.");
+      SliderFloat("Source size", &physics.fire.sourceScale, .1f, 2.f, "%.2f");
+      SliderFloat("Flicker", &physics.fire.flicker, 0.f, 1.f, "%.2f");
+      SliderFloat("Heat", &physics.fire.heat, 0.f, 1.f, "%.2f");
+      SliderFloat("Fuel", &physics.fire.fuel, 0.f, 4.f, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("More fuel burns longer as it rises: taller flames.");
+      SliderFloat("Burn rate", &physics.fire.burnRate, .1f, 10.f, "%.2f", ImGuiSliderFlags_Logarithmic);
+      SliderFloat("Heat per burn", &physics.fire.heatPerBurn, 0.f, 10.f, "%.2f");
+      SliderFloat("Cooling", &physics.fire.coolingRate, 0.f, 20.f, "%.2f");
+      SliderFloat("Buoyancy", &physics.fire.buoyancy, 0.f, 20.f, "%.2f");
+      SliderFloat("Turbulence", &physics.fire.vorticity, 0.f, 5.f, "%.2f");
+      SliderFloat("Smoke", &physics.fire.smokePerBurn, 0.f, 5.f, "%.2f");
+      SliderFloat("Smoke fade", &physics.fire.smokeFade, 0.f, 4.f, "%.2f");
+      ImGui::PopID();
+    }
     ImGui::SeparatorText("Look");
     SliderFloat("Smoke density", &physics.smokeDensity, 0.f, 10.f, "%.2f /m");
     ColorEdit3("Smoke colour", physics.smokeColor, ImGuiColorEditFlags_Float);

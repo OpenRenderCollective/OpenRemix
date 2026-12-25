@@ -78,6 +78,22 @@ namespace remix::config {
     float temperatureMax = 2, ignition = .1f, kelvinMin = 1000, kelvinMax = 2600, emissionScale = 40;
     // The explosion's sphere light: its power over the volume's emitted power.
     float lightScale = 1;
+    // Fires that go on burning (remixapi_VolumeSourceEXT FLAME): a second
+    // simulation, with a steady flame's own numbers (the explosions' are a
+    // blast's: they cool at once and smoke heavily).
+    struct Fire {
+      bool enabled = true;
+      float cellSize = .035f;    // metres
+      uint32_t maxBlocks = 1024; // Flow's sparse blocks
+      float coolingRate = 3, buoyancy = 13, vorticity = 3;
+      float burnRate = 1, heatPerBurn = 2, smokePerBurn = 1.5f, smokeFade = .6f;
+      float heat = 1, fuel = 2;               // a source's of density 1
+      float sourceScale = .7f, flicker = .7f; // a source's sphere over its radius; how unevenly it burns
+      // Its temperatures on the emission's scale (colour and brightness), and
+      // how much the hottest gas stands out.
+      float glow = 1.4f, contrast = 2.2f;
+      bool operator==(const Fire &) const = default;
+    } fire;
     bool operator==(const PhysicsSettings &) const = default;
   };
   // OpenXR stereo (runtime/xr_session.h, scene/stereo.h). The world is traced

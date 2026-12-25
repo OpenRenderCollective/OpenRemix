@@ -7,6 +7,7 @@
 #if REMIX_HAS_FLOW
 #include "physics/flow_scene.h"
 #include "physics/flow_simulation.h"
+#include "physics/flow_volume.h"
 #endif
 #include <algorithm>
 #include <cmath>
@@ -53,13 +54,15 @@ namespace remix {
     // unskinned world draws) and how far below it the ground is.
     struct GatheredSite {
       uint64_t handle = 0;
+      float position[3] = {};
       physics::FlowTriangles triangles;
       float ground = -1;
     };
     GatheredSite gatherSite(const NativeResources &resources, BoundsCache &cache, uint64_t handle,
-                            const float position[3], float r, uint32_t upAxis) {
+                            const float position[3], float r, uint32_t upAxis, bool drawsToo) {
       GatheredSite site;
       site.handle = handle;
+      std::copy(position, position + 3, site.position);
       physics::FlowBounds region;
       for (int k = 0; k < 3; ++k) {
         // Out along the ground to the dust's reach; up to the column's.
@@ -99,7 +102,7 @@ namespace remix {
               each(scene::multiply(entry.description.model, local));
         });
       for (const auto &d : resources.draws()) {
-        if (!d.traced() || d.viewModel || d.blend.enabled || d.bones || d.decal)
+        if (!drawsToo || !d.traced() || d.viewModel || d.blend.enabled || d.bones || d.decal)
           continue;
         crop(d.surface, d.model.data(), d.firstIndex, d.indexCount, d.vertexOffset);
       }
@@ -108,22 +111,84 @@ namespace remix {
       site.ground = physics::castRay(site.triangles, position, down, 1.5f * r);
       return site;
     }
+
+    // The scene around what a simulation shows now: each site gathered as it
+    // starts, dropped as it ends.
+    struct SiteRequest {
+      uint64_t handle = 0;
+      float position[3] = {};
+      float radius = 1;
+      bool flame = false; // may move, and what burns must not stop its own flames
+    };
+    struct SiteSet {
+      std::vector<GatheredSite> sites;
+      physics::FlowTriangles collision;
+      uint64_t version = 0;
+      void update(const std::vector<SiteRequest> &wanted, const NativeResources &resources, BoundsCache &cache,
+                  uint32_t upAxis) {
+        const size_t before = sites.size();
+        std::erase_if(sites, [&](const GatheredSite &site) {
+          return std::none_of(wanted.begin(), wanted.end(), [&](const SiteRequest &w) {
+            if (w.handle != site.handle)
+              return false;
+            float d2 = 0;
+            for (int k = 0; k < 3; ++k)
+              d2 += (w.position[k] - site.position[k]) * (w.position[k] - site.position[k]);
+            return !w.flame || d2 < w.radius * w.radius; // a fire that moved away is gathered again
+          });
+        });
+        bool changed = sites.size() != before;
+        for (const auto &w : wanted) {
+          if (std::any_of(sites.begin(), sites.end(), [&](const GatheredSite &s) { return s.handle == w.handle; }))
+            continue;
+          if (sites.empty())
+            cache.prune();
+          sites.push_back(gatherSite(resources, cache, w.handle, w.position, w.radius, upAxis,
+                                     !w.flame || !resources.staticDrawn()));
+          changed = true;
+          if (const char *v = std::getenv("REMIX_FLOW_PROFILE"); v && *v == '1')
+            std::fprintf(
+                stderr,
+                "[remix] flow site %llx: %zu triangles, ground %.3g (radius %.3g, up %u, static %d, %zu draws)\n",
+                (unsigned long long)w.handle, sites.back().triangles.count(), sites.back().ground, w.radius, upAxis,
+                int(resources.staticDrawn()), resources.draws().size());
+        }
+        if (!changed)
+          return;
+        collision.positions.clear();
+        for (const auto &site : sites)
+          collision.positions.insert(collision.positions.end(), site.triangles.positions.begin(),
+                                     site.triangles.positions.end());
+        ++version;
+      }
+      physics::FlowScene scene(bool collide) const {
+        physics::FlowScene out;
+        if (collide) {
+          out.collision = &collision;
+          out.collisionVersion = version;
+        }
+        for (const auto &site : sites)
+          out.sites.push_back({site.handle, site.ground});
+        return out;
+      }
+    };
 #endif
   } // namespace
 
   struct RemixNativeRuntime::PhysicsRuntime {
 #if REMIX_HAS_FLOW
-    std::unique_ptr<physics::FlowSimulation> simulation;
+    std::unique_ptr<physics::FlowSimulation> simulation, fires; // explosions; steady flames
 #endif
-    bool failed = false;
+    bool failed = false, firesFailed = false;
     std::vector<remixapi_LightHandle> lights; // runtime-owned, by slot
 #if REMIX_HAS_FLOW
     BoundsCache bounds;
 #endif
 #if REMIX_HAS_FLOW
-    std::vector<GatheredSite> sites;
-    physics::FlowTriangles collision;
-    uint64_t collisionVersion = 0;
+    SiteSet sites, fireSites;
+    // The two simulations' volumes joined, and what it was made of.
+    std::shared_ptr<const scene::FlowVolume> joined, joinedExplosions, joinedFires;
+    uint64_t joins = 0;
 #endif
   };
 
@@ -134,7 +199,6 @@ namespace remix {
     // volume's emission integrated over it, per steradian): its flux
     // 4 pi^2 r^2 L matches the volume's 4 pi P.
     float sphereRadiance(float power, float meters) { return power / (3.14159265f * std::max(meters * meters, 1e-6f)); }
-
 
   } // namespace
 
@@ -214,8 +278,9 @@ namespace remix {
     render.emission = scene::flowEmissionTable(emission);
 
     uint32_t flags = 0;
+    size_t fireGlows = SIZE_MAX; // the volume's glows from this on are the steady fires'
 #if REMIX_HAS_FLOW
-    if (publish.enabled && !frame.empty() && !state.simulation) {
+    auto start = [&](std::unique_ptr<physics::FlowSimulation> &simulation, bool &failed, const char *what) {
       VkPhysicalDeviceIDProperties id{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
       VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
       uint8_t uuid[16] = {};
@@ -224,13 +289,20 @@ namespace remix {
         std::copy(std::begin(id.deviceUUID), std::end(id.deviceUUID), uuid);
       }
       std::string error;
-      state.simulation = physics::FlowSimulation::create(uuid, error);
-      if (!state.simulation) {
-        state.failed = true;
-        std::fprintf(stderr, "[remix] Flow explosions are off: %s\n", error.c_str());
+      simulation = physics::FlowSimulation::create(uuid, error);
+      if (!simulation) {
+        failed = true;
+        std::fprintf(stderr, "[remix] Flow %s are off: %s\n", what, error.c_str());
       }
-    }
-    if (state.simulation) {
+    };
+    const auto flames = frame.flameFrame();
+    if (publish.enabled && !frame.empty() && !state.simulation)
+      start(state.simulation, state.failed, "explosions");
+    if (publish.enabled && p.fire.enabled && !flames.empty() && !state.fires && !state.firesFailed)
+      start(state.fires, state.firesFailed, "fires");
+    if (!p.fire.enabled)
+      state.fires.reset(); // its memory with it
+    if (state.simulation || state.fires) {
       const float metersPerUnitFlow = std::max(settings.trace.sceneScale, 1e-6f);
       physics::FlowSettings flow;
       flow.cellSize = p.cellSize;
@@ -259,68 +331,89 @@ namespace remix {
         std::copy(std::begin(m_physicsSun), std::end(m_physicsSun), flow.toSun);
       }
 
-      // Each explosion's and source group's scene: gathered as it starts,
-      // dropped as it ends. Groups' sites are told apart by the top bit.
+      // Groups' sites are told apart by the top bit. A group's reach: what
+      // its sources have covered, and at least a few metres (a smoke
+      // grenade's cloud grows well past its first puffs).
       constexpr uint64_t groupSite = 1ull << 63;
-      auto live = [&](uint64_t handle) {
-        if (handle & groupSite)
-          return std::any_of(frame.groups.begin(), frame.groups.end(),
-                             [&](const scene::SourceGroup &g) { return (g.id | groupSite) == handle; });
-        return std::any_of(frame.explosions.begin(), frame.explosions.end(),
-                           [&](const scene::Explosion &e) { return e.handle == handle; });
-      };
-      auto known = [&](uint64_t handle) {
-        return std::any_of(state.sites.begin(), state.sites.end(),
-                           [&](const GatheredSite &site) { return site.handle == handle; });
-      };
-      bool changed = false;
-      const size_t before = state.sites.size();
-      std::erase_if(state.sites, [&](const GatheredSite &site) { return !live(site.handle); });
-      changed |= state.sites.size() != before;
-      auto gather = [&](uint64_t handle, const float position[3], float radius) {
-        if (state.sites.empty())
-          state.bounds.prune();
-        state.sites.push_back(gatherSite(m_raster, state.bounds, handle, position, radius, frame.upAxis));
-        changed = true;
-        if (const char *v = std::getenv("REMIX_FLOW_PROFILE"); v && *v == '1')
-          std::fprintf(stderr, "[remix] flow site %llx: %zu triangles, ground %.3g (radius %.3g, up %u, static %d, %zu draws)\n",
-                       (unsigned long long)handle, state.sites.back().triangles.count(), state.sites.back().ground,
-                       radius, frame.upAxis, int(m_raster.staticDrawn()), m_raster.draws().size());
-      };
-      for (const auto &e : frame.explosions)
-        if (!known(e.handle))
-          gather(e.handle, e.position, e.radius);
-      // A group's reach: what its sources have covered, and at least a few
-      // metres (a smoke grenade's cloud grows well past its first puffs).
-      const float reachMin = 1.5f / metersPerUnitFlow;
-      for (const auto &g : frame.groups)
-        if (!known(g.id | groupSite)) {
-          float centre[3], extent = 0;
-          for (int k = 0; k < 3; ++k) {
-            centre[k] = (g.min[k] + g.max[k]) * .5f;
-            extent = std::max(extent, (g.max[k] - g.min[k]) * .5f);
-          }
-          gather(g.id | groupSite, centre, std::max(extent, reachMin));
+      auto request = [&](const scene::SourceGroup &g, float least) {
+        SiteRequest w;
+        w.handle = g.id | groupSite;
+        w.flame = g.flame;
+        float extent = 0;
+        for (int k = 0; k < 3; ++k) {
+          w.position[k] = (g.min[k] + g.max[k]) * .5f;
+          extent = std::max(extent, (g.max[k] - g.min[k]) * .5f);
         }
-      if (changed) {
-        state.collision.positions.clear();
-        for (const auto &site : state.sites)
-          state.collision.positions.insert(state.collision.positions.end(), site.triangles.positions.begin(),
-                                           site.triangles.positions.end());
-        ++state.collisionVersion;
+        w.radius = std::max(extent, least / metersPerUnitFlow);
+        return w;
+      };
+      scene::PhysicsRegistry::SimulationReport report;
+      auto count = [&](const scene::PhysicsRegistry::SimulationReport &r) {
+        report.activeBlocks += r.activeBlocks;
+        report.volumeBytes += r.volumeBytes;
+        report.latencyFrames = std::max(report.latencyFrames, r.latencyFrames);
+        report.milliseconds += r.milliseconds;
+      };
+      // Both simulations' boxes share the frame's.
+      const bool both = state.simulation && state.fires && !frame.empty() && !flames.empty();
+      flow.maxBoxes = both ? scene::flowVolumeSlots / 2 : scene::flowVolumeSlots;
+      std::shared_ptr<const scene::FlowVolume> explosions, fires;
+      if (state.simulation) {
+        std::vector<SiteRequest> wanted;
+        for (const auto &e : frame.explosions)
+          wanted.push_back({e.handle, {e.position[0], e.position[1], e.position[2]}, e.radius});
+        for (const auto &g : frame.groups)
+          if (!g.flame)
+            wanted.push_back(request(g, 1.5f));
+        state.sites.update(wanted, m_raster, state.bounds, frame.upAxis);
+        explosions = state.simulation->step(frame, flow, state.sites.scene(p.collision));
+        count(state.simulation->report());
       }
-      physics::FlowScene scene;
-      if (p.collision) {
-        scene.collision = &state.collision;
-        scene.collisionVersion = state.collisionVersion;
+      if (state.fires) {
+        auto fire = flow;
+        fire.cellSize = p.fire.cellSize;
+        fire.maxBlocks = p.fire.maxBlocks;
+        fire.coolingRate = p.fire.coolingRate;
+        fire.buoyancy = p.fire.buoyancy;
+        fire.vorticity = p.fire.vorticity;
+        fire.burnRate = p.fire.burnRate;
+        fire.heatPerBurn = p.fire.heatPerBurn;
+        fire.smokePerBurn = p.fire.smokePerBurn;
+        fire.smokeFade = p.fire.smokeFade;
+        fire.dustWeight = 0; // hot smoke: nothing in it settles
+        fire.flameHeat = p.fire.heat;
+        fire.flameFuel = p.fire.fuel;
+        fire.flameScale = p.fire.sourceScale;
+        fire.flameFlicker = p.fire.flicker;
+        fire.temperatureScale = p.fire.glow;
+        fire.temperatureContrast = p.fire.contrast;
+        std::vector<SiteRequest> wanted;
+        for (const auto &g : flames.groups)
+          wanted.push_back(request(g, .75f));
+        state.fireSites.update(wanted, m_raster, state.bounds, frame.upAxis);
+        fires = state.fires->step(flames, fire, state.fireSites.scene(p.collision));
+        count(state.fires->report());
       }
-      for (const auto &site : state.sites)
-        scene.sites.push_back({site.handle, site.ground});
-      render.volume = state.simulation->step(frame, flow, scene);
-      registry.report(state.simulation->report());
+      if (explosions != state.joinedExplosions || fires != state.joinedFires) {
+        state.joinedExplosions = explosions;
+        state.joinedFires = fires;
+        state.joined.reset();
+        if (explosions || fires) {
+          // The renderer uploads a volume when its step changes: the two
+          // simulations count their own.
+          auto joined = std::make_shared<scene::FlowVolume>(*physics::joinFlowVolumes(explosions, fires));
+          joined->step = ++state.joins;
+          state.joined = std::move(joined);
+        }
+      }
+      render.volume = state.joined;
+      fireGlows = state.joinedExplosions ? state.joinedExplosions->glows.size() : 0;
+      registry.report(report);
     }
     if (p.flowEnabled && !state.failed)
       flags |= REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT;
+    if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.fire.enabled && !state.firesFailed)
+      flags |= REMIXAPI_PHYSICS_FLAME_SOURCES_EXT;
 #endif
     if (flags && traced)
       flags |= REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT;
@@ -330,17 +423,20 @@ namespace remix {
     // first volume has come back, at each new explosion (its expected flash).
     struct Glow {
       float centre[3], radius, radiance[3];
+      float clearance = 0; // nothing nearer shadows it
     };
     std::vector<Glow> glows;
     const float metersPerUnit = std::max(settings.trace.sceneScale, 1e-6f);
     const bool anyLight =
+        frame.flamesVisible ||
         std::any_of(frame.explosions.begin(), frame.explosions.end(),
                     [](const scene::Explosion &e) { return !(e.flags & REMIXAPI_EXPLOSION_NO_LIGHT_EXT); }) ||
         std::any_of(frame.sources.begin(), frame.sources.end(),
                     [](const scene::VolumeSource &v) { return v.flags & REMIXAPI_VOLUME_SOURCE_FIRE_EXT; });
     if (anyLight && p.lightScale > 0) {
       if (render.volume)
-        for (const auto &g : render.volume->glows) {
+        for (size_t i = 0; i < render.volume->glows.size(); ++i) {
+          const auto &g = render.volume->glows[i];
           if (g.power[0] + g.power[1] + g.power[2] <= 0)
             continue;
           // A sphere within the fire's spread: its light leaves from where most of it burns.
@@ -348,6 +444,10 @@ namespace remix {
           Glow glow{{g.centre[0], g.centre[1], g.centre[2]}, radius, {}};
           for (int c = 0; c < 3; ++c)
             glow.radiance[c] = sphereRadiance(g.power[c], radius * metersPerUnit) * p.lightScale;
+          // A fire burns around what burns: its centre may be inside the
+          // prop, which must not hide the light of the flames outside it.
+          if (i >= fireGlows)
+            glow.clearance = std::max(g.radius * 1.5f, radius);
           glows.push_back(glow);
         }
       for (const auto &e : frame.explosions) {
@@ -392,6 +492,11 @@ namespace remix {
       remixapi_LightInfo info{};
       info.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
       info.pNext = &sphere;
+      remixapi_LightInfoShadowClearanceEXT clearance{};
+      clearance.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SHADOW_CLEARANCE_EXT;
+      clearance.distance = g.clearance;
+      if (g.clearance > 0)
+        sphere.pNext = &clearance;
       info.hash = 0x464c4f5700000000ull + i; // "FLOW"
       info.radiance = {g.radiance[0], g.radiance[1], g.radiance[2]};
       info.isDynamic = 1;

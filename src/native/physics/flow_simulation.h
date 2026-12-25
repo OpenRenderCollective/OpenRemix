@@ -15,25 +15,32 @@
 // beside the renderer's; nothing is shared but the CPU copy.
 namespace remix::physics {
   struct FlowSettings {
-    float cellSize = .095f;         // metres
-    uint32_t maxBlocks = 4096;      // Flow's sparse locations
-    float stepsPerSecond = 60;      // simulation steps a second (the volume changes at most this often)
-    float smokeFade = .25f;         // per second
-    float coolingRate = 20.f;       // temperature, exponential per second
-    float buoyancy = 2.f;           // lift per unit temperature
-    float dustWeight = .5f;         // sink per unit smoke (the dust settles and spreads on the ground)
-    float burnRate = 1.2f;          // fuel burnt per unit burn (higher: a shorter fire)
-    float heatPerBurn = 2.18f;      // temperature gained per unit burn
-    float vorticity = .6f;          // Flow's vorticity force scale
-    float expansion = 6.f;          // the fireball's outward push per unit energy
-    float smokePerBurn = 3.f;       // smoke made by burning fuel
-    float sourceScale = .4f;        // the fireball's radius per explosion radius
-    float dustSpread = 1.f;         // the ground ring's outward speed, explosion radii per 0.3 s
-    float columnRise = 1.f;         // the column's upward speed, explosion radii per 0.25 s
+    float cellSize = .095f;    // metres
+    uint32_t maxBlocks = 4096; // Flow's sparse locations
+    float stepsPerSecond = 60; // simulation steps a second (the volume changes at most this often)
+    float smokeFade = .25f;    // per second
+    float coolingRate = 20.f;  // temperature, exponential per second
+    float buoyancy = 2.f;      // lift per unit temperature
+    float dustWeight = .5f;    // sink per unit smoke (the dust settles and spreads on the ground)
+    float burnRate = 1.2f;     // fuel burnt per unit burn (higher: a shorter fire)
+    float heatPerBurn = 2.18f; // temperature gained per unit burn
+    float vorticity = .6f;     // Flow's vorticity force scale
+    float expansion = 6.f;     // the fireball's outward push per unit energy
+    float smokePerBurn = 3.f;  // smoke made by burning fuel
+    float sourceScale = .4f;   // the fireball's radius per explosion radius
+    float dustSpread = 1.f;    // the ground ring's outward speed, explosion radii per 0.3 s
+    float columnRise = 1.f;    // the column's upward speed, explosion radii per 0.25 s
     // Volume sources (the game's sprites): the sphere's radius per sprite
     // half-size, and the heat and the smoke of a source of density 1.
     float spriteScale = .39f, spriteHeat = 4.f, spriteSmoke = 4.f;
+    // Flame sources: the temperature and the fuel of one of density 1.
+    float flameHeat = 1.f, flameFuel = .5f;
+    // Its sphere over its radius, and how unevenly it burns (0: steadily; 1:
+    // in puffs, each source in its own time), which parts the fire into licks.
+    float flameScale = 1.f, flameFlicker = 0.f;
     uint32_t maxCells = 128 * 128 * 128;
+    uint32_t maxBoxes = scene::flowVolumeSlots;
+    float temperatureScale = 1, temperatureContrast = 1; // FlowVolumeLimits'
     scene::FlowEmission emission;
     // Lighting folded into the volume's cells (FlowVolumeLimits).
     float toSun[3] = {0, 0, 1};

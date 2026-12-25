@@ -200,8 +200,7 @@ int main() {
     require(frame.sources.empty() && frame.groups.size() == 1 && frame.sourcesVisible && !frame.empty(),
             "The group or its smoke went before the linger time");
     frame = registry.publish(step(.6, 1));
-    require(frame.groups.empty() && !frame.sourcesVisible && frame.empty(),
-            "The group stayed past the linger time");
+    require(frame.groups.empty() && !frame.sourcesVisible && frame.empty(), "The group stayed past the linger time");
     auto budget = step(.1, 1);
     budget.maxSources = 3;
     registry.publish(budget);
@@ -213,6 +212,34 @@ int main() {
     registry.emit(many.data(), 2);
     require(registry.publish(off).sources.empty(), "A disabled frame had sources");
     require(registry.publish(step(.1, 1)).sources.empty(), "Sources outlived their frame");
+  }
+  {
+    // Flames: apart from the explosions' sources, their groups' bounds the
+    // last frame's (a fire moves), a frame of their own.
+    auto flame = source(0, 7);
+    flame.flags = REMIXAPI_VOLUME_SOURCE_FLAME_EXT;
+    require(!validateVolumeSource(flame), "A flame was rejected");
+    auto mixed = flame;
+    mixed.flags |= REMIXAPI_VOLUME_SOURCE_SMOKE_EXT;
+    require(validateVolumeSource(mixed), "A flame that is smoke too was accepted");
+    PhysicsRegistry registry;
+    registry.emit(&flame, 1);
+    auto frame = registry.publish(step(.1, 1));
+    require(frame.empty() && frame.sources.empty(), "Flames woke the explosions' simulation");
+    require(!frame.flameFrame().empty() && frame.flameFrame().sources.size() == 1 &&
+                frame.flameFrame().groups.size() == 1,
+            "Flames had no frame of their own");
+    flame.position.x = 50;
+    const auto smoke = source(0, 7); // another kind of group with the same id
+    registry.emit(&flame, 1);
+    registry.emit(&smoke, 1);
+    frame = registry.publish(step(.1, 1));
+    require(frame.groups.size() == 2 && frame.flameFrame().groups.size() == 1, "Flames shared a smoke's group");
+    require(approx(frame.flameFrame().groups[0].min[0], 49) && approx(frame.flameFrame().groups[0].max[0], 51),
+            "A fire's bounds did not move with it");
+    frame = registry.publish(step(.5, 1));
+    require(frame.flamesVisible && frame.flameFrame().sources.empty(), "A fire's smoke went at once");
+    require(!registry.publish(step(1.1, 1)).flamesVisible, "A fire stayed past the linger time");
   }
   std::puts("physics registry ok");
 }

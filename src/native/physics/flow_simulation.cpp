@@ -106,7 +106,9 @@ namespace remix::physics {
     Builder builder;
     uint64_t generation = 1; // changes when the grid is cleared: older results are dropped
 
-    State() { builder.thread = std::thread([this] { builder.run(); }); }
+    State() {
+      builder.thread = std::thread([this] { builder.run(); });
+    }
     ~State() {
       {
         std::lock_guard guard(builder.lock);
@@ -190,7 +192,8 @@ namespace remix::physics {
       NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
       gridDesc.maxLocations = maxLocations;
       if (!s.flowGrid)
-        s.flowGrid = s.grid->createGrid(&s.contextInterface, s.context, NvFlowGetOpList(), NvFlowGetExtOpList(), &gridDesc);
+        s.flowGrid =
+            s.grid->createGrid(&s.contextInterface, s.context, NvFlowGetOpList(), NvFlowGetExtOpList(), &gridDesc);
       else
         s.grid->resetGrid(s.context, s.flowGrid, &gridDesc);
       s.maxLocations = maxLocations;
@@ -294,7 +297,8 @@ namespace remix::physics {
           auto &p = sphere(1 + i);
           p.enabled = e.age < duration * 2 ? NV_FLOW_TRUE : NV_FLOW_FALSE;
           for (int k = 0; k < 3; ++k) {
-            (&p.position.x)[k] = ground[k] + out[k] * radius * .3f + up[k] * std::max(layer.densityCellSize * 2.5f, radius * .12f);
+            (&p.position.x)[k] =
+                ground[k] + out[k] * radius * .3f + up[k] * std::max(layer.densityCellSize * 2.5f, radius * .12f);
             (&p.velocity.x)[k] += out[k] * speed + up[k] * speed * .08f;
           }
           p.radius = std::max(radius * .16f, minimum);
@@ -337,12 +341,31 @@ namespace remix::physics {
         (&p.velocity.x)[k] = src.velocity[k] * unitsPerWorld;
       }
       const float speed = std::sqrt(src.velocity[0] * src.velocity[0] + src.velocity[1] * src.velocity[1] +
-                                    src.velocity[2] * src.velocity[2]) * unitsPerWorld;
+                                    src.velocity[2] * src.velocity[2]) *
+                          unitsPerWorld;
       p.radius = std::max(src.radius * unitsPerWorld * settings.spriteScale, layer.densityCellSize * 1.5f);
       p.temperature = p.fuel = p.smoke = p.divergence = 0;
       p.coupleRateVelocity = speed > layer.densityCellSize ? 4.f : 0.f;
       p.coupleRateTemperature = p.coupleRateFuel = p.coupleRateSmoke = p.coupleRateDivergence = 0;
       const float density = std::clamp(src.density, 0.f, 4.f);
+      if (src.flags & REMIXAPI_VOLUME_SOURCE_FLAME_EXT) {
+        // A steady flame's base: held at its heat and fuel; what rises from
+        // it goes on burning.
+        // Its time follows from where it is (sources have no identity from
+        // frame to frame): two waves that seldom peak together.
+        const float phase = p.position.x * .13f + p.position.y * .17f + p.position.z * .11f;
+        const float wave = .5f + .25f * float(std::sin(s.time * 13 + phase) + std::sin(s.time * 21.7 + phase * 1.7));
+        const float strength = density * (1 - std::clamp(settings.flameFlicker, 0.f, 1.f) * (1 - wave));
+        p.radius = std::max(src.radius * unitsPerWorld * settings.flameScale, layer.densityCellSize * 1.5f);
+        p.temperature = settings.flameHeat * std::min(strength, 1.f);
+        p.fuel = settings.flameFuel * strength;
+        // One that moves takes its gas along, and lights what it reaches at
+        // once: it is soon somewhere else.
+        const bool moving = speed > layer.densityCellSize;
+        p.coupleRateVelocity = moving ? 20.f : 0.f;
+        p.coupleRateTemperature = moving ? 40.f : 10.f;
+        p.coupleRateFuel = moving ? 40.f : 10.f;
+      }
       if (src.flags & REMIXAPI_VOLUME_SOURCE_FIRE_EXT) {
         p.temperature = settings.spriteHeat * density;
         p.fuel = settings.spriteHeat * .6f * density;
@@ -463,6 +486,9 @@ namespace remix::physics {
         auto &limits = job.limits;
         limits = {};
         limits.maxCells = settings.maxCells;
+        limits.maxBoxes = settings.maxBoxes;
+        limits.temperatureScale = settings.temperatureScale;
+        limits.temperatureContrast = settings.temperatureContrast;
         limits.emission = settings.emission;
         limits.metersPerUnit = frame.metersPerUnit;
         std::copy(settings.toSun, settings.toSun + 3, limits.toSun);
@@ -491,10 +517,25 @@ namespace remix::physics {
                    (unsigned long long)s.version, ms(beforeSimulate - begin).count(),
                    ms(afterSimulate - beforeSimulate).count(), ms(beforeFlush - afterSimulate).count(),
                    ms(end - beforeFlush).count());
+      if (m_volume)
+        for (const auto &b : m_volume->boxes)
+          std::fprintf(stderr, "[remix]   box %ux%ux%u, cells of %.3g m, from (%.3g %.3g %.3g)\n", b.dims[0], b.dims[1],
+                       b.dims[2], (b.max[0] - b.min[0]) / float(b.dims[0]) * frame.metersPerUnit, b.min[0], b.min[1],
+                       b.min[2]);
     }
     m_report.activeBlocks = s.grid->getActiveBlockCount(s.flowGrid);
+    // Nothing left in the grid: Flow reads back nothing more, and the last
+    // wisp it did would hang in the air.
+    if (m_report.activeBlocks == 0 && frame.sources.empty() &&
+        std::none_of(frame.explosions.begin(), frame.explosions.end(),
+                     [](const scene::Explosion &e) { return e.emitting; })) {
+      m_volume.reset();
+      bytes = 0;
+      s.decoded = s.flushed;
+    }
     m_report.volumeBytes = bytes;
-    m_report.latencyFrames = s.decoded ? uint32_t(std::min<uint64_t>(s.flushed - std::min(s.flushed, s.decoded), 255)) : 0;
+    m_report.latencyFrames =
+        s.decoded ? uint32_t(std::min<uint64_t>(s.flushed - std::min(s.flushed, s.decoded), 255)) : 0;
     m_report.milliseconds =
         float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
     return m_volume;
