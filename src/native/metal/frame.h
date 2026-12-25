@@ -152,7 +152,7 @@ namespace remix::metal::trace {
     uint64_t flowCells = 0, flowLight = 0;
     uint32_t flowConfig[4] = {};
     float flowMedium[4] = {};
-    float flowBoxes[8][4][4] = {};
+    float flowBoxes[8][5][4] = {};
     float flowEmission[16][4] = {};
   };
   static_assert(offsetof(Frame, volumeShafts) == 3456 && offsetof(Frame, volumeShaftConfig) == 3456 + 32 * 80 &&

@@ -5817,7 +5817,6 @@ void rasterFogFlat(vec3 origin,vec3 direction,float far,out vec3 light,out float
 // structure the few samples printed into the glow as waves. Moving every
 // frame (rasterGlowTemporal) the upscaler's history averages the samples;
 // held, a fixed fine pattern with nothing to trail.
-#include "flow_volume.glsl"
 float cameraFogJitter(ivec2 noise,bool moving) {
   if(frame.blueNoise!=0)return blueNoiseSample(noise+ivec2(37,113),moving?frame.config.z:0u,16392u,31u).x;
   // (IGN: the pattern shifted 5.588 pixels a frame over 64 frames, as Jimenez's does.)
@@ -5825,6 +5824,7 @@ float cameraFogJitter(ivec2 noise,bool moving) {
   if(moving)noisePixel+=5.588238*float(frame.config.z&63u);
   return fract(52.9829189*fract(dot(noisePixel,vec2(.06711056,.00583715))));
 }
+#include "flow_volume.glsl"
 void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
   light=vec3(0);transmittance=1;
   if((frame.volumeConfig.x&1u)!=0u) {
@@ -5838,7 +5838,7 @@ void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 
   // over the fog as if in front of it, which their size makes near enough.
   if(frame.flowConfig.x!=0u) {
     vec3 flowLight=vec3(0);float flowTransmittance=1;
-    flowMarch(origin,direction,far,cameraFogJitter(noise,true),flowLight,flowTransmittance);
+    flowMarch(origin,direction,far,noise,cameraFogJitter(noise,true),flowLight,flowTransmittance);
     light=flowLight+flowTransmittance*light;
     transmittance*=flowTransmittance;
   }

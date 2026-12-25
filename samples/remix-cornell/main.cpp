@@ -8,6 +8,7 @@
 // EXPLODE=N: an explosion (remix_physics_ext.h) on the floor at frame N, its
 // statistics printed each 10 frames after it.
 // FIRE=1: a fire that goes on burning on the floor, statistics each 60 frames.
+// PASSES=N: the GPU passes' mean times over the last N frames.
 #include <remix/remix_c.h>
 #include <remix/remix_native_ext.h>
 #include <remix/remix_physics_ext.h>
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -269,6 +271,17 @@ int main(int argc, char **argv) {
   const auto emit =
       reinterpret_cast<PFN_remixapi_EmitVolumeSourcesEXT>(dlsym(library, "remixapi_EmitVolumeSourcesEXT"));
 #endif
+  const unsigned timed = std::getenv("PASSES") ? unsigned(std::strtoul(std::getenv("PASSES"), nullptr, 10)) : 0;
+#if defined(_WIN32)
+  const auto timingsOf =
+      reinterpret_cast<PFN_remixapi_GetGpuPassTimingsEXT>(GetProcAddress(library, "remixapi_GetGpuPassTimingsEXT"));
+#else
+  const auto timingsOf =
+      reinterpret_cast<PFN_remixapi_GetGpuPassTimingsEXT>(dlsym(library, "remixapi_GetGpuPassTimingsEXT"));
+#endif
+  std::map<std::string, std::pair<double, unsigned>> passes; // milliseconds, frames
+  if (timed)
+    api.SetConfigVariable("rtx.native.gpuPassTimers", "1");
   for (unsigned frame = 0; !status && (!maxFrames || frame < maxFrames); ++frame) {
     if (!check(api.PumpEvents(), "PumpEvents"))
       break;
@@ -304,8 +317,22 @@ int main(int argc, char **argv) {
     if (!check(api.GetWindowState(&state), "GetWindowState") || state.closeRequested)
       break;
     drawFrame(state, screenshot && frame + 1 == maxFrames);
+    // PASSES=N: the GPU passes' mean times over the last N frames.
+    if (timingsOf && maxFrames - frame <= timed) {
+      static remixapi_GpuPassTimingsEXT timings;
+      timings = {};
+      timings.structSize = sizeof(timings);
+      if (!timingsOf(&timings) && timings.available) {
+        for (uint32_t i = 0; i < timings.passCount; ++i) {
+          auto &[sum, count] = passes[timings.passes[i].name];
+          sum += timings.passes[i].milliseconds, ++count;
+        }
+      }
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(state.drawableWidth ? 1 : 50));
   }
+  for (const auto &[label, pass] : passes)
+    std::fprintf(stderr, "pass %-48s %.3f ms in %u frames\n", label.c_str(), pass.first / pass.second, pass.second);
   // The capture is written once a presented frame completes; frames the
   // window system did not present (an occluded window) leave it pending.
   for (unsigned extra = 0; screenshot && !status && extra < 600 && !std::filesystem::exists(screenshot); ++extra) {

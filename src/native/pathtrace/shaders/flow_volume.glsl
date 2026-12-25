@@ -1,49 +1,46 @@
 // Physics effects (scene::FlowRender, remix_physics_ext.h): NVIDIA Flow's fire
 // and smoke, marched by camera rays in the camera fog pass (cameraFogScatter).
-// The simulation's grid arrives as at most eight boxes of dense cells
-// (frame.flowBoxes, four vec4 a box), each cell two words (scene::FlowVolumeBox):
-// a half2 of (smoke density, temperature) in Flow's units, and its light, all
-// sampled trilinearly. Smoke absorbs and scatters: extinction
-// frame.flowMedium.x per metre at density 1, albedo frame.flowMedium.yzw. The
-// fire emits by its temperature (frame.flowEmission, radiance per metre of
-// path). The light the smoke scatters was folded into its cells on the CPU
-// (physics/flow_volume.cpp lightFlowVolume): the sun's and the sky's
-// transmittance through the smoke and the fire's light. The scene's shadow
-// on the sun: raster fog's sun map where it runs, else one ray a box. The
-// sky's and the lamps' light at the smoke, shadowed by the scene, comes from
-// the volumetrics' cells (flowSceneLight), lit while there is smoke to see.
-layout(buffer_reference,std430,buffer_reference_align=8) buffer FlowCells { uvec2 data[]; };
-uvec3 flowDims(uint box) {
-  return uvec3(floatBitsToUint(frame.flowBoxes[box*4u].w),floatBitsToUint(frame.flowBoxes[box*4u+1u].w),
-               floatBitsToUint(frame.flowBoxes[box*4u+2u].x));
+// The simulation's grid arrives as at most eight boxes of 8^3 bricks
+// (frame.flowBoxes, five vec4 a box; scene::FlowVolumeBox): a map from a
+// box's bricks to those that hold something, which the march steps over the
+// rest by, and four bytes a cell. A sample reads two cells, a random one near
+// it and its mirror image, so that the mean over samples is a quadratic
+// B-spline's: smooth where the grid's cells would show, for a quarter of
+// trilinear's reads.
+// Smoke absorbs and scatters: extinction frame.flowMedium.x per metre at
+// density 1, albedo frame.flowMedium.yzw. The fire emits by its temperature
+// (frame.flowEmission, radiance per metre of path). The sun's and the sky's
+// transmittance through the smoke are in its cells (Flow's brick export); the
+// fire's light on it is that of its glow. The scene's shadow on the sun:
+// raster fog's sun map where it runs, else one ray a box. The sky's and the
+// lamps' light at the smoke, shadowed by the scene, comes from the
+// volumetrics' cells (flowSceneLight), lit while there is smoke to see.
+layout(buffer_reference,std430,buffer_reference_align=4) buffer FlowCells { uint data[]; };
+uvec3 flowDims(uint box) { // bricks
+  return uvec3(floatBitsToUint(frame.flowBoxes[box*5u].w),floatBitsToUint(frame.flowBoxes[box*5u+1u].w),
+               floatBitsToUint(frame.flowBoxes[box*5u+2u].x));
 }
-// At p in a box, zero outside its cells: (smoke, temperature) and (sun
-// transmittance, sky transmittance, fire light of the box's scale).
-void flowSample(uint box,vec3 p,out vec2 st,out vec3 lit) {
-  vec3 lo=frame.flowBoxes[box*4u].xyz,hi=frame.flowBoxes[box*4u+1u].xyz;
-  uvec3 n=flowDims(box);
-  vec3 q=(p-lo)/max(hi-lo,vec3(1e-6))*vec3(n)-.5;
-  ivec3 base=ivec3(floor(q));
-  vec3 f=q-vec3(base);
+// The map's word for a brick of a box: 0 far from anything, 1 empty beside
+// one that is not, else where the brick is, from the map's start.
+uint flowBrick(uint first,uvec3 n,ivec3 b) {
+  return FlowCells(frame.flowCells).data[first+(uint(b.z)*n.y+uint(b.y))*n.x+uint(b.x)];
+}
+// The cell at c of a box: (smoke, temperature) and (sun, sky) transmittance.
+bool flowCell(uint first,uvec3 n,float contrast,ivec3 c,out vec2 st,out vec2 lit) {
+  st=vec2(0);lit=vec2(1);
+  if(any(lessThan(c,ivec3(0)))||any(greaterThanEqual(c,ivec3(n*8u))))return false;
+  uint brick=flowBrick(first,n,c>>3);
+  if(brick<2u)return false;
+  brick+=first;
   FlowCells cells=FlowCells(frame.flowCells);
-  uint first=floatBitsToUint(frame.flowBoxes[box*4u+2u].y);
-  st=vec2(0);lit=vec3(0);
-  float weight=0;
-  for(int corner=0;corner<8;++corner) {
-    ivec3 offset=ivec3(corner&1,(corner>>1)&1,corner>>2);
-    ivec3 c=base+offset;
-    if(any(lessThan(c,ivec3(0)))||any(greaterThanEqual(c,ivec3(n))))continue;
-    vec3 w3=mix(1-f,f,vec3(offset));
-    float w=w3.x*w3.y*w3.z;
-    uvec2 cell=cells.data[first+(uint(c.z)*n.y+uint(c.y))*n.x+uint(c.x)];
-    vec2 here=unpackHalf2x16(cell.x);
-    st+=here*w;
-    // The light is the smoke's (empty cells keep none): weighted by it.
-    float ws=w*here.x;
-    lit+=vec3(float(cell.y&1023u)/1023.,float((cell.y>>10)&1023u)/1023.,float(cell.y>>20)/4095.)*ws;
-    weight+=ws;
-  }
-  lit=weight>0?lit/weight:vec3(1,1,0);
+  uvec3 l=uvec3(c&7);
+  uint cell=cells.data[brick+2u+((l.z<<6)|(l.y<<3)|l.x)];
+  if((cell&0x3ffffu)==0u)return false;
+  float root=float(cell&1023u)/1023.,heat=float((cell>>10)&255u)/255.;
+  st=vec2(root*root*uintBitsToFloat(cells.data[brick]),
+          heat>0?pow(heat,contrast)*uintBitsToFloat(cells.data[brick+1u]):0.);
+  lit=vec2((cell>>18)&127u,cell>>25)/127.;
+  return true;
 }
 vec3 flowEmission(float temperature) {
   float x=clamp(temperature/max(uintBitsToFloat(frame.flowConfig.z),1e-3),0,1)*15;
@@ -52,7 +49,7 @@ vec3 flowEmission(float temperature) {
 }
 // The stretch [t0, t1] of a ray inside a box, within [0, far].
 bool flowClip(uint box,vec3 origin,vec3 direction,float far,out float t0,out float t1) {
-  vec3 lo=frame.flowBoxes[box*4u].xyz,hi=frame.flowBoxes[box*4u+1u].xyz;
+  vec3 lo=frame.flowBoxes[box*5u].xyz,hi=frame.flowBoxes[box*5u+1u].xyz;
   vec3 inv=1/(abs(direction)+1e-12)*sign(direction+1e-30);
   vec3 a=(lo-origin)*inv,b=(hi-origin)*inv;
   vec3 near3=min(a,b),far3=max(a,b);
@@ -107,7 +104,7 @@ bool flowSceneLight(vec3 p,float sunVisible,out vec3 sky,out vec3 lamps) {
   }
   return false;
 }
-void flowMarch(vec3 origin,vec3 direction,float far,float jitter,inout vec3 light,inout float transmittance) {
+void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,inout vec3 light,inout float transmittance) {
   uint boxes=min(frame.flowConfig.x,8u);
   if(boxes==0u||frame.flowCells==0)return;
   float metersPerUnit=uintBitsToFloat(frame.flowConfig.w);
@@ -124,7 +121,7 @@ void flowMarch(vec3 origin,vec3 direction,float far,float jitter,inout vec3 ligh
   vec3 up=vec3(0);up[uint(frame.upAxis)]=1;
   bool sunMap=rasterFogActive&&frame.volumeFrame.y!=0u&&frame.volumeGrid!=0;
   uint sunFirst=sunMap?rasterSunFirst():0u;
-  // The boxes front to back (they never overlap).
+  // The boxes front to back.
   float entry[8];uint order[8];uint hit=0u;
   for(uint b=0u;b<boxes;++b) {
     float t0,t1;
@@ -133,32 +130,80 @@ void flowMarch(vec3 origin,vec3 direction,float far,float jitter,inout vec3 ligh
     while(k>0u&&entry[k-1u]>t0){entry[k]=entry[k-1u];order[k]=order[k-1u];--k;}
     entry[k]=t0;order[k]=b;
   }
-  uint steps=max(frame.flowConfig.y,4u);
+  if(hit==0u)return;
+  // Where each sample's cell is taken: a low discrepancy sequence along the
+  // ray, from another start each pixel and frame.
+  vec3 offsets=vec3(cameraFogJitter(noise+ivec2(11,47),true),cameraFogJitter(noise+ivec2(71,23),true),
+                    cameraFogJitter(noise+ivec2(43,89),true));
+  uint most=max(frame.flowConfig.y,4u);
   for(uint h=0u;h<hit&&transmittance>1e-3;++h) {
     uint b=order[h];
     float t0,t1;
     flowClip(b,origin,direction,far,t0,t1);
-    float dt=(t1-t0)/float(steps);
-    vec4 fire=frame.flowBoxes[b*4u+3u]; // power (rgb), scale
+    vec3 lo=frame.flowBoxes[b*5u].xyz;
+    uvec3 n=flowDims(b);
+    uint first=floatBitsToUint(frame.flowBoxes[b*5u+2u].y);
+    float cellSize=(frame.flowBoxes[b*5u+1u].x-lo.x)/float(n.x*8u);
+    vec4 fire=frame.flowBoxes[b*5u+3u]; // power (rgb)
+    vec4 glow=frame.flowBoxes[b*5u+4u]; // centre, spread
+    vec2 shape=unpackUnorm2x16(floatBitsToUint(fire.w))*vec2(8,16); // contrast, mean smoke
+    bool burning=any(greaterThan(fire.rgb,vec3(0)));
+    // A cell a step, or what a pixel covers where that is more.
+    float dt=max(max(cellSize,t0*.002),(t1-t0)/float(most));
+    vec3 perCell=direction/cellSize;
+    vec3 start=(origin-lo)/cellSize;
+    vec3 towards=step(vec3(0),direction)*8.;
     float sunVisible=-1; // the scene's shadow: the sun map's (every 8th smoke sample), else one ray at the first smoke
     float skyVisible=-1;
-    vec3 sky=vec3(0),lamps=vec3(0); // the scene's (every 4th smoke sample)
-    uint taken=0u,scene=0u;
-    for(uint i=0u;i<steps;++i) {
-      vec3 p=origin+direction*(t0+(float(i)+jitter)*dt);
-      vec2 st;vec3 lit;
-      flowSample(b,p,st,lit);
-      if(st.x<=1e-4&&st.y<=1e-4)continue;
-      float segment=1-exp(-st.x*sigma*dt);
-      vec3 emitted=flowEmission(st.y)*(dt*metersPerUnit);
-      if(sunMap){if((taken++&7u)==0u)sunVisible=rasterSunLit(sunFirst,frame.volumeFrame.y,p,sunVisible<0?1:sunVisible);}
-      else if(sunVisible<0)sunVisible=volumeShaftBlocked(p,toSun,1e4)?0:1;
-      if((scene++&3u)==0u&&!flowSceneLight(p,sunVisible,sky,lamps)) {
-        if(skyVisible<0)skyVisible=volumeShaftBlocked(p,up,1e4)?0:1;
-        sky=openSky*skyVisible;
+    vec3 sky=vec3(0),lamps=vec3(0); // the scene's (every 8th smoke sample)
+    uint taken=0u;
+    float t=t0+jitter*dt;
+    for(uint i=0u;i<most*2u&&t<t1;++i) {
+      vec3 q=start+perCell*t;
+      ivec3 brick=clamp(ivec3(floor(q))>>3,ivec3(0),ivec3(n)-1);
+      if(flowBrick(first,n,brick)==0u) {
+        // Nothing here or beside: on to where the ray leaves the brick.
+        vec3 leave=(vec3(brick*8)+towards-q)/(perCell+(1-abs(sign(perCell)))*1e-12);
+        leave=mix(leave,vec3(1e30),lessThan(abs(perCell),vec3(1e-9)));
+        t+=max(ceil(min(leave.x,min(leave.y,leave.z))/dt),1.)*dt;
+        continue;
       }
-      // (The lamps' light dimmed by the smoke as the sky's is: from outside it.)
-      vec3 scattered=sun*(sunVisible*lit.x)+(sky+lamps)*(lit.y*.0795775)+fire.rgb*(lit.z*fire.w);
+      vec3 p=origin+direction*t;
+      t+=dt;
+      // A triangle distribution, by the inverse of its integral: with the
+      // cell's own width it makes the quadratic B-spline.
+      vec3 u=fract(offsets+float(i)*vec3(.8191725,.6710436,.5497005))*2-1;
+      vec3 shift=sign(u)*(1-sqrt(1-abs(u)));
+      // That cell and the one mirrored through q: across a gradient the two err
+      // by as much either way, and most of the noise is gone.
+      vec2 a,b2,litA,litB;
+      bool some=flowCell(first,n,shape.x,ivec3(floor(q+shift)),a,litA);
+      if(!flowCell(first,n,shape.x,ivec3(floor(q-shift)),b2,litB)&&!some)continue;
+      float smoke=(a.x+b2.x)*.5;
+      vec2 lit=smoke>0?(litA*a.x+litB*b2.x)/(a.x+b2.x):vec2(1);
+      float segment=1-exp(-smoke*sigma*dt);
+      vec3 emitted=(flowEmission(a.y)+flowEmission(b2.y))*(.5*dt*metersPerUnit);
+      vec3 scattered=vec3(0);
+      if(segment>1e-4) {
+        if((taken&7u)==0u) {
+          if(sunMap)sunVisible=rasterSunLit(sunFirst,frame.volumeFrame.y,p,sunVisible<0?1:sunVisible);
+          else if(sunVisible<0)sunVisible=volumeShaftBlocked(p,toSun,1e4)?0:1;
+          if(!flowSceneLight(p,sunVisible,sky,lamps)) {
+            if(skyVisible<0)skyVisible=volumeShaftBlocked(p,up,1e4)?0:1;
+            sky=openSky*skyVisible;
+          }
+        }
+        ++taken;
+        // (The lamps' light dimmed by the smoke as the sky's is: from outside it.)
+        scattered=sun*(sunVisible*lit.x)+(sky+lamps)*(lit.y*.0795775);
+        if(burning) {
+          // The fire's power from its middle, by the inverse square no nearer
+          // than its spread, through the box's mean smoke.
+          float spread=max(glow.w,cellSize)*metersPerUnit,d=length(p-glow.xyz)*metersPerUnit;
+          float reach=max(d,spread);
+          scattered+=fire.rgb*(exp(-frame.flowMedium.x*shape.y*max(d-spread,0.))/(12.566371*reach*reach));
+        }
+      }
       // The emission is the fire's own, unattenuated within its step.
       light+=transmittance*(emitted+albedo*segment*scattered*12.566371);
       transmittance*=1-segment;

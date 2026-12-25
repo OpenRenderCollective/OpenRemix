@@ -1,13 +1,14 @@
 # NVIDIA Flow
 
-PhysX repository: https://github.com/NVIDIA-Omniverse/PhysX (tag and revision in `upstream.json`).
+JaneX: https://github.com/Veitaserum4/JaneX, a fork of https://github.com/NVIDIA-Omniverse/PhysX whose
+Flow is extended for path tracers (revision in `upstream.json`; the changes in its `flow/README.md`).
 Copyright NVIDIA Corporation; BSD 3-Clause License (`PhysX/LICENSE.md`, and the SPDX headers of
 the `flow/` sources).
 
 Fire and smoke: NVIDIA Flow 2.2 (`PhysX/flow`). The PhysX SDK itself (`PhysX/physx`) is not
 built or used.
 
-`PhysX` is a git submodule and is never modified. Check it out without recursion:
+`PhysX` is a git submodule and is never modified here: changes go to the fork. Check it out without recursion:
 
     git submodule update --init third_party/physx/PhysX
 

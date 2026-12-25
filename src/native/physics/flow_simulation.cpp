@@ -50,16 +50,16 @@ namespace remix::physics {
     std::vector<int> collisionIndices, collisionCounts;
     uint64_t collisionVersion = 0, collisionUpload = 0;
 
-    // The readbacks become volumes on a thread of their own (decoding the
-    // NanoVDB grids, building and lighting the boxes takes tens of
-    // milliseconds for a large cloud): Present only copies the newest
-    // readback in, and takes the last finished volume. A readback that
-    // comes while one is being built waits for the next (newer) one.
+    float cellSize = 0;
+    // The readbacks become volumes on a thread of their own: Present only
+    // copies the newest one in, and takes the last finished volume. A
+    // readback that comes while one is being built waits for the next
+    // (newer) one.
     struct Job {
-      std::vector<uint8_t> smoke, temperature;
-      float unitsPerWorld = 1;
+      std::vector<uint32_t> bricks;
+      float cellSize = 1; // world units
       FlowVolumeLimits limits;
-      uint64_t step = 0, generation = 0;
+      uint64_t generation = 0;
     };
     struct Builder {
       std::mutex lock;
@@ -72,7 +72,6 @@ namespace remix::physics {
       std::thread thread;
 
       void run() {
-        FlowLeaves leaves;
         std::unique_lock guard(lock);
         for (;;) {
           wake.wait(guard, [&] { return stop || queued; });
@@ -82,20 +81,17 @@ namespace remix::physics {
           queued = false;
           busy = true;
           guard.unlock();
-          leaves.leaves.clear();
-          std::shared_ptr<scene::FlowVolume> volume;
-          uint32_t bytes = 0;
-          if (decodeNanoVdb(work.smoke.data(), work.smoke.size(), false, work.unitsPerWorld, leaves)) {
-            if (!work.temperature.empty())
-              decodeNanoVdb(work.temperature.data(), work.temperature.size(), true, work.unitsPerWorld, leaves);
-            volume = std::make_shared<scene::FlowVolume>(buildFlowVolume(leaves, work.limits));
-            volume->step = work.step;
-            bytes = uint32_t(volume->cells.size() * sizeof(uint32_t));
-            if (volume->boxes.empty())
-              volume.reset();
-          }
+          auto volume = std::make_shared<scene::FlowVolume>();
+          const bool whole =
+              buildFlowVolume(work.bricks.data(), work.bricks.size(), work.cellSize, work.limits, *volume);
+          const uint32_t bytes = uint32_t(volume->cells.size() * sizeof(uint32_t));
+          if (volume->boxes.empty())
+            volume.reset();
           guard.lock();
+          job.bricks.swap(work.bricks); // its memory, for the next
           busy = false;
+          if (!whole)
+            continue; // the volume before it stays
           ready = true;
           result = std::move(volume);
           resultBytes = bytes;
@@ -205,6 +201,12 @@ namespace remix::physics {
     NvFlowGridSimulateLayerParams layer = NvFlowGridSimulateLayerParams_default;
     layer.luid = 1;
     layer.densityCellSize = std::max(settings.cellSize, .01f) * unitsPerMeter;
+    if (s.cellSize != layer.densityCellSize) {
+      // Readbacks do not tell their cells' size: those of the old one are dropped.
+      s.cellSize = layer.densityCellSize;
+      s.decoded = s.flushed;
+      ++s.generation;
+    }
     layer.forceClear = s.idle ? NV_FLOW_TRUE : NV_FLOW_FALSE;
     layer.stepsPerSecond = std::clamp(settings.stepsPerSecond, 15.f, 240.f);
     // A slow frame catches up by at most a few steps (no spiral of ever longer frames).
@@ -224,13 +226,22 @@ namespace remix::physics {
     advection.velocity.damping = .25f;
     // Buoyancy pushes against gravity: along the scene's up axis.
     advection.gravity = {-up[0] * 100.f, -up[1] * 100.f, -up[2] * 100.f};
-    layer.vorticity.forceScale = std::max(settings.vorticity, 0.f);
-    auto &exported = layer.nanoVdbExport;
+    // Smooth interpolation, and vorticity that favours no axis: what the
+    // grid would print into the flow as stripes and flat faces.
+    advection.cubicDensity = advection.cubicVelocity = NV_FLOW_TRUE;
+    auto &vorticity = layer.vorticity;
+    vorticity.isotropic = NV_FLOW_TRUE;
+    vorticity.forceScale = std::max(settings.vorticity, 0.f);
+    vorticity.turbulenceForce = std::max(settings.turbulence, 0.f) * unitsPerMeter;
+    vorticity.turbulenceSize = std::max(settings.turbulenceSize, .01f) * unitsPerMeter;
+    vorticity.turbulenceSmokeMask = std::max(settings.turbulenceSmoke, 0.f);
+    auto &exported = layer.brickExport;
     exported.enabled = NV_FLOW_TRUE;
-    exported.readbackEnabled = NV_FLOW_TRUE;
-    exported.statisticsEnabled = NV_FLOW_FALSE;
-    exported.temperatureEnabled = NV_FLOW_TRUE;
-    exported.smokeEnabled = NV_FLOW_TRUE;
+    exported.smokeThreshold = .003f;
+    exported.smokeExtinction = settings.smokeDensity / unitsPerMeter;
+    exported.toSun = {settings.toSun[0], settings.toSun[1], settings.toSun[2]};
+    exported.up = {up[0], up[1], up[2]};
+    exported.fuelDarkening = std::max(settings.fuelDarkening, 0.f);
 
     // Each explosion: a fireball (fuel and heat, pushed out), a ring of dust
     // on the ground (cold, rolling outwards) and a column rising from the
@@ -263,6 +274,7 @@ namespace remix::physics {
         p.luid = emitterLuid + (e.handle << 4) + part;
         p.velocityIsWorldSpace = NV_FLOW_TRUE;
         p.allocationScale = 1.5f;
+        p.multisample = NV_FLOW_TRUE; // round, not the grid's steps
         p.velocity = {e.velocity[0] * unitsPerWorld, e.velocity[1] * unitsPerWorld, e.velocity[2] * unitsPerWorld};
         p.temperature = p.fuel = p.smoke = p.divergence = 0;
         p.coupleRateVelocity = p.coupleRateTemperature = p.coupleRateFuel = p.coupleRateSmoke = 0;
@@ -336,6 +348,7 @@ namespace remix::physics {
       p.luid = sourceLuid + i;
       p.velocityIsWorldSpace = NV_FLOW_TRUE;
       p.allocationScale = 1.5f;
+      p.multisample = NV_FLOW_TRUE; // round, not the grid's steps
       for (int k = 0; k < 3; ++k) {
         (&p.position.x)[k] = src.position[k] * unitsPerWorld;
         (&p.velocity.x)[k] = src.velocity[k] * unitsPerWorld;
@@ -454,10 +467,10 @@ namespace remix::physics {
     NvFlowGridRenderData render{};
     s.grid->getRenderData(s.context, s.flowGrid, &render);
     const NvFlowUint64 completed = s.contextInterface.getLastGlobalFrameCompleted(s.context);
-    const NvFlowGridRenderDataNanoVdbReadback *newest = nullptr;
-    for (NvFlowUint64 i = 0; i < render.nanoVdb.readbackCount; ++i) {
-      const auto &r = render.nanoVdb.readbacks[i];
-      if (r.globalFrameCompleted <= completed && r.globalFrameCompleted > s.decoded && r.smokeNanoVdbReadback &&
+    const NvFlowGridRenderDataBrickReadback *newest = nullptr;
+    for (NvFlowUint64 i = 0; i < render.bricks.readbackCount; ++i) {
+      const auto &r = render.bricks.readbacks[i];
+      if (r.globalFrameCompleted <= completed && r.globalFrameCompleted > s.decoded && r.data &&
           (!newest || r.globalFrameCompleted > newest->globalFrameCompleted))
         newest = &r;
     }
@@ -476,25 +489,15 @@ namespace remix::physics {
       // The newest readback to the builder, if it is free.
       if (newest && !s.builder.queued && !s.builder.busy) {
         auto &job = s.builder.job;
-        job.smoke.assign(newest->smokeNanoVdbReadback, newest->smokeNanoVdbReadback + newest->smokeNanoVdbReadbackSize);
-        if (newest->temperatureNanoVdbReadback)
-          job.temperature.assign(newest->temperatureNanoVdbReadback,
-                                 newest->temperatureNanoVdbReadback + newest->temperatureNanoVdbReadbackSize);
-        else
-          job.temperature.clear();
-        job.unitsPerWorld = unitsPerWorld;
+        job.bricks.assign(newest->data, newest->data + newest->count);
+        job.cellSize = layer.densityCellSize / unitsPerWorld;
         auto &limits = job.limits;
         limits = {};
-        limits.maxCells = settings.maxCells;
         limits.maxBoxes = settings.maxBoxes;
         limits.temperatureScale = settings.temperatureScale;
         limits.temperatureContrast = settings.temperatureContrast;
         limits.emission = settings.emission;
         limits.metersPerUnit = frame.metersPerUnit;
-        std::copy(settings.toSun, settings.toSun + 3, limits.toSun);
-        limits.upAxis = frame.upAxis;
-        limits.smokeDensity = settings.smokeDensity;
-        job.step = newest->globalFrameCompleted;
         job.generation = s.generation;
         s.builder.queued = true;
         s.decoded = newest->globalFrameCompleted;
@@ -519,9 +522,9 @@ namespace remix::physics {
                    ms(end - beforeFlush).count());
       if (m_volume)
         for (const auto &b : m_volume->boxes)
-          std::fprintf(stderr, "[remix]   box %ux%ux%u, cells of %.3g m, from (%.3g %.3g %.3g)\n", b.dims[0], b.dims[1],
-                       b.dims[2], (b.max[0] - b.min[0]) / float(b.dims[0]) * frame.metersPerUnit, b.min[0], b.min[1],
-                       b.min[2]);
+          std::fprintf(stderr, "[remix]   box %ux%ux%u bricks, cells of %.3g m, from (%.3g %.3g %.3g)\n", b.dims[0],
+                       b.dims[1], b.dims[2], (b.max[0] - b.min[0]) / float(b.dims[0] * 8) * frame.metersPerUnit,
+                       b.min[0], b.min[1], b.min[2]);
     }
     m_report.activeBlocks = s.grid->getActiveBlockCount(s.flowGrid);
     // Nothing left in the grid: Flow reads back nothing more, and the last

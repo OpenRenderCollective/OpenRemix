@@ -754,6 +754,8 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.coolingRate", FIELD(physics.coolingRate), 0, 20));
         result.push_back(scalar("rtx.native.physics.flow.buoyancy", FIELD(physics.buoyancy), 0, 20));
         result.push_back(scalar("rtx.native.physics.flow.vorticity", FIELD(physics.vorticity), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.turbulence", FIELD(physics.turbulence), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.fuelDarkening", FIELD(physics.fuelDarkening), 0, 10));
         result.push_back(scalar("rtx.native.physics.flow.expansion", FIELD(physics.expansion), 0, 50));
         result.push_back(scalar("rtx.native.physics.flow.smokePerBurn", FIELD(physics.smokePerBurn), 0, 20));
         result.push_back(scalar("rtx.native.physics.flow.sourceScale", FIELD(physics.sourceScale), 0.05, 2));
@@ -767,7 +769,6 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.spriteScale", FIELD(physics.spriteScale), 0.1, 3));
         result.push_back(scalar("rtx.native.physics.flow.spriteHeat", FIELD(physics.spriteHeat), 0, 10));
         result.push_back(scalar("rtx.native.physics.flow.spriteSmoke", FIELD(physics.spriteSmoke), 0, 10));
-        result.push_back(scalar("rtx.native.physics.flow.maxCells", FIELD(physics.maxCells), 4096, 16777216));
         result.push_back(scalar("rtx.native.physics.flow.smokeDensity", FIELD(physics.smokeDensity), 0, 100));
         result.push_back(scalar("rtx.native.physics.flow.smokeColor.r", FIELD(physics.smokeColor[0]), 0, 1));
         result.push_back(scalar("rtx.native.physics.flow.smokeColor.g", FIELD(physics.smokeColor[1]), 0, 1));
@@ -780,11 +781,13 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.emissionScale", FIELD(physics.emissionScale), 0, 10000));
         result.push_back(scalar("rtx.native.physics.flow.lightScale", FIELD(physics.lightScale), 0, 100));
         result.push_back(scalar("rtx.native.physics.flow.fire.enabled", FIELD(physics.fire.enabled), 0, 1));
-        result.push_back(scalar("rtx.native.physics.flow.fire.cellSize", FIELD(physics.fire.cellSize), 0.02, 1));
+        result.push_back(scalar("rtx.native.physics.flow.fire.cellSize", FIELD(physics.fire.cellSize), 0.01, 1));
         result.push_back(scalar("rtx.native.physics.flow.fire.maxBlocks", FIELD(physics.fire.maxBlocks), 64, 16384));
         result.push_back(scalar("rtx.native.physics.flow.fire.coolingRate", FIELD(physics.fire.coolingRate), 0, 20));
         result.push_back(scalar("rtx.native.physics.flow.fire.buoyancy", FIELD(physics.fire.buoyancy), 0, 40));
         result.push_back(scalar("rtx.native.physics.flow.fire.vorticity", FIELD(physics.fire.vorticity), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.fire.turbulence", FIELD(physics.fire.turbulence), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.fire.fuelDarkening", FIELD(physics.fire.fuelDarkening), 0, 10));
         result.push_back(scalar("rtx.native.physics.flow.fire.burnRate", FIELD(physics.fire.burnRate), 0.05, 20));
         result.push_back(scalar("rtx.native.physics.flow.fire.heatPerBurn", FIELD(physics.fire.heatPerBurn), 0, 20));
         result.push_back(scalar("rtx.native.physics.flow.fire.smokePerBurn", FIELD(physics.fire.smokePerBurn), 0, 20));

@@ -50,12 +50,14 @@ namespace remix::config {
     bool flowEnabled = true;
     uint32_t maxExplosions = 8;
     float linger = 8;          // seconds an explosion stays after its source stops
-    float cellSize = .095f;    // metres
-    uint32_t maxBlocks = 4096; // Flow's sparse blocks
+    float cellSize = .04f;     // metres
+    uint32_t maxBlocks = 1536; // Flow's sparse blocks (0.36 MB of video memory each, taken at once)
     // Simulation steps a second: the volume changes at most this often (a
     // game at 120 fps shows smoother smoke at 120, for twice Flow's GPU time).
     float stepsPerSecond = 60;
-    float smokeFade = .25f, coolingRate = 20, buoyancy = 2, vorticity = .6f;
+    float smokeFade = .25f, coolingRate = 20, buoyancy = 2, vorticity = 5;
+    float turbulence = 10;     // curl noise stirring the fire and the smoke, m/s^2
+    float fuelDarkening = .5f; // how much less gas that has yet to burn glows (e^-x per unit of fuel)
     float expansion = 6, smokePerBurn = 3, sourceScale = .4f;
     // The explosion's shape (physics/flow_simulation.h FlowSettings): the
     // dust's weight (it settles and spreads), how fast the fuel burns and the
@@ -68,12 +70,12 @@ namespace remix::config {
     float spriteScale = .39f, spriteHeat = 4, spriteSmoke = 4;
     // Keep the smoke out of the scene's geometry near each explosion.
     bool collision = true;
-    uint32_t maxCells = 2097152; // a volume box's cells (128^3)
     // Tracing: extinction per metre at smoke density 1, the smoke's albedo
-    // (linear RGB), and march steps along a camera ray through a box.
-    float smokeDensity = .92f;
-    float smokeColor[3] = {.022f, .022f, .022f};
-    uint32_t marchSteps = 48;
+    // (linear RGB), and the most march steps along a camera ray through a box
+    // (one a cell, up to these).
+    float smokeDensity = 3.5f;
+    float smokeColor[3] = {.13f, .12f, .105f};
+    uint32_t marchSteps = 128;
     // Emission: Flow temperature to blackbody (see scene::FlowEmission).
     float temperatureMax = 2, ignition = .1f, kelvinMin = 1000, kelvinMax = 2600, emissionScale = 40;
     // The explosion's sphere light: its power over the volume's emitted power.
@@ -83,15 +85,15 @@ namespace remix::config {
     // blast's: they cool at once and smoke heavily).
     struct Fire {
       bool enabled = true;
-      float cellSize = .035f;    // metres
+      float cellSize = .02f;     // metres
       uint32_t maxBlocks = 1024; // Flow's sparse blocks
-      float coolingRate = 3, buoyancy = 13, vorticity = 3;
-      float burnRate = 1, heatPerBurn = 2, smokePerBurn = 1.5f, smokeFade = .6f;
+      float coolingRate = 3, buoyancy = 13, vorticity = 5, turbulence = 9, fuelDarkening = .8f;
+      float burnRate = 1, heatPerBurn = 2, smokePerBurn = .4f, smokeFade = .6f;
       float heat = 1, fuel = 2;               // a source's of density 1
       float sourceScale = .7f, flicker = .7f; // a source's sphere over its radius; how unevenly it burns
       // Its temperatures on the emission's scale (colour and brightness), and
       // how much the hottest gas stands out.
-      float glow = 1.4f, contrast = 2.2f;
+      float glow = 1.15f, contrast = 2.2f;
       bool operator==(const Fire &) const = default;
     } fire;
     bool operator==(const PhysicsSettings &) const = default;

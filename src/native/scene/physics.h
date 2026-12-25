@@ -72,22 +72,26 @@ namespace remix::scene {
     bool empty() const { return explosions.empty() && sources.empty() && !sourcesVisible; }
   };
 
-  // The simulated medium as the path tracer takes it. Each box is a dense
-  // brick of cells (x fastest), the box spanning [min, max] in world units.
-  // A cell is two words: a packHalf2x16 of (smoke density, temperature) in
-  // Flow's units; and its light (physics/flow_volume.h lightFlowVolume):
-  // the sun's transmittance through the smoke (10 bits unorm), the sky's
-  // (10 bits), and the fire's light on it (12 bits, of the box's fireScale).
+  // The simulated medium as the path tracer takes it: boxes of 8^3 bricks of
+  // cells, of which only those with something in them are kept. A box starts
+  // with its map, a word per brick (x fastest): where its brick is, in words
+  // from the map's start, or for an empty one whether it touches a brick that is not (Near).
+  // A brick is its largest smoke density and temperature (floats) and 512
+  // cells, x fastest, a word each as Flow packs them (NvFlowBrickVolume.h):
+  // from the low bits, the square root of the smoke over the largest (10
+  // bits), the temperature over the largest (8, to the box's contrast), and
+  // the sun's and the sky's transmittance through the smoke (7 each).
   struct FlowVolumeBox {
     float min[3] = {}, max[3] = {};
-    uint32_t dims[3] = {};
-    uint32_t offset = 0; // first cell in FlowVolume::cells (in cells: two words each)
-    float fireScale = 0; // the fire light's 12 bits at full: per square metre (1 / (4 pi d^2), shadowed)
+    uint32_t dims[3] = {}; // bricks
+    uint32_t offset = 0;   // the map's first word in FlowVolume::cells
+    float contrast = 1, meanSmoke = 0;
   };
-  inline constexpr uint32_t flowCellWords = 2;
+  inline constexpr uint32_t flowBrickFar = 0, flowBrickNear = 1;
+  inline constexpr uint32_t flowBrickWords = 2 + 512;
   struct FlowVolume {
     std::vector<FlowVolumeBox> boxes; // at most flowVolumeSlots
-    std::vector<uint32_t> cells;      // flowCellWords a cell
+    std::vector<uint32_t> cells;      // maps and bricks
     // Where the fire is, for its lights: temperature-weighted centre (world),
     // spread (world units) and emitted power (linear RGB, the emission table's
     // radiance per metre integrated over the box's volume in cubic metres) of
@@ -98,7 +102,6 @@ namespace remix::scene {
       float power[3] = {};
     };
     std::vector<Glow> glows;
-    uint64_t step = 0; // the simulation step it shows
   };
 
   // Flow's temperature (0.. temperatureMax) to emitted radiance: blackbody
@@ -118,12 +121,15 @@ namespace remix::scene {
   // What a frame traces of the simulation (NativeResources::flowRender): the
   // volume and how it is drawn (runtime/physics.cpp from the settings).
   struct FlowRender {
-    std::shared_ptr<const FlowVolume> volume;                         // null: nothing to trace
+    // The explosions' and the fires' (null: nothing to trace), at most
+    // flowVolumeSlots boxes in all. Those of the two may overlap.
+    std::array<std::shared_ptr<const FlowVolume>, 2> volumes;
+    uint64_t version = 0;                                             // changes when they do
     std::array<std::array<float, 4>, flowEmissionEntries> emission{}; // flowEmissionTable
     float temperatureMax = 2;
-    float smokeDensity = .92f;                   // extinction per metre at density 1
-    float smokeColor[3] = {.022f, .022f, .022f}; // the smoke's albedo: dark, sooty
-    uint32_t marchSteps = 48;
+    float smokeDensity = 3.5f;                 // extinction per metre at density 1
+    float smokeColor[3] = {.13f, .12f, .105f}; // the smoke's albedo: dust, light enough to show its shape
+    uint32_t marchSteps = 128;                 // at most, through a box
   };
 
   class PhysicsRegistry {

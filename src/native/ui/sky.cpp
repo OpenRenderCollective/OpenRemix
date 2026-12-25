@@ -544,7 +544,7 @@ namespace remix::ui {
       physics.maxExplosions = uint32_t(maxExplosions);
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Live explosions at most; a new one past this ends the oldest.");
-    SliderFloat("Cell size", &physics.cellSize, .03f, .5f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+    SliderFloat("Cell size", &physics.cellSize, .02f, .5f, "%.3f m", ImGuiSliderFlags_Logarithmic);
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("The simulation's cell: finer is sharper and costs more blocks.");
     SliderFloat("Steps a second", &physics.stepsPerSecond, 15.f, 240.f, "%.0f");
@@ -563,6 +563,12 @@ namespace remix::ui {
     SliderFloat("Cooling", &physics.coolingRate, 0.f, 20.f, "%.2f");
     SliderFloat("Heat per burn", &physics.heatPerBurn, 0.f, 10.f, "%.2f");
     SliderFloat("Buoyancy", &physics.buoyancy, 0.f, 10.f, "%.2f");
+    SliderFloat("Swirl", &physics.vorticity, 0.f, 10.f, "%.2f");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Strengthens the smoke's own eddies (Flow's vorticity).");
+    SliderFloat("Turbulence", &physics.turbulence, 0.f, 40.f, "%.1f m/s2");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Stirs the fire and the smoke: a smooth ball at 0, billows higher up.");
     SliderFloat("Dust weight", &physics.dustWeight, 0.f, 3.f, "%.2f");
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("How much the dust sinks: it settles and spreads over the ground.");
@@ -581,13 +587,16 @@ namespace remix::ui {
       ImGui::SetTooltip("Simulate the game's steady fires too (burning props, env_fire). Off: the game's own sprites.");
     if (physics.fire.enabled) {
       ImGui::PushID("Fire");
-      SliderFloat("Cell size", &physics.fire.cellSize, .03f, .2f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      SliderFloat("Cell size", &physics.fire.cellSize, .01f, .1f, "%.3f m", ImGuiSliderFlags_Logarithmic);
       SliderFloat("Glow", &physics.fire.glow, 0.f, 2.f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("How hot the flames look: dim red to bright yellow.");
       SliderFloat("Contrast", &physics.fire.contrast, .5f, 4.f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("How much the hottest licks stand out of the rest of the fire.");
+      SliderFloat("Hollow", &physics.fire.fuelDarkening, 0.f, 4.f, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much less gas that has yet to burn glows: flames as sheets, not lumps.");
       SliderFloat("Source size", &physics.fire.sourceScale, .1f, 2.f, "%.2f");
       SliderFloat("Flicker", &physics.fire.flicker, 0.f, 1.f, "%.2f");
       SliderFloat("Heat", &physics.fire.heat, 0.f, 1.f, "%.2f");
@@ -598,7 +607,8 @@ namespace remix::ui {
       SliderFloat("Heat per burn", &physics.fire.heatPerBurn, 0.f, 10.f, "%.2f");
       SliderFloat("Cooling", &physics.fire.coolingRate, 0.f, 20.f, "%.2f");
       SliderFloat("Buoyancy", &physics.fire.buoyancy, 0.f, 20.f, "%.2f");
-      SliderFloat("Turbulence", &physics.fire.vorticity, 0.f, 5.f, "%.2f");
+      SliderFloat("Swirl", &physics.fire.vorticity, 0.f, 10.f, "%.2f");
+      SliderFloat("Turbulence", &physics.fire.turbulence, 0.f, 40.f, "%.1f m/s2");
       SliderFloat("Smoke", &physics.fire.smokePerBurn, 0.f, 5.f, "%.2f");
       SliderFloat("Smoke fade", &physics.fire.smokeFade, 0.f, 4.f, "%.2f");
       ImGui::PopID();

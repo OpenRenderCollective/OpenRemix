@@ -4,9 +4,9 @@
 physics_libraries = []
 if flow_enabled
   physics_includes = [remix_public_include, native_include,
-                      include_directories('../../../third_party/physx/PhysX/flow/include/nvflow/nanovdb', is_system : true)]
-  # The volume's CPU side (NanoVDB decode, boxes): no Flow, so tests link it alone.
-  # Optimized in debug builds too: decoding PNanoVDB per voxel at -O0 costs
+                      include_directories('../../../third_party/physx/PhysX/flow/include/nvflowext', is_system : true)]
+  # The volume's CPU side (bricks to boxes): no Flow, so tests link it alone.
+  # Optimized in debug builds too: its loops over every cell at -O0 cost
   # milliseconds a frame.
   flow_volume_library = static_library('remix_flow_volume', 'flow_volume.cpp', 'flow_scene.cpp',
     include_directories : physics_includes, override_options : ['optimization=2'],

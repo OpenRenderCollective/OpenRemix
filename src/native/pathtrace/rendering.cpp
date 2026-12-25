@@ -939,39 +939,55 @@ namespace remix {
       const auto &flow = resources.flowRender();
       frame.flowConfig[0] = 0;
       frame.flowCells = 0;
-      if (flow.volume && !flow.volume->boxes.empty() && !flow.volume->cells.empty()) {
-        const auto &volume = *flow.volume;
-        const size_t bytes = volume.cells.size() * sizeof(uint32_t);
-        if (!flowCells || flowCells->host || flowCells->size < bytes || flowCellsStep != volume.step) {
-          if (!flowCells || flowCells->host || flowCells->size < bytes) {
-            if (flowCells)
-              retiredBuffers.push_back(std::move(flowCells));
-            flowCells = buffer(bytes + bytes / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                               false, true);
+      size_t bytes = 0;
+      for (const auto &volume : flow.volumes)
+        if (volume)
+          bytes += volume->cells.size() * sizeof(uint32_t);
+      if (bytes) {
+        const bool renewed = !flowCells || flowCells->host || flowCells->size < bytes;
+        if (renewed) {
+          if (flowCells)
+            retiredBuffers.push_back(std::move(flowCells));
+          flowCells = buffer(bytes + bytes / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                             false, true);
+        }
+        const bool copy = renewed || flowCellsVersion != flow.version;
+        frame.flowCells = flowCells->address;
+        uint32_t boxes = 0;
+        size_t first = 0; // the volume's first word in the buffer
+        for (const auto &volume : flow.volumes) {
+          if (!volume || volume->cells.empty())
+            continue;
+          const size_t size = volume->cells.size() * sizeof(uint32_t);
+          if (copy) {
+            const VkBufferCopy region = {
+                .srcOffset = stage(volume->cells.data(), size), .dstOffset = first * sizeof(uint32_t), .size = size};
+            vkCmdCopyBuffer(command, staging.buffer->handle, flowCells->handle, 1, &region);
           }
-          const VkBufferCopy copy = {.srcOffset = stage(volume.cells.data(), bytes), .size = bytes};
-          vkCmdCopyBuffer(command, staging.buffer->handle, flowCells->handle, 1, &copy);
+          for (size_t i = 0; i < volume->boxes.size() && boxes < scene::flowVolumeSlots; ++i) {
+            const auto &box = volume->boxes[i];
+            const auto &glow = volume->glows[i];
+            auto &slot = frame.flowBoxes[boxes++];
+            for (int a = 0; a < 3; ++a) {
+              slot[0][a] = box.min[a], slot[1][a] = box.max[a];
+              slot[3][a] = glow.power[a], slot[4][a] = glow.centre[a];
+            }
+            slot[4][3] = glow.radius;
+            const uint32_t offset = uint32_t(first) + box.offset;
+            auto unorm = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.f, 1.f) * 65535)); };
+            const uint32_t shape = unorm(box.contrast / 8) | unorm(box.meanSmoke / 16) << 16;
+            std::memcpy(&slot[0][3], &box.dims[0], 4);
+            std::memcpy(&slot[1][3], &box.dims[1], 4);
+            std::memcpy(&slot[2][0], &box.dims[2], 4);
+            std::memcpy(&slot[2][1], &offset, 4);
+            std::memcpy(&slot[3][3], &shape, 4);
+          }
+          first += volume->cells.size();
+        }
+        if (copy) {
           barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-          flowCellsStep = volume.step;
-        }
-        frame.flowCells = flowCells->address;
-        const uint32_t boxes = std::min<uint32_t>(uint32_t(volume.boxes.size()), scene::flowVolumeSlots);
-        for (uint32_t i = 0; i < boxes; ++i) {
-          const auto &box = volume.boxes[i];
-          auto &slot = frame.flowBoxes[i];
-          for (int a = 0; a < 3; ++a) {
-            slot[0][a] = box.min[a];
-            slot[1][a] = box.max[a];
-          }
-          std::memcpy(&slot[0][3], &box.dims[0], 4);
-          std::memcpy(&slot[1][3], &box.dims[1], 4);
-          std::memcpy(&slot[2][0], &box.dims[2], 4);
-          std::memcpy(&slot[2][1], &box.offset, 4);
-          const auto *glow = i < volume.glows.size() ? &volume.glows[i] : nullptr;
-          for (int c = 0; c < 3; ++c)
-            slot[3][c] = glow ? glow->power[c] : 0.f;
-          slot[3][3] = box.fireScale;
+          flowCellsVersion = flow.version;
         }
         frame.flowConfig[0] = boxes;
         frame.flowConfig[1] = std::clamp(flow.marchSteps, 4u, 256u);
@@ -984,7 +1000,7 @@ namespace remix {
         for (uint32_t i = 0; i < scene::flowEmissionEntries; ++i)
           std::copy(flow.emission[i].begin(), flow.emission[i].end(), frame.flowEmission[i]);
         // The volume changes every simulation step: the scene with it.
-        append(&volume.step, sizeof(volume.step));
+        append(&flow.version, sizeof(flow.version));
         append(frame.flowBoxes, sizeof(frame.flowBoxes[0]) * boxes);
       }
       append(frame.flowConfig, sizeof(frame.flowConfig));
@@ -2210,8 +2226,11 @@ namespace remix {
       awaitLightingPipelines({{trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false}});
     const bool cameraFog = media && cameraFogCompute;
     // The scattered light at half resolution: a sample of each 2x2 block
-    // (rtx.native.pathtrace.volumetricHalfResolution).
-    const bool fogHalf = options.volumetricHalfResolution;
+    // (rtx.native.pathtrace.volumetricHalfResolution). Not while there is fire
+    // or smoke to see (but in a traced medium, whose march costs far more):
+    // unlike fog's, their detail is at the pixel, and what the upscaler gets
+    // is a fraction of the screen's already.
+    const bool fogHalf = options.volumetricHalfResolution && (!frame.flowConfig[0] || (frame.volumeConfig[0] & 1));
     const uint32_t fogFeatures = cameraFog ? featureCameraFogPass | (fogHalf ? featureCameraFogHalf : 0u) : 0u;
     if (cameraFog) {
       const VkExtent2D fogExtent = fogHalf ? VkExtent2D{(extent.width + 1) / 2, (extent.height + 1) / 2} : extent;

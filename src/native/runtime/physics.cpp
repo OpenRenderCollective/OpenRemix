@@ -10,6 +10,7 @@
 #include "physics/flow_volume.h"
 #endif
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -186,9 +187,9 @@ namespace remix {
 #endif
 #if REMIX_HAS_FLOW
     SiteSet sites, fireSites;
-    // The two simulations' volumes joined, and what it was made of.
-    std::shared_ptr<const scene::FlowVolume> joined, joinedExplosions, joinedFires;
-    uint64_t joins = 0;
+    // The two simulations' volumes last shown, and a count of their changes.
+    std::array<std::shared_ptr<const scene::FlowVolume>, 2> volumes;
+    uint64_t version = 0;
 #endif
   };
 
@@ -278,7 +279,6 @@ namespace remix {
     render.emission = scene::flowEmissionTable(emission);
 
     uint32_t flags = 0;
-    size_t fireGlows = SIZE_MAX; // the volume's glows from this on are the steady fires'
 #if REMIX_HAS_FLOW
     auto start = [&](std::unique_ptr<physics::FlowSimulation> &simulation, bool &failed, const char *what) {
       VkPhysicalDeviceIDProperties id{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -312,6 +312,8 @@ namespace remix {
       flow.coolingRate = p.coolingRate;
       flow.buoyancy = p.buoyancy;
       flow.vorticity = p.vorticity;
+      flow.turbulence = p.turbulence;
+      flow.fuelDarkening = p.fuelDarkening;
       flow.expansion = p.expansion;
       flow.smokePerBurn = p.smokePerBurn;
       flow.sourceScale = p.sourceScale;
@@ -323,7 +325,6 @@ namespace remix {
       flow.spriteScale = p.spriteScale;
       flow.spriteHeat = p.spriteHeat;
       flow.spriteSmoke = p.spriteSmoke;
-      flow.maxCells = p.maxCells;
       flow.emission = emission;
       flow.smokeDensity = p.smokeDensity;
       {
@@ -376,6 +377,10 @@ namespace remix {
         fire.coolingRate = p.fire.coolingRate;
         fire.buoyancy = p.fire.buoyancy;
         fire.vorticity = p.fire.vorticity;
+        fire.turbulence = p.fire.turbulence;
+        fire.fuelDarkening = p.fire.fuelDarkening;
+        fire.turbulenceSize = .2f; // licks, not billows
+        fire.turbulenceSmoke = .2f;
         fire.burnRate = p.fire.burnRate;
         fire.heatPerBurn = p.fire.heatPerBurn;
         fire.smokePerBurn = p.fire.smokePerBurn;
@@ -394,20 +399,13 @@ namespace remix {
         fires = state.fires->step(flames, fire, state.fireSites.scene(p.collision));
         count(state.fires->report());
       }
-      if (explosions != state.joinedExplosions || fires != state.joinedFires) {
-        state.joinedExplosions = explosions;
-        state.joinedFires = fires;
-        state.joined.reset();
-        if (explosions || fires) {
-          // The renderer uploads a volume when its step changes: the two
-          // simulations count their own.
-          auto joined = std::make_shared<scene::FlowVolume>(*physics::joinFlowVolumes(explosions, fires));
-          joined->step = ++state.joins;
-          state.joined = std::move(joined);
-        }
+      std::array volumes = {explosions, fires};
+      if (volumes != state.volumes) {
+        state.volumes = std::move(volumes);
+        ++state.version;
       }
-      render.volume = state.joined;
-      fireGlows = state.joinedExplosions ? state.joinedExplosions->glows.size() : 0;
+      render.volumes = state.volumes;
+      render.version = state.version;
       registry.report(report);
     }
     if (p.flowEnabled && !state.failed)
@@ -434,9 +432,9 @@ namespace remix {
         std::any_of(frame.sources.begin(), frame.sources.end(),
                     [](const scene::VolumeSource &v) { return v.flags & REMIXAPI_VOLUME_SOURCE_FIRE_EXT; });
     if (anyLight && p.lightScale > 0) {
-      if (render.volume)
-        for (size_t i = 0; i < render.volume->glows.size(); ++i) {
-          const auto &g = render.volume->glows[i];
+      for (const auto &volume : render.volumes)
+        for (size_t i = 0; volume && i < volume->glows.size(); ++i) {
+          const auto &g = volume->glows[i];
           if (g.power[0] + g.power[1] + g.power[2] <= 0)
             continue;
           // A sphere within the fire's spread: its light leaves from where most of it burns.
@@ -446,7 +444,7 @@ namespace remix {
             glow.radiance[c] = sphereRadiance(g.power[c], radius * metersPerUnit) * p.lightScale;
           // A fire burns around what burns: its centre may be inside the
           // prop, which must not hide the light of the flames outside it.
-          if (i >= fireGlows)
+          if (volume == render.volumes[1])
             glow.clearance = std::max(g.radius * 1.5f, radius);
           glows.push_back(glow);
         }
@@ -454,8 +452,8 @@ namespace remix {
         if ((e.flags & REMIXAPI_EXPLOSION_NO_LIGHT_EXT) || e.age > .12)
           continue;
         bool covered = false;
-        if (render.volume)
-          for (const auto &b : render.volume->boxes)
+        if (const auto &volume = render.volumes[0])
+          for (const auto &b : volume->boxes)
             covered |= e.position[0] >= b.min[0] && e.position[0] <= b.max[0] && e.position[1] >= b.min[1] &&
                        e.position[1] <= b.max[1] && e.position[2] >= b.min[2] && e.position[2] <= b.max[2];
         if (covered)
@@ -486,7 +484,7 @@ namespace remix {
       sphere.position = {g.centre[0], g.centre[1], g.centre[2]};
       sphere.radius = g.radius;
       // Into fog, where there is any. Not into the cells that light the smoke
-      // otherwise: it has its fire's light already (lightFlowVolume), and the
+      // otherwise: it has its fire's light already (flow_volume.glsl), and the
       // cells' average would keep it glowing seconds after the fire.
       sphere.volumetricRadianceScale = settings.trace.volumetrics ? 1.f : 0.f;
       remixapi_LightInfo info{};

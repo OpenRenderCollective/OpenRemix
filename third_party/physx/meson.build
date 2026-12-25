@@ -19,7 +19,8 @@ if flow_enabled
     output : 'flow-shaders.h',
     command : [find_program('python3'), meson.project_source_root() / 'scripts/shaders/flow.py',
                '--output', flow_generated, '--stamp', '@OUTPUT@', '--cache', get_option('shader_tools')],
-    depend_files : files('../../scripts/shaders/flow.py', '../../scripts/shaders/toolchain.lock.json'),
+    depend_files : files('../../scripts/shaders/flow.py', '../../scripts/shaders/toolchain.lock.json',
+                         'upstream.json'), # changes with the submodule
     env : {'PYTHONDONTWRITEBYTECODE' : '1'}, console : true)
   flow_include = include_directories(flow_root / 'include/nvflow', flow_root / 'include/nvflowext', is_system : true)
   flow_private = include_directories(flow_root / 'shared', flow_root / 'include/nvflow/shaders',
@@ -40,7 +41,7 @@ if flow_enabled
                   'Summary', 'Vorticity']
     flow_sources += flow_root / 'source/nvflow' / name + '.cpp'
   endforeach
-  foreach name : ['DebugVolume', 'EllipsoidRaster', 'EmitterBox', 'EmitterMesh', 'EmitterNanoVdb', 'EmitterPoint',
+  foreach name : ['BrickExport', 'DebugVolume', 'EllipsoidRaster', 'EmitterBox', 'EmitterMesh', 'EmitterNanoVdb', 'EmitterPoint',
                   'EmitterSphere', 'EmitterTexture', 'Grid', 'GridOpt', 'GridParams', 'NvFlowExt', 'RadixSort',
                   'RayMarch', 'Shadow', 'ThreadPool']
     flow_sources += flow_root / 'source/nvflowext' / name + '.cpp'

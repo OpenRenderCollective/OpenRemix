@@ -1,7 +1,7 @@
 # Physics effects
 
-Explosions and burning things: fire and smoke simulated by NVIDIA Flow 2.2 (from NVIDIA's PhysX
-repository, `third_party/physx`), drawn by the path tracer as an emissive,
+Explosions and burning things: fire and smoke simulated by NVIDIA Flow 2.2 (JaneX, a fork of
+NVIDIA's PhysX repository for path tracers, `third_party/physx`), drawn by the path tracer as an emissive,
 scattering medium and lit by a sphere light at each fire. The runtime owns the
 simulation; the host asks for explosions through `remix_physics_ext.h`.
 
@@ -37,23 +37,26 @@ Each Present, before the frame's snapshot (`runtime/physics.cpp`):
    (or a ring of dust along the ground, with `SOURCES`) and per volume
    source, the gathered triangles as a collision mesh emitter,
    `stepsPerSecond` steps a second. Flow runs in centimetres.
-4. Flow's NanoVDB export is read back (smoke and temperature, typically two
-   frames old) and a worker thread (`physics/flow_volume.cpp`) turns its 8³
-   leaves into at most eight non-overlapping boxes of two-word cells
-   (coarsened by 2 past `maxCells`): smoke and temperature, and the light
-   folded in on the CPU (the sun's and the sky's transmittance through the
-   smoke, the fire's light), and a glow for each box.
+4. The fork's brick export is read back, typically two frames old: the 8³
+   bricks with something to see, four bytes a cell (smoke, temperature, and
+   the sun's and the sky's transmittance through the smoke). A worker thread
+   (`physics/flow_volume.cpp`) groups them into at most eight boxes, each
+   with a map to its bricks, and sums a glow for each.
 5. The boxes go into the frame (`Frame.flowBoxes`, a device-local per-slot
-   cell buffer uploaded when the volume changes); a sphere light per glow, or
+   buffer of maps and bricks uploaded when the volume changes); a sphere light per glow, or
    a flash at an explosion before its first volume, joins the frame's lights.
 
 The path tracer marches camera rays through the boxes in the camera fog pass
-(`pathtrace/shaders/flow_volume.glsl`): smoke extinction and single
-scattering of the folded light (the scene's shadow on the sun from raster
-fog's sun map where it runs, else one ray a box), the sky's and the lamps'
+(`pathtrace/shaders/flow_volume.glsl`), a cell a step and over empty bricks at
+once. A sample reads two cells, a random one near it and its mirror image, so that the mean is
+a quadratic B-spline's: no cell edges show. It has smoke extinction and single
+scattering of the sun (the scene's shadow on it from raster fog's sun map
+where it runs, else one ray a box), the fire's glow, the sky's and the lamps'
 light where the smoke is, shadowed by the scene (the volumetrics' cells, lit
 while there is smoke; until they hold samples, the sky if straight up is
 open), and blackbody emission from temperature. Smoke does not yet shadow surfaces.
+While there is fire or smoke the pass runs at full resolution
+(`volumetricHalfResolution` applies to fog, and to a traced medium).
 
 ## Fires
 
@@ -63,8 +66,8 @@ spot's, `density` its strength, `velocity` that of what burns. Flow has one
 set of combustion numbers a simulation, and an explosion's (cooling at once,
 heavy smoke) put a steady flame out within centimetres, so fires run in a
 second, smaller simulation with their own (`rtx.native.physics.flow.fire.*`).
-Both volumes are joined for the renderer (`joinFlowVolumes`; while both run,
-each has half the boxes), and share the emission table: a fire's temperatures
+The renderer takes both volumes (while both run, each has half the boxes),
+which share the emission table: a fire's temperatures
 take their place on it through `glow` and `contrast`.
 
 A fire's sphere light ignores what stands within the fire (its shadow
@@ -88,10 +91,12 @@ switches itself off and says why in the log; rendering goes on.
 | `enabled` | 1 | Simulate explosions. |
 | `maxExplosions` | 8 | Live explosions at most (1–64). |
 | `linger` | 8 | Seconds an explosion stays after its source stops. |
-| `cellSize` | 0.095 | Metres a simulation cell. |
-| `maxBlocks` | 4096 | Flow's sparse blocks (32×16×16 cells each). |
+| `cellSize` | 0.04 | Metres a simulation cell. |
+| `maxBlocks` | 1536 | Flow's sparse blocks (32×16×16 cells each, 0.36 MB of video memory, all taken at the start). One explosion fills 100–200. |
 | `stepsPerSecond` | 60 | Simulation steps a second: the volume changes at most this often. |
-| `smokeFade`, `coolingRate`, `buoyancy`, `vorticity` | 0.25, 20, 2, 0.6 | Flow's advection: smoke fade per second, cooling, lift per temperature, vorticity confinement. |
+| `smokeFade`, `coolingRate`, `buoyancy`, `vorticity` | 0.25, 20, 2, 5 | Flow's advection: smoke fade per second, cooling, lift per temperature, vorticity confinement. |
+| `turbulence` | 10 | Curl noise stirring the fire and the smoke, m/s²: a smooth ball at 0, billows higher up. |
+| `fuelDarkening` | 0.5 | How much less gas that has yet to burn glows (e^-x per unit of fuel): flames as sheets, not lumps. |
 | `expansion` | 6 | The blast's outward push. |
 | `smokePerBurn` | 3 | Smoke made per unit of fuel burnt. |
 | `sourceScale` | 0.4 | The emitting sphere's radius over the explosion's. |
@@ -100,10 +105,9 @@ switches itself off and says why in the log; rendering goes on.
 | `collision` | 1 | Keep the smoke out of the scene's geometry near each explosion. |
 | `maxSources` | 256 | Volume sources a frame (1–1024). |
 | `spriteScale`, `spriteHeat`, `spriteSmoke` | 0.39, 4, 4 | A source's sphere per sprite half size, its heat and smoke at density 1. |
-| `maxCells` | 2097152 | A box's cells before it is coarsened. |
-| `smokeDensity` | 0.92 | Extinction per metre at smoke density 1. |
-| `smokeColor.r`, `.g`, `.b` | 0.022 | The smoke's albedo. |
-| `marchSteps` | 48 | Samples along a camera ray through a box. |
+| `smokeDensity` | 3.5 | Extinction per metre at smoke density 1. |
+| `smokeColor.r`, `.g`, `.b` | 0.13, 0.12, 0.105 | The smoke's albedo: near 0 its own shading, and with it its shape, is lost. |
+| `marchSteps` | 128 | Samples at most along a camera ray through a box; one a cell up to that. |
 | `temperatureMax`, `ignition` | 2, 0.1 | Flow's temperatures mapped to the emission table. |
 | `kelvinMin`, `kelvinMax` | 1000, 2600 | The fire's colour from ignition to `temperatureMax`. |
 | `emissionScale` | 40 | Radiance per metre at `temperatureMax`. |
@@ -114,12 +118,12 @@ switches itself off and says why in the log; rendering goes on.
 | Setting | Default | |
 |---|---|---|
 | `enabled` | 1 | Simulate steady fires (the `FLAME_SOURCES` capability). |
-| `cellSize`, `maxBlocks` | 0.035, 1024 | Metres a cell, Flow's sparse blocks. |
-| `coolingRate`, `buoyancy`, `vorticity` | 3, 13, 3 | As the explosions'. |
-| `burnRate`, `heatPerBurn`, `smokePerBurn`, `smokeFade` | 1, 2, 1.5, 0.6 | As the explosions'. |
+| `cellSize`, `maxBlocks` | 0.02, 1024 | Metres a cell, Flow's sparse blocks. |
+| `coolingRate`, `buoyancy`, `vorticity`, `turbulence`, `fuelDarkening` | 3, 13, 5, 9, 0.8 | As the explosions'. |
+| `burnRate`, `heatPerBurn`, `smokePerBurn`, `smokeFade` | 1, 2, 0.4, 0.6 | As the explosions'. |
 | `heat`, `fuel` | 1, 2 | A source's at density 1; more fuel: taller flames. |
 | `sourceScale`, `flicker` | 0.7, 0.7 | A source's sphere over its radius, and how unevenly it burns. |
-| `glow`, `contrast` | 1.4, 2.2 | The temperatures on the emission table, and how much the hottest gas stands out. |
+| `glow`, `contrast` | 1.15, 2.2 | The temperatures on the emission table, and how much the hottest gas stands out. |
 
 The developer panel's Sky & effects tab has a **Physics** section with these,
 the statistics and an **Explode** button (an explosion in front of the camera).
@@ -128,11 +132,12 @@ the statistics and an **Explode** button (an explosion in front of the camera).
 
 - `tests/scene/physics.cpp`: validation, lifetimes, budgets, sources, flames
   and groups, the emission table.
-- `tests/physics/flow_volume.cpp`: boxes, coarsening, glows, light, the
-  scene's triangles, NanoVDB refusal, joined volumes, two builds at once.
+- `tests/physics/flow_volume.cpp`: boxes and their maps, glows, cut readbacks, the
+  scene's triangles.
 - `samples/remix-cornell`: `FIRE=1` keeps a fire burning on the floor. `EXPLODE=N` starts an explosion on the floor at
   frame N and prints the statistics; `REMIX_FLOW_PROFILE=1` prints the
-  step's CPU phases and each gathered site.
+  step's CPU phases and each gathered site. `PASSES=N` prints the GPU passes'
+  mean times over the last N frames.
 
 ## Build
 
