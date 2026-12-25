@@ -401,7 +401,8 @@ namespace remix::scene {
           result->micromap =
               bakeMicromap(texelMargin, micromapLevel, draw, uv, *result, proof, usesTexture, &memo, layerFrame);
           layerBudgetLeft -= std::chrono::duration<double, std::milli>(Clock::now() - began).count();
-          if (memo.missFrames >= 6 && memo.hits * 8 < memo.misses && (memo.misses >= 16 || memo.cut)) {
+          if ((memo.missFrames >= 3 && memo.hits == 0 && (memo.misses >= 12 || memo.cut)) ||
+              (memo.missFrames >= 6 && memo.hits * 8 < memo.misses && (memo.misses >= 16 || memo.cut))) {
             memo.scrolling = true;
             memo.triangles.clear();
             if (cache.entries.size() >= 8)
@@ -543,6 +544,7 @@ namespace remix::scene {
     std::vector<uint8_t> states;
     std::string signature;
     bool proved = false;
+    bool bakedNow = memo && std::chrono::steady_clock::now() >= memo->deadline;
     auto apply = [&](const BakedTriangle &baked, uint32_t triangle) {
       micromap->opaque += baked.counts[M::Opaque];
       micromap->transparent += baked.counts[M::Transparent];
@@ -587,11 +589,14 @@ namespace remix::scene {
           continue;
         }
         // Out of the frame's time (LayerMemo::deadline): unknown for now.
-        if (std::chrono::steady_clock::now() >= memo->deadline) {
+        // Always let the first unbaked triangle finish so a triangle slower than
+        // layerBudgetMs still makes forward progress instead of livelocking.
+        if (bakedNow && std::chrono::steady_clock::now() >= memo->deadline) {
           micromap->indices[triangle] = M::FullyUnknownOpaque;
           memo->cut = true;
           continue;
         }
+        bakedNow = true;
         ++memo->misses;
         if (memo->lastMissFrame != frameIndex) {
           memo->lastMissFrame = frameIndex;
@@ -689,21 +694,10 @@ namespace remix::scene {
           std::fill_n(states.begin() + index * span, span, state);
           return;
         }
-        if (memo && at <= 4 && std::chrono::steady_clock::now() >= memo->deadline) {
-          memo->cut = true;
-          return;
-        }
-        for (uint32_t child = 0; child < 4; ++child) {
+        for (uint32_t child = 0; child < 4; ++child)
           self(self, at + 1, index * 4 + child);
-          if (memo && memo->cut)
-            return;
-        }
       };
       prove(prove, 0, 0);
-      if (memo && memo->cut) {
-        micromap->indices[triangle] = M::FullyUnknownOpaque;
-        continue;
-      }
       BakedTriangle baked;
       for (uint8_t state : states)
         ++baked.counts[state];
