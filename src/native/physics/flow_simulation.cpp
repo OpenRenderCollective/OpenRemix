@@ -1,0 +1,502 @@
+#include "physics/flow_simulation.h"
+#include <NvFlowExt.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace remix::physics {
+  namespace {
+    void flowLog(NvFlowLogLevel level, const char *format, ...) {
+      if (level == eNvFlowLogLevel_info)
+        return; // Flow reports every allocation as info.
+      va_list args;
+      va_start(args, format);
+      std::fprintf(stderr, "[remix] Flow %s: ", level == eNvFlowLogLevel_error ? "error" : "warning");
+      std::vfprintf(stderr, format, args);
+      std::fprintf(stderr, "\n");
+      va_end(args);
+    }
+    // Flow is tuned in centimetres (its defaults are Omniverse's): world
+    // units to the simulation's.
+    constexpr float unitsPerMeter = 100;
+    constexpr uint64_t emitterLuid = 1ull << 40;
+    // The frame's volume sources, by their place in the frame's list.
+    constexpr uint64_t sourceLuid = 1ull << 56;
+  } // namespace
+
+  struct FlowSimulation::State {
+    NvFlowDeviceInterface *device = nullptr;
+    NvFlowGridInterface *grid = nullptr;
+    NvFlowDeviceManager *manager = nullptr;
+    NvFlowDevice *flowDevice = nullptr;
+    NvFlowDeviceQueue *queue = nullptr;
+    NvFlowContext *context = nullptr;
+    NvFlowContextInterface contextInterface{};
+    NvFlowGrid *flowGrid = nullptr;
+    uint32_t maxLocations = 0;
+    double time = 0;
+    uint64_t version = 0, flushed = 0, decoded = 0;
+    bool idle = true;
+    // The collision mesh in Flow's units, uploaded when its version changes.
+    std::vector<NvFlowFloat3> collisionPositions;
+    std::vector<int> collisionIndices, collisionCounts;
+    uint64_t collisionVersion = 0, collisionUpload = 0;
+
+    // The readbacks become volumes on a thread of their own (decoding the
+    // NanoVDB grids, building and lighting the boxes takes tens of
+    // milliseconds for a large cloud): Present only copies the newest
+    // readback in, and takes the last finished volume. A readback that
+    // comes while one is being built waits for the next (newer) one.
+    struct Job {
+      std::vector<uint8_t> smoke, temperature;
+      float unitsPerWorld = 1;
+      FlowVolumeLimits limits;
+      uint64_t step = 0, generation = 0;
+    };
+    struct Builder {
+      std::mutex lock;
+      std::condition_variable wake;
+      bool stop = false, queued = false, busy = false, ready = false;
+      Job job;
+      std::shared_ptr<const scene::FlowVolume> result;
+      uint32_t resultBytes = 0;
+      uint64_t resultGeneration = 0;
+      std::thread thread;
+
+      void run() {
+        FlowLeaves leaves;
+        std::unique_lock guard(lock);
+        for (;;) {
+          wake.wait(guard, [&] { return stop || queued; });
+          if (stop)
+            return;
+          Job work = std::move(job);
+          queued = false;
+          busy = true;
+          guard.unlock();
+          leaves.leaves.clear();
+          std::shared_ptr<scene::FlowVolume> volume;
+          uint32_t bytes = 0;
+          if (decodeNanoVdb(work.smoke.data(), work.smoke.size(), false, work.unitsPerWorld, leaves)) {
+            if (!work.temperature.empty())
+              decodeNanoVdb(work.temperature.data(), work.temperature.size(), true, work.unitsPerWorld, leaves);
+            volume = std::make_shared<scene::FlowVolume>(buildFlowVolume(leaves, work.limits));
+            volume->step = work.step;
+            bytes = uint32_t(volume->cells.size() * sizeof(uint32_t));
+            if (volume->boxes.empty())
+              volume.reset();
+          }
+          guard.lock();
+          busy = false;
+          ready = true;
+          result = std::move(volume);
+          resultBytes = bytes;
+          resultGeneration = work.generation;
+        }
+      }
+    };
+    Builder builder;
+    uint64_t generation = 1; // changes when the grid is cleared: older results are dropped
+
+    State() { builder.thread = std::thread([this] { builder.run(); }); }
+    ~State() {
+      {
+        std::lock_guard guard(builder.lock);
+        builder.stop = true;
+      }
+      builder.wake.notify_all();
+      if (builder.thread.joinable())
+        builder.thread.join();
+      if (queue)
+        device->waitIdle(queue);
+      if (flowGrid)
+        grid->destroyGrid(context, flowGrid);
+      if (queue)
+        device->waitIdle(queue);
+      if (flowDevice)
+        device->destroyDevice(manager, flowDevice);
+      if (manager)
+        device->destroyDeviceManager(manager);
+    }
+  };
+
+  FlowSimulation::FlowSimulation(std::unique_ptr<State> state) : m_state(std::move(state)) {}
+  FlowSimulation::~FlowSimulation() = default;
+
+  std::unique_ptr<FlowSimulation> FlowSimulation::create(const uint8_t (&deviceUuid)[16], std::string &error) {
+    auto state = std::make_unique<State>();
+    state->device = NvFlowGetDeviceInterface(eNvFlowContextApi_vulkan);
+    state->grid = NvFlowGetGridInterface();
+    if (!state->device || !state->grid) {
+      error = "Flow's Vulkan interface is missing";
+      return nullptr;
+    }
+    state->manager = state->device->createDeviceManager(NV_FLOW_FALSE, nullptr, 0u);
+    if (!state->manager) {
+      error = "Flow could not load Vulkan";
+      return nullptr;
+    }
+    // The renderer's GPU: Flow's copy then travels no further than system memory.
+    const bool any = std::all_of(std::begin(deviceUuid), std::end(deviceUuid), [](uint8_t b) { return b == 0; });
+    NvFlowPhysicalDeviceDesc physical{};
+    uint32_t chosen = UINT32_MAX;
+    for (NvFlowUint i = 0; state->device->enumerateDevices(state->manager, i, &physical); ++i)
+      if (any || std::memcmp(physical.deviceUUID, deviceUuid, 16) == 0) {
+        chosen = i;
+        break;
+      }
+    if (chosen == UINT32_MAX) {
+      error = "Flow found no Vulkan device matching the renderer's";
+      return nullptr;
+    }
+    NvFlowDeviceDesc desc{};
+    desc.deviceIndex = chosen;
+    desc.enableExternalUsage = NV_FLOW_FALSE;
+    desc.logPrint = flowLog;
+    state->flowDevice = state->device->createDevice(state->manager, &desc);
+    if (!state->flowDevice) {
+      error = "Flow could not create its Vulkan device";
+      return nullptr;
+    }
+    state->queue = state->device->getDeviceQueue(state->flowDevice);
+    NvFlowContextInterface_duplicate(&state->contextInterface, state->device->getContextInterface(state->queue));
+    state->context = state->device->getContext(state->queue);
+    return std::unique_ptr<FlowSimulation>(new FlowSimulation(std::move(state)));
+  }
+
+  std::shared_ptr<const scene::FlowVolume> FlowSimulation::step(const scene::PhysicsFrame &frame,
+                                                                const FlowSettings &settings, const FlowScene &scene) {
+    auto &s = *m_state;
+    const auto begin = std::chrono::steady_clock::now();
+    if (frame.empty() || !frame.enabled) {
+      // Nothing left to show: the grid is cleared when the next explosion comes.
+      if (!s.idle)
+        ++s.generation;
+      s.idle = true;
+      m_volume.reset();
+      m_report = {};
+      return nullptr;
+    }
+    const uint32_t maxLocations = std::clamp(settings.maxBlocks, 64u, 65536u);
+    if (!s.flowGrid || maxLocations != s.maxLocations) {
+      NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
+      gridDesc.maxLocations = maxLocations;
+      if (!s.flowGrid)
+        s.flowGrid = s.grid->createGrid(&s.contextInterface, s.context, NvFlowGetOpList(), NvFlowGetExtOpList(), &gridDesc);
+      else
+        s.grid->resetGrid(s.context, s.flowGrid, &gridDesc);
+      s.maxLocations = maxLocations;
+    }
+    const float unitsPerWorld = frame.metersPerUnit * unitsPerMeter;
+    float up[3] = {};
+    up[std::min(frame.upAxis, 2u)] = 1;
+
+    NvFlowGridSimulateLayerParams layer = NvFlowGridSimulateLayerParams_default;
+    layer.luid = 1;
+    layer.densityCellSize = std::max(settings.cellSize, .01f) * unitsPerMeter;
+    layer.forceClear = s.idle ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+    layer.stepsPerSecond = std::clamp(settings.stepsPerSecond, 15.f, 240.f);
+    // A slow frame catches up by at most a few steps (no spiral of ever longer frames).
+    layer.maxStepsPerSimulate = 4;
+    auto &advection = layer.advection;
+    advection.smoke.fade = std::max(settings.smokeFade, 0.f);
+    advection.coolingRate = std::max(settings.coolingRate, 0.f);
+    advection.buoyancyPerTemp = settings.buoyancy;
+    // Dust is heavier than air: it sinks, and spreads where the ground stops it.
+    advection.buoyancyPerSmoke = -std::max(settings.dustWeight, 0.f);
+    advection.buoyancyMaxSmoke = 1;
+    advection.smokePerBurn = std::max(settings.smokePerBurn, 0.f);
+    // A short fire: the fuel goes quickly, each burn adds a little heat.
+    advection.fuelPerBurn = std::max(settings.burnRate, .01f);
+    advection.tempPerBurn = std::max(settings.heatPerBurn, 0.f);
+    // The blast's push dies down (the ground ring slows as it spreads).
+    advection.velocity.damping = .25f;
+    // Buoyancy pushes against gravity: along the scene's up axis.
+    advection.gravity = {-up[0] * 100.f, -up[1] * 100.f, -up[2] * 100.f};
+    layer.vorticity.forceScale = std::max(settings.vorticity, 0.f);
+    auto &exported = layer.nanoVdbExport;
+    exported.enabled = NV_FLOW_TRUE;
+    exported.readbackEnabled = NV_FLOW_TRUE;
+    exported.statisticsEnabled = NV_FLOW_FALSE;
+    exported.temperatureEnabled = NV_FLOW_TRUE;
+    exported.smokeEnabled = NV_FLOW_TRUE;
+
+    // Each explosion: a fireball (fuel and heat, pushed out), a ring of dust
+    // on the ground (cold, rolling outwards) and a column rising from the
+    // middle. Times are the explosion's: the fireball emits for its
+    // duration, the ring twice that, the column three times.
+    std::vector<NvFlowEmitterSphereParams> spheres;
+    spheres.reserve(frame.explosions.size() * 10);
+    // Two directions across the up axis, for the ring.
+    const int upAxis = int(std::min(frame.upAxis, 2u));
+    const int side0 = (upAxis + 1) % 3, side1 = (upAxis + 2) % 3;
+    constexpr int ringSources = 8;
+    for (const auto &e : frame.explosions) {
+      const float radius = e.radius * unitsPerWorld;
+      const float position[3] = {e.position[0] * unitsPerWorld, e.position[1] * unitsPerWorld,
+                                 e.position[2] * unitsPerWorld};
+      const float duration = std::max(e.duration, .02f);
+      const bool underwater = e.flags & REMIXAPI_EXPLOSION_UNDERWATER_EXT;
+      // The game's sprites are its fire and column (volume sources).
+      const bool sourced = e.flags & REMIXAPI_EXPLOSION_SOURCES_EXT;
+      const float energy = std::min(e.energy, 3.f);
+      // The ground, if it is within reach below: the explosion stands on it.
+      const float groundWorld = scene.ground(e.handle);
+      const bool grounded = groundWorld >= 0 && groundWorld * unitsPerWorld <= radius * 1.5f;
+      float ground[3];
+      for (int k = 0; k < 3; ++k)
+        ground[k] = position[k] - up[k] * (grounded ? groundWorld * unitsPerWorld : 0.f);
+      auto sphere = [&](uint64_t part) -> NvFlowEmitterSphereParams & {
+        spheres.push_back(NvFlowEmitterSphereParams_default);
+        auto &p = spheres.back();
+        p.luid = emitterLuid + (e.handle << 4) + part;
+        p.velocityIsWorldSpace = NV_FLOW_TRUE;
+        p.allocationScale = 1.5f;
+        p.velocity = {e.velocity[0] * unitsPerWorld, e.velocity[1] * unitsPerWorld, e.velocity[2] * unitsPerWorld};
+        p.temperature = p.fuel = p.smoke = p.divergence = 0;
+        p.coupleRateVelocity = p.coupleRateTemperature = p.coupleRateFuel = p.coupleRateSmoke = 0;
+        p.coupleRateDivergence = 0;
+        return p;
+      };
+      const float minimum = layer.densityCellSize * 2;
+      if (!sourced) {
+        // The fireball, a little above the ground.
+        auto &p = sphere(0);
+        p.enabled = e.age < duration ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+        for (int k = 0; k < 3; ++k)
+          (&p.position.x)[k] = grounded ? ground[k] + up[k] * radius * .35f : position[k];
+        p.radius = std::max(radius * std::max(settings.sourceScale, .05f), minimum);
+        p.divergence = settings.expansion * energy * radius / duration * .05f;
+        p.coupleRateDivergence = 10;
+        p.temperature = (underwater ? .3f : 1.1f) * energy;
+        p.fuel = (underwater ? 0.f : .8f) * energy;
+        p.smoke = .3f * e.smoke;
+        p.coupleRateVelocity = 4;
+        p.coupleRateTemperature = 10;
+        p.coupleRateFuel = 10;
+        p.coupleRateSmoke = e.smoke > 0 ? 4.f : 0.f;
+      }
+      if (grounded && e.smoke > 0) {
+        // The ring of dust: cold, heavy, thrown outwards along the ground.
+        const float speed = settings.dustSpread * radius / .3f;
+        for (int i = 0; i < ringSources; ++i) {
+          const float angle = 6.2831853f * (float(i) + float(e.seed % 97) / 97.f) / ringSources;
+          float out[3] = {};
+          out[side0] = std::cos(angle), out[side1] = std::sin(angle);
+          auto &p = sphere(1 + i);
+          p.enabled = e.age < duration * 2 ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+          for (int k = 0; k < 3; ++k) {
+            (&p.position.x)[k] = ground[k] + out[k] * radius * .3f + up[k] * std::max(layer.densityCellSize * 2.5f, radius * .12f);
+            (&p.velocity.x)[k] += out[k] * speed + up[k] * speed * .08f;
+          }
+          p.radius = std::max(radius * .16f, minimum);
+          p.smoke = 1.5f * e.smoke;
+          p.coupleRateVelocity = 8;
+          p.coupleRateSmoke = 6;
+        }
+      }
+      if (e.smoke > 0 && !sourced) {
+        // The column: warm dust and smoke carried up from the middle.
+        auto &p = sphere(1 + ringSources);
+        p.enabled = e.age < duration * 3 ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+        for (int k = 0; k < 3; ++k) {
+          (&p.position.x)[k] = (grounded ? ground[k] : position[k]) + up[k] * radius * .25f;
+          (&p.velocity.x)[k] += up[k] * settings.columnRise * radius / .25f;
+        }
+        p.radius = std::max(radius * .22f, minimum);
+        p.smoke = 1.2f * e.smoke;
+        p.temperature = underwater ? 0.f : .35f;
+        p.coupleRateVelocity = 6;
+        p.coupleRateSmoke = 5;
+        p.coupleRateTemperature = 3;
+      }
+    }
+    // The game's own fire and smoke (its sprites): each a sphere for this
+    // frame, filling towards the sprite's heat and fuel or smoke. A sprite
+    // shows a soft disc within its square: the sphere is a little smaller.
+    // The velocity is held only where the source moves (a still sprite does
+    // not stop the gas rising through it).
+    const uint32_t sources = uint32_t(std::min<size_t>(frame.sources.size(), scene::maxSourcesLimit));
+    for (uint32_t i = 0; i < sources; ++i) {
+      const auto &src = frame.sources[i];
+      spheres.push_back(NvFlowEmitterSphereParams_default);
+      auto &p = spheres.back();
+      p.luid = sourceLuid + i;
+      p.velocityIsWorldSpace = NV_FLOW_TRUE;
+      p.allocationScale = 1.5f;
+      for (int k = 0; k < 3; ++k) {
+        (&p.position.x)[k] = src.position[k] * unitsPerWorld;
+        (&p.velocity.x)[k] = src.velocity[k] * unitsPerWorld;
+      }
+      const float speed = std::sqrt(src.velocity[0] * src.velocity[0] + src.velocity[1] * src.velocity[1] +
+                                    src.velocity[2] * src.velocity[2]) * unitsPerWorld;
+      p.radius = std::max(src.radius * unitsPerWorld * settings.spriteScale, layer.densityCellSize * 1.5f);
+      p.temperature = p.fuel = p.smoke = p.divergence = 0;
+      p.coupleRateVelocity = speed > layer.densityCellSize ? 4.f : 0.f;
+      p.coupleRateTemperature = p.coupleRateFuel = p.coupleRateSmoke = p.coupleRateDivergence = 0;
+      const float density = std::clamp(src.density, 0.f, 4.f);
+      if (src.flags & REMIXAPI_VOLUME_SOURCE_FIRE_EXT) {
+        p.temperature = settings.spriteHeat * density;
+        p.fuel = settings.spriteHeat * .6f * density;
+        p.coupleRateTemperature = 8;
+        p.coupleRateFuel = 8;
+      }
+      if (src.flags & REMIXAPI_VOLUME_SOURCE_SMOKE_EXT) {
+        p.smoke = settings.spriteSmoke * density;
+        p.coupleRateSmoke = 5;
+      }
+    }
+
+    std::vector<NvFlowUint8 *> sphereData(spheres.size());
+    for (size_t i = 0; i < spheres.size(); ++i)
+      sphereData[i] = reinterpret_cast<NvFlowUint8 *>(&spheres[i]);
+
+    // The scene's surfaces: smoke and the blast's push stop at them (a
+    // collision mesh, a band of 1.5 cells either side of each triangle).
+    NvFlowEmitterMeshParams mesh = NvFlowEmitterMeshParams_default;
+    std::vector<NvFlowUint8 *> meshData;
+    if (scene.collision && scene.collision->count()) {
+      if (s.collisionVersion != scene.collisionVersion) {
+        const auto &t = *scene.collision;
+        s.collisionPositions.resize(t.count() * 3);
+        for (size_t i = 0; i < t.count() * 3; ++i)
+          s.collisionPositions[i] = {t.positions[i * 3] * unitsPerWorld, t.positions[i * 3 + 1] * unitsPerWorld,
+                                     t.positions[i * 3 + 2] * unitsPerWorld};
+        s.collisionIndices.resize(t.count() * 3);
+        for (size_t i = 0; i < s.collisionIndices.size(); ++i)
+          s.collisionIndices[i] = int(i);
+        s.collisionCounts.assign(t.count(), 3);
+        s.collisionVersion = scene.collisionVersion;
+        ++s.collisionUpload;
+      }
+      mesh.luid = emitterLuid - 1;
+      mesh.velocityIsWorldSpace = NV_FLOW_TRUE;
+      mesh.allocateMask = NV_FLOW_FALSE; // only where the smoke already is
+      // A cell either side of each triangle (open meshes have no inside):
+      // the flow stops there, so smoke goes no further, but what reaches the
+      // surface stays, as the dust that settles on the ground does.
+      const float band = layer.densityCellSize;
+      mesh.minDistance = -band;
+      mesh.maxDistance = band;
+      mesh.velocity = {0, 0, 0};
+      mesh.temperature = mesh.fuel = mesh.smoke = mesh.divergence = 0;
+      mesh.coupleRateVelocity = 200;
+      mesh.coupleRateDivergence = 200;
+      mesh.coupleRateTemperature = 0;
+      mesh.coupleRateFuel = 0;
+      mesh.coupleRateSmoke = 0;
+      mesh.applyPostPressure = NV_FLOW_TRUE;
+      mesh.meshPositions = s.collisionPositions.data();
+      mesh.meshPositionCount = s.collisionPositions.size();
+      mesh.meshPositionVersion = s.collisionUpload;
+      mesh.meshFaceVertexIndices = s.collisionIndices.data();
+      mesh.meshFaceVertexIndexCount = s.collisionIndices.size();
+      mesh.meshFaceVertexIndexVersion = s.collisionUpload;
+      mesh.meshFaceVertexCounts = s.collisionCounts.data();
+      mesh.meshFaceVertexCountCount = s.collisionCounts.size();
+      mesh.meshFaceVertexCountVersion = s.collisionUpload;
+      meshData.push_back(reinterpret_cast<NvFlowUint8 *>(&mesh));
+    }
+    NvFlowUint8 *layerData[1] = {reinterpret_cast<NvFlowUint8 *>(&layer)};
+    NvFlowDatabaseTypeSnapshot types[3] = {
+        {s.version + 1, &NvFlowGridSimulateLayerParams_NvFlowReflectDataType, layerData, 1u},
+        {s.version + 1, &NvFlowGridEmitterSphereParams_NvFlowReflectDataType, sphereData.data(), sphereData.size()},
+        {s.version + 1, &NvFlowGridEmitterMeshParams_NvFlowReflectDataType, meshData.data(), meshData.size()},
+    };
+    ++s.version;
+    const float seconds = float(std::clamp(frame.seconds, 0.0, .1));
+    s.time += seconds;
+    NvFlowGridParamsDescSnapshot snapshot{};
+    snapshot.snapshot.version = s.version;
+    snapshot.snapshot.typeSnapshots = types;
+    snapshot.snapshot.typeSnapshotCount = 3u;
+    snapshot.absoluteSimTime = s.time;
+    snapshot.deltaTime = seconds;
+    snapshot.globalForceClear = s.idle ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+    NvFlowGridParamsDesc params = {&snapshot, 1u};
+    const auto beforeSimulate = std::chrono::steady_clock::now();
+    s.grid->simulate(s.context, s.flowGrid, &params, NV_FLOW_FALSE);
+    s.idle = false;
+    const auto afterSimulate = std::chrono::steady_clock::now();
+
+    // The newest readback the GPU has finished, if it is newer than the last.
+    NvFlowGridRenderData render{};
+    s.grid->getRenderData(s.context, s.flowGrid, &render);
+    const NvFlowUint64 completed = s.contextInterface.getLastGlobalFrameCompleted(s.context);
+    const NvFlowGridRenderDataNanoVdbReadback *newest = nullptr;
+    for (NvFlowUint64 i = 0; i < render.nanoVdb.readbackCount; ++i) {
+      const auto &r = render.nanoVdb.readbacks[i];
+      if (r.globalFrameCompleted <= completed && r.globalFrameCompleted > s.decoded && r.smokeNanoVdbReadback &&
+          (!newest || r.globalFrameCompleted > newest->globalFrameCompleted))
+        newest = &r;
+    }
+    uint32_t bytes = m_report.volumeBytes;
+    {
+      std::lock_guard guard(s.builder.lock);
+      // The last finished volume, if it is of this grid.
+      if (s.builder.ready) {
+        s.builder.ready = false;
+        if (s.builder.resultGeneration == s.generation) {
+          m_volume = std::move(s.builder.result);
+          bytes = s.builder.resultBytes;
+        }
+        s.builder.result.reset();
+      }
+      // The newest readback to the builder, if it is free.
+      if (newest && !s.builder.queued && !s.builder.busy) {
+        auto &job = s.builder.job;
+        job.smoke.assign(newest->smokeNanoVdbReadback, newest->smokeNanoVdbReadback + newest->smokeNanoVdbReadbackSize);
+        if (newest->temperatureNanoVdbReadback)
+          job.temperature.assign(newest->temperatureNanoVdbReadback,
+                                 newest->temperatureNanoVdbReadback + newest->temperatureNanoVdbReadbackSize);
+        else
+          job.temperature.clear();
+        job.unitsPerWorld = unitsPerWorld;
+        auto &limits = job.limits;
+        limits = {};
+        limits.maxCells = settings.maxCells;
+        limits.emission = settings.emission;
+        limits.metersPerUnit = frame.metersPerUnit;
+        std::copy(settings.toSun, settings.toSun + 3, limits.toSun);
+        limits.upAxis = frame.upAxis;
+        limits.smokeDensity = settings.smokeDensity;
+        job.step = newest->globalFrameCompleted;
+        job.generation = s.generation;
+        s.builder.queued = true;
+        s.decoded = newest->globalFrameCompleted;
+        s.builder.wake.notify_one();
+      }
+    }
+    const auto beforeFlush = std::chrono::steady_clock::now();
+    NvFlowUint64 flushed = 0;
+    s.device->flush(s.queue, &flushed, nullptr, nullptr);
+    s.flushed = flushed;
+    // REMIX_FLOW_PROFILE=1: the step's CPU phases, every 60 steps.
+    static const bool profile = [] {
+      const char *v = std::getenv("REMIX_FLOW_PROFILE");
+      return v && *v == '1';
+    }();
+    if (profile && s.version % 60 == 0) {
+      using ms = std::chrono::duration<double, std::milli>;
+      const auto end = std::chrono::steady_clock::now();
+      std::fprintf(stderr, "[remix] Flow step %llu: params %.2f simulate %.2f readback %.2f flush %.2f ms\n",
+                   (unsigned long long)s.version, ms(beforeSimulate - begin).count(),
+                   ms(afterSimulate - beforeSimulate).count(), ms(beforeFlush - afterSimulate).count(),
+                   ms(end - beforeFlush).count());
+    }
+    m_report.activeBlocks = s.grid->getActiveBlockCount(s.flowGrid);
+    m_report.volumeBytes = bytes;
+    m_report.latencyFrames = s.decoded ? uint32_t(std::min<uint64_t>(s.flushed - std::min(s.flushed, s.decoded), 255)) : 0;
+    m_report.milliseconds =
+        float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+    return m_volume;
+  }
+} // namespace remix::physics

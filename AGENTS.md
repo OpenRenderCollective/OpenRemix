@@ -18,6 +18,13 @@ Keep vendor sources/pins in `third_party` and the vendored `include/vulkan` tree
 updating that dependency explicitly. NUMOS (sky) is the git submodule `third_party/numos/numos-sky`,
 pinned in `third_party/numos/upstream.json`; check it out without `--recursive`
 (`git submodule update --init third_party/numos/numos-sky`). `-Dsky=auto` builds without it.
+NVIDIA PhysX 5.9.1 / Flow 2.2 (explosions and splashes, `docs/features/physics.md`) is the submodule
+`third_party/physx/PhysX`, pinned in `third_party/physx/upstream.json`; check it out without
+`--recursive` (`git submodule update --init third_party/physx/PhysX`). `-Dflow=auto` builds without it.
+Splashes need `-Dphysx_root=` (`scripts/common/build-physx.py`) and `PhysXGpu_64` beside the
+runtime (`scripts/linux/build-physx-gpu.sh`; Windows from the `physx-gpu` CI workflow).
+Flow's HLSL is compiled on the host by `scripts/shaders/flow.py` (pinned slang, cached under
+`_work/tools/shader-toolchain`), so the Windows cross build reuses the Linux-generated headers.
 FSR on Windows loads AMD's signed ffx-api DLLs from the FidelityFX SDK 2.4.0 submodule
 `third_party/fidelityfx/FidelityFX-SDK`, pinned in `third_party/fidelityfx/upstream.json` and
 required by Windows builds (`git submodule update --init third_party/fidelityfx/FidelityFX-SDK`);

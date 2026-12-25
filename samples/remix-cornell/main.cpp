@@ -5,8 +5,14 @@
 // usage: remix-cornell-sample [LIBRARY] [FRAMES] [BACKEND] [SCREENSHOT.png]
 //   FRAMES 0 runs until the window closes; BACKEND is pathtrace (default) or raster;
 //   SCREENSHOT (an absolute path) saves the last of FRAMES presented frames.
+// EXPLODE=N: an explosion (remix_physics_ext.h) on the floor at frame N, its
+// statistics printed each 10 frames after it.
 #include <remix/remix_c.h>
 #include <remix/remix_native_ext.h>
+#include <remix/remix_physics_ext.h>
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#endif
 
 #include <array>
 #include <chrono>
@@ -242,9 +248,37 @@ int main(int argc, char **argv) {
     if (!status)
       check(api.Present(nullptr), "Present");
   };
+  const char *explodeAt = std::getenv("EXPLODE");
+  const long explodeFrame = explodeAt ? std::strtol(explodeAt, nullptr, 10) : -1;
+#if defined(_WIN32)
+  const auto explode = reinterpret_cast<PFN_remixapi_CreateExplosionEXT>(GetProcAddress(library, "remixapi_CreateExplosionEXT"));
+  const auto physicsOf =
+      reinterpret_cast<PFN_remixapi_GetPhysicsStatisticsEXT>(GetProcAddress(library, "remixapi_GetPhysicsStatisticsEXT"));
+#else
+  const auto explode = reinterpret_cast<PFN_remixapi_CreateExplosionEXT>(dlsym(library, "remixapi_CreateExplosionEXT"));
+  const auto physicsOf =
+      reinterpret_cast<PFN_remixapi_GetPhysicsStatisticsEXT>(dlsym(library, "remixapi_GetPhysicsStatisticsEXT"));
+#endif
   for (unsigned frame = 0; !status && (!maxFrames || frame < maxFrames); ++frame) {
     if (!check(api.PumpEvents(), "PumpEvents"))
       break;
+    if (explode && long(frame) == explodeFrame) {
+      remixapi_ExplosionInfoEXT info = {};
+      info.sType = REMIXAPI_STRUCT_TYPE_EXPLOSION_INFO_EXT;
+      info.position = {-.45f, -.75f, .45f};
+      info.radius = .45f;
+      info.energy = 1;
+      info.smoke = 1;
+      check(explode(&info, nullptr), "CreateExplosionEXT");
+    }
+    if (physicsOf && explodeFrame >= 0 && long(frame) >= explodeFrame && (frame - explodeFrame) % 10 == 0) {
+      remixapi_PhysicsStatisticsEXT physics = {};
+      physics.structSize = sizeof(physics);
+      if (!physicsOf(&physics))
+        std::fprintf(stderr, "physics frame %u: flags %u live %u blocks %u volume %u B latency %u sim %.2f ms\n",
+                     frame, physics.flags, physics.explosions, physics.activeBlocks, physics.volumeBytes,
+                     physics.latencyFrames, physics.simulateMilliseconds);
+    }
     remixapi_WindowState state = {};
     if (!check(api.GetWindowState(&state), "GetWindowState") || state.closeRequested)
       break;

@@ -38,7 +38,7 @@ endif
 runtime_test_dep = declare_dependency(
   objects : remix.extract_all_objects(recursive : false),
   link_with : usd_libraries + sky_libraries + [shell_platform, imgui_vulkan, scene_library,
-    raster_library, forward_library, pathtrace_library, denoise_library, upscale_library, particles_library],
+    raster_library, forward_library, pathtrace_library, denoise_library, upscale_library, particles_library] + physics_libraries,
   dependencies : shell_deps,
   compile_args : ['-DREMIX_LIBRARY_EXPORTS=1'] + test_cpp_args)
 subdir('abi')
@@ -54,6 +54,7 @@ if get_option('forward')
   subdir('forward')
 endif
 subdir('pathtrace')
+subdir('physics')
 subdir('denoise')
 subdir('postfx')
 

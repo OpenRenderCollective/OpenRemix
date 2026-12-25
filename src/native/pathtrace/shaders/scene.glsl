@@ -166,6 +166,11 @@ layout(set=0,binding=3,std140) uniform Frame {
   // indirect shadow footprint; the shell's hand-off distance.
   uvec4 reliefConfig;
   vec4 reliefDepth, reliefParams, reliefShell;
+  uint64_t flowCells, flowReserved; // Flow's fire and smoke (flow_volume.glsl): every box's cells, two words each
+  uvec4 flowConfig; // boxes (0: none), march steps, the emission table's top temperature, metres per world unit (floats as bits)
+  vec4 flowMedium; // extinction per metre at density 1, the smoke's albedo (rgb)
+  vec4 flowBoxes[32]; // 4 per box: minimum (w: cells along x, bits), maximum (w: along y), (cells along z, first cell) as bits, fire power (w: fire light scale)
+  vec4 flowEmission[16]; // temperature to radiance: rgb, w temperature
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;

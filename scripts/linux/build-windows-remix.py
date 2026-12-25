@@ -56,6 +56,9 @@ def main():
     parser.add_argument('--software-rays-only', action='store_true',
                         help="the path tracer's ray-query stages as stubs: a build for devices without ray queries "
                              '(docs/features/software-ray-query.md), which traces only through the software fallback')
+    parser.add_argument('--physx-gpu', type=Path,
+                        help="PhysX's CUDA library, PhysXGpu_64.dll (the physx-gpu CI workflow's artifact), "
+                             'copied beside remix.dll for the splashes (default: DEPS/physxgpu/PhysXGpu_64.dll if present)')
     parser.add_argument('--accept-msvc-license', action='store_true',
                         help="accept Microsoft's license for the CRT and Windows SDK xwin downloads (first run)")
     args = parser.parse_args()
@@ -163,6 +166,11 @@ def main():
         subprocess.run([args.cmake, '--install', str(deps / 'build-usd')], check=True)
     if not args.lean:
         download(PINS['json']['url'], PINS['json']['sha256'], deps / 'json/nlohmann/json.hpp')
+    # PhysX's CPU libraries, for the GPU splashes (PhysXGpu_64.dll, CUDA, comes from CI).
+    physx = deps / 'physx'
+    if (root / 'third_party/physx/PhysX/physx/CMakeLists.txt').exists():
+        subprocess.run([sys.executable, str(root / 'scripts/common/build-physx.py'), '--output', str(physx),
+                        '--toolchain', str(toolchain), '--cmake', args.cmake, '--jobs', str(args.jobs)], check=True)
     # Lightmap denoising: Intel's prebuilt SDK (MSVC ABI, C API).
     oidn = dependency_builder.fetch_oidn(deps)
 
@@ -212,6 +220,7 @@ pkg_config_libdir = '{prefix}/lib/pkgconfig'
     setup = ['meson', 'setup', str(build), str(root), '--cross-file', str(cross),
              '-Dbuildtype=release', '-Dwerror=true', '-Ddeps_root=' + str(prefix),
              '-Doidn_root=' + str(oidn),
+             '-Dphysx_root=' + (str(physx) if (physx / 'include/PxPhysicsAPI.h').exists() else ''),
              '-Ddlss=true', '-Dgpu_tests=false',
              '-Dshader_jobs=' + str(shader_jobs),
              '-Denable_tests=' + ('true' if args.tests else 'false'),
@@ -275,6 +284,14 @@ pkg_config_libdir = '{prefix}/lib/pkgconfig'
     shutil.copy2(native / 'upscale/libxess.dll', xess / 'libxess.dll')
     for name in ['LICENSE.txt', 'third-party-programs.txt']:
         shutil.copy2(root / 'third_party/xess/xess' / name, xess / name)
+    # PhysX's CUDA library, loaded beside remix.dll (physics/physx_world.cpp): CI builds it.
+    gpu = args.physx_gpu.resolve() if args.physx_gpu else deps / 'physxgpu/PhysXGpu_64.dll'
+    if gpu.exists():
+        shutil.copy2(gpu, output / 'PhysXGpu_64.dll')
+    elif args.physx_gpu:
+        parser.error('No PhysXGpu_64.dll at ' + str(gpu))
+    else:
+        print('No PhysXGpu_64.dll (' + str(gpu) + '): splashes stay off in this runtime')
     print('Windows runtime:', output)
 
 

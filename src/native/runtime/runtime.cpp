@@ -197,6 +197,7 @@ namespace remix {
     if (m_asyncActive)
       switchPresentation(false);
     m_renderThread.stop();
+    destroyPhysics();
     // Join CPU-only persistence during explicit Shutdown, before DLL unload.
 #if REMIX_HAS_FORWARD
     forward::bake::cache::persistence().stop();

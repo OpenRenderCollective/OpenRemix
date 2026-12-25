@@ -42,6 +42,60 @@ namespace remix::config {
     float intensity = .5f;
     bool operator==(const ParticleSettings &) const = default;
   };
+  // Physics effects (remix_physics_ext.h, runtime/physics.cpp): NVIDIA Flow's
+  // fire and smoke for explosions. The simulation's lengths are metres
+  // (through rtx.native.pathtrace.sceneScale); its temperature and densities
+  // are Flow's own units.
+  struct PhysicsSettings {
+    bool flowEnabled = true;
+    uint32_t maxExplosions = 8;
+    float linger = 8;          // seconds an explosion stays after its source stops
+    float cellSize = .095f;    // metres
+    uint32_t maxBlocks = 4096; // Flow's sparse blocks
+    // Simulation steps a second: the volume changes at most this often (a
+    // game at 120 fps shows smoother smoke at 120, for twice Flow's GPU time).
+    float stepsPerSecond = 60;
+    float smokeFade = .25f, coolingRate = 20, buoyancy = 2, vorticity = .6f;
+    float expansion = 6, smokePerBurn = 3, sourceScale = .4f;
+    // The explosion's shape (physics/flow_simulation.h FlowSettings): the
+    // dust's weight (it settles and spreads), how fast the fuel burns and the
+    // heat it gives, the ground ring's outward and the column's upward speed.
+    float dustWeight = .5f, burnRate = 1.2f, heatPerBurn = 2.18f, dustSpread = 1, columnRise = 1;
+    // Volume sources (the game's sprites, remixapi_EmitVolumeSourcesEXT): at
+    // most this many a frame; each one's sphere per sprite half-size, and its
+    // heat and smoke at density 1.
+    uint32_t maxSources = 256;
+    float spriteScale = .39f, spriteHeat = 4, spriteSmoke = 4;
+    // Keep the smoke out of the scene's geometry near each explosion.
+    bool collision = true;
+    uint32_t maxCells = 2097152; // a volume box's cells (128^3)
+    // Tracing: extinction per metre at smoke density 1, the smoke's albedo
+    // (linear RGB), and march steps along a camera ray through a box.
+    float smokeDensity = .92f;
+    float smokeColor[3] = {.022f, .022f, .022f};
+    uint32_t marchSteps = 48;
+    // Emission: Flow temperature to blackbody (see scene::FlowEmission).
+    float temperatureMax = 2, ignition = .1f, kelvinMin = 1000, kelvinMax = 2600, emissionScale = 40;
+    // The explosion's sphere light: its power over the volume's emitted power.
+    float lightScale = 1;
+    // Splashes (physics/physx_world.h SplashSettings): PhysX on CUDA.
+    bool splashEnabled = true;
+    float splashSpacing = .05f; // metres between the water's particles
+    uint32_t splashMaxParticles = 32768, splashMaxSpray = 16384;
+    float splashLifetime = 4, splashSpeed = 1, splashAmount = 1;
+    float splashViscosity = .001f, splashSurfaceTension = .00704f, splashCohesion = .0704f, splashVorticity = 10;
+    float splashSprayThreshold = 60, splashSprayLifetime = 1.2f;
+    bool splashCollision = true;
+    // The water drawn as one surface (an isosurface of its particles), not a drop each.
+    bool splashSurface = true;
+    float splashSurfaceDistance = 2, splashSurfaceAnisotropy = 5;
+    uint32_t splashSurfaceSmoothing = 4, splashSurfaceMaxTriangles = 262144;
+    // How the water is drawn: each particle a drop (an icosahedron) of this size over
+    // its own (three quarters of the spacing), of water; the spray as white flecks.
+    float splashDropScale = 1, splashSprayScale = 1;
+    float splashSprayColor[3] = {.8f, .82f, .85f};
+    bool operator==(const PhysicsSettings &) const = default;
+  };
   // OpenXR stereo (runtime/xr_session.h, scene/stereo.h). The world is traced
   // once as a center view covering both eyes; each eye is resolved from it by
   // depth-tested reprojection. `enable` applies at startup (the XR runtime
@@ -161,6 +215,7 @@ namespace remix::config {
     bool hostPassEdges = true;
     SkySettings sky;
     ParticleSettings particles;
+    PhysicsSettings physics;
     XrSettings xr;
     // Hidden textures
     std::vector<uint64_t> hideTextures;

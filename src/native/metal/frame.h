@@ -148,10 +148,16 @@ namespace remix::metal::trace {
     // a height map render flat.
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
+    // Flow's fire and smoke (pathtrace/gpu.h): not traced here.
+    uint64_t flowCells = 0, flowReserved = 0;
+    uint32_t flowConfig[4] = {};
+    float flowMedium[4] = {};
+    float flowBoxes[8][4][4] = {};
+    float flowEmission[16][4] = {};
   };
   static_assert(offsetof(Frame, volumeShafts) == 3456 && offsetof(Frame, volumeShaftConfig) == 3456 + 32 * 80 &&
-                offsetof(Frame, reliefConfig) == 6096);
-  static_assert(sizeof(Frame) == 6160 && offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, rayPortalPlanes) == 2880 &&
+                offsetof(Frame, reliefConfig) == 6096 && offsetof(Frame, flowCells) == 6160);
+  static_assert(sizeof(Frame) == 6976 && offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, rayPortalPlanes) == 2880 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, woundVertices) == 2328 && offsetof(Frame, sheetMaterials) == 2320 &&
                 offsetof(Frame, screenCameras) == 1808 && offsetof(Frame, srgbTextures) == 1280 &&

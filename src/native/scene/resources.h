@@ -30,6 +30,7 @@
 #include "scene/free_camera.h"
 #include "scene/stereo.h"
 #include "scene/volume_shaft.h"
+#include "scene/physics.h"
 #include "platform/utf8_path.h"
 
 namespace remix {
@@ -372,6 +373,10 @@ namespace remix {
     // remixapi_DrawVolumeShaftsEXT: this frame's light shafts (scene/instances.cpp).
     void drawVolumeShafts(const remixapi_VolumeShaftEXT *shafts, uint32_t count);
     const std::vector<VolumeShaft> &volumeShafts() const { return m_volumeShafts; }
+    // Physics effects (runtime/physics.cpp): the simulated fire and smoke the
+    // frame traces, or null. Set before the frame's snapshot; kept until replaced.
+    void setFlowRender(scene::FlowRender render) { m_flowRender = std::move(render); }
+    const scene::FlowRender &flowRender() const { return m_flowRender; }
     void createLight(const remixapi_LightInfo &info, remixapi_LightHandle &handle);
     // IES profiles (remixapi_LightInfoIesProfileEXT), scene::kIesBins floats
     // each. Adding one makes a new vector, so a published frame keeps its own.
@@ -589,6 +594,7 @@ namespace remix {
     std::vector<scene::Draw> m_draws, m_uiDraws, m_overlay;
     std::vector<scene::HaloGroup> m_halos;
     std::vector<VolumeShaft> m_volumeShafts;
+    scene::FlowRender m_flowRender;
     size_t m_haloDraws = 0;
     uint64_t m_selectedTextureHalo = 0;
     // Moves a halo instance's draws into its group (the group with equal

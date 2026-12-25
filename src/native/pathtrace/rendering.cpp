@@ -933,6 +933,62 @@ namespace remix {
       append(frame.volumeShafts, sizeof(float) * 20 * chosen.size());
       append(frame.volumeShaftConfig, sizeof(frame.volumeShaftConfig));
     }
+    {
+      // Physics effects (scene::FlowRender): Flow's boxes of fire and smoke,
+      // their cells in this frame slot's buffer (a frame in flight keeps its own).
+      const auto &flow = resources.flowRender();
+      frame.flowConfig[0] = 0;
+      frame.flowCells = 0;
+      if (flow.volume && !flow.volume->boxes.empty() && !flow.volume->cells.empty()) {
+        const auto &volume = *flow.volume;
+        const size_t bytes = volume.cells.size() * sizeof(uint32_t);
+        if (!flowCells || flowCells->host || flowCells->size < bytes || flowCellsStep != volume.step) {
+          if (!flowCells || flowCells->host || flowCells->size < bytes) {
+            if (flowCells)
+              retiredBuffers.push_back(std::move(flowCells));
+            flowCells = buffer(bytes + bytes / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                               false, true);
+          }
+          const VkBufferCopy copy = {.srcOffset = stage(volume.cells.data(), bytes), .size = bytes};
+          vkCmdCopyBuffer(command, staging.buffer->handle, flowCells->handle, 1, &copy);
+          barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+          flowCellsStep = volume.step;
+        }
+        frame.flowCells = flowCells->address;
+        const uint32_t boxes = std::min<uint32_t>(uint32_t(volume.boxes.size()), scene::flowVolumeSlots);
+        for (uint32_t i = 0; i < boxes; ++i) {
+          const auto &box = volume.boxes[i];
+          auto &slot = frame.flowBoxes[i];
+          for (int a = 0; a < 3; ++a) {
+            slot[0][a] = box.min[a];
+            slot[1][a] = box.max[a];
+          }
+          std::memcpy(&slot[0][3], &box.dims[0], 4);
+          std::memcpy(&slot[1][3], &box.dims[1], 4);
+          std::memcpy(&slot[2][0], &box.dims[2], 4);
+          std::memcpy(&slot[2][1], &box.offset, 4);
+          const auto *glow = i < volume.glows.size() ? &volume.glows[i] : nullptr;
+          for (int c = 0; c < 3; ++c)
+            slot[3][c] = glow ? glow->power[c] : 0.f;
+          slot[3][3] = box.fireScale;
+        }
+        frame.flowConfig[0] = boxes;
+        frame.flowConfig[1] = std::clamp(flow.marchSteps, 4u, 256u);
+        std::memcpy(&frame.flowConfig[2], &flow.temperatureMax, 4);
+        const float metersPerUnit = options.sceneScale;
+        std::memcpy(&frame.flowConfig[3], &metersPerUnit, 4);
+        frame.flowMedium[0] = flow.smokeDensity;
+        for (int c = 0; c < 3; ++c)
+          frame.flowMedium[1 + c] = std::clamp(flow.smokeColor[c], 0.f, 1.f);
+        for (uint32_t i = 0; i < scene::flowEmissionEntries; ++i)
+          std::copy(flow.emission[i].begin(), flow.emission[i].end(), frame.flowEmission[i]);
+        // The volume changes every simulation step: the scene with it.
+        append(&volume.step, sizeof(volume.step));
+        append(frame.flowBoxes, sizeof(frame.flowBoxes[0]) * boxes);
+      }
+      append(frame.flowConfig, sizeof(frame.flowConfig));
+    }
     frame.upAxis = float(std::min(options.volumetricUpAxis, 2u));
     static const auto animationStart = std::chrono::steady_clock::now();
     if (flags.usesAnimationTime && !options.accumulate) {
@@ -2138,7 +2194,7 @@ namespace remix {
     // the plain tiles most of theirs. The composition stages read the result
     // (featureCameraFogPass); without a medium they compose none.
     const bool rasterFog = frame.volumeConfig[0] == 0 && frame.volumeConfig[1] == 1;
-    const bool media = (frame.volumeConfig[0] & 1) || rasterFog || frame.volumeShaftConfig[0];
+    const bool media = (frame.volumeConfig[0] & 1) || rasterFog || frame.volumeShaftConfig[0] || frame.flowConfig[0];
     // (It compiles with the raw or the temporal lighting passes; never a frame
     // without the media for want of it.)
     if (media && !cameraFogCompute)

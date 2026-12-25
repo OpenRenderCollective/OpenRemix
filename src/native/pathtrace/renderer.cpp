@@ -27,6 +27,8 @@ namespace remix {
     swap(table, frame.table);
     swap(sheetMaterials, frame.sheetMaterials);
     swap(woundVertices, frame.woundVertices);
+    swap(flowCells, frame.flowCells);
+    swap(flowCellsStep, frame.flowCellsStep);
     swap(tableVersion, frame.tableVersion);
     swap(retiredStates, frame.retiredStates);
     swap(tableUpload, frame.tableUpload);

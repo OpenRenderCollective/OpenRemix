@@ -1,0 +1,84 @@
+#pragma once
+#include "physics/flow_scene.h"
+#include "physics/flow_volume.h"
+#include "scene/physics.h"
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+// NVIDIA Flow (third_party/physx): one sparse grid on Flow's own Vulkan
+// device, on the GPU the renderer uses. Each Present runs a step with a
+// source for every emitting explosion and takes the newest grid Flow has
+// read back (its smoke and temperature as NanoVDB, a frame or two old) into
+// a scene::FlowVolume. Flow submits to its own queue, so its GPU work runs
+// beside the renderer's; nothing is shared but the CPU copy.
+namespace remix::physics {
+  struct FlowSettings {
+    float cellSize = .095f;         // metres
+    uint32_t maxBlocks = 4096;      // Flow's sparse locations
+    float stepsPerSecond = 60;      // simulation steps a second (the volume changes at most this often)
+    float smokeFade = .25f;         // per second
+    float coolingRate = 20.f;       // temperature, exponential per second
+    float buoyancy = 2.f;           // lift per unit temperature
+    float dustWeight = .5f;         // sink per unit smoke (the dust settles and spreads on the ground)
+    float burnRate = 1.2f;          // fuel burnt per unit burn (higher: a shorter fire)
+    float heatPerBurn = 2.18f;      // temperature gained per unit burn
+    float vorticity = .6f;          // Flow's vorticity force scale
+    float expansion = 6.f;          // the fireball's outward push per unit energy
+    float smokePerBurn = 3.f;       // smoke made by burning fuel
+    float sourceScale = .4f;        // the fireball's radius per explosion radius
+    float dustSpread = 1.f;         // the ground ring's outward speed, explosion radii per 0.3 s
+    float columnRise = 1.f;         // the column's upward speed, explosion radii per 0.25 s
+    // Volume sources (the game's sprites): the sphere's radius per sprite
+    // half-size, and the heat and the smoke of a source of density 1.
+    float spriteScale = .39f, spriteHeat = 4.f, spriteSmoke = 4.f;
+    uint32_t maxCells = 128 * 128 * 128;
+    scene::FlowEmission emission;
+    // Lighting folded into the volume's cells (FlowVolumeLimits).
+    float toSun[3] = {0, 0, 1};
+    float smokeDensity = .92f;
+  };
+
+  // The scene around the explosions (runtime/physics.cpp): the triangles
+  // smoke stays out of (version changes when they do) and, per explosion,
+  // how far below it the ground is (world units, -1: none found).
+  struct FlowSite {
+    uint64_t handle = 0;
+    float ground = -1;
+  };
+  struct FlowScene {
+    const FlowTriangles *collision = nullptr;
+    uint64_t collisionVersion = 0;
+    std::vector<FlowSite> sites;
+    float ground(uint64_t handle) const {
+      for (const auto &s : sites)
+        if (s.handle == handle)
+          return s.ground;
+      return -1;
+    }
+  };
+
+  class FlowSimulation {
+  public:
+    // Null with `error` set when Flow's Vulkan device cannot be created on
+    // the GPU of that UUID (all zero: the first).
+    static std::unique_ptr<FlowSimulation> create(const uint8_t (&deviceUuid)[16], std::string &error);
+    ~FlowSimulation();
+    FlowSimulation(const FlowSimulation &) = delete;
+    FlowSimulation &operator=(const FlowSimulation &) = delete;
+
+    // One frame's step. Returns the newest volume read back (null while
+    // nothing is visible); an empty frame stops stepping and clears the grid.
+    std::shared_ptr<const scene::FlowVolume> step(const scene::PhysicsFrame &frame, const FlowSettings &settings,
+                                                  const FlowScene &scene);
+    scene::PhysicsRegistry::SimulationReport report() const { return m_report; }
+
+  private:
+    struct State;
+    explicit FlowSimulation(std::unique_ptr<State> state);
+    std::unique_ptr<State> m_state;
+    std::shared_ptr<const scene::FlowVolume> m_volume;
+    scene::PhysicsRegistry::SimulationReport m_report;
+  };
+} // namespace remix::physics

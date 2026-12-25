@@ -34,6 +34,7 @@ namespace remix {
     m_haloDraws = 0;
     m_selectedTextureHalo = 0;
     m_volumeShafts.clear();
+    m_flowRender = {};
     m_masks.clear();
     m_maskDraws = 0;
     m_cutGroups = 0;

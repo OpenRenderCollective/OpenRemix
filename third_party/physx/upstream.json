@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/NVIDIA-Omniverse/PhysX",
+  "tag": "110.3-omni-and-physx-5.9.1",
+  "version": "PhysX 5.9.1, Flow 2.2.0",
+  "revision": "4f5f47733d72bc0966af6b1e469eb76acbae7d69",
+  "path": "third_party/physx/PhysX"
+}
