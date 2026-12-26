@@ -347,42 +347,53 @@ namespace remix {
     if (!m_cameraValid[REMIXAPI_CAMERA_TYPE_WORLD] || !std::isfinite(ndcX) || !std::isfinite(ndcY))
       return {};
 
-    float eyePos[3] = {};
-    scene::Matrix invRel{};
-    try {
-      const auto eye = scene::inverse(m_views[REMIXAPI_CAMERA_TYPE_WORLD]);
-      std::copy_n(eye.data() + 12, 3, eyePos);
-      auto rot = eye;
-      rot[12] = rot[13] = rot[14] = 0.f;
-      invRel = scene::multiply(rot, scene::inverse(m_projections[REMIXAPI_CAMERA_TYPE_WORLD]));
-    } catch (...) {
+    auto buildRay = [&](uint32_t cam, float outOrigin[3], float outDir[3]) -> bool {
+      if (cam >= std::size(m_cameraValid) || !m_cameraValid[cam])
+        return false;
+      float eyePos[3] = {};
+      scene::Matrix invRel{};
       try {
-        invRel = scene::inverse(m_cameras[REMIXAPI_CAMERA_TYPE_WORLD]);
-        eyePos[0] = eyePos[1] = eyePos[2] = 0.f;
+        const auto eye = scene::inverse(m_views[cam]);
+        std::copy_n(eye.data() + 12, 3, eyePos);
+        auto rot = eye;
+        rot[12] = rot[13] = rot[14] = 0.f;
+        invRel = scene::multiply(rot, scene::inverse(m_projections[cam]));
       } catch (...) {
-        return {};
+        try {
+          invRel = scene::inverse(m_cameras[cam]);
+          eyePos[0] = eyePos[1] = eyePos[2] = 0.f;
+        } catch (...) {
+          return false;
+        }
       }
-    }
-
-    auto unproject = [&](float z) {
-      const float x = invRel[0] * ndcX + invRel[4] * ndcY + invRel[8] * z + invRel[12];
-      const float y = invRel[1] * ndcX + invRel[5] * ndcY + invRel[9] * z + invRel[13];
-      const float pz = invRel[2] * ndcX + invRel[6] * ndcY + invRel[10] * z + invRel[14];
-      const float w = invRel[3] * ndcX + invRel[7] * ndcY + invRel[11] * z + invRel[15];
-      const float invW = std::fabs(w) > 1e-12f ? 1.f / w : 1.f;
-      return std::array<float, 3>{eyePos[0] + x * invW, eyePos[1] + y * invW, eyePos[2] + pz * invW};
+      auto unproject = [&](float z) {
+        const float x = invRel[0] * ndcX + invRel[4] * ndcY + invRel[8] * z + invRel[12];
+        const float y = invRel[1] * ndcX + invRel[5] * ndcY + invRel[9] * z + invRel[13];
+        const float pz = invRel[2] * ndcX + invRel[6] * ndcY + invRel[10] * z + invRel[14];
+        const float w = invRel[3] * ndcX + invRel[7] * ndcY + invRel[11] * z + invRel[15];
+        const float invW = std::fabs(w) > 1e-12f ? 1.f / w : 1.f;
+        return std::array<float, 3>{eyePos[0] + x * invW, eyePos[1] + y * invW, eyePos[2] + pz * invW};
+      };
+      const auto nearPt = unproject(0.f);
+      const auto farPt = unproject(0.99999f);
+      float d[3] = {farPt[0] - nearPt[0], farPt[1] - nearPt[1], farPt[2] - nearPt[2]};
+      const float dirLen = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+      if (!(dirLen > 1e-8f) || !std::isfinite(dirLen))
+        return false;
+      outDir[0] = d[0] / dirLen;
+      outDir[1] = d[1] / dirLen;
+      outDir[2] = d[2] / dirLen;
+      outOrigin[0] = nearPt[0];
+      outOrigin[1] = nearPt[1];
+      outOrigin[2] = nearPt[2];
+      return true;
     };
 
-    const auto nearPt = unproject(0.f);
-    const auto farPt = unproject(0.99999f);
-    float rayDir[3] = {farPt[0] - nearPt[0], farPt[1] - nearPt[1], farPt[2] - nearPt[2]};
-    const float dirLen = std::sqrt(rayDir[0] * rayDir[0] + rayDir[1] * rayDir[1] + rayDir[2] * rayDir[2]);
-    if (!(dirLen > 1e-8f) || !std::isfinite(dirLen))
+    float worldOrigin[3] = {}, worldDir[3] = {};
+    if (!buildRay(REMIXAPI_CAMERA_TYPE_WORLD, worldOrigin, worldDir))
       return {};
-    rayDir[0] /= dirLen;
-    rayDir[1] /= dirLen;
-    rayDir[2] /= dirLen;
-    const float rayOrigin[3] = {nearPt[0], nearPt[1], nearPt[2]};
+    float vmOrigin[3] = {}, vmDir[3] = {};
+    const bool haveVmRay = buildRay(REMIXAPI_CAMERA_TYPE_VIEW_MODEL, vmOrigin, vmDir);
 
     std::unordered_map<uint64_t, scene::PickedSurface> bestByHash;
 
@@ -436,9 +447,14 @@ namespace remix {
     };
 
     auto testDraw = [&](const scene::Draw &draw) {
-      if (draw.ui || draw.reflectionOnly || draw.camera != REMIXAPI_CAMERA_TYPE_WORLD ||
+      const bool isViewModelCam = draw.camera == REMIXAPI_CAMERA_TYPE_VIEW_MODEL;
+      if (draw.ui || draw.reflectionOnly ||
+          (draw.camera != REMIXAPI_CAMERA_TYPE_WORLD && !isViewModelCam) ||
+          (isViewModelCam && !haveVmRay) ||
           draw.blend.mask == 0 || draw.backdrop == 3 || !draw.surface || !draw.material || isDrawHidden(draw))
         return;
+      const float *rayOrigin = isViewModelCam ? vmOrigin : worldOrigin;
+      const float *rayDir = isViewModelCam ? vmDir : worldDir;
       uint64_t texHash = 0;
       if (draw.material->texture && !isDefaultTexture(draw.material->texture.get()))
         texHash = draw.material->texture->getHash();
