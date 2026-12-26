@@ -67,6 +67,20 @@ namespace remix {
         << ", \"bakeBytes\": " << state.baking.memoryBytes << '}'
         << ",\n  \"geometryUploads\": {\"posed\": " << state.posedUploads
         << ", \"unchangedPoses\": " << state.posedUploadReuses << '}'
+        << ",\n  \"materialBindings\": {\"unique\": " << state.materialBindings.unique
+        << ", \"allocations\": " << state.materialBindings.allocations
+        << ", \"writes\": " << state.materialBindings.writes
+        << ", \"reused\": " << state.materialBindings.reused
+        << ", \"milliseconds\": " << state.cpuRecording.preparation.materials << '}'
+        << ",\n  \"retainedDrawPreparation\": {\"reused\": " << state.cpuRecording.preparation.retainedDrawsReused
+        << ", \"prepared\": " << state.cpuRecording.preparation.retainedDrawsPrepared
+        << ", \"drawMilliseconds\": " << state.cpuRecording.preparation.draws << '}'
+        << ",\n  \"drawTableUpload\": {\"bytes\": " << state.cpuRecording.preparation.drawUploadBytes
+        << ", \"ranges\": " << state.cpuRecording.preparation.drawUploadRanges
+        << ", \"milliseconds\": " << state.cpuRecording.preparation.drawUploadMilliseconds << '}'
+        << ",\n  \"opaqueCommandUpload\": {\"gpuCommands\": " << state.cpuRecording.opaqueVisibility.gpuCommands
+        << ", \"boundsBytes\": " << state.cpuRecording.opaqueVisibility.boundsBytes
+        << ", \"indirectBytes\": " << state.cpuRecording.opaqueVisibility.indirectBytes << '}'
         << ",\n  \"geometryDrawCalls\": {\"worldDepth\": " << state.drawCalls.worldDepth
         << ", \"worldColor\": " << state.drawCalls.worldColor
         << ", \"terrain\": " << state.drawCalls.terrain << ", \"water\": " << state.drawCalls.water
@@ -80,6 +94,9 @@ namespace remix {
         << ", \"capturedDepth\": " << state.drawCalls.capturedDepth
         << ", \"worldDepthLogical\": " << state.drawCalls.worldDepthLogical
         << ", \"batchedDepthSources\": " << state.drawCalls.batchedDepthSources
+        << ", \"residentColorRanges\": " << state.drawCalls.residentColorRanges
+        << ", \"residentColorCalls\": " << state.drawCalls.residentColorCalls
+        << ", \"residentMappedRanges\": " << state.drawCalls.residentMappedRanges
         << ", \"unconditionalCapturedDepth\": " << state.drawCalls.unconditionalCapturedDepth << '}'
         << ",\n  \"movingSunDraws\": [" << state.movingSunDraws[0] << ", " << state.movingSunDraws[1]
         << ", " << state.movingSunDraws[2] << ", " << state.movingSunDraws[3] << ']'
@@ -217,6 +234,9 @@ namespace remix {
       const auto extent = m_swapchainExtent;
       auto *pipelines = m_pipelines.get();
       const bool hardwareRay = m_forwardRaySupported;
+      const bool multiDrawIndirect = m_multiDrawIndirect;
+      const bool indirectFirstInstance = m_indirectFirstInstance;
+      const bool shaderDrawParameters = m_shaderDrawParameters;
       const auto baking = m_forwardBaking;
       const auto reflections = m_forwardReflections;
       const auto standaloneReflections = m_forwardStandaloneReflections;
@@ -229,7 +249,8 @@ namespace remix {
       next->job = m_pipelines->prepare("forward-" + std::to_string(++m_preparationGeneration), [=] {
         auto replacement = std::make_unique<forward::Renderer>();
         replacement->initialize(physical, device, output, extent, options, encode, pipelines, hardwareRay,
-                                baking, queueFamily, exposure, srgb, reflections, standaloneReflections);
+                                baking, queueFamily, exposure, srgb, reflections, standaloneReflections,
+                                multiDrawIndirect, indirectFirstInstance, shaderDrawParameters);
         next->renderer = std::move(replacement);
       });
       m_forwardPreparation = std::move(next);

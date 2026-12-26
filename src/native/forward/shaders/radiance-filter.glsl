@@ -4,7 +4,7 @@ float reflectionColorMip(float roughness, vec2 surfaceUv, vec2 hitUv, vec2 dimen
   float distancePixels = length((hitUv - surfaceUv) * dimensions);
   // Stretch the lobe at grazing angles; use the geometric mean of its axes
   // for one isotropic trilinear lookup. Near mirrors stay on the base mip.
-  float footprint = roughness * roughness * distancePixels * inversesqrt(max(nv, .01));
+  float footprint = roughness * distancePixels * inversesqrt(max(nv, .01));
   return log2(max(footprint, 1));
 }
 

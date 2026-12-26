@@ -125,11 +125,13 @@ vec3 sampleProbeRadiance(uint probe, float lod, vec3 direction) {
 #else
   uint low = uint(lod), high = uint(ceil(lod));
   float halfTexel = .5 / float(probeParameters.y >> high);
-  // The coarser mip has the widest footprint. Within one face the hardware
-  // can filter both mips directly. At seams, remap taps onto adjacent faces.
+  // The coarser mip has the widest footprint. Blend fractional contact
+  // levels in full precision. At seams, remap taps onto adjacent faces.
   if (all(greaterThan(uv, vec2(halfTexel))) && all(lessThan(uv, vec2(1 - halfTexel)))) {
-    vec2 stackedUv = vec2(uv.x, (projected.z + uv.y) / 6);
-    return textureLod(probeImages, vec3(stackedUv, float(probe)), lod).rgb;
+    vec3 stackedUv = vec3(uv.x, (projected.z + uv.y) / 6, float(probe));
+    vec3 fine = textureLod(probeImages, stackedUv, float(low)).rgb;
+    if (low == high) return fine;
+    return mix(fine, textureLod(probeImages, stackedUv, float(high)).rgb, fract(lod));
   }
   vec3 fine = probeMip(probe, low, uv, face);
   if (low == high) return fine;
@@ -157,7 +159,8 @@ void compositeProbeGroup(vec4 group, float total, float coverage, float maximumC
   remaining *= 1 - opacity;
 }
 vec3 probeParallaxDirection(ReflectionProbe record, vec3 position, vec3 reflected,
-                           vec3 localPosition, vec3 localRay) {
+                           vec3 localPosition, vec3 localRay, out float coneRatio) {
+  coneRatio = 1;
   // Influence bounds can extend beyond the proxy. A miss must preserve the
   // unprojected direction, rather than inventing a hit on an unrelated face.
   const float farDistance = 3.402823e38;
@@ -178,16 +181,24 @@ vec3 probeParallaxDirection(ReflectionProbe record, vec3 position, vec3 reflecte
     if (exitDistance < entryDistance) return reflected;
   }
   vec3 corrected = position + reflected * exitDistance - record.position.xyz;
-  if (exitDistance <= 0 || dot(corrected, corrected) < 1e-10) corrected = reflected;
+  float distanceSquared = dot(corrected, corrected);
+  if (exitDistance <= 0 || distanceSquared < 1e-10) return reflected;
+  coneRatio = exitDistance * inversesqrt(distanceSquared);
   return corrected;
 }
 // Bound and automatic receivers use the same projection and capture reference.
 vec4 sampleProjectedProbe(uint probe, ReflectionProbe record, vec3 position, vec3 localPosition,
-                          vec3 reflected, float lod, vec3 normal, bool normalizeLighting) {
+                          vec3 reflected, float roughness, vec3 normal, bool normalizeLighting) {
   vec3 localRay;
   for (uint c = 0u; c < 3u; ++c)
     localRay[c] = dot(record.worldToLocal[c].xyz, reflected);
-  vec3 corrected = probeParallaxDirection(record, position, reflected, localPosition, localRay);
+  float coneRatio;
+  vec3 corrected = probeParallaxDirection(record, position, reflected, localPosition, localRay, coneRatio);
+  // Each halving of the receiver-to-hit distance relative to the capture
+  // narrows the footprint by one mip. Preserve the diffuse end of the chain.
+  float baseLod = roughness * float(probeParameters.z - 1u);
+  float contactLod = max(0, baseLod + log2(clamp(coneRatio, 1e-10, 1)));
+  float lod = mix(contactLod, baseLod, roughness * roughness);
   float reference = normalizeLighting ? max(dot(normalizationSH[probe], vec4(normal, 1)), 0) : 0;
   return vec4(sampleProbeRadiance(probe, lod, corrected), reference);
 }
@@ -206,8 +217,8 @@ bool boundProbeSample(uint layer, vec3 position, vec3 reflected, float roughness
   vec3 localPosition;
   for (uint c = 0u; c < 3u; ++c)
     localPosition[c] = dot(record.worldToLocal[c], vec4(position, 1));
-  float lod = clamp(roughness, 0, 1) * float(probeParameters.z - 1u);
-  result = sampleProjectedProbe(probe, record, position, localPosition, reflected, lod, normal, normalizeLighting);
+  result = sampleProjectedProbe(probe, record, position, localPosition, reflected, clamp(roughness, 0, 1),
+                                normal, normalizeLighting);
   return true;
 }
 // Masked and contiguous walks visit probes in the same header order.
@@ -229,7 +240,8 @@ bool probeSample(vec3 position, vec3 reflected, float roughness,
   if (probeParameters.x == 0u || dot(reflected, reflected) < 1e-10)
     return false;
   reflected = normalize(reflected);
-  float lod = clamp(roughness, 0, 1) * float(probeParameters.z - 1u), total = 0;
+  roughness = clamp(roughness, 0, 1);
+  float total = 0;
   // Upload records/layers are ordered by priority. Automatic equal-priority
   // sets retain their original single traversal and normalized blend.
   bool layered = probes[0].minimum.w != probes[probeParameters.x - 1u].minimum.w;
@@ -299,7 +311,7 @@ bool probeSample(vec3 position, vec3 reflected, float roughness,
     float confidence = record.position.w > 0 ? record.position.w : 1;
     float spatialWeight = confidence / max(dot(offset, offset), coreSquared);
     float weight = spatialWeight * edge;
-    group += sampleProjectedProbe(probe, record, position, localPosition, reflected, lod, normal, normalizeLighting) * weight;
+    group += sampleProjectedProbe(probe, record, position, localPosition, reflected, roughness, normal, normalizeLighting) * weight;
     total += weight;
     if (layered) groupCoverage = max(groupCoverage, probePriorityCoverage(probe, record, localPosition));
   }

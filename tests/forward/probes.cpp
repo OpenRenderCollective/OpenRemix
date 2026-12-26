@@ -190,6 +190,22 @@ int main() {
   independent.influence.include({-2, -2, -2});
   independent.influence.include({2, 2, 2});
   const auto independentData = p::filter({&independent, 1}, 64);
+  // Encode the mip number as radiance so projection and blending cannot hide a wrong footprint.
+  auto levels = independentData;
+  for (uint32_t level = 0; level < levels.header.parameters[2]; ++level) {
+    for (size_t i = p::levelOffset(16, level); i < p::levelOffset(16, level + 1); ++i)
+      levels.texels[i][0] = float(level);
+  }
+  auto checkLod = [&](Vec3 position, float roughness, float expected) {
+    const auto value = p::sample(levels, position, {1, 0, 0}, roughness);
+    require(value && std::abs((*value)[0] - expected) < 1e-5f, "Projected reflection contact footprint");
+  };
+  checkLod({}, .5f, 2);
+  checkLod({.5f, 0, 0}, .5f, 1.25f);
+  checkLod({.75f, 0, 0}, .5f, .5f);
+  checkLod({.75f, 0, 0}, 1, 4);
+  checkLod({-.5f, 0, 0}, .5f, 2);
+  checkLod({0, 1.5f, 0}, .5f, 2);
   const auto separateBounds = p::sample(independentData, {.5f, 0, 0}, {0, 0, 1}, 0);
   require(separateBounds && displaced && std::abs((*separateBounds)[0] - (*displaced)[0]) < 1e-5f,
           "Changing influence bounds does not change parallax projection");

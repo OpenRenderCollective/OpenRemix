@@ -19,7 +19,8 @@ namespace remix::forward::probes {
     // Influence may extend outside the projection box. Only a ray intersecting
     // all three slabs has a meaningful far-face point for box projection.
     Vec3 parallaxDirection(const Record &record, Vec3 position, Vec3 reflected,
-                          Vec3 localPosition, Vec3 localRay) {
+                          Vec3 localPosition, Vec3 localRay, float &coneRatio) {
+      coneRatio = 1;
       float entry = 0, exit = std::numeric_limits<float>::max();
       for (uint32_t c = 0; c < 3; ++c) {
         if (std::abs(localRay[c]) <= 1e-10f) {
@@ -36,7 +37,10 @@ namespace remix::forward::probes {
       Vec3 corrected;
       for (uint32_t c = 0; c < 3; ++c)
         corrected[c] = position[c] + reflected[c] * exit - record.position[c];
-      return exit <= 0 || dot(corrected, corrected) < 1e-10f ? reflected : corrected;
+      const float distanceSquared = dot(corrected, corrected);
+      if (exit <= 0 || distanceSquared < 1e-10f) return reflected;
+      coneRatio = exit / std::sqrt(distanceSquared);
+      return corrected;
     }
     float priorityCoverage(const Record &record, const PriorityBands &bands, uint32_t probe, Vec3 local) {
       float coverage = 1;
@@ -398,8 +402,8 @@ namespace remix::forward::probes {
       return {};
     reflected = normalized(reflected);
     const auto &parameters = data.header.parameters;
-    const float lod = std::clamp(roughness, 0.f, 1.f) * (parameters[2] - 1);
-    const uint32_t low = uint32_t(lod), high = std::min(low + 1, parameters[2] - 1);
+    roughness = std::clamp(roughness, 0.f, 1.f);
+    const float baseLod = roughness * (parameters[2] - 1);
     const auto order = priorityOrder(data.header);
     const bool layered = data.header.probes[order[0]].minimum[3] !=
                          data.header.probes[order[parameters[0] - 1]].minimum[3];
@@ -460,7 +464,11 @@ namespace remix::forward::probes {
         if (!remaining) break;
         priority = record.minimum[3];
       }
-      const auto corrected = parallaxDirection(record, position, reflected, localPosition, localRay);
+      float coneRatio;
+      const auto corrected = parallaxDirection(record, position, reflected, localPosition, localRay, coneRatio);
+      const float contactLod = std::max(0.f, baseLod + std::log2(std::clamp(coneRatio, 1e-10f, 1.f)));
+      const float lod = std::lerp(contactLod, baseLod, roughness * roughness);
+      const uint32_t low = uint32_t(lod), high = std::min(low + 1, parameters[2] - 1);
       auto mip = [&](uint32_t level) {
         const size_t start = probe * parameters[3] + levelOffset(parameters[1], level);
         const uint32_t size = parameters[1] >> level;

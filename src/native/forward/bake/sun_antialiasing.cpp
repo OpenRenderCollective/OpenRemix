@@ -77,13 +77,7 @@ namespace remix::forward::bake {
       const auto point = m_points[i];
       auto sites = std::span(result).subspan(size_t(i - first) * m_siteCount, m_siteCount);
       m_sampler.sample(point, sites);
-      const auto &center = m_layout.points[point];
-      // Keep the full ray budget on the playable side when a footprint
-      // straddles a solid boundary.
-      if (!lightmap::buriedReceiverSample(m_source, center, m_receiverBias))
-        for (auto &site : sites)
-          if (lightmap::buriedReceiverSample(m_source, site, m_receiverBias))
-            site = center;
+      lightmap::constrainReceiverSites(m_source, m_layout.points[point], sites, m_receiverBias);
     }
     return result;
   }
