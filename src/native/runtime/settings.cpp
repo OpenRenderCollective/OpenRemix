@@ -519,7 +519,7 @@ namespace remix::config {
         TRACE(causticsDepth, 0, 100);
         TRACE(waterWaves, 0, 1);
         TRACE(waterWavePlayer, 0, 1);
-        TRACE(waterWaveCell, .01, .5);
+        TRACE(waterWaveCell, .005, .5);
         TRACE(waterWaveStrength, 0, 4);
         TRACE(waterWaveDamping, 0, 10);
         TRACE(iridescence, 0, 1);

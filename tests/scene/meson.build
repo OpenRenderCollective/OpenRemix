@@ -86,3 +86,6 @@ test('SCCR shell data: neighbours, welded directions and fold limits', relief_sh
 physics_test = executable('remix-physics-test', 'physics.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Physics effects: validation, lifetimes, budgets and emission', physics_test)
+water_bodies_test = executable('remix-water-bodies-test', 'water.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Water: found, covered and meshed', water_bodies_test)

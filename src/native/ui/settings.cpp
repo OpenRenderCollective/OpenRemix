@@ -1727,12 +1727,12 @@ namespace remix {
     if (ui::Panel panel{"Iridescence and caustics", ImGuiTreeNodeFlags_DefaultOpen}) {
       ui::Checkbox("Water waves", &options.waterWaves);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Waves on the water nearest the camera, from what moves in it, bullets and\n"
+        ImGui::SetTooltip("Waves on the water near the camera, from what moves in it, bullets and\n"
                           "explosions. Seen in its reflections, refraction and caustics.");
       ImGui::BeginDisabled(!options.waterWaves);
       ui::SliderFloat("Wave strength", &options.waterWaveStrength, 0.f, 4.f, "%.2f");
       ui::SliderFloat("Wave damping (1/s)", &options.waterWaveDamping, 0.f, 3.f, "%.2f");
-      ui::SliderFloat("Wave cell size (m)", &options.waterWaveCell, .01f, .2f, "%.3f");
+      ui::SliderFloat("Wave cell size (m)", &options.waterWaveCell, .005f, .1f, "%.3f");
       ui::Checkbox("The player makes waves", &options.waterWavePlayer);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The camera stands for the player, whose body a first-person game does not draw:\n"

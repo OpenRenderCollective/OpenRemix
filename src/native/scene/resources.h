@@ -343,6 +343,8 @@ namespace remix {
     size_t pendingDrawCount() const { return m_draws.size() + m_staticDraws; }
 
     const std::vector<scene::Draw> &draws() const { return m_draws; }
+    // A draw of the renderer's own (scene/water.h), traced with the frame's.
+    void addDraw(scene::Draw draw) { m_draws.push_back(std::move(draw)); }
     // Halo sources of this frame (remixapi_InstanceInfoHaloEXT), in submission
     // order of each group's first instance. Not part of draws().
     const std::vector<scene::HaloGroup> &halos() const { return m_halos; }

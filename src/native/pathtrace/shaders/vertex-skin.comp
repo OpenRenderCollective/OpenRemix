@@ -7,6 +7,11 @@
 // scene.glsl, the normal in the padding) into a new buffer.
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+#define WATER_FIELD_ONLY
+#include "water_waves.glsl"
 layout(local_size_x=64) in;
 struct Vertex { vec4 position; vec4 uv; vec4 color; };
 layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer Source { Vertex v[]; };
@@ -18,7 +23,25 @@ layout(push_constant) uniform Job {
   // bones: column-major 4x4 matrices (scene::Matrix), bind pose to world.
   uint64_t source, weights, indices, bones, positions, target;
   uint count, bonesPerVertex;
+  uint64_t water; // a WaterField: the vertices are its mesh's (scene/water.h), and lie on its waves; 0
 } job;
+// How much of the waves the mesh takes at a place: none along the rim of what
+// it covers, where it meets the flat surface.
+float waterCover(WaterField field,vec2 place) {
+  vec2 at=(place-field.mask.xy)/field.mask.z;
+  ivec2 corner=ivec2(floor(at));
+  vec2 part=at-vec2(corner);
+  float cover=0;
+  for(int i=0;i<4;++i) {
+    ivec2 c=corner+ivec2(i&1,i>>1);
+    bool whole=waterCovered(field,c)&&waterCovered(field,c-ivec2(1,0))&&waterCovered(field,c-ivec2(0,1))&&waterCovered(field,c-1);
+    if(whole)cover+=mix(1-part.x,part.x,float(i&1))*mix(1-part.y,part.y,float(i>>1));
+  }
+  return cover;
+}
+float waterHeight(WaterField field,vec2 place,uint first) {
+  return waterWave(field,place,first).z*waterCover(field,place);
+}
 void main() {
   const uint i = gl_GlobalInvocationID.x;
   if (i >= job.count) return;
@@ -42,7 +65,29 @@ void main() {
     position = p;
     normal = length > 1e-12 ? n / length : vec3(0);
   }
+  vec2 uv = v.uv.xy;
+  if (job.water != 0) {
+    WaterField field = WaterField(job.water);
+    const uint up = field.config.y, ring = uint(v.uv.w), last = 2u;
+    const vec2 place = waterPlaneAxes(position, up), local = abs(waterPlaneAxes(v.position.xyz, up));
+    float height;
+    if (fract(v.uv.w) > .25) {
+      // On the rim of a finer ring: on the edge between the coarser one's vertices.
+      const vec2 before = vec2(v.position.w, v.uv.z), after = v.uv.xy;
+      const float a = length(before), b = length(after);
+      height = mix(waterHeight(field, place + before, ring + 2u), waterHeight(field, place + after, ring + 2u),
+                   a + b > 0 ? a / (a + b) : 0);
+    } else {
+      // Each ring takes the waves its cells can show, and near its rim those of the next.
+      const float edge = smoothstep(.75, 1, max(local.x, local.y) / (field.mesh.z * (ring == last ? 1. : ring == 1u ? .25 : .0625)));
+      height = waterHeight(field, place, ring + 1u);
+      height = mix(height, ring == last || edge <= 0 ? 0 : waterHeight(field, place, ring + 2u), edge);
+    }
+    position[up] += height / field.motion.w;
+    normal = up == 2u ? vec3(0, 0, 1) : up == 1u ? vec3(0, 1, 0) : vec3(1, 0, 0);
+    uv = vec2(dot(field.uvAxes[0].xyz, vec3(place, 1)), dot(field.uvAxes[1].xyz, vec3(place, 1)));
+  }
   Positions out_ = Positions(job.positions);
   out_.f[3*i] = position.x; out_.f[3*i+1] = position.y; out_.f[3*i+2] = position.z;
-  Target(job.target).v[i] = Vertex(vec4(position, normal.x), vec4(v.uv.xy, normal.yz), v.color);
+  Target(job.target).v[i] = Vertex(vec4(position, normal.x), vec4(uv, normal.yz), v.color);
 }

@@ -407,8 +407,10 @@ namespace remix {
   void PathTracer::Gpu::recordAssemble(VkCommandBuffer command) {
     if (assembleJobs.empty() && skinJobs.empty())
       return;
-    // Positions (and the inputs skinning writes over) were copied this frame.
-    barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    // Positions (and the inputs skinning writes over) were copied this frame;
+    // the water its meshes lie on was simulated in the last.
+    barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     if (!assembleJobs.empty()) {
       vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, assemble);
@@ -591,6 +593,7 @@ namespace remix {
     ScopedTicks time{geometryTicks};
     auto &view = *conversion.view;
     auto &g = *view.geometry;
+    const VkDeviceAddress water = conversion.draw->water ? waterMeshField(conversion.draw->water - 1) : 0;
     const auto &bones = *conversion.draw->bones;
     const size_t boneBytes = bones.size() * sizeof(scene::Matrix);
     // Read in place from the staging buffer (a few kilobytes per instance).
@@ -638,7 +641,8 @@ namespace remix {
                             .positions = g.input->address + view.skinOffsets[i],
                             .target = target->address,
                             .count = count,
-                            .bonesPerVertex = view.skinBonesPerVertex[i]});
+                            .bonesPerVertex = view.skinBonesPerVertex[i],
+                            .water = water});
       view.fingerprint = chainFingerprint(chainFingerprint(bonesHash, i), view.fingerprint);
       view.vertices.push_back(std::move(target));
     }

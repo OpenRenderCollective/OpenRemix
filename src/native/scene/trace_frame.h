@@ -1,4 +1,5 @@
 #pragma once
+#include "scene/water.h"
 #include "scene/types.h"
 #include "scene/light_bvh.h"
 #include "scene/light_visibility.h"
@@ -143,6 +144,7 @@ namespace remix::scene {
     // Instances with emitters (outside the static set), and those among them
     // the host identified as dynamic.
     uint32_t emittingInstances = 0, dynamicEmittingInstances = 0;
+    WaterFrame water;       // the bodies of water whose meshes are among the draws
     bool viewModel = false; // a traced view-model draw (Draw::viewModel) is in the frame
   };
 

@@ -169,6 +169,7 @@ namespace remix {
     // the persistent static set, its units' parts are kept across frames and
     // only changed units are built again (frame_tables.h).
     history.setFallback(&statics);
+    water.wanted = prepared.water;
     // Geometry and texture uploads are recorded while the tables are built.
     gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)");
     assembleJobs.clear(); // Only this command buffer's copies feed its jobs.
@@ -2583,6 +2584,13 @@ namespace remix {
     if (options.viewModel)
       resources.applyViewModel(options.viewModelScale);
     Clock::time_point prepared{};
+    // The water near the camera moves: its meshes join the frame's draws.
+    scene::WaterFrame water;
+    if (options.waterWaves && !g.software && !options.accumulate && resources.cameraValid()) {
+      const auto eye = scene::inverse(resources.view());
+      water = g.waterBodies.update(resources, eye.data() + 12, std::min(options.volumetricUpAxis, 2u),
+                                   std::max(options.sceneScale, 1e-6f));
+    }
     scene::TraceFrame frame;
     if (profile) {
       resources.expandStatic();
@@ -2595,6 +2603,7 @@ namespace remix {
       frame = scene::prepareSceneFrame(resources, &g.statics, g.opacityCache, g.workers.get(), false, seconds,
                                        filterEmission, g.surfaceEmissionCache);
     }
+    frame.water = std::move(water);
     const auto classified = Clock::now();
     m_gpu->opacityCache.prune();
     const auto pruned = Clock::now();

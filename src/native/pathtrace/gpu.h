@@ -1,4 +1,5 @@
 #pragma once
+#include "scene/water.h"
 #include "platform/memory_release.h"
 #include <future>
 #include "pathtrace/buffer_cache.h"
@@ -1090,24 +1091,29 @@ namespace remix {
     // whether or not a medium is marched.
     void configureVolume(VkCommandBuffer command, Frame &frame, const TraceOptions &options, bool litOverlays);
     void recordVolume(VkCommandBuffer command);
-    // Waves on the water nearest the camera (water.cpp).
-    struct WaterSurface {
-      const scene::Surface *surface = nullptr; // compared only
-      float low[3] = {}, high[3] = {};
-    };
+    // Waves on the water near the camera (water.cpp).
     struct Water {
+      struct Body {
+        std::unique_ptr<Buffer> cells; // a WaterField and its windows (water_waves.glsl)
+        uint64_t generation = 0;       // scene::WaterBody's it holds
+        bool valid = false;            // its last frame's waves can go on
+        bool meshed = false;           // its mesh was placed on them this frame
+        float cell = 0;
+        int32_t windows[4][2] = {};
+        uint32_t idle = 0; // frames unused
+      };
       VkPipelineLayout layout = VK_NULL_HANDLE;
       VkPipeline simulate = VK_NULL_HANDLE;
-      std::unique_ptr<Buffer> cells;
-      std::vector<WaterSurface> surfaces;
-      bool failed = false, valid = false;
-      float height = 0, cell = 0;
-      uint32_t up = 2, steps = 0;
-      int32_t window[4] = {};
+      std::array<Body, scene::waterSlots> bodies;
+      scene::WaterFrame wanted; // this frame's
+      bool failed = false, running = false;
+      uint32_t steps = 0;
       uint64_t frames = 0, lastBlast = 0;
       std::chrono::steady_clock::time_point time{};
     } water;
-    void findWater(const RasterRenderer &resources, uint32_t up);
+    scene::WaterBodies waterBodies; // prepareScene's thread
+    bool waterPipeline();
+    VkDeviceAddress waterMeshField(uint32_t slot);
     bool configureWater(VkCommandBuffer command, Frame &frame, const TraceOptions &options,
                         const RasterRenderer &resources);
     void recordWater(VkCommandBuffer command);
@@ -1479,8 +1485,9 @@ namespace remix {
     struct SkinJob {
       VkDeviceAddress source = 0, weights = 0, indices = 0, bones = 0, positions = 0, target = 0;
       uint32_t count = 0, bonesPerVertex = 0;
+      VkDeviceAddress water = 0; // the water its mesh lies on (waterMeshField)
     };
-    static_assert(sizeof(SkinJob) == 56);
+    static_assert(sizeof(SkinJob) == 64);
     VkPipelineLayout skinLayout = VK_NULL_HANDLE;
     VkPipeline skin = VK_NULL_HANDLE;
     bool skinFailed = false; // Creation failed: skinned views convert on the CPU.

@@ -54,7 +54,7 @@ struct Surface {
   // (0: not displaced); y, z float bits of displace in and out; w reserved.
   // shell: the mesh's shell data (relief_shell.glsl; 0: none).
   uvec4 relief;
-  uint64_t shell, shellReserved;
+  uint64_t shell, shellReserved; // shellReserved: 1 + its body of water where the surface is that one's moving mesh
   // The draw's object-to-world transform this frame (frame_tables.h).
   mat4 model;
   // remixapi_MaterialOpenPbrEXT (frame_tables.h layerFields; zero without it).

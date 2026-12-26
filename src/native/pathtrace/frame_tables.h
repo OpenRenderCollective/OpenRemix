@@ -481,6 +481,7 @@ namespace remix::trace {
     // gbuffer.frag discards none of its fragments (no alpha test or blending,
     // CUT group, wound, camera culling or backdrop role; back faces are
     // gbuffer.vert's): the G-buffer tests their depth before shading them.
+    // Not water, which gives way to its moving mesh (water_waves.glsl).
     bool solid = false;
   };
   // Per-material surface fields; the texture slots are frame indices.
@@ -1372,6 +1373,7 @@ namespace remix::trace {
         value.state[0] = (b.colorOp & 3u) | (b.colorOp & 4u) << 10 | (b.alphaOpTexture & 4u) << 11 | b.color1 << 2 |
                          b.color2 << 4 | (b.alphaOpTexture & 3u) << 6 | alphaArg(b.alpha1) << 8 |
                          alphaArg(b.alpha2) << 10 | detail::additiveBits(surface);
+        value.shellReserved = draw.water;
         value.state[1] = surface.ignoreAlpha ? 7 : surface.alphaOverride ? surface.compare : material.compare;
         const float reference = surface.alphaOverride ? surface.reference : material.reference;
         std::memcpy(&value.state[2], &reference, 4);
@@ -1428,7 +1430,7 @@ namespace remix::trace {
         }
         *primaryOut = {model,     uint32_t(next), uint32_t(surface.surface->indices.size()),
                        b.enabled, draw.viewModel, draw.reflectionOnly, draw.backdrop};
-        primaryOut->solid = value.state[1] == 7 && !b.enabled && !surface.cutGroup && !value.textureState[1] &&
+        primaryOut->solid = !scene::waterMaterial(material) && value.state[1] == 7 && !b.enabled && !surface.cutGroup && !value.textureState[1] &&
                             !(surface.cameraCull & 3u) && !(draw.backdrop & 3u);
         if (!geometry.deform) {
           primaryOut->bounded = true;

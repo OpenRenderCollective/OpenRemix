@@ -590,12 +590,12 @@ namespace remix {
     // surface: shallow water and thin glass have none, as light has not yet
     // been focused. 0: at once.
     float causticsDepth = .5f;
-    // Waves on the water nearest the camera (water.cpp): what moves in it and
-    // explosions at its surface disturb it. The finest cells' size (metres; the
-    // fine window is 512 cells wide, the coarse one 2048), how strongly things
+    // Waves on the water near the camera (water.cpp): what moves in it and
+    // explosions at its surface disturb it. The finest cells' size (metres; that
+    // window is 1024 cells wide, the coarsest 32 times that), how strongly things
     // disturb it, how soon it calms (1/s), and the player under the camera.
     bool waterWaves = true, waterWavePlayer = true;
-    float waterWaveCell = .04f, waterWaveStrength = 1, waterWaveDamping = .3f;
+    float waterWaveCell = .015f, waterWaveStrength = 1, waterWaveDamping = .3f;
     // Thin-film iridescence of materials that have it (remixapi_MaterialIridescenceEXT).
     bool iridescence = true;
     // Subsurface scattering of materials that have it (remixapi_MaterialSubsurfaceEXT).

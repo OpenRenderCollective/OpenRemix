@@ -255,6 +255,8 @@ vec4 albedo(Surface s, uint triangle, vec2 bary) {
 float candidateWound=0;
 bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
   if((frame.target.z&16u)!=0u)return true; // traversalDebug 2
+  // Water: the moving mesh or the flat surface, not both (water_waves.glsl).
+  if(waterSurface(s)&&!waterShows(s,triangle,bary))return false;
   // A wound cut (remixapi_InstanceInfoWoundCutEXT) holes the surface for every ray.
   if(s.textureState.y!=0u&&woundAt(s,triangle,bary,candidateWound))return false;
   if(s.state.y==7&&!coverageBlended(s))return true;
@@ -915,7 +917,10 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   hit.previousPosition=hit.p;hit.previousNormal=hit.n;hit.historyValid=false;
 // The visibility pass captures foreground and background motion before shading.
 #if defined(TEMPORAL) && !defined(TRANSPARENCY_PASS)
-  if(motion&&s.previousVertices!=0) {
+  if(motion&&waterMesh(s)) {
+    // The water's mesh follows the camera; the water stays where it is.
+    hit.historyValid=true;
+  } else if(motion&&s.previousVertices!=0) {
     Vertices previous=Vertices(s.previousVertices);
     vec3 pa=previous.v[s.indices.i[tri]].position.xyz;
     vec3 pb=previous.v[s.indices.i[tri+1]].position.xyz;

@@ -7,6 +7,7 @@
 #include "scene.glsl"
 #include "relief.glsl"
 #include "relief_shell.glsl"
+#include "water_waves.glsl"
 layout(push_constant) uniform Draw {
   mat4 model;
   vec2 jitter;
@@ -149,6 +150,8 @@ void main() {
     if(area>0)position-=normal*(dot(position-corner0,normal)/area);
   }
   Surface s=surfaces[draw.surfaceIndex];
+  // Water: its moving mesh or the flat surface, not both (water_waves.glsl).
+  if(waterSurface(s)&&!waterShowsAt(s,position))discard;
   // remixapi_InstanceInfoBackdropEXT (state.w bits 27-28): recordPrimary
   // draws the backdrop, then the portals' depth (BACKDROP_PORTAL), then the
   // world. A portal and the backdrop behind portals have no stable depth.
