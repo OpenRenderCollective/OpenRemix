@@ -138,7 +138,7 @@ namespace {
     ThumbnailImage result;
     const auto &p = texture.pixels;
 
-    // 1. Block compressed preview
+    // 1. Block compressed preview or released uncompressed preview
     if (p.compressed) {
       const auto &c = *p.compressed;
       if (c.previewWidth > 0 && c.previewHeight > 0 && !c.preview.empty()) {
@@ -146,6 +146,10 @@ namespace {
         result.height = c.previewHeight;
         result.pixels = c.preview;
       }
+    } else if (p.mips.empty() && p.previewWidth > 0 && p.previewHeight > 0 && !p.preview.empty()) {
+      result.width = p.previewWidth;
+      result.height = p.previewHeight;
+      result.pixels = p.preview;
     }
 
     // 2. Decoded mips

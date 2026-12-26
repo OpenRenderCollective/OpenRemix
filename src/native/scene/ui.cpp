@@ -32,6 +32,7 @@ namespace remix {
     // Game UI uploads are display-color bytes, including legacy UNORM captures.
     texture->pixels.srgb = true;
     texture->updates = std::make_shared<TextureUpdates>();
+    texture->cpuBytesCached.store(texture->pixels.cpuBytes(), std::memory_order_relaxed);
     m_uiTextures[id] = std::move(texture);
   }
 

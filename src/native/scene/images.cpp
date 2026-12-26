@@ -182,6 +182,8 @@ namespace remix::scene {
 
   bool textureHasZeroRgb(const Texture &texture) {
     const auto &pixels = texture.pixels;
+    if (pixels.released)
+      return texture.zeroRgbCache == 2;
     if (texture.dynamic || texture.updates || pixels.compressed || pixels.mips.empty() ||
         pixels.width > maxTextureDimension || pixels.height > maxTextureDimension)
       return false;
@@ -199,7 +201,9 @@ namespace remix::scene {
       }
       return true;
     };
-    return pixels.hdrMips.empty() ? zeroRgb(pixels.mips) : zeroRgb(pixels.hdrMips);
+    const bool yes = pixels.hdrMips.empty() ? zeroRgb(pixels.mips) : zeroRgb(pixels.hdrMips);
+    texture.zeroRgbCache = yes ? 2 : 1;
+    return yes;
   }
 
   bool isFloatFormat(remixapi_Format format) {
@@ -526,33 +530,37 @@ namespace remix::scene {
     const size_t stride = blockBytes(c->block);
     const uint32_t blocksWide = (width + 3) / 4, blocksHigh = (height + 3) / 4;
     if (c->block == 3 || c->block == 7 || (c->block == 1 && c->bc1Alpha)) {
+      // Populate transparent bitmask + 4x4 alphaBlocks and precompute cutout
+      // classification in one pass; defer alphaLevels (4 B/block) until needed.
+      constexpr uint32_t low = 8, high = 247;
+      uint64_t covering = 0, edge = 0, soft = 0;
       uint8_t alpha[16];
       for (uint32_t by = 0; by < blocksHigh; ++by)
         for (uint32_t bx = 0; bx < blocksWide; ++bx) {
           const size_t index = size_t(by) * blocksWide + bx;
           const uint32_t mask = transparentTexels(c->block, c->bc1Alpha, c->upload.data() + index * stride, alpha);
-          if (!mask)
+          if (!mask) {
+            covering += 16;
             continue;
+          }
           std::array<uint8_t, 2> range{255, 0};
           for (uint32_t i = 0; i < 16; ++i) {
             const uint32_t x = bx * 4 + i % 4, y = by * 4 + i / 4;
             if (x < width && y < height)
               range = {std::min(range[0], alpha[i]), std::max(range[1], alpha[i])};
           }
-          if (range[0] == 255)
+          if (range[0] == 255) {
+            covering += 16;
             continue; // Only padding texels outside the image are not opaque.
+          }
           if (c->transparent.empty()) {
             c->transparent.assign((size_t(width) * height + 63) / 64, 0);
             c->alphaBlocks.assign(size_t(blocksWide) * blocksHigh, {255, 255});
-            c->alphaLevels.assign(size_t(blocksWide) * blocksHigh, ~0u);
           }
-          uint32_t levels = 0;
-          for (uint32_t i = 0; i < 16; ++i)
-            levels |= uint32_t(alpha[i] >> 6) << (2 * i);
-          c->alphaLevels[index] = levels;
-          // One step of slack: hardware may interpolate BC3/BC7 alpha with
-          // other rounding than bcdec (0 and 255 are exact either way).
-          c->alphaBlocks[index] = {uint8_t(std::max(0, range[0] - 1)), uint8_t(std::min(255, range[1] + 1))};
+          c->hasAlpha = true;
+          const uint8_t r0 = uint8_t(std::max(0, int(range[0]) - 1));
+          const uint8_t r1 = uint8_t(std::min(255, int(range[1]) + 1));
+          c->alphaBlocks[index] = {r0, r1};
           for (uint32_t i = 0; i < 16; ++i) {
             const uint32_t x = bx * 4 + i % 4, y = by * 4 + i / 4;
             if ((mask >> i & 1) && x < width && y < height) {
@@ -560,7 +568,28 @@ namespace remix::scene {
               c->transparent[texel >> 6] |= 1ull << (texel & 63);
             }
           }
+          if (r1 <= low)
+            continue;
+          if (r0 >= high)
+            covering += 16;
+          else if (r0 > low && r1 < high)
+            soft += 16;
+          else
+            for (uint32_t i = 0; i < 16; ++i) {
+              const uint32_t level = alpha[i] >> 6;
+              if (level == 3 && r1 >= high)
+                ++covering;
+              else if (!(level == 0 && r0 <= low))
+                ++edge;
+            }
         }
+      const size_t texels = size_t(width) * height;
+      const uint64_t nothing = texels - std::min<uint64_t>(texels, covering + edge + soft);
+      const bool cutout =
+          c->hasAlpha && texels && covering * 100 >= texels && nothing * 100 >= texels && soft * 4 <= covering + edge;
+      c->cutoutAlpha = cutout ? 2 : 1;
+    } else {
+      c->cutoutAlpha = 1;
     }
 
     // Preview: the first supplied level no larger than 64x64 decodes exactly;
@@ -608,6 +637,105 @@ namespace remix::scene {
     out.twoChannel = c->block == 5;
     out.compressed = std::move(c);
     return out;
+  }
+
+  std::mutex &uncompressedPixelsMutex() {
+    static std::mutex m;
+    return m;
+  }
+
+  void populateCompressedAlphaLevels(CompressedPixels &c, uint32_t width, uint32_t height) {
+    if (!c.hasAlpha || c.alphaLevelsBuilt || c.upload.empty())
+      return;
+    const size_t stride = blockBytes(c.block);
+    const uint32_t blocksWide = (width + 3) / 4, blocksHigh = (height + 3) / 4;
+    if (size_t(blocksWide) * blocksHigh * stride > c.upload.size())
+      return;
+    c.alphaLevels.assign(size_t(blocksWide) * blocksHigh, ~0u);
+    uint8_t alpha[16];
+    for (uint32_t by = 0; by < blocksHigh; ++by)
+      for (uint32_t bx = 0; bx < blocksWide; ++bx) {
+        const size_t index = size_t(by) * blocksWide + bx;
+        const uint32_t mask = transparentTexels(c.block, c.bc1Alpha, c.upload.data() + index * stride, alpha);
+        if (!mask)
+          continue;
+        uint32_t levels = 0;
+        for (uint32_t i = 0; i < 16; ++i)
+          levels |= uint32_t(alpha[i] >> 6) << (2 * i);
+        c.alphaLevels[index] = levels;
+      }
+    c.alphaLevelsBuilt = true;
+  }
+
+  void releaseUncompressedPixels(Texture &texture) {
+    std::lock_guard lock(uncompressedPixelsMutex());
+    auto &p = texture.pixels;
+    if (texture.dynamic || texture.updates || texture.pinCpuPixels.load(std::memory_order_relaxed) || p.compressed ||
+        p.released || p.mips.empty())
+      return;
+    // Cache CPU-derived predicates before dropping full mip buffers.
+    (void)texture.fingerprint();
+    (void)texture.cutout();
+    (void)textureHasZeroRgb(texture);
+    const bool hdr = !p.hdrMips.empty();
+    // Build a <=64x64 preview (matching CompressedPixels::preview) for emission & UI thumbnails.
+    uint32_t lw = p.width, lh = p.height;
+    size_t mip = 0;
+    while (mip + 1 < p.mips.size() && std::max(lw, lh) > 64) {
+      ++mip;
+      lw = std::max(1u, lw / 2);
+      lh = std::max(1u, lh / 2);
+    }
+    uint32_t step = 1;
+    while (std::max(lw, lh) > 64 * step)
+      step *= 2;
+    p.previewWidth = std::max(1u, (lw + step - 1) / step);
+    p.previewHeight = std::max(1u, (lh + step - 1) / step);
+    const auto &src = p.mips[mip];
+    if (src.size() >= size_t(lw) * lh * 4) {
+      p.preview.resize(size_t(p.previewWidth) * p.previewHeight * 4);
+      const float *hdrSrc = hdr && mip < p.hdrMips.size() && p.hdrMips[mip].size() >= size_t(lw) * lh * 4
+                                ? p.hdrMips[mip].data()
+                                : nullptr;
+      if (hdrSrc)
+        p.hdrPreview.resize(p.preview.size());
+      for (uint32_t y = 0; y < p.previewHeight; ++y)
+        for (uint32_t x = 0; x < p.previewWidth; ++x) {
+          const uint32_t sx = std::min(lw - 1, x * step + step / 2);
+          const uint32_t sy = std::min(lh - 1, y * step + step / 2);
+          const size_t inOff = (size_t(sy) * lw + sx) * 4;
+          const size_t outOff = (size_t(y) * p.previewWidth + x) * 4;
+          std::memcpy(p.preview.data() + outOff, src.data() + inOff, 4);
+          if (hdrSrc)
+            std::memcpy(p.hdrPreview.data() + outOff, hdrSrc + inOff, 4 * sizeof(float));
+        }
+    }
+    // Opaque textures keep zero alpha bytes. Non-opaque textures keep only the
+    // exact 1-byte/texel mip-0 alpha plane (4-5.3x smaller than RGBA8+mips,
+    // preserving bit-exact 1x1 OpacityCache and micromap behavior).
+    const size_t texels = size_t(p.width) * p.height;
+    bool hasAlpha = false;
+    if (p.mips[0].size() == texels * 4) {
+      const uint8_t *rgba = p.mips[0].data();
+      for (size_t i = 0; i < texels; ++i) {
+        if (rgba[i * 4 + 3] != 255) {
+          hasAlpha = true;
+          break;
+        }
+      }
+      if (hasAlpha) {
+        p.alphaTexels.resize(texels);
+        for (size_t i = 0; i < texels; ++i)
+          p.alphaTexels[i] = rgba[i * 4 + 3];
+      }
+    }
+    p.hasAlpha = hasAlpha;
+    p.mipLevels = uint32_t(p.mips.size());
+    p.hdr = hdr;
+    p.released = true;
+    std::vector<std::vector<uint8_t>>().swap(p.mips);
+    std::vector<std::vector<float>>().swap(p.hdrMips);
+    texture.cpuBytesCached.store(p.cpuBytes(), std::memory_order_relaxed);
   }
 
   Pixels decodeCompressed(const Pixels &pixels) {
@@ -1097,6 +1225,19 @@ namespace remix::scene {
       levels = uint32_t(pixels.mips.size());
       for (const auto &mip : pixels.mips)
         bytes.push_back(&mip);
+    } else if (pixels.previewWidth && pixels.previewHeight) {
+      width = pixels.previewWidth;
+      height = pixels.previewHeight;
+      levels = 1;
+      if (!pixels.hdrPreview.empty()) {
+        dxgi = 2;
+        hdr.resize(pixels.hdrPreview.size() * sizeof(float));
+        std::memcpy(hdr.data(), pixels.hdrPreview.data(), hdr.size());
+        bytes.push_back(&hdr);
+      } else if (!pixels.preview.empty()) {
+        dxgi = pixels.srgb ? 29 : 28;
+        bytes.push_back(&pixels.preview);
+      }
     }
     if (!dxgi || !width || !height || !levels)
       return {};

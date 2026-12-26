@@ -112,8 +112,14 @@ namespace remix {
       auto depth = [](float v) { return std::isfinite(v) ? std::min(std::fabs(v), 65504.f) : 0.f; };
       material->displaceIn = depth(opaque->displaceIn);
       material->displaceOut = depth(opaque->displaceOut);
-      if (material->displaceIn + material->displaceOut > 0)
+      if (material->displaceIn + material->displaceOut > 0) {
         material->heightTexture = dataTexturePath(opaque->heightTexture);
+        if (material->heightTexture) {
+          material->heightTexture->pinCpuPixels.store(true, std::memory_order_relaxed);
+          if (material->heightTexture->encodedSource)
+            material->heightTexture->encodedSource->pinCpuPixels.store(true, std::memory_order_relaxed);
+        }
+      }
       // What the backends sample: a derived height + cone field, or nothing
       // while displacement is off (scene/relief_maps.h).
       const auto field = m_relief.field(material->heightTexture);
