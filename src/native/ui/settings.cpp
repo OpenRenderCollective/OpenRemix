@@ -1732,6 +1732,8 @@ namespace remix {
       ImGui::BeginDisabled(!options.waterWaves);
       ui::SliderFloat("Wave strength", &options.waterWaveStrength, 0.f, 4.f, "%.2f");
       ui::SliderFloat("Wave damping (1/s)", &options.waterWaveDamping, 0.f, 3.f, "%.2f");
+      ui::SliderFloat("Foam", &options.waterFoam, 0.f, 2.f, "%.2f");
+      ui::SliderFloat("Spray", &options.waterSpray, 0.f, 2.f, "%.2f");
       ui::SliderFloat("Wave cell size (m)", &options.waterWaveCell, .005f, .1f, "%.3f");
       ui::Checkbox("The player makes waves", &options.waterWavePlayer);
       if (ImGui::IsItemHovered())

@@ -1287,6 +1287,7 @@ namespace remix::trace {
           })};
       input.viewModel = draw.viewModel;
       input.reflectionOnly = draw.reflectionOnly;
+      input.rasterOnly = draw.waterSpray;
       input.cameraOnly = std::all_of(instance.begin(), instance.end(), [](const auto &surface) {
         const auto &material = *surface.draw.material;
         return surface.draw.cameraOnly || (material.rayPortal && !material.rayPortalOverOpaque);
@@ -1373,7 +1374,7 @@ namespace remix::trace {
         value.state[0] = (b.colorOp & 3u) | (b.colorOp & 4u) << 10 | (b.alphaOpTexture & 4u) << 11 | b.color1 << 2 |
                          b.color2 << 4 | (b.alphaOpTexture & 3u) << 6 | alphaArg(b.alpha1) << 8 |
                          alphaArg(b.alpha2) << 10 | detail::additiveBits(surface);
-        value.shellReserved = draw.water;
+        value.shellReserved = draw.waterSpray ? 0 : draw.water;
         value.state[1] = surface.ignoreAlpha ? 7 : surface.alphaOverride ? surface.compare : material.compare;
         const float reference = surface.alphaOverride ? surface.reference : material.reference;
         std::memcpy(&value.state[2], &reference, 4);

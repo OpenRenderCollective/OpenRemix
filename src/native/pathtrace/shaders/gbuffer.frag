@@ -255,6 +255,11 @@ void main() {
   // A coverage layer keeps at least one step of the 8-bit albedo's alpha, so
   // that zero read back means additive alone (pathtrace.comp additiveLayer).
   additiveHit(s,albedo,emission,self);
+  // Foam on the water: an opaque white surface there (pathtrace.comp surfaceHit).
+  float foamWhite;vec2 foamTilt;
+  bool foam=waterSurface(s)&&waterFoam(s,position,length(direction),
+    foamPoint(ivec2(gl_FragCoord.xy)+ivec2(frame.config.z%1021u*1931u,frame.config.z%509u*4057u)).x,foamWhite,foamTilt);
+  if(foam){albedo=vec4(vec3(foamWhite),1);emission=self=vec3(0);}
   if(blendedAtAlpha(s,albedo.a)&&!additiveSurface(s)&&(s.state.w&32u)==0u)albedo.a=max(albedo.a,1./255);
   vec3 n=normalize(normal);
   if(dot(n,direction)>0)n=-n;
@@ -286,7 +291,14 @@ void main() {
   bool measured=(s.material.x&measuredSheetMaterialFlag)!=0u&&frame.sheetMaterials!=0;
   outNormal=vec4(materialNormal(s,shadedUv,mat3(t,b,smoothNormal),normalize(-direction)),(decalSurface(s)?4:blendedAtAlpha(s,albedo.a)?(measured?5:(s.state.w&32)!=0?3:2):1)+((draw.stableDepth&2u)!=0u?8:0)+((filmed(s)||(s.material.x&256u)!=0u||subsurfaced(s)||layered(s))?16:0)+((s.state.w&0x3c07000u)!=0u?32:0));
   vec2 rm=materialParameters(s,shadedUv,albedo.rgb);
-  outPbr=vec4(s.pbr.z!=0?rm.x:-1,rm.y,encodeGeometricNormal(n));
+  bool pbr=s.pbr.z!=0;
+  if(foam) {
+    vec3 bumped=waterNormal(s,position,n,normalize(-direction));uint up=uint(frame.upAxis);
+    bumped[up==0u?1:0]+=foamTilt.x;bumped[up==2u?1:2]+=foamTilt.y;
+    outNormal=vec4(normalize(bumped),1);
+    rm=vec2(.85,0);
+  }
+  outPbr=vec4(pbr?rm.x:-1,rm.y,encodeGeometricNormal(n));
   outAlbedo=vec4(albedo.rgb+self,albedo.a);
   // Shadow rays leave smooth-shaded triangles lifted, and light sampling
   // ends at their smooth horizon (terminatorLift): barycentrics of the

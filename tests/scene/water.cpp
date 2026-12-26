@@ -102,7 +102,17 @@ int main() {
     const uint64_t generation = big->generation;
     resources.finishFrame();
     const float further[3] = {900, 500, -100};
-    const auto next = bodies.update(resources, further, 2, metersPerUnit);
+    const auto next = bodies.update(resources, further, 2, metersPerUnit, true);
+    int sprays = 0;
+    for (const auto &draw : resources.draws())
+      if (draw.waterSpray) {
+        ++sprays;
+        require(draw.water && draw.traced() && draw.cameraOnly && draw.bones && !waterMaterial(*draw.material) &&
+                    draw.material->texture && draw.surface->vertices.size() == waterDrops * 6 &&
+                    draw.surface->indices.size() == waterDrops * 24,
+                "The spray was not drawn as drops");
+      }
+    require(sprays == 2, "A body of water had no spray");
     bool kept = false;
     for (const auto &body : next.bodies)
       kept |= body.generation == generation && std::fabs(body.centre[0] - 900) <= .65f / metersPerUnit;

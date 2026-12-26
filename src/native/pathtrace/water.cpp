@@ -25,7 +25,10 @@ namespace remix {
     static_assert(waterListsAt == 44158976);
     constexpr uint32_t waterTiles = 128 * 128 + (waterLevels - 1) * 64 * 64;
     static_assert(waterTiles == 28672);
-    constexpr VkDeviceSize waterBytes = waterListsAt + 2 * waterLevels * 16 + 2 * waterTiles * 4;
+    // water_waves.glsl WaterSpray: its state, the throws, the drops.
+    constexpr VkDeviceSize waterSprayAt = waterListsAt + 2 * waterLevels * 16 + 2 * waterTiles * 4;
+    static_assert(waterSprayAt == 44388480);
+    constexpr VkDeviceSize waterBytes = waterSprayAt + 16 + 1024 * 16 + scene::waterDrops * 32;
 
     struct WaterHeader {
       uint64_t next;
@@ -63,7 +66,7 @@ namespace remix {
       return w.simulate != VK_NULL_HANDLE;
     try {
       if (!w.layout) {
-        const VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+        const VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 24};
         const VkPipelineLayoutCreateInfo info = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                                                  .setLayoutCount = 1,
                                                  .pSetLayouts = &setLayout,
@@ -83,12 +86,14 @@ namespace remix {
 
   // The field whose waves a body's mesh takes this frame: last frame's. 0: none
   // yet, and its mesh is not shown.
-  VkDeviceAddress PathTracer::Gpu::waterMeshField(uint32_t slot) {
+  VkDeviceAddress PathTracer::Gpu::waterMeshField(uint32_t slot, bool spray) {
     if (slot >= std::size(water.bodies))
       return 0;
     auto &b = water.bodies[slot];
     if (!b.cells || !b.valid || !water.running || b.generation != water.wanted.bodies[slot].generation)
       return 0;
+    if (spray)
+      return b.cells->address + 1;
     b.meshed = true;
     return b.cells->address;
   }
@@ -183,6 +188,8 @@ namespace remix {
       header.mask[2] = body.maskCell;
       for (int i = 0; i < 2; ++i)
         std::copy_n(body.uv[i], 3, header.uvAxes[i]);
+      header.uvAxes[0][3] = std::max(options.waterFoam, 0.f);
+      header.uvAxes[1][3] = std::max(options.waterSpray, 0.f);
       // Explosions and splashes at the surface since the last frame.
       for (const auto &blast : blasts) {
         if (blast.serial <= w.lastBlast)
@@ -212,6 +219,7 @@ namespace remix {
       for (auto &g : groups)
         g[0] = 0, g[1] = g[2] = 1, g[3] = 0;
       vkCmdUpdateBuffer(command, b.cells->handle, waterListsAt, sizeof(groups), groups);
+      vkCmdFillBuffer(command, b.cells->handle, waterSprayAt + 4, 4, 0); // no throws yet
       b.valid = true;
       b.cell = cell;
       b.meshed = false;
@@ -235,13 +243,15 @@ namespace remix {
     // Passes 5 and 6 go over every tile and list the ones the others run on.
     const auto pass = [&](uint32_t which) {
       for (const auto &b : w.bodies)
-        for (uint32_t level = 0; b.valid && level < waterLevels; ++level) {
+        for (uint32_t level = 0; b.valid && level < (which >= 7 ? 1 : waterLevels); ++level) {
           const struct {
             VkDeviceAddress field;
-            uint32_t pass, level;
-          } push = {b.cells->address, which, level};
+            uint32_t pass, level, steps, unused;
+          } push = {b.cells->address, which, level, w.steps, 0};
           vkCmdPushConstants(command, w.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-          if (which >= 5)
+          if (which >= 7) // the drops
+            vkCmdDispatch(command, which == 7 ? scene::waterDrops / 64 : 1, 1, 1);
+          else if (which >= 5)
             vkCmdDispatch(command, waterSide[level] / 64, waterSide[level] / 64, 1);
           else
             vkCmdDispatchIndirect(command, b.cells->handle, waterListsAt + ((which ? waterLevels : 0) + level) * 16);
@@ -258,6 +268,8 @@ namespace remix {
       pass(2);
       pass(3);
     }
-    pass(4); // slopes, for the tracer
+    pass(4); // slopes and foam, for the tracer
+    pass(7); // the spray
+    pass(8);
   }
 } // namespace remix

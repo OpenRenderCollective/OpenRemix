@@ -17,10 +17,11 @@
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x=8,local_size_y=8) in;
 #include "scene.glsl"
+#define WATER_FIELD_ONLY
 #include "water_waves.glsl"
 layout(set=0,binding=0) uniform accelerationStructureEXT staticScene;
 layout(set=0,binding=1) uniform accelerationStructureEXT dynamicScene;
-layout(push_constant) uniform Push { uint64_t field; uint pass,level; } push;
+layout(push_constant) uniform Push { uint64_t field; uint pass,level,steps; } push;
 const float maximumDraft=1.5,gravity=9.81;
 const float fades[4]=float[4](2.5,1.5,.5,.15); // ripples die soon, swell crosses a lake
 const int reach=6;
@@ -127,6 +128,24 @@ bool findDraft(ivec2 cell,float cellUnits,bool fresh) {
   }
   return abs(draft-before)>.002;
 }
+// Foam (0 to 1) lies in the word of the height the tracer reads.
+void addFoam(ivec2 cell,float amount) {
+  uint index=slotOf(cell,0u)*2u+1u;
+  vec2 v=unpackHalf2x16(cells.data[index]);
+  v.y=clamp(v.y+amount*(1-v.y),0.,1.);
+  cells.data[index]=packHalf2x16(v);
+}
+uint seed;
+float chance() {
+  seed=seed*747796405u+2891336453u;
+  uint v=((seed>>((seed>>28u)+4u))^seed)*277803737u;
+  return float((v>>22u)^v)*(1./4294967296.);
+}
+void throwSpray(vec2 place,float hard,float spread) {
+  WaterSpray spray=waterSpray(push.field);
+  uint slot=atomicAdd(spray.state.y,1u);
+  if(slot<waterThrows)spray.throws[slot]=vec4(place,hard,spread);
+}
 void gather(ivec2 first) {
   ivec2 corner=groupCorner-reach;
   // A group fills its cells and those around them, 400 by 64 threads.
@@ -160,13 +179,22 @@ void disturb(ivec2 cell,float cellUnits) {
   if(now>=unset)now=target;
   float next=mix(now,target,1-exp(-field.motion.x*30));
   store(cell,applied,next);
+  // What churns the water whitens it and throws drops.
+  float churn=abs(next-now)/field.motion.x*min(field.motion.z,1);
+  addFoam(cell,smoothstep(.4,3.5,churn)*field.motion.x*3);
+  float metres=cellUnits*field.motion.w;
+  if(field.uvAxes[1].w>0&&chance()<smoothstep(.9,4.,churn)*field.motion.x*metres*metres*16000*field.uvAxes[1].w)
+    throwSpray((vec2(cell)+chance())*cellUnits,min(churn,5.),cellUnits*2);
   float height=load(cell,heights)+(next-now)*field.motion.z,speed=load(cell,speeds);
   vec2 place=(vec2(cell)+.5)*cellUnits;
   for(uint i=0u;i<field.config.x;++i) {
     // A blast: a hole pushed in the surface and the ring around it, level overall.
     vec4 blast=field.impulses[i];
     float r=distance(place,blast.xy)/blast.z;
-    if(r<3&&impulseLevel(blast.z)==push.level)speed-=blast.w*(1-r*r)*exp(-r*r);
+    if(r<3&&impulseLevel(blast.z)==push.level) {
+      speed-=blast.w*(1-r*r)*exp(-r*r);
+      addFoam(cell,smoothstep(.1,1.5,blast.w)*exp(-r*r*.3));
+    }
   }
   store(cell,heights,height);store(cell,speeds,speed);
 }
@@ -214,11 +242,69 @@ void list(ivec2 first) {
   uint slot=atomicAdd(lists.groups[which].x,1u);
   lists.tiles[waterListStart(which)+slot]=t.y<<16|t.x;
 }
+// The drops: each flies on until it meets the water again. Those that a throw
+// or a blast makes this frame take the oldest ones' places.
+uint blastDrops(uint i) {
+  vec4 blast=field.impulses[i];
+  return uint(clamp(blast.w*blast.z*field.motion.w*400,40.,3000.)*min(field.uvAxes[1].w,2.));
+}
+uint thrown(WaterSpray spray) {
+  uint count=min(spray.state.y,waterThrows);
+  if(field.uvAxes[1].w>0)for(uint i=0u;i<field.config.x;++i)count+=blastDrops(i);
+  return min(count,waterDrops);
+}
+void fly() {
+  WaterSpray spray=waterSpray(push.field);
+  uint i=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;
+  seed=i*2654435769u^field.config.w*1597334677u;chance();
+  uint up=field.config.y,place=(i+waterDrops-spray.state.x)%waterDrops;
+  float units=1/field.motion.w,seconds=field.motion.x*float(push.steps);
+  WaterDrop drop=spray.drops[i];
+  if(field.config.z!=0u)drop.motion.w=0;
+  if(place<thrown(spray)) {
+    uint throws=min(spray.state.y,waterThrows);
+    float turn=chance()*6.2831853,out_=sqrt(chance()),rise,wide;
+    vec2 at,way=vec2(cos(turn),sin(turn));
+    if(place<throws) {
+      vec4 t=spray.throws[place];
+      at=t.xy+way*out_*t.w;
+      rise=sqrt(t.z)*(.3+1.4*pow(chance(),2));wide=rise*.6*chance();
+    } else {
+      place-=throws;uint b=0u;
+      while(b+1u<field.config.x&&place>=blastDrops(b)){place-=blastDrops(b);++b;}
+      vec4 blast=field.impulses[b];
+      // A crown: from the rim outward, highest at the middle.
+      at=blast.xy+way*out_*blast.z*.8;
+      rise=sqrt(blast.w*max(blast.z*field.motion.w,.15))*(1.1-.6*out_)*(.7+1.6*chance());
+      wide=rise*(.15+.5*out_)*chance();
+    }
+    drop.place=vec4(fromPlane(at,field.height+waterWave(field,at,0u).z*units),4);
+    drop.motion=vec4(fromPlane(way*wide,rise)*units,mix(.0015,.009,pow(chance(),4))*units);
+  } else if(drop.motion.w>0) {
+    // Small drops are slowed by the air.
+    float slow=exp(-seconds*.0025/(drop.motion.w*field.motion.w));
+    drop.motion[up]-=gravity*units*seconds;
+    drop.motion.xyz*=slow;
+    drop.place.xyz+=drop.motion.xyz*seconds;
+    drop.place.w-=seconds;
+    vec2 at=waterPlaneAxes(drop.place.xyz,up);
+    if(drop.place.w<=0||(drop.motion[up]<0&&drop.place[up]<field.height+waterWave(field,at,0u).z*units))drop.motion.w=0;
+  }
+  spray.drops[i]=drop;
+}
 void main() {
   n=waterSide(push.level);
   cells=waterCells(push.field,push.level);
   ivec2 first=waterWindow(field.windows,push.level);
+  if(push.pass==7u) { fly(); return; }
+  if(push.pass==8u) {
+    WaterSpray spray=waterSpray(push.field);
+    if(gl_LocalInvocationIndex==0u)spray.state.x=(spray.state.x+thrown(spray))%waterDrops;
+    return;
+  }
   if(push.pass>=5u) { list(first); return; }
+  seed=uint(gl_GlobalInvocationID.x*8191u+gl_LocalInvocationIndex)*2654435769u^field.config.w*1597334677u^push.level<<20;
+  float frameSeconds=field.motion.x*float(push.steps);
   WaterLists lists=WaterLists(push.field+waterListsAt);
   uint listed=lists.tiles[waterListStart(push.pass==0u?push.level:waterLevels+push.level)+gl_WorkGroupID.x];
   groupCorner=first+ivec2(listed&0xffffu,listed>>16)*8;
@@ -259,6 +345,16 @@ void main() {
     vec2 self=around(0,0),l=around(-1,0),r=around(1,0),d=around(0,-1),u=around(0,1);
     l.x=mix(self.x,l.x,l.y);r.x=mix(self.x,r.x,r.y);d.x=mix(self.x,d.x,d.y);u.x=mix(self.x,u.x,u.y);
     vec2 slope=clamp(vec2(r.x-l.x,u.x-d.x)/(2*cellMeters),-.8,.8);
+    // Foam: where a wave is steep enough to break, and where water moves on a
+    // shore; thick foam goes in seconds, its lace lingers.
+    float foam=unpackHalf2x16(cells.data[slotOf(cell,0u)*2u+1u]).y,moving=abs(load(cell,speeds));
+    float depth=unpackHalf2x16(cells.data[slotOf(cell,drafts)]).y,sides=l.y+r.y+d.y+u.y;
+    float steep=smoothstep(.22,.5,length(slope));
+    float shore=depth<0?0:(1-smoothstep(.05,.35,depth)+(4-sides)*.35)*smoothstep(.04,.25,moving);
+    foam+=(steep*3+min(shore,1)*2.5)*frameSeconds*(1-foam);
+    foam*=exp(-frameSeconds*(.05+.1*foam));
+    if(foam<.02||self.y<=0)foam=0;
+    if(foam>0)atomicOr(stirred,1u);
     if(abs(self.x)>cellMeters*.002||abs(load(cell,speeds))>cellMeters*.01)atomicOr(stirred,1u);
     barrier();
     uint before=cells.data[tile],after=stirred!=0u?awakeFrames:before>0u?before-1u:0u;
@@ -271,7 +367,7 @@ void main() {
     }
     uint index=slotOf(cell,0u)*2u;
     cells.data[index]=packHalf2x16(slope);
-    cells.data[index+1u]=floatBitsToUint(self.x);
+    cells.data[index+1u]=packHalf2x16(vec2(self.x,after==0u?0:foam));
     if(gl_LocalInvocationIndex==0u)cells.data[tile]=after;
   }
 }

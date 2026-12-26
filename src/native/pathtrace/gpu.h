@@ -1113,7 +1113,7 @@ namespace remix {
     } water;
     scene::WaterBodies waterBodies; // prepareScene's thread
     bool waterPipeline();
-    VkDeviceAddress waterMeshField(uint32_t slot);
+    VkDeviceAddress waterMeshField(uint32_t slot, bool spray);
     bool configureWater(VkCommandBuffer command, Frame &frame, const TraceOptions &options,
                         const RasterRenderer &resources);
     void recordWater(VkCommandBuffer command);
@@ -1485,7 +1485,7 @@ namespace remix {
     struct SkinJob {
       VkDeviceAddress source = 0, weights = 0, indices = 0, bones = 0, positions = 0, target = 0;
       uint32_t count = 0, bonesPerVertex = 0;
-      VkDeviceAddress water = 0; // the water its mesh lies on (waterMeshField)
+      VkDeviceAddress water = 0; // the water its mesh lies on (waterMeshField); + 1: its spray's
     };
     static_assert(sizeof(SkinJob) == 64);
     VkPipelineLayout skinLayout = VK_NULL_HANDLE;

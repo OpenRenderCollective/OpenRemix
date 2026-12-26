@@ -2589,7 +2589,7 @@ namespace remix {
     if (options.waterWaves && !g.software && !options.accumulate && resources.cameraValid()) {
       const auto eye = scene::inverse(resources.view());
       water = g.waterBodies.update(resources, eye.data() + 12, std::min(options.volumetricUpAxis, 2u),
-                                   std::max(options.sceneScale, 1e-6f));
+                                   std::max(options.sceneScale, 1e-6f), options.waterSpray > 0);
     }
     scene::TraceFrame frame;
     if (profile) {

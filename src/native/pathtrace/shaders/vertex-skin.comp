@@ -42,10 +42,36 @@ float waterCover(WaterField field,vec2 place) {
 float waterHeight(WaterField field,vec2 place,uint first) {
   return waterWave(field,place,first).z*waterCover(field,place);
 }
+// A drop of spray: a small octahedron, drawn out along its way.
+void placeDrop(uint i, vec3 corner) {
+  WaterField field = WaterField(job.water & ~1ul);
+  const WaterDrop drop = waterSpray(job.water & ~1ul).drops[i / 6u % waterDrops];
+  const uint up = field.config.y;
+  vec3 position = up == 2u ? vec3(field.mesh.xy, field.height) : up == 1u ? vec3(field.mesh.x, field.height, field.mesh.y) : vec3(field.height, field.mesh.xy);
+  vec3 normal = corner;
+  if (drop.motion.w > 0 && !any(isnan(drop.place)) && !any(isnan(drop.motion))) {
+    const float speed = length(drop.motion.xyz);
+    const vec3 along = speed > 1e-6 ? drop.motion.xyz / speed : vec3(0, 0, 1);
+    const vec3 side = normalize(cross(along, abs(along.z) < .9 ? vec3(0, 0, 1) : vec3(1, 0, 0)));
+    const mat3 basis = mat3(along, side, cross(along, side));
+    normal = basis * corner;
+    // No thinner than a pixel far off, and as long as it goes in a hundredth
+    // of a second.
+    const float radius = max(drop.motion.w, distance(waterPlaneAxes(drop.place.xyz, up), field.body.xy) * .0008);
+    position = drop.place.xyz + basis * (corner * vec3(radius + speed * .005, radius, radius));
+  }
+  Positions out_ = Positions(job.positions);
+  out_.f[3*i] = position.x; out_.f[3*i+1] = position.y; out_.f[3*i+2] = position.z;
+  Target(job.target).v[i] = Vertex(vec4(position, normal.x), vec4(0, 0, normal.yz), vec4(1));
+}
 void main() {
   const uint i = gl_GlobalInvocationID.x;
   if (i >= job.count) return;
   const Vertex v = Source(job.source).v[i];
+  if ((job.water & 1ul) != 0ul) {
+    placeDrop(i, v.position.xyz);
+    return;
+  }
   vec3 position = v.position.xyz, normal = vec3(v.position.w, v.uv.zw);
   if (job.bonesPerVertex != 0) {
     Floats weights = Floats(job.weights), bones = Floats(job.bones);

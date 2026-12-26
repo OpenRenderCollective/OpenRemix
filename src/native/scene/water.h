@@ -38,6 +38,9 @@ namespace remix::scene {
   inline constexpr float waterRingSpacing = .08f;
   inline constexpr float waterMeshReach = waterRingSpacing * waterRingCells / 2 * 16;
 
+  // The spray over a body: as many drops, octahedra that vertex-skin.comp places.
+  inline constexpr uint32_t waterDrops = 8192;
+
   // Water: a translucent body with Source's water normals.
   bool waterMaterial(const Material &material);
 
@@ -45,7 +48,8 @@ namespace remix::scene {
   public:
     // Finds the scene's water (every so often), picks the nearest bodies and
     // adds their meshes to the frame's draws.
-    WaterFrame update(NativeResources &resources, const float eye[3], uint32_t up, float metersPerUnit);
+    WaterFrame update(NativeResources &resources, const float eye[3], uint32_t up, float metersPerUnit,
+                      bool spray = false);
 
   private:
     struct Group { // level triangles of one material at one height
@@ -59,11 +63,13 @@ namespace remix::scene {
     void find(const NativeResources &resources, uint32_t up);
     static void cover(const Group &group, float metersPerUnit, WaterBody &body);
     std::shared_ptr<Mesh> mesh(uint32_t up, float metersPerUnit);
+    void addSpray(NativeResources &resources, const Draw &water);
 
     std::vector<Group> m_groups;
     std::array<WaterBody, waterSlots> m_bodies;
     std::array<uint64_t, waterSlots> m_hashes{};
-    std::shared_ptr<Mesh> m_mesh;
+    std::shared_ptr<Mesh> m_mesh, m_drops;
+    std::shared_ptr<Material> m_dropMaterial;
     uint32_t m_meshUp = 0;
     float m_meshUnits = 0;
     uint64_t m_updates = 0, m_generation = 0;

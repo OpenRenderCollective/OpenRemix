@@ -621,6 +621,7 @@ namespace remix {
       uint8_t backdrop = 0;
       // The moving mesh of a body of water (scene/water.h): its slot + 1. 0: none.
       uint32_t water = 0;
+      bool waterSpray = false; // the drops over it instead, which no ray meets
       // remixapi_InstanceInfoWoundCutEXT (null: none): cut away for every ray
       // and raster pass, evaluated at the mesh's own (bind pose) positions.
       std::shared_ptr<const WoundCut> wound;

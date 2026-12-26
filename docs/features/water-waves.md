@@ -23,6 +23,21 @@ normals (`remixapi_MaterialNormalEncodingEXT` 5), on level triangles.
 
 Static ground and walls return the waves; shallow water slows them.
 
+## Foam and spray
+
+- Water whitens where something churns it, under an explosion or a splash,
+  where a wave is steep enough to break, and where water moves on a shore. Thick
+  foam thins in some seconds; what is left opens into a lace that lingers. It lies in
+  the simulation's cells beside the height, and is drawn as an opaque white
+  surface with a procedural pattern (`water_waves.glsl` waterFoam), for camera
+  rays, the raster primary pass and bounces alike. It shades what lies below.
+- Drops fly up from the same places: 8192 a body, the oldest reused, simulated by
+  `water.comp` (fly) and placed by `vertex-skin.comp` as small octahedra drawn out
+  along their way. The raster primary pass alone draws them (`rasterPrimary`); no
+  ray meets them (`InstanceInput::rasterOnly`), so they show in no reflection
+  and cast no shadow. Rays through a refitted structure of thousands of
+  scattered drops took long enough to lose the device.
+
 ## How
 
 - `scene/water.h` finds the bodies of water, and adds to the frame's draws a
@@ -47,7 +62,7 @@ Static ground and walls return the waves; shallow water slows them.
 A body of water takes 44 MB of video memory, given back some seconds after it
 is out of reach. It needs hardware ray queries, and is off while accumulating.
 
-Measured in gm_construct's lake on an RTX 5070 (960x540 to 1920x1080, the
+Before foam and spray, measured in gm_construct's lake on an RTX 5070 (960x540 to 1920x1080, the
 mean frame with the waves on against off): 0.7 ms looking away, 1.8 to 2.5 ms
 calm, 2.0 ms wading, 2.7 to 3.5 ms with barrels towed through it. The
 simulation is 0.2 to 0.6 ms of that; the rest is tracing.
@@ -61,4 +76,6 @@ The camera's underwater medium still begins at the flat surface.
 | `waterWaveCell` | 0.015 | Metres a cell of the finest window (15 m wide; the others 31, 123 and 492 m). |
 | `waterWaveStrength` | 1 | How strongly things disturb the water. |
 | `waterWaveDamping` | 0.3 | How soon it calms, 1/s; ripples sooner, swell later. |
+| `waterFoam` | 1 | How much foam; 0: none. |
+| `waterSpray` | 1 | How much spray; 0: none. |
 | `waterWavePlayer` | 1 | The camera makes waves as a player standing there. |

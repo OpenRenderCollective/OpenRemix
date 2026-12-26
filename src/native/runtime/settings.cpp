@@ -522,6 +522,8 @@ namespace remix::config {
         TRACE(waterWaveCell, .005, .5);
         TRACE(waterWaveStrength, 0, 4);
         TRACE(waterWaveDamping, 0, 10);
+        TRACE(waterFoam, 0, 2);
+        TRACE(waterSpray, 0, 2);
         TRACE(iridescence, 0, 1);
         TRACE(subsurface, 0, 1);
         result.push_back(

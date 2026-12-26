@@ -217,7 +217,57 @@ namespace remix::scene {
     return m_mesh;
   }
 
-  WaterFrame WaterBodies::update(NativeResources &resources, const float eye[3], uint32_t up, float metersPerUnit) {
+  void WaterBodies::addSpray(NativeResources &resources, const Draw &water) {
+    if (!m_drops) {
+      auto surface = std::make_shared<Surface>();
+      surface->vertices.reserve(waterDrops * 6);
+      surface->indices.reserve(waterDrops * 24);
+      for (uint32_t drop = 0; drop < waterDrops; ++drop) {
+        const uint32_t base = drop * 6;
+        for (int c = 0; c < 6; ++c) {
+          Vertex v{};
+          v.position[c / 2] = v.normal[c / 2] = c % 2 ? -1.f : 1.f;
+          std::fill_n(v.color, 4, 1.f);
+          surface->vertices.push_back(v);
+        }
+        for (uint32_t face = 0; face < 8; ++face) {
+          const uint32_t x = base + (face & 1), y = base + 2 + (face >> 1 & 1), z = base + 4 + (face >> 2);
+          const bool turned = ((face & 1) + (face >> 1 & 1) + (face >> 2)) % 2;
+          for (uint32_t i : {x, turned ? z : y, turned ? y : z})
+            surface->indices.push_back(i);
+        }
+      }
+      surface->bonesPerVertex = 1;
+      surface->weights.assign(surface->vertices.size(), 1.f);
+      surface->bones.assign(surface->vertices.size(), 0u);
+      m_drops = std::make_shared<Mesh>();
+      m_drops->surfaces.push_back(std::move(surface));
+      m_dropMaterial = std::make_shared<Material>();
+      m_dropMaterial->pbr = true;
+      m_dropMaterial->roughness = .12f;
+      auto pale = std::make_shared<Texture>();
+      pale->pixels = {1, 1, true, {{205, 212, 216, 255}}};
+      pale->hash = pale->fingerprint();
+      m_dropMaterial->texture = std::move(pale);
+    }
+    Draw draw;
+    draw.mesh = m_drops;
+    draw.surface = m_drops->surfaces.front();
+    draw.material = m_dropMaterial;
+    draw.instanceId = water.instanceId + 0x100;
+    draw.indexCount = uint32_t(draw.surface->indices.size());
+    draw.classification = 1;
+    draw.rasterVisible = false;
+    draw.doubleSided = true;
+    draw.cameraOnly = true;
+    draw.bones = water.bones; // (it moves every frame)
+    draw.water = water.water;
+    draw.waterSpray = true;
+    resources.addDraw(std::move(draw));
+  }
+
+  WaterFrame WaterBodies::update(NativeResources &resources, const float eye[3], uint32_t up, float metersPerUnit,
+                                 bool spray) {
     if (m_updates++ % findEvery == 0)
       find(resources, up);
     uint32_t flat[2];
@@ -289,6 +339,8 @@ namespace remix::scene {
       // Unused by skinning, and different every frame: it moves every frame.
       bone[3] = float(m_updates & 0xffff);
       draw.bones = std::move(bones);
+      if (spray)
+        addSpray(resources, draw);
       resources.addDraw(std::move(draw));
     }
     frame.bodies = m_bodies;

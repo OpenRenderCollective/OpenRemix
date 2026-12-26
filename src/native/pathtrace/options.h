@@ -596,6 +596,8 @@ namespace remix {
     // disturb it, how soon it calms (1/s), and the player under the camera.
     bool waterWaves = true, waterWavePlayer = true;
     float waterWaveCell = .015f, waterWaveStrength = 1, waterWaveDamping = .3f;
+    // Foam where the water is churned or breaks, and the drops thrown up (0: none).
+    float waterFoam = 1, waterSpray = 1;
     // Thin-film iridescence of materials that have it (remixapi_MaterialIridescenceEXT).
     bool iridescence = true;
     // Subsurface scattering of materials that have it (remixapi_MaterialSubsurfaceEXT).
