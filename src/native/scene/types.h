@@ -367,6 +367,11 @@ namespace remix {
         // the scattering by its colour.
         float coatTangentRotation = 0, scatterAnisotropy = 0;
         std::shared_ptr<Texture> coatTangentTexture, indexTexture, transmissionTexture, scatterTexture;
+        // remixapi_MaterialDetailNormalEXT: a detail normal map tiled
+        // triplanar in object space, detailRepeats per unit, tilting the
+        // coat's normal by detailCoat and the base's by detailBase.
+        std::shared_ptr<Texture> detailNormalTexture;
+        float detailRepeats = 0, detailCoat = 0, detailBase = 0;
         bool operator==(const OpenPbr &) const = default;
       } openPbr;
       float emission[3] = {};

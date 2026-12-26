@@ -615,6 +615,21 @@ namespace remix {
         outs[i][1] = colors[i]->y;
         outs[i][2] = colors[i]->z;
       }
+      if (const auto *detail = static_cast<const remixapi_MaterialDetailNormalEXT *>(
+              extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_DETAIL_NORMAL_EXT))) {
+        const float scalars[] = {detail->repeatsPerUnit, detail->coatStrength, detail->baseStrength};
+        finite(scalars, 3);
+        if (!(detail->repeatsPerUnit > 0) || !unit(detail->coatStrength) || !unit(detail->baseStrength))
+          throw invalid;
+        out.detailNormalTexture = dataTexturePath(detail->texture);
+        if (out.detailNormalTexture && (detail->coatStrength > 0 || detail->baseStrength > 0)) {
+          out.detailRepeats = detail->repeatsPerUnit;
+          out.detailCoat = detail->coatStrength;
+          out.detailBase = detail->baseStrength;
+        } else {
+          out.detailNormalTexture.reset();
+        }
+      }
     }
     material->pbr = material->transmittanceDistance > 0 || material->openPbr.enabled ||
                     (opaque && (pbr ? pbr->enabled != 0
