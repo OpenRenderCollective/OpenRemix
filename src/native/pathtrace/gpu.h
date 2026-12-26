@@ -336,11 +336,16 @@ namespace remix::trace::detail {
     // hold the uint64 device address of PsrShadeQueue (0: none).
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
+    // Compacted fallback pixel list written by sharcIndirectFastTemporal and
+    // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
+    uint64_t indirectFallback = 0;
+    uint32_t indirectFallbackPad[2] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
                 offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 144);
+                offsetof(Frame, indirectFallback) == 3456 + volumeShaftSlots * 80 + 144 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -524,9 +529,15 @@ namespace remix {
       VkPipeline wavefront[wavefrontKernels] = {};
       std::unique_ptr<Buffer> paths;
       bool wavefrontActive = false, wavefrontFailed = false;
+      // Lean bounce-1 SHARC fast-path kernel + compacted fallback pixel list
+      // (16-byte VkDispatchIndirectCommand+count header + 4 bytes/pixel).
+      VkPipeline fastPipeline = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> fallback;
+      bool fastActive = false, fastFailed = false;
     } indirectPass;
     void configureIndirect(Frame &frame, const TraceOptions &options, bool querySharc);
     void configureWavefront(Frame &frame, const TraceOptions &options);
+    void configureIndirectFast(Frame &frame, const TraceOptions &options, bool querySharc);
     // Whether the separate indirect pass is built for these options.
     bool indirectPlanned(const TraceOptions &options) const {
       return indirectPass.mode != 0 && !indirectPass.failed && options.bounces != 0 && !options.sparseRendering;
