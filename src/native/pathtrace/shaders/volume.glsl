@@ -220,7 +220,7 @@ float rasterShadowLayer(accelerationStructureEXT scene,vec3 origin,vec3 directio
     if(enableDecals&&decalSurface(s))continue;
     if((s.state.w&4)==0&&rayQueryGetIntersectionFrontFaceEXT(query,false)==fromOutside)continue;
     if((s.state.w&2)!=0)continue;
-    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
+    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false))continue;
     rayQueryConfirmIntersectionEXT(query);
   }
   return rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT?rayQueryGetIntersectionTEXT(query,true):maximum;

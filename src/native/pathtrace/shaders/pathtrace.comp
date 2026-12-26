@@ -253,10 +253,13 @@ vec4 albedo(Surface s, uint triangle, vec2 bary) {
 }
 // W of the last wounded candidate tested (queryScene keeps it for its hit).
 float candidateWound=0;
-bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
+// moving: a ray along the camera's line of sight, which meets the water's
+// moving mesh where there is one; every other ray meets its flat surface.
+bool acceptCandidate(Surface s,uint triangle,vec2 bary,vec3 origin,vec3 direction,bool moving) {
   if((frame.target.z&16u)!=0u)return true; // traversalDebug 2
-  // Water: the moving mesh or the flat surface, not both (water_waves.glsl).
-  if(waterSurface(s)&&!waterShows(s,triangle,bary))return false;
+  if(waterSurface(s)) {
+    if(moving?!waterShows(s,triangle,bary):!waterCrossed(s,origin,direction[uint(frame.upAxis)]>0))return false;
+  }
   // A wound cut (remixapi_InstanceInfoWoundCutEXT) holes the surface for every ray.
   if(s.textureState.y!=0u&&woundAt(s,triangle,bary,candidateWound))return false;
   if(s.state.y==7&&!coverageBlended(s))return true;
@@ -549,7 +552,8 @@ void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, ino
       if(abs(dot(direction,n))*t<=originPaint*length(n))continue;
     }
     profileAlpha(s,0);
-    if (acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false))) {
+    if (acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),
+                        origin,direction,(traceMask&cameraOnlyInstanceMask)!=0u)) {
       rayQueryConfirmIntersectionEXT(query);
       confirmedT=rayQueryGetIntersectionTEXT(query,false);
       if(s.textureState.y!=0u){woundT=rayQueryGetIntersectionTEXT(query,false);wound=candidateWound;}
@@ -1228,7 +1232,7 @@ void tieScene(accelerationStructureEXT scene,vec3 origin,vec3 direction,float t,
     Surface s=surfaces[key.x];
     s.indices=s.traceIndices;
     if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false))continue;
-    if(!acceptCandidate(s,key.y,rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
+    if(!acceptCandidate(s,key.y,rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,true))continue;
     found=true;next=key;
   }
 }
@@ -5646,7 +5650,7 @@ bool volumeShaftBlockedIn(accelerationStructureEXT scene,vec3 origin,vec3 direct
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue;
     if((s.state.w&2)!=0)continue;
-    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
+    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false))continue;
     rayQueryConfirmIntersectionEXT(query);
   }
   return rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT;

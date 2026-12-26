@@ -183,6 +183,8 @@ const uint viewModelInstanceMask=64u;
 const uint reflectionOnlyInstanceMask=16u;
 const uint reflectionOnlyBlendedInstanceMask=2u;
 const uint blendedInstanceMask=4u;
+// Only camera rays meet these (portal openings, the water's moving mesh).
+const uint cameraOnlyInstanceMask=128u;
 // Set when the camera's primary surface is a view model: the rays of its path
 // see view models too (they shadow themselves); every other ray passes them.
 bool viewModelPath=false;

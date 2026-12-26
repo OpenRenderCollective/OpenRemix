@@ -37,12 +37,20 @@ Static ground and walls return the waves; shallow water slows them.
   draws a V. Tiles of 8 x 8 cells sleep where the water is level; there the
   scene is looked at every fourth frame.
 - `shaders/vertex-skin.comp` places the mesh's vertices on last frame's waves.
-  Every ray, and the raster primary pass, then takes the mesh where it stands
-  in and the flat surface elsewhere (`shaders/water_waves.glsl` waterShows).
+  Camera rays and the raster primary pass take the mesh where it stands in and
+  the flat surface elsewhere (`shaders/water_waves.glsl` waterShows). Bounce,
+  reflection and shadow rays pass the mesh and meet the flat surface, shaded
+  with the waves; one that starts in a trough or a crest does not cross the
+  surface between it and the flat one (waterCrossed).
   The mesh lies level along the rim of what it covers, where the two meet.
 
 A body of water takes 44 MB of video memory, given back some seconds after it
 is out of reach. It needs hardware ray queries, and is off while accumulating.
+
+Measured in gm_construct's lake on an RTX 5070 (960x540 to 1920x1080, the
+mean frame with the waves on against off): 0.7 ms looking away, 1.8 to 2.5 ms
+calm, 2.0 ms wading, 2.7 to 3.5 ms with barrels towed through it. The
+simulation is 0.2 to 0.6 ms of that; the rest is tracing.
 The camera's underwater medium still begins at the flat surface.
 
 ## Settings (`rtx.native.pathtrace.`)

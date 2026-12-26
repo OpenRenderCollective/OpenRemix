@@ -19,8 +19,13 @@ namespace remix {
       return VkDeviceSize(side) * side * 24 + VkDeviceSize(side / 8) * (side / 8) * 4;
     }
     static_assert(waterLevelBytes(1024) == 25231360 && waterLevelBytes(512) == 6307840);
-    constexpr VkDeviceSize waterBytes =
+    // water.comp WaterLists: eight indirect dispatches, then the tiles' lists.
+    constexpr VkDeviceSize waterListsAt =
         waterHeaderBytes + waterLevelBytes(1024) + (waterLevels - 1) * waterLevelBytes(512);
+    static_assert(waterListsAt == 44158976);
+    constexpr uint32_t waterTiles = 128 * 128 + (waterLevels - 1) * 64 * 64;
+    static_assert(waterTiles == 28672);
+    constexpr VkDeviceSize waterBytes = waterListsAt + 2 * waterLevels * 16 + 2 * waterTiles * 4;
 
     struct WaterHeader {
       uint64_t next;
@@ -132,7 +137,8 @@ namespace remix {
       b.idle = 0;
       if (!b.cells) {
         try {
-          b.cells = buffer(waterBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+          b.cells = buffer(waterBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
         } catch (VkResult error) {
           if (error == VK_ERROR_DEVICE_LOST)
             throw;
@@ -202,6 +208,10 @@ namespace remix {
           vkCmdUpdateBuffer(command, b.cells->handle, waterMaskBytes, body.mask->size() * 4, body.mask->data());
       }
       vkCmdUpdateBuffer(command, b.cells->handle, 0, sizeof(header), &header);
+      uint32_t groups[2 * waterLevels][4];
+      for (auto &g : groups)
+        g[0] = 0, g[1] = g[2] = 1, g[3] = 0;
+      vkCmdUpdateBuffer(command, b.cells->handle, waterListsAt, sizeof(groups), groups);
       b.valid = true;
       b.cell = cell;
       b.meshed = false;
@@ -222,6 +232,7 @@ namespace remix {
     gpu::GpuScope scope(command, "Water waves");
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, w.simulate);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, w.layout, 0, 1, &set, 0, nullptr);
+    // Passes 5 and 6 go over every tile and list the ones the others run on.
     const auto pass = [&](uint32_t which) {
       for (const auto &b : w.bodies)
         for (uint32_t level = 0; b.valid && level < waterLevels; ++level) {
@@ -230,12 +241,18 @@ namespace remix {
             uint32_t pass, level;
           } push = {b.cells->address, which, level};
           vkCmdPushConstants(command, w.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-          vkCmdDispatch(command, waterSide[level] / 8, waterSide[level] / 8, 1);
+          if (which >= 5)
+            vkCmdDispatch(command, waterSide[level] / 64, waterSide[level] / 64, 1);
+          else
+            vkCmdDispatchIndirect(command, b.cells->handle, waterListsAt + ((which ? waterLevels : 0) + level) * 16);
         }
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
     };
+    pass(5); // the tiles to look into
     pass(0); // what is in the water
+    pass(6); // the tiles to simulate
     pass(1); // how that changed
     for (uint32_t step = 0; step < w.steps; ++step) {
       pass(2);

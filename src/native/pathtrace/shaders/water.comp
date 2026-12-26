@@ -6,7 +6,9 @@
 // ripples, and a boat's V. What is in the water comes from the scene itself,
 // a ray down from the surface at each cell: from inside something, the ray
 // meets the far side of its hull, that deep below the surface.
-// Tiles of 8 x 8 cells (a group each) sleep where the water is still.
+// Tiles of 8 x 8 cells (a group each) sleep where the water is still: each
+// frame lists those to look into, then those to simulate, and the passes run
+// over the lists (water.cpp).
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
@@ -25,11 +27,19 @@ const int reach=6;
 const uint side=20u; // a group's cells and `reach` around them
 shared vec2 near[side*side]; // what a pass reads around a cell; y 0: no water there
 shared uint stirred;
-shared bool groupAwake;
+// After the last window: the indirect dispatches of eight lists (four windows
+// to look into, four to simulate), and the lists: a tile's place in its window.
+layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterLists { uvec4 groups[8]; uint tiles[]; };
+const uint64_t waterListsAt=44158976ul;
+uint waterListStart(uint which) {
+  uint level=which&3u;
+  return (which>>2)*28672u+(level==0u?0u:16384u+(level-1u)*4096u);
+}
 
 WaterField field=WaterField(push.field);
 WaterCells cells;
 uint n;
+ivec2 groupCorner;
 // A window's arrays, after the two words a cell the tracer reads.
 uint slotOf(ivec2 cell,uint array) {
   uvec2 c=uvec2(cell)&(n-1u);
@@ -118,7 +128,7 @@ bool findDraft(ivec2 cell,float cellUnits,bool fresh) {
   return abs(draft-before)>.002;
 }
 void gather(ivec2 first) {
-  ivec2 corner=first+ivec2(gl_WorkGroupID.xy)*8-reach;
+  ivec2 corner=groupCorner-reach;
   // A group fills its cells and those around them, 400 by 64 threads.
   for(uint i=gl_LocalInvocationIndex;i<side*side;i+=64u) {
     ivec2 cell=corner+ivec2(i%side,i/side);
@@ -177,37 +187,57 @@ void pull(ivec2 cell,float cellMeters,float damping) {
   }
   store(cell,speeds,speed);
 }
+// (Windows move by whole tiles.)
+bool freshTile(ivec2 corner) {
+  return field.config.z!=0u||!inWindow(corner,waterWindow(field.previousWindows,push.level));
+}
+bool struck(ivec2 corner,float cellUnits) {
+  vec2 middle=(vec2(corner)+4)*cellUnits;
+  for(uint i=0u;i<field.config.x;++i)
+    if(impulseLevel(field.impulses[i].z)==push.level&&
+       distance(middle,field.impulses[i].xy)<3*field.impulses[i].z+6*cellUnits)return true;
+  return false;
+}
+// One thread a tile: passes 5 and 6 fill the lists of pass 0 and of the others.
+void list(ivec2 first) {
+  uvec2 t=gl_GlobalInvocationID.xy;
+  ivec2 corner=first+ivec2(t)*8;
+  bool wanted=awake(corner,first);
+  if(push.pass==5u&&!wanted) {
+    // Still water is looked at every fourth frame.
+    ivec2 place=corner>>3;
+    wanted=((uint(place.x)+uint(place.y)*2u+field.config.w)&3u)==0u||freshTile(corner)||struck(corner,field.cells[push.level]);
+  }
+  if(!wanted)return;
+  WaterLists lists=WaterLists(push.field+waterListsAt);
+  uint which=(push.pass-5u)*waterLevels+push.level;
+  uint slot=atomicAdd(lists.groups[which].x,1u);
+  lists.tiles[waterListStart(which)+slot]=t.y<<16|t.x;
+}
 void main() {
   n=waterSide(push.level);
   cells=waterCells(push.field,push.level);
-  ivec2 first=waterWindow(field.windows,push.level),cell=first+ivec2(gl_GlobalInvocationID.xy),corner=first+ivec2(gl_WorkGroupID.xy)*8;
+  ivec2 first=waterWindow(field.windows,push.level);
+  if(push.pass>=5u) { list(first); return; }
+  WaterLists lists=WaterLists(push.field+waterListsAt);
+  uint listed=lists.tiles[waterListStart(push.pass==0u?push.level:waterLevels+push.level)+gl_WorkGroupID.x];
+  groupCorner=first+ivec2(listed&0xffffu,listed>>16)*8;
+  ivec2 cell=groupCorner+ivec2(gl_LocalInvocationID.xy),corner=groupCorner;
   float cellUnits=field.cells[push.level],cellMeters=cellUnits*field.motion.w;
   uint tile=waterTile(corner,n);
-  // One thread decides for its group: another group may be writing the tile beside it.
-  if(gl_LocalInvocationIndex==0u)groupAwake=awake(corner,first);
-  barrier();
-  bool busy=groupAwake;
   if(push.pass==0u) {
     if(gl_LocalInvocationIndex==0u)stirred=0u;
     barrier();
-    // (Windows move by whole tiles.)
-    bool fresh=field.config.z!=0u||!inWindow(corner,waterWindow(field.previousWindows,push.level));
-    // Still water is looked at every fourth frame.
-    ivec2 t=corner>>3;
-    if(fresh||busy||((uint(t.x)+uint(t.y)*2u+field.config.w)&3u)==0u)
-      if(findDraft(cell,cellUnits,fresh))atomicOr(stirred,1u);
+    bool fresh=freshTile(corner);
+    if(findDraft(cell,cellUnits,fresh))atomicOr(stirred,1u);
     barrier();
     if(gl_LocalInvocationIndex==0u) {
-      vec2 middle=(vec2(corner)+4)*cellUnits;
-      for(uint i=0u;i<field.config.x;++i)
-        if(impulseLevel(field.impulses[i].z)==push.level&&
-           distance(middle,field.impulses[i].xy)<3*field.impulses[i].z+6*cellUnits)stirred=1u;
+      if(struck(corner,cellUnits))stirred=1u;
       // A new tile runs twice: it learns what stands in it already.
       cells.data[tile]=stirred!=0u?awakeFrames:fresh?2u:cells.data[tile];
     }
     return;
   }
-  if(!busy)return;
   // The window's rim lets waves out instead of sending them back.
   ivec2 rim=min(cell-first,first+int(n)-1-cell);
   float inside=float(min(rim.x,rim.y));

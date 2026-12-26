@@ -275,6 +275,9 @@ namespace remix::scene {
       draw.instanceId = 0x5741544552000001ull + slot; // "WATER"
       draw.classification = 1;
       draw.rasterVisible = false;
+      // Bounce, reflection and shadow rays meet the flat surface instead
+      // (water_waves.glsl): one surface to test, and a much cheaper one.
+      draw.cameraOnly = true;
       draw.doubleSided = true;
       draw.model = identity();
       draw.water = slot + 1;

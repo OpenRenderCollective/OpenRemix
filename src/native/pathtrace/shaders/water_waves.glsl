@@ -8,7 +8,9 @@
 //
 // A mesh around the camera (scene/water.h) rises and falls with the waves
 // (vertex-skin.comp). Where it is shown it takes the flat surface's place:
-// every ray's candidate test keeps one of the two (waterShows).
+// the camera's rays test which of the two is there (waterShows). Every other
+// ray passes the mesh (cameraOnlyInstanceMask) and meets the flat surface,
+// shaded with the waves all the same (waterNormal, waterCrossed).
 layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterField {
   uint64_t next; // the next body's (0: none)
   float height,tolerance; // of the plane, and how far from it a hit is the flat surface's (world units)
@@ -103,6 +105,19 @@ bool waterShows(Surface s,uint triangle,vec2 bary) {
   vec3 p=s.vertices.v[s.indices.i[base]].position.xyz*(1-bary.x-bary.y)+
          s.vertices.v[s.indices.i[base+1u]].position.xyz*bary.x+s.vertices.v[s.indices.i[base+2u]].position.xyz*bary.y;
   return waterShowsAt(s,(s.model*vec4(p,1)).xyz);
+}
+// Whether a ray from `origin` that meets the flat surface s crosses the water:
+// not where it starts between the two, in a trough or a crest, on the side of
+// the waves it is going to (as from the mesh itself).
+bool waterCrossed(Surface s,vec3 origin,bool upward) {
+  if(frame.waterField==0ul)return true;
+  WaterField field=WaterField(frame.waterField);
+  vec3 low=(s.model*vec4(s.vertices.v[s.indices.i[0]].position.xyz,1)).xyz;
+  if(!waterAt(s,low,field))return true;
+  float height=(origin[field.config.y]-field.height)*field.motion.w;
+  if(abs(height)>.8||upward!=(height<0))return true;
+  float wave=waterWave(field,waterPlaneAxes(origin,field.config.y),0u).z,near=.01+.25*abs(wave);
+  return upward?height<wave-near:height>wave+near;
 }
 // A water surface's normal with its waves. n: its normal map's, on wo's side.
 vec3 waterNormal(Surface s,vec3 p,vec3 n,vec3 wo) {
