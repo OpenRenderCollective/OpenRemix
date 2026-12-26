@@ -34,7 +34,7 @@ namespace {
 
   // Browser filter & selection state.
   char s_searchFilter[64] = {};
-  int s_filterMode = 0; // 0: All, 1: Edited
+  int s_filterMode = 0; // 0: All, 1: Edited, 2: Hidden
   float s_thumbSize = 80.0f;
   uint64_t s_selectedHash = 0;
   bool s_scrollToSelected = false;
@@ -356,7 +356,7 @@ namespace {
       ov.surfaceMode = MaterialOverride::SurfaceMode::Opaque;
       ov.forcePbr = true;
       ov.roughnessScale = 0.f;
-      ov.roughnessBias = 0.02f;
+      ov.roughnessBias = 0.f;
       ov.metallicScale = 0.f;
       ov.metallicBias = 1.0f;
     });
@@ -970,13 +970,13 @@ namespace remix {
         s_editor.pickedMarker = hit;
         s_editor.hasPickedMarker = true;
         char buf[160];
-        std::snprintf(buf, sizeof(buf), "picked 0x%016" PRIX64 " (layer %zu/%zu, dist %.1f%s)", hit.textureHash,
+        std::snprintf(buf, sizeof(buf), "Picked 0x%016" PRIX64 " (layer %zu/%zu, dist %.1f%s)", hit.textureHash,
                       s_editor.lastHitIndex + 1, s_editor.lastHits.size(), hit.distance,
                       hit.translucent ? ", translucent" : "");
         s_editor.status = buf;
       } else {
         s_editor.hasPickedMarker = false;
-        s_editor.status = "no pickable surface under cursor";
+        s_editor.status = "No pickable surface under cursor";
       }
     }
 
@@ -1018,6 +1018,7 @@ namespace remix {
       uint64_t hash = 0;
       std::shared_ptr<scene::Texture> texture;
       bool edited = false;
+      bool hidden = false;
     };
 
     std::vector<TextureItem> items;
@@ -1035,15 +1036,30 @@ namespace remix {
           combined[h] = std::move(tex);
       }
     }
+    // Include materials keyed by sourceHash that lack a standalone albedo
+    // entry (e.g. water bodies, refract glass), using their normal map as
+    // the preview texture when present.
+    for (const auto &[handle, mat] : m_raster.materials()) {
+      if (!mat || !mat->sourceHash || combined.find(mat->sourceHash) != combined.end())
+        continue;
+      if (mat->texture)
+        combined[mat->sourceHash] = mat->texture;
+      else if (mat->normalTexture)
+        combined[mat->sourceHash] = mat->normalTexture;
+    }
 
     size_t editedCount = 0;
+    size_t hiddenCount = 0;
     for (const auto &[hash, tex] : combined) {
       if (!tex)
         continue;
       const bool edited = s_editor.isEdited(hash);
+      const bool hidden = m_raster.isTextureHidden(hash);
       if (edited)
         ++editedCount;
-      items.push_back({hash, tex, edited});
+      if (hidden)
+        ++hiddenCount;
+      items.push_back({hash, tex, edited, hidden});
     }
 
     std::sort(items.begin(), items.end(), [](const TextureItem &a, const TextureItem &b) { return a.hash < b.hash; });
@@ -1069,7 +1085,7 @@ namespace remix {
         if (ImGui::SmallButton("Create mod")) {
           const std::string err = usd::createMod(quickModName);
           if (err.empty()) {
-            s_editor.status = "created mod \"" + std::string(quickModName) + "\" (mod.usda)";
+            s_editor.status = "Created mod \"" + std::string(quickModName) + "\" (mod.usda)";
             quickModName[0] = '\0';
           } else {
             s_editor.status = err;
@@ -1147,7 +1163,7 @@ namespace remix {
       s_editor.edits = s_editor.saved;
       s_editor.dirtySync = true;
       syncMaterialEditorOverrides();
-      s_editor.status = "discarded unsaved material edits";
+      s_editor.status = "Discarded unsaved material edits";
     }
     ImGui::EndDisabled();
 #endif
@@ -1181,6 +1197,10 @@ namespace remix {
       char edtLabel[32];
       std::snprintf(edtLabel, sizeof(edtLabel), "Edited (%zu)", editedCount);
       ImGui::RadioButton(edtLabel, &s_filterMode, 1);
+      ImGui::SameLine();
+      char hidLabel[32];
+      std::snprintf(hidLabel, sizeof(hidLabel), "Hidden (%zu)", hiddenCount);
+      ImGui::RadioButton(hidLabel, &s_filterMode, 2);
 
       ui::SliderFloat("Size", &s_thumbSize, 48.0f, 160.0f, "%.0f px");
 
@@ -1189,6 +1209,8 @@ namespace remix {
       displayItems.reserve(items.size());
       for (const auto &item : items) {
         if (s_filterMode == 1 && !item.edited)
+          continue;
+        if (s_filterMode == 2 && !item.hidden)
           continue;
         if (!matchesSearch(item.hash, s_searchFilter))
           continue;
@@ -1209,7 +1231,9 @@ namespace remix {
       for (size_t i = 0; i < displayItems.size(); ++i) {
         const auto &item = *displayItems[i];
         const float aspect =
-            float(std::max(1u, item.texture->pixels.width)) / float(std::max(1u, item.texture->pixels.height));
+            item.texture
+                ? float(std::max(1u, item.texture->pixels.width)) / float(std::max(1u, item.texture->pixels.height))
+                : 1.0f;
         const ImVec2 extent(aspect >= 1.0f ? s_thumbSize : s_thumbSize * aspect,
                             aspect <= 1.0f ? s_thumbSize : s_thumbSize / aspect);
 
@@ -1218,7 +1242,7 @@ namespace remix {
         const ImVec2 padding = ImGui::GetStyle().FramePadding;
         const ImVec2 cell(extent.x + padding.x * 2, extent.y + padding.y * 2);
         ImTextureRef texRef;
-        if (ImGui::IsRectVisible(cell))
+        if (item.texture && ImGui::IsRectVisible(cell))
           texRef = thumbnailRef(uiTextureView(item.texture.get()), item.hash, *item.texture);
 
         ImGui::PushID(int(i));
@@ -1303,6 +1327,21 @@ namespace remix {
             ImGui::SetClipboardText(decBuffer);
           }
 
+          const bool isHidden = m_raster.isTextureHidden(s_selectedHash);
+          if (ImGui::MenuItem(isHidden ? "Show" : "Hide")) {
+            const bool hide = !isHidden;
+            m_raster.setTextureHidden(s_selectedHash, hide);
+            auto &list = settings.hideTextures;
+            if (hide) {
+              if (std::find(list.begin(), list.end(), s_selectedHash) == list.end())
+                list.push_back(s_selectedHash);
+            } else {
+              list.erase(std::remove(list.begin(), list.end(), s_selectedHash), list.end());
+            }
+            m_profiles.edit(settings);
+            s_editor.status = hide ? "Texture hidden" : "Texture shown";
+          }
+
           ImGui::EndPopup();
         }
 
@@ -1382,6 +1421,21 @@ namespace remix {
       if (ImGui::SmallButton("Copy"))
         ImGui::SetClipboardText(hexBuffer);
       ImGui::SameLine();
+      const bool isHidden = m_raster.isTextureHidden(s_selectedHash);
+      if (ImGui::SmallButton(isHidden ? "Show" : "Hide")) {
+        const bool hide = !isHidden;
+        m_raster.setTextureHidden(s_selectedHash, hide);
+        auto &list = settings.hideTextures;
+        if (hide) {
+          if (std::find(list.begin(), list.end(), s_selectedHash) == list.end())
+            list.push_back(s_selectedHash);
+        } else {
+          list.erase(std::remove(list.begin(), list.end(), s_selectedHash), list.end());
+        }
+        m_profiles.edit(settings);
+        s_editor.status = hide ? "Texture hidden" : "Texture shown";
+      }
+      ImGui::SameLine();
       if (ImGui::SmallButton("Deselect"))
         s_editor.selectHash(0);
       ImGui::EndGroup();
@@ -1396,7 +1450,7 @@ namespace remix {
           const bool activeLayer = (li == s_editor.lastHitIndex && h.textureHash == s_selectedHash);
           char layerLabel[48];
           std::snprintf(layerLabel, sizeof(layerLabel), "%zu: %s##layer%zu", li + 1,
-                        h.translucent ? "Glass/Trans" : "Surface", li);
+                        h.translucent ? "Translucent" : "Opaque", li);
           if (activeLayer) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.62f, 0.85f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.72f, 0.95f, 1.0f));
