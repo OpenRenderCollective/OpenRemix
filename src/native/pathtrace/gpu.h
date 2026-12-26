@@ -285,7 +285,7 @@ namespace remix::trace::detail {
     // radius (rtx.subsurface.diffusionProfileScale in them) and the thickness scale.
     uint64_t woundVertices = 0;
     float subsurfaceUnits = 0, subsurfaceThickness = 1;
-    uint32_t rayPortalPadding[2] = {}; // The frame signature compares these bytes too.
+    uint64_t waterField = 0; // waves on the water (water_waves.glsl); 0: none
     // remixapi_MaterialInfoPortalEXT by index (scene::RayPortals): the rows of
     // the map to the partner portal, then the front's normal with flags (w: 1
     // the pair is open, plus 2 when it moved since the last frame: what is
@@ -364,7 +364,7 @@ namespace remix::trace::detail {
                 sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 144 + 16 + 32 + scene::flowVolumeSlots * 80 +
                                      scene::flowEmissionEntries * 16);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
-                offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
+                offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, waterField) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
                 offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, primaryLocal) == 2928 &&
                 offsetof(Frame, screenCameras) == 1808 && offsetof(Frame, srgbTextures) == 1280 &&
@@ -1090,6 +1090,27 @@ namespace remix {
     // whether or not a medium is marched.
     void configureVolume(VkCommandBuffer command, Frame &frame, const TraceOptions &options, bool litOverlays);
     void recordVolume(VkCommandBuffer command);
+    // Waves on the water nearest the camera (water.cpp).
+    struct WaterSurface {
+      const scene::Surface *surface = nullptr; // compared only
+      float low[3] = {}, high[3] = {};
+    };
+    struct Water {
+      VkPipelineLayout layout = VK_NULL_HANDLE;
+      VkPipeline simulate = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> cells;
+      std::vector<WaterSurface> surfaces;
+      bool failed = false, valid = false;
+      float height = 0, cell = 0;
+      uint32_t up = 2, steps = 0;
+      int32_t window[4] = {};
+      uint64_t frames = 0, lastBlast = 0;
+      std::chrono::steady_clock::time_point time{};
+    } water;
+    void findWater(const RasterRenderer &resources, uint32_t up);
+    bool configureWater(VkCommandBuffer command, Frame &frame, const TraceOptions &options,
+                        const RasterRenderer &resources);
+    void recordWater(VkCommandBuffer command);
     void recordSparse(VkCommandBuffer command, VkExtent2D extent);
     // Per-frame radiance cache from sparse paths (orca.cpp, orca.glsl).
     struct Orca {

@@ -181,6 +181,8 @@ namespace remix {
   struct RemixNativeRuntime::PhysicsRuntime {
 #if REMIX_HAS_FLOW
     std::unique_ptr<physics::FlowSimulation> simulation, fires; // explosions; steady flames
+    std::vector<scene::FlowRender::Blast> blasts;               // the last few
+    uint64_t blastSerial = 0;
     struct Started {
       std::unique_ptr<physics::FlowSimulation> simulation;
       std::string error;
@@ -277,6 +279,17 @@ namespace remix {
     render.smokeDensity = p.smokeDensity;
     std::copy(std::begin(p.smokeColor), std::end(p.smokeColor), render.smokeColor);
     render.marchSteps = p.marchSteps;
+    auto blast = [&](const float (&position)[3], float radius, float strength) {
+      state.blasts.push_back({++state.blastSerial, {position[0], position[1], position[2]}, radius, strength});
+    };
+    for (const auto &e : frame.explosions)
+      if (e.started)
+        blast(e.position, e.radius * .45f, 6 * std::sqrt(std::max(e.energy, 0.f)));
+    for (const auto &splash : frame.splashes)
+      blast(splash.position, splash.radius, 2.2f * splash.density);
+    if (state.blasts.size() > 32)
+      state.blasts.erase(state.blasts.begin(), state.blasts.end() - 32);
+    render.blasts = state.blasts;
     scene::FlowEmission emission;
     emission.temperatureMax = p.temperatureMax;
     emission.ignition = p.ignition;
@@ -453,6 +466,8 @@ namespace remix {
 #endif
     if (flags && traced)
       flags |= REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT;
+    if (traced && settings.trace.waterWaves)
+      flags |= REMIXAPI_PHYSICS_WATER_SPLASHES_EXT;
     registry.setCapabilities(flags, p.maxExplosions);
 
     // The fires' light: a sphere light at each box's glow, or, before the

@@ -205,6 +205,38 @@ int main(int argc, char **argv) {
               {mesh(0xd3, blocks, white), true},
               {mesh(0xd4, panel, light), true}};
   }
+  // WATER=1: the box flooded, and a block bobbing about in it (WATER=0: still).
+  remixapi_MeshHandle float_ = nullptr;
+  const char *water = std::getenv("WATER");
+  if (!status && water) {
+    remixapi_MaterialNormalEncodingEXT encoding = {};
+    encoding.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_ENCODING_EXT;
+    encoding.encoding = 5;
+    remixapi_MaterialTranslucentFogEXT fade = {};
+    fade.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_TRANSLUCENT_FOG_EXT;
+    fade.pNext = &encoding;
+    fade.fogEnd = 4;
+    fade.refractTint = {1, 1, 1};
+    remixapi_MaterialInfoTranslucentEXT translucent = {};
+    translucent.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
+    translucent.pNext = &fade;
+    translucent.refractiveIndex = 1.333f;
+    translucent.transmittanceColor = {.05f, .18f, .2f};
+    translucent.transmittanceMeasurementDistance = 4;
+    remixapi_MaterialInfo info = {};
+    info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+    info.pNext = &translucent;
+    info.hash = 0xc5;
+    remixapi_MaterialHandle surface = nullptr;
+    check(api.CreateMaterial(&info, &surface), "CreateMaterial (water)");
+    Geometry sheet, box;
+    sheet.quad({-1, -.55f, 2}, {1, -.55f, 2}, {1, -.55f, 0}, {-1, -.55f, 0});
+    box.block({0, -.12f, 0}, .24f, .24f, .24f, 0);
+    box.quad({-.12f, -.12f, .12f}, {.12f, -.12f, .12f}, {.12f, -.12f, -.12f}, {-.12f, -.12f, -.12f});
+    meshes.push_back({mesh(0xd5, sheet, surface), true});
+    float_ = mesh(0xd6, box, material(0xc6, {.7f, .4f, .1f}));
+  }
+  unsigned drawn = 0;
   if (!status)
 #if defined(__APPLE__)
     std::fprintf(stderr, "Cmd+X: settings panel (the runtime's shortcut; set it in the panel's header)\n");
@@ -221,6 +253,15 @@ int main(int argc, char **argv) {
     parameters.forward = {0, 0, 1};
     parameters.up = {0, 1, 0};
     parameters.right = {1, 0, 0};
+    // EYE=height,pitch,distance: another view (degrees down).
+    if (const char *eye = std::getenv("EYE")) {
+      float height = 0, pitch = 0, distance = 2.75f;
+      std::sscanf(eye, "%f,%f,%f", &height, &pitch, &distance);
+      const float c = std::cos(pitch * 3.14159265f / 180), d = std::sin(pitch * 3.14159265f / 180);
+      parameters.position = {0, height, -distance};
+      parameters.forward = {0, -d, c};
+      parameters.up = {0, c, d};
+    }
     parameters.aspect = state.drawableHeight ? float(state.drawableWidth) / state.drawableHeight : 1;
     parameters.fovYInDegrees = 40;
     parameters.nearPlane = .05f;
@@ -246,6 +287,25 @@ int main(int argc, char **argv) {
       instance.transform.matrix[0][0] = instance.transform.matrix[1][1] = instance.transform.matrix[2][2] = 1;
       check(api.DrawInstance(&instance), "DrawInstance");
     }
+    if (float_) {
+      remixapi_InstanceIdentityEXT identity = {};
+      identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+      identity.instanceId = 1000;
+      identity.classification = 1;
+      identity.rasterVisible = true;
+      remixapi_InstanceInfo instance = {};
+      instance.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+      instance.pNext = &identity;
+      instance.mesh = float_;
+      auto &m = instance.transform.matrix;
+      m[0][0] = m[1][1] = m[2][2] = 1;
+      const float t = std::atoi(water) ? float(drawn) * .004f : 0;
+      m[0][3] = .6f * std::sin(t);
+      m[1][3] = -.55f + .03f * std::sin(t * 9);
+      m[2][3] = .3f + .15f * std::cos(t * 1.7f);
+      check(api.DrawInstance(&instance), "DrawInstance (float)");
+    }
+    ++drawn;
     if (capture)
       check(api.RequestPresentedScreenshot(screenshot), "RequestPresentedScreenshot");
     if (!status)

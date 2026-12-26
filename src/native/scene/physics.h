@@ -68,6 +68,7 @@ namespace remix::scene {
     // The frame's flame sources (VOLUME_SOURCE_FLAME), likewise.
     std::vector<VolumeSource> flames;
     bool flamesVisible = false;
+    std::vector<VolumeSource> splashes; // what struck water since the last frame (VOLUME_SOURCE_SPLASH)
     // The flames alone, as the frame of a simulation of their own.
     PhysicsFrame flameFrame() const;
     bool empty() const { return explosions.empty() && sources.empty() && !sourcesVisible; }
@@ -131,6 +132,14 @@ namespace remix::scene {
     float smokeDensity = 3.5f;                // extinction per metre at density 1
     float smokeColor[3] = {.38f, .35f, .31f}; // the smoke's albedo: dust, light enough to show its shape
     uint32_t marchSteps = 128;                // at most, through a box
+    // Explosions that began and things that struck water a moment ago, by
+    // number (rising): each disturbs the water it is at once
+    // (pathtrace/water.cpp). strength: the surface's speed, m/s.
+    struct Blast {
+      uint64_t serial = 0;
+      float position[3] = {}, radius = 0, strength = 0;
+    };
+    std::vector<Blast> blasts;
   };
 
   class PhysicsRegistry {
@@ -183,8 +192,9 @@ namespace remix::scene {
     };
     mutable std::mutex m_mutex;
     mutable std::atomic<bool> m_asked{false};
-    std::vector<Entry> m_entries;                  // oldest first
-    std::vector<VolumeSource> m_sources, m_flames; // since the last publish
+    std::vector<Entry> m_entries; // oldest first
+    std::vector<VolumeSource> m_sources, m_flames;
+    std::vector<VolumeSource> m_splashes; // since the last publish
     uint32_t m_maxSources = 256;
     std::vector<SourceGroup> m_groups;
     double m_sinceSource = 1e30, m_sinceFlame = 1e30; // seconds since a frame had one

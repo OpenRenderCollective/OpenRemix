@@ -1005,6 +1005,8 @@ namespace remix {
       }
       append(frame.flowConfig, sizeof(frame.flowConfig));
     }
+    if (configureWater(command, frame, options, resources))
+      append(&water.frames, sizeof(water.frames)); // it moves: the scene changed
     frame.upAxis = float(std::min(options.volumetricUpAxis, 2u));
     static const auto animationStart = std::chrono::steady_clock::now();
     if (flags.usesAnimationTime && !options.accumulate) {
@@ -1691,6 +1693,7 @@ namespace remix {
     recordPrimary(command, options.rasterPrimary);
     lap(breakdown.primaryMilliseconds);
     stageTime(4);
+    recordWater(command);
     recordRegir(command);
     recordVolume(command);
     recordSharc(command);

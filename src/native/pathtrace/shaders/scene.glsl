@@ -148,6 +148,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 screenCameras[32]; // remixapi_CameraScreensEXT, 4 per slot: position (w: 1 set, +2 moved), right and up (half extents), forward
   uint64_t sheetMaterials; // Optional measured-sheet optics, keyed by albedo descriptor.
   uint64_t woundVertices; float subsurfaceUnits,subsurfaceThickness; // remixapi_InstanceInfoWoundCutEXT: WoundVertex per wounded vertex (vertex-wound.comp)
+  uint64_t waterField; // waves on the water nearest the camera (water_waves.glsl WaterField); 0: none
   vec4 rayPortals[32]; // remixapi_MaterialInfoPortalEXT, 4 per index: the map to the partner (3 rows), the front's normal (w: 1 open pair, +2 moved)
   uvec4 rayPortalConfig; // teleports per camera ray, exit offset (float bits, world units), reserved
   vec4 rayPortalPlanes[2]; // per index: dot(front normal, p) at its opening's plane (local x = 0)

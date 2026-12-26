@@ -241,5 +241,19 @@ int main() {
     require(frame.flamesVisible && frame.flameFrame().sources.empty(), "A fire's smoke went at once");
     require(!registry.publish(step(1.1, 1)).flamesVisible, "A fire stayed past the linger time");
   }
+  {
+    // Splashes: alone, given to one frame, and nothing for the simulation.
+    auto splash = source(0, 0);
+    splash.flags = REMIXAPI_VOLUME_SOURCE_SPLASH_EXT;
+    require(!validateVolumeSource(splash), "A splash was rejected");
+    auto mixed = splash;
+    mixed.flags |= REMIXAPI_VOLUME_SOURCE_FIRE_EXT;
+    require(validateVolumeSource(mixed), "A splash of fire was accepted");
+    PhysicsRegistry registry;
+    registry.emit(&splash, 1);
+    const auto frame = registry.publish(step(.1, 1));
+    require(frame.splashes.size() == 1 && frame.empty(), "A splash was lost, or woke the simulation");
+    require(registry.publish(step(.1, 1)).splashes.empty(), "A splash struck twice");
+  }
   std::puts("physics registry ok");
 }

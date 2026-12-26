@@ -1,0 +1,190 @@
+#version 460
+// Waves on the water nearest the camera (water.cpp, water_waves.glsl). A
+// height field: gravity pulls a cell's surface back by the surface's vertical
+// derivative, a convolution (Tessendorf's iWave) that gives waves of every
+// length their own speed, as deep water does: rings that spread out into
+// ripples, and a boat's V. What is in the water comes from the scene itself,
+// a ray down from the surface at each cell: from inside something, the ray
+// meets the far side of its hull, that deep below the surface.
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=8,local_size_y=8) in;
+#include "scene.glsl"
+#include "water_waves.glsl"
+layout(set=0,binding=0) uniform accelerationStructureEXT staticScene;
+layout(set=0,binding=1) uniform accelerationStructureEXT dynamicScene;
+layout(push_constant) uniform Push { uint pass,level; } push;
+const float maximumDraft=1.5,gravity=9.81;
+const int reach=6;
+const uint side=20u; // a group's cells and `reach` around them
+shared vec2 near[side*side]; // what a pass reads around a cell; y 0: no water there
+
+WaterField field=WaterField(frame.waterField);
+WaterCells cells;
+uint n;
+// A window's arrays, after the two words a cell the tracer reads.
+uint slotOf(ivec2 cell,uint array) {
+  uvec2 c=uvec2(cell)&(n-1u);
+  return (array*n+c.y)*n+c.x;
+}
+const float unset=1e9;
+const uint heights=2u,speeds=3u,applied=4u,drafts=5u;
+float load(ivec2 cell,uint array) { return uintBitsToFloat(cells.data[slotOf(cell,array)]); }
+void store(ivec2 cell,uint array,float v) { cells.data[slotOf(cell,array)]=floatBitsToUint(v); }
+ivec2 firstCell(ivec4 w) { return push.level==0u?w.xy:w.zw; }
+bool inWindow(ivec2 cell,ivec2 first) {
+  return all(greaterThanEqual(cell,first))&&all(lessThan(cell,first+int(n)));
+}
+vec3 fromPlane(vec2 place,float height) {
+  uint up=field.config.z;
+  return up==2u?vec3(place,height):up==1u?vec3(place.x,height,place.y):vec3(height,place);
+}
+// The nearest closed, opaque surface along a ray: its distance, whether it was
+// met from behind, whether it stands still.
+struct Met { float t; bool behind,still; };
+void meet(accelerationStructureEXT scene,vec3 origin,vec3 direction,inout Met met) {
+  rayQueryEXT query;
+  // Opaque instances, and the player's own body (tlas_policy.h).
+  rayQueryInitializeEXT(query,scene,gl_RayFlagsNoneEXT,17u,origin,0,direction,met.t);
+  while(rayQueryProceedEXT(query)) {
+    if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
+    Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+rayQueryGetIntersectionGeometryIndexEXT(query,false)];
+    // Not blended, cut out by its alpha (leaves, grass) or paint.
+    if((s.state.w&66u)==0u&&s.state.y==7u)rayQueryConfirmIntersectionEXT(query);
+  }
+  if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)return;
+  Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,true)+rayQueryGetIntersectionGeometryIndexEXT(query,true)];
+  met.t=rayQueryGetIntersectionTEXT(query,true);
+  met.behind=!rayQueryGetIntersectionFrontFaceEXT(query,true);
+  met.still=(s.state.w&16u)!=0u;
+}
+Met look(vec3 origin,vec3 direction,float maximum) {
+  Met met;met.t=maximum;met.behind=false;met.still=false;
+  if((frame.target.z&1u)!=0u)meet(staticScene,origin,direction,met);
+  if((frame.target.z&2u)!=0u)meet(dynamicScene,origin,direction,met);
+  return met;
+}
+void findDraft(ivec2 cell,float cellUnits) {
+  bool fresh=field.config.w!=0u||!inWindow(cell,firstCell(field.previousWindow));
+  float units=field.motion.w;
+  vec2 place=(vec2(cell)+.5)*cellUnits;
+  vec3 at=fromPlane(place,field.plane.x),down=fromPlane(vec2(0),-1);
+  const float deepest=40/units;
+  Met below=look(at,down,deepest);
+  bool land=false;
+  float draft=0,depth=below.t*units;
+  if(below.behind) {
+    if(below.still)land=true;
+    else draft=min(depth,maximumDraft);
+    depth=40;
+  } else if(below.t>=deepest) {
+    // Nothing below: open water without a bottom, or the ground's inside.
+    Met above=look(at,-down,deepest);
+    land=above.behind&&above.still;
+  }
+  // The player, whose own body a first-person game may not draw.
+  float from=distance(place,field.body.xy)*units;
+  draft=max(draft,min(field.body.z,depth)*(1-smoothstep(field.body.w*.6,field.body.w*1.2,from)));
+  cells.data[slotOf(cell,drafts)]=packHalf2x16(vec2(draft,land?-1:min(depth,40)));
+  if(fresh) {
+    store(cell,heights,0);store(cell,speeds,0);
+    store(cell,applied,unset); // disturb takes what is there now
+  }
+}
+void gather(ivec2 first) {
+  ivec2 corner=first+ivec2(gl_WorkGroupID.xy)*8-reach;
+  // A group fills its cells and those around them, 400 by 64 threads.
+  for(uint i=gl_LocalInvocationIndex;i<side*side;i+=64u) {
+    ivec2 cell=corner+ivec2(i%side,i/side);
+    vec2 v=vec2(0);
+    if(inWindow(cell,first)) {
+      vec2 d=unpackHalf2x16(cells.data[slotOf(cell,drafts)]);
+      v=vec2(push.pass==1u?d.x:load(cell,heights),d.y>=0?1:0);
+    }
+    near[i]=v;
+  }
+  barrier();
+}
+vec2 around(int x,int y) {
+  return near[uint(int(gl_LocalInvocationID.y)+reach+y)*side+uint(int(gl_LocalInvocationID.x)+reach+x)];
+}
+// What entered or left the water since the last frame pushes the surface.
+void disturb(ivec2 cell,float cellUnits) {
+  float close=0,wide=0,closeWeight=0,wideWeight=0;
+  for(int y=-5;y<=5;++y)for(int x=-5;x<=5;++x) {
+    vec2 v=around(x,y);
+    float r2=float(x*x+y*y);
+    float a=exp(-r2*.7)*v.y,b=exp(-r2*.12)*v.y;
+    close+=v.x*a;closeWeight+=a;wide+=v.x*b;wideWeight+=b;
+  }
+  // The coarse window takes the whole, the fine one what is finer than that.
+  float target=closeWeight>0?close/closeWeight:0;
+  if(push.level==0u&&wideWeight>0)target-=wide/wideWeight;
+  float now=load(cell,applied);
+  if(now>=unset)now=target;
+  float next=mix(now,target,1-exp(-field.motion.x*30));
+  store(cell,applied,next);
+  float height=load(cell,heights)+(next-now)*field.motion.z,speed=load(cell,speeds);
+  vec2 place=(vec2(cell)+.5)*cellUnits;
+  for(uint i=0u;i<field.config.y;++i) {
+    // A blast: a hole pushed in the surface and the ring around it, level overall.
+    vec4 blast=field.impulses[i];
+    float r=distance(place,blast.xy)/blast.z;
+    // (In the window whose cells are fine enough for it.)
+    if(r<3&&(blast.z<3*field.plane.w)==(push.level==0u))speed-=blast.w*(1-r*r)*exp(-r*r);
+  }
+  store(cell,heights,height);store(cell,speeds,speed);
+}
+void pull(ivec2 cell,float cellMeters,float damping) {
+  vec2 self=around(0,0);
+  float speed=0;
+  if(self.y>0) {
+    float sum=0;
+    for(int y=-reach;y<=reach;++y)for(int x=-reach;x<=reach;++x) {
+      vec2 v=around(x,y);
+      // Ground returns the wave: as if the surface went on there, level.
+      sum+=field.kernel[abs(y)*7+abs(x)]*(v.x-self.x)*v.y;
+    }
+    float depth=unpackHalf2x16(cells.data[slotOf(cell,drafts)]).y;
+    // Shallow water is slower, by its depth over these waves' length.
+    float shallow=tanh(depth*.5236/cellMeters);
+    speed=(load(cell,speeds)-field.motion.x*gravity*shallow*sum/cellMeters)*damping;
+  }
+  store(cell,speeds,speed);
+}
+void main() {
+  n=field.config.x;
+  cells=waterCells(push.level,n);
+  ivec2 first=firstCell(field.window),cell=first+ivec2(gl_GlobalInvocationID.xy);
+  float cellUnits=push.level==0u?field.plane.z:field.plane.w,cellMeters=cellUnits*field.motion.w;
+  // The window's rim lets waves out instead of sending them back.
+  ivec2 rim=min(cell-first,first+int(n)-1-cell);
+  float inside=float(min(rim.x,rim.y));
+  float damping=exp(-field.motion.x*(field.motion.y*(push.level==0u?1.5:1)+(inside<24?(24-inside)*.3:0)));
+  if(push.pass==0u) {
+    findDraft(cell,cellUnits);
+  } else if(push.pass==1u) {
+    gather(first);
+    disturb(cell,cellUnits);
+  } else if(push.pass==2u) {
+    gather(first);
+    pull(cell,cellMeters,damping);
+  } else if(push.pass==3u) {
+    const float highest=push.level==0u?.12:.6;
+    float height=(load(cell,heights)+load(cell,speeds)*field.motion.x)*damping;
+    if(unpackHalf2x16(cells.data[slotOf(cell,drafts)]).y<0)height=0;
+    store(cell,heights,clamp(height,-highest,highest));
+  } else {
+    gather(first);
+    vec2 self=around(0,0),l=around(-1,0),r=around(1,0),d=around(0,-1),u=around(0,1);
+    l.x=mix(self.x,l.x,l.y);r.x=mix(self.x,r.x,r.y);d.x=mix(self.x,d.x,d.y);u.x=mix(self.x,u.x,u.y);
+    vec2 slope=clamp(vec2(r.x-l.x,u.x-d.x)/(2*cellMeters),-.8,.8);
+    uint index=slotOf(cell,0u)*2u;
+    cells.data[index]=packHalf2x16(slope);
+    cells.data[index+1u]=floatBitsToUint(self.x);
+  }
+}

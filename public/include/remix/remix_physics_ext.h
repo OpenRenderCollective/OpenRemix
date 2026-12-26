@@ -39,6 +39,9 @@ typedef uint64_t remixapi_ExplosionHandleEXT; // 0: none
 // (rtx.native.physics.flow.fire.enabled). Without it, leave steady fires to
 // the game's own sprites.
 #define REMIXAPI_PHYSICS_FLAME_SOURCES_EXT 0x4u
+// WATER_SPLASHES: volume sources take REMIXAPI_VOLUME_SOURCE_SPLASH_EXT
+// (rtx.native.pathtrace.waterWaves).
+#define REMIXAPI_PHYSICS_WATER_SPLASHES_EXT 0x8u
 
 #define REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT ((remixapi_StructType)0x7fff1051)
 typedef struct remixapi_PhysicsCapabilitiesEXT {
@@ -87,6 +90,10 @@ typedef struct remixapi_ExplosionInfoEXT {
 // scaled); density its strength (1: full). Not with FIRE or SMOKE. Its
 // group's scene is found again as the group moves.
 #define REMIXAPI_VOLUME_SOURCE_FLAME_EXT 0x4u
+// SPLASH: something too small or quick to be met as geometry struck water
+// here (a bullet): passed once, it leaves a ring of waves. radius is the
+// hole's; density its force. Alone, without the other flags.
+#define REMIXAPI_VOLUME_SOURCE_SPLASH_EXT 0x8u
 
 #define REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_EXT ((remixapi_StructType)0x7fff1053)
 typedef struct remixapi_VolumeSourceEXT {

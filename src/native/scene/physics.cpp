@@ -8,8 +8,8 @@ namespace remix::scene {
   namespace {
     constexpr uint32_t knownFlags = REMIXAPI_EXPLOSION_NO_LIGHT_EXT | REMIXAPI_EXPLOSION_NO_SMOKE_EXT |
                                     REMIXAPI_EXPLOSION_UNDERWATER_EXT | REMIXAPI_EXPLOSION_SOURCES_EXT;
-    constexpr uint32_t sourceFlags =
-        REMIXAPI_VOLUME_SOURCE_FIRE_EXT | REMIXAPI_VOLUME_SOURCE_SMOKE_EXT | REMIXAPI_VOLUME_SOURCE_FLAME_EXT;
+    constexpr uint32_t sourceFlags = REMIXAPI_VOLUME_SOURCE_FIRE_EXT | REMIXAPI_VOLUME_SOURCE_SMOKE_EXT |
+                                     REMIXAPI_VOLUME_SOURCE_FLAME_EXT | REMIXAPI_VOLUME_SOURCE_SPLASH_EXT;
     bool finite(const remixapi_Float3D &v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
   } // namespace
 
@@ -38,6 +38,8 @@ namespace remix::scene {
       return "no or unknown flags";
     if ((source.flags & REMIXAPI_VOLUME_SOURCE_FLAME_EXT) && source.flags != REMIXAPI_VOLUME_SOURCE_FLAME_EXT)
       return "FLAME with FIRE or SMOKE";
+    if ((source.flags & REMIXAPI_VOLUME_SOURCE_SPLASH_EXT) && source.flags != REMIXAPI_VOLUME_SOURCE_SPLASH_EXT)
+      return "SPLASH with another flag";
     if (!finite(source.position) || !finite(source.velocity))
       return "position or velocity not finite";
     if (!std::isfinite(source.radius) || source.radius <= 0)
@@ -128,6 +130,7 @@ namespace remix::scene {
     m_entries.clear();
     m_sources.clear();
     m_flames.clear();
+    m_splashes.clear();
     m_groups.clear();
     m_sinceSource = m_sinceFlame = 1e30;
     m_frame = 0;
@@ -145,7 +148,9 @@ namespace remix::scene {
     std::lock_guard lock(m_mutex);
     for (uint32_t i = 0; i < count; ++i) {
       const auto &in = sources[i];
-      auto &list = in.flags & REMIXAPI_VOLUME_SOURCE_FLAME_EXT ? m_flames : m_sources;
+      auto &list = in.flags & REMIXAPI_VOLUME_SOURCE_SPLASH_EXT  ? m_splashes
+                   : in.flags & REMIXAPI_VOLUME_SOURCE_FLAME_EXT ? m_flames
+                                                                 : m_sources;
       if (list.size() >= m_maxSources)
         continue;
       VolumeSource s;
@@ -237,6 +242,8 @@ namespace remix::scene {
     }
     m_sources.clear();
     m_flames.clear();
+    frame.splashes.swap(m_splashes);
+    m_splashes.clear();
     // Disabled, explosions still age (and end) but none is simulated.
     m_statistics.explosions = uint32_t(frame.explosions.size());
     return frame;
