@@ -436,7 +436,7 @@ namespace remix {
     };
 
     auto testDraw = [&](const scene::Draw &draw) {
-      if (draw.ui || draw.viewModel || draw.reflectionOnly || draw.camera != REMIXAPI_CAMERA_TYPE_WORLD ||
+      if (draw.ui || draw.reflectionOnly || draw.camera != REMIXAPI_CAMERA_TYPE_WORLD ||
           draw.blend.mask == 0 || draw.backdrop == 3 || !draw.surface || !draw.material || isDrawHidden(draw))
         return;
       uint64_t texHash = 0;
