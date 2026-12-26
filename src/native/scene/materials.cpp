@@ -719,7 +719,7 @@ namespace remix {
              std::equal(a.tint, a.tint + 4, b.tint) && a.compare == b.compare && a.reference == b.reference &&
              a.drawAlpha == b.drawAlpha && a.blendOverride == b.blendOverride && a.blendSrc == b.blendSrc &&
              a.blendDst == b.blendDst && a.translucent == b.translucent && a.transmission == b.transmission &&
-             a.caustics == b.caustics && a.paintFinish == b.paintFinish && a.screenCamera == b.screenCamera && a.rayPortal == b.rayPortal &&
+             a.caustics == b.caustics && a.causticBody == b.causticBody && a.paintFinish == b.paintFinish && a.screenCamera == b.screenCamera && a.rayPortal == b.rayPortal &&
              a.filter == b.filter && a.wrapU == b.wrapU && a.wrapV == b.wrapV && a.rows == b.rows &&
              a.columns == b.columns && a.fps == b.fps;
     };

@@ -1731,12 +1731,28 @@ namespace remix {
                           "oil slicks, beetle shells). Off: those materials reflect without it.");
       ui::Checkbox("Caustics", &options.caustics);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Light through water and bumpy glass is focused by their normal maps' waves\n"
-                          "and bumps into caustics on what it lights.");
+        ImGui::SetTooltip("Glass focuses light by its shape: a ball casts a dark shadow with a bright\n"
+                          "spot in it. Water and bumpy glass focus it by their waves and bumps.");
       ImGui::BeginDisabled(!options.caustics);
       ui::SliderFloat("Caustics strength", &options.causticsStrength, 0.f, 1.f, "%.2f");
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("How strongly the surface bends the light (.4: as water and glass do).");
+        ImGui::SetTooltip("How bright the focused light is (.4: as water and glass do).");
+      ImGui::SeparatorText("Glass objects");
+      int quality = int(options.causticsQuality);
+      if (ui::Combo("Caustics quality", &quality, "Low\0Medium\0High\0"))
+        options.causticsQuality = uint32_t(quality);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How many glass objects focus light at once (4, 16, 16: those that look\n"
+                          "largest) and how many rays trace the sun through them.");
+      ui::Checkbox("Lamps through glass", &options.causticsLamps);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Lamps and flashlights are shadowed and focused by glass too: exactly by\n"
+                          "balls, roughly by other shapes.");
+      ui::SliderFloat("Caustics dispersion", &options.causticsDispersion, 0.f, 1.f, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Glass splits the light into colours, as a prism does. 0: only materials with\n"
+                          "dispersion of their own; about .1: real glass; 1: far more than any glass.");
+      ImGui::SeparatorText("Water and bumpy glass");
       ui::SliderFloat("Caustics focus depth (m)", &options.causticsDepth, 0.f, 4.f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Caustics fade in over this depth behind the surface: shallow water and thin\n"

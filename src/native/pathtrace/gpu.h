@@ -2,6 +2,7 @@
 #include "platform/memory_release.h"
 #include <future>
 #include "pathtrace/buffer_cache.h"
+#include "pathtrace/caustics_policy.h"
 #include "pathtrace/frame_tables.h"
 #include "pathtrace/renderer.h"
 #include "pathtrace/shader_code.h"
@@ -336,11 +337,15 @@ namespace remix::trace::detail {
     // hold the uint64 device address of PsrShadeQueue (0: none).
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
+    // The sun's caustic maps (caustics.cpp, caustics.glsl CausticMap; 0: none).
+    uint64_t causticMap = 0;
+    uint32_t causticSuns = 0, causticLenses = 0; // its bodies with a sun map, those that bend lamps' light (bits)
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
                 offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 144);
+                offsetof(Frame, causticMap) == 3456 + volumeShaftSlots * 80 + 144 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -974,6 +979,25 @@ namespace remix {
       bool valid = false, active = false, pipelineFailed = false;
     } regir;
     void configureRegir(Frame &frame, const TraceOptions &options);
+    // The sun's light through glass bodies (caustics.cpp, caustics.glsl).
+    struct Caustics {
+      VkPipeline trace = VK_NULL_HANDLE, resolve = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> map, sums;
+      std::array<trace::CausticTile, trace::CausticTile::limit> tiles;
+      std::vector<trace::InstanceInput> statics; // the static set's bodies
+      std::vector<trace::CausticCandidate> candidates;
+      std::vector<uint32_t> work; // the tiles traced this frame
+      uint32_t grid = 0;          // and their rays a side
+      std::vector<uint8_t> header;
+      float sun[3] = {};
+      uint64_t staticGeneration = 0, frames = 0;
+      // Still filling: its pipelines compile, or a tile's history is short. A
+      // view that stands still is drawn until then.
+      bool pending = false;
+      bool pipelineFailed = false;
+    } caustics;
+    void configureCaustics(Frame &frame, const TraceOptions &options);
+    void recordCaustics(VkCommandBuffer command);
     // OpenXR eye visibility (xr_eyes.cpp): a camera ray per eye pixel after
     // the cache's update, for the eye resolve's disocclusions.
     struct XrEyePass {

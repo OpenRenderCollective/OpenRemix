@@ -166,6 +166,8 @@ layout(set=0,binding=3,std140) uniform Frame {
   // indirect shadow footprint; the shell's hand-off distance.
   uvec4 reliefConfig;
   vec4 reliefDepth, reliefParams, reliefShell;
+  uint64_t causticMap; // glass bodies' caustics (caustics.glsl; 0: none)
+  uint causticSuns,causticLenses; // its bodies with a sun map, those that bend lamps' light (bits)
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;

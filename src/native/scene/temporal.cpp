@@ -34,6 +34,7 @@ namespace remix::scene {
     add(m.metalColor);
     add(m.thinWallThickness);
     add(m.caustics);
+    add(m.causticBody);
     add(m.iridescence.strength);
     add(m.iridescence.ior);
     add(m.iridescence.thickness);

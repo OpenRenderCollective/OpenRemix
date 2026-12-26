@@ -590,6 +590,13 @@ namespace remix {
     // surface: shallow water and thin glass have none, as light has not yet
     // been focused. 0: at once.
     float causticsDepth = .5f;
+    // Caustics of closed glass bodies, by their shape (caustics.cpp). Quality
+    // 0-2: how many bodies, and the rays that fill their sun maps. Lamps: they
+    // bend local lights too. Dispersion spreads the light's colours (0: only
+    // materials that disperse; 1: far more than any glass).
+    uint32_t causticsQuality = 1;
+    bool causticsLamps = true;
+    float causticsDispersion = 0;
     // Thin-film iridescence of materials that have it (remixapi_MaterialIridescenceEXT).
     bool iridescence = true;
     // Subsurface scattering of materials that have it (remixapi_MaterialSubsurfaceEXT).

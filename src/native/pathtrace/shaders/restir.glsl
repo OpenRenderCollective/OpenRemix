@@ -321,6 +321,7 @@ vec3 restirShade(Hit hit,ivec2 pixel,uint state,float depth,out float lightDista
     vec3 endpoint;
     vec3 physical=restirContribution(hit,emitters.data[r.light],vec2(r.u,r.v),specular,endpoint,lightDistance);
     vec3 visibility=localVisibility(shadowOrigin(hit),endpoint)*reliefShadow(hit,normalize(endpoint-hit.p));
+    visibility*=causticLens(hit,endpoint);
     radiance=physical*r.W*visibility;specular*=r.W*visibility;
     localDirection(endpoint-hit.p,radiance);
     // Occluded samples are never reused (RTXDI discardInvisibleSamples); the

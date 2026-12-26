@@ -88,6 +88,7 @@ namespace remix::scene {
       }
 
       m->caustics = ov.overrideCaustics ? (ov.caustics && m->normalTexture) : (m->translucent && m->normalTexture);
+      m->causticBody = !ov.overrideCaustics || ov.caustics;
     } else {
       // --- Opaque / blended albedo, opacity, alpha test & blend mode ---
       const float scale = clampFinite(ov.albedoScale, 0.f, 16.f, 1.f);

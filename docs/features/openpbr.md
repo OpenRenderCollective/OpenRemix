@@ -212,8 +212,8 @@ The limits:
   parts is a fit, not a simulation. Layers behind the front one, and the
   body seen from inside, are lit at the surface alone.
 - A dispersive body bends a bounce path where a body without dispersion lets
-  it pass straight; rays toward lights are never bent, so a body's shadow
-  and caustics have no colour fringes.
+  it pass straight. Rays toward lights are never bent: a body's colour fringes
+  are those of its caustics (caustics.md), which need a closed mesh.
 - Shadows through a glass are by the transmission weight, the coat's
   constant tint and the body's scattering; they read no layer maps.
 - A glass's index map scales the reflection everywhere and the bend of the
