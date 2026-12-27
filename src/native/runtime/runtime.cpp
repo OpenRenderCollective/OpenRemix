@@ -20,6 +20,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include "platform/failure.h"
 #include "platform/memory_release.h"
 #include "runtime/runtime.h"
 #include "forward/bake/cache_persistence.h"
@@ -27,6 +28,7 @@
 #include "upscale/xess.h"
 
 #include <string>
+#include <string_view>
 #include <iomanip>
 #include <fstream>
 #include <ctime>
@@ -259,7 +261,14 @@ namespace remix {
     m_failed = true;
     const bool firstLoss = result == VK_ERROR_DEVICE_LOST && !m_deviceLost;
     m_deviceLost |= result == VK_ERROR_DEVICE_LOST;
-    noteFailure(("Vulkan " + std::to_string(int(result))).c_str());
+    std::string what = "Vulkan " + std::to_string(int(result));
+    if (auto &from = platform::lastFailure(); from.known) {
+      const std::string_view file = from.where.file_name();
+      what += " at " + std::string(file.substr(file.find_last_of("/\\") + 1)) + ":" + std::to_string(from.where.line()) +
+              " (" + from.where.function_name() + ")";
+      from.known = false;
+    }
+    noteFailure(what.c_str());
     if (firstLoss && m_deviceFault && m_device) {
       // The driver's account of the loss, once.
       const auto query =

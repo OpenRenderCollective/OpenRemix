@@ -114,7 +114,7 @@ namespace remix {
           // The card is full: system memory, of a block already there or one more.
           const uint32_t other = platform::systemMemoryType(memory, requirements.memoryTypeBits, type);
           if (other == UINT32_MAX)
-            throw VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            platform::raise(VK_ERROR_OUT_OF_DEVICE_MEMORY);
           for (const auto &candidate : bufferMemory)
             if (candidate->type == other)
               if (const auto offset = candidate->take(out->allocationSize, alignment)) {
@@ -126,7 +126,7 @@ namespace remix {
             block =
                 allocateBufferMemory(device, std::max(bufferBlockSize, out->allocationSize), other, host, false, false);
             if (!block)
-              throw VK_ERROR_OUT_OF_DEVICE_MEMORY;
+              platform::raise(VK_ERROR_OUT_OF_DEVICE_MEMORY);
             platform::noteSystemMemory(block->size);
           }
         }

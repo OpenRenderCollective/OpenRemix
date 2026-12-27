@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/failure.h"
 #include "scene/water.h"
 #include "platform/memory_release.h"
 #include <future>
@@ -70,9 +71,9 @@ namespace remix::trace::detail {
                                                        {VK_SHADER_STAGE_COMPUTE_BIT, featuresOffset, 4}};
   using namespace scene;
 
-  inline void check(VkResult result) {
+  inline void check(VkResult result, std::source_location where = std::source_location::current()) {
     if (result != VK_SUCCESS)
-      throw result;
+      platform::raise(result, where);
   }
   inline VkDeviceSize align(VkDeviceSize value, VkDeviceSize alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
@@ -1400,7 +1401,9 @@ namespace remix {
         eligible = surface < shells.size();
         return eligible && shells[surface] ? shells[surface]->address : 0;
       }
-      [[noreturn]] void tooManyObjects() const { throw VK_ERROR_TOO_MANY_OBJECTS; }
+      [[noreturn]] void tooManyObjects(std::source_location where = std::source_location::current()) const {
+        platform::raise(VK_ERROR_TOO_MANY_OBJECTS, where);
+      }
     };
     scene::StaticScene statics;
     trace::FrameTables<TableViews> tables;

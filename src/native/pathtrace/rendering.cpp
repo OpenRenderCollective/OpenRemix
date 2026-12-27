@@ -784,7 +784,7 @@ namespace remix {
           frame.domeTransform[row][col] = dome.worldToLocal[col * 4 + row];
       if (dome.texture) {
         if (textures.size() >= PathTracer::textureLimit)
-          throw VK_ERROR_TOO_MANY_OBJECTS;
+          platform::raise(VK_ERROR_TOO_MANY_OBJECTS);
         // Nearest sampling showed every dome texel as a block on screen.
         auto material = resources.domeMaterial();
         frame.skyRadiance[3] = float(textures.size() + 1);
@@ -803,7 +803,7 @@ namespace remix {
         if (!cookies[i])
           continue;
         if (textures.size() >= PathTracer::textureLimit)
-          throw VK_ERROR_TOO_MANY_OBJECTS;
+          platform::raise(VK_ERROR_TOO_MANY_OBJECTS);
         table[i] = uint32_t(textures.size() + 1);
         textures.push_back(resources.sampledTexture(resources.cookieMaterial(), cookies[i], command));
         if (resources.textureSrgb(cookies[i].get()))
