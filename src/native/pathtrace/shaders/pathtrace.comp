@@ -918,8 +918,10 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   hit.thick=(s.state.w&8)!=0&&s.pbr.w!=0?unpackHalf2x16(floatBitsToUint(s.pbr.w)):vec2(0);
   if(hit.thick.x>1)hit.thick.x=1+(hit.thick.x-1)*hit.optic.y; // (an OpenPBR glass's index map)
   loadSheet(hit, s, uv);
+#if !defined(INDIRECT_PASS) && !defined(SHARC_UPDATE_PASS) && !defined(ORCA_SPARSE_PASS)
   {
-    // Foam on the water: an opaque white surface there.
+    // Foam on the water: an opaque white surface there. (Not for bounces: the
+    // code would cost each of their hits.)
     float white;vec2 tilt;
     if(waterSurface(s)&&waterFoam(s,hit.p,hit.t,random(),white,tilt)) {
       hit.color=vec4(vec3(white),1);
@@ -931,6 +933,7 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
       if(dot(bumped,hit.wo)>.02)hit.n=bumped;
     }
   }
+#endif
   hit.previousPosition=hit.p;hit.previousNormal=hit.n;hit.historyValid=false;
 // The visibility pass captures foreground and background motion before shading.
 #if defined(TEMPORAL) && !defined(TRANSPARENCY_PASS)

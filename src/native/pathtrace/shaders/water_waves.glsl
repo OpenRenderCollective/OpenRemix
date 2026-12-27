@@ -52,6 +52,34 @@ layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterSpray {
   WaterDrop drops[waterDrops];
 };
 WaterSpray waterSpray(uint64_t field) { return WaterSpray(field+44388480ul); }
+#if defined(INDIRECT_PASS) || defined(SHARC_UPDATE_PASS) || defined(ORCA_SPARSE_PASS)
+// The surface at a place: its slope along the two axes, and its height, from
+// the windows `first` on. The bounce passes leave out the foam.
+vec3 waterWave(WaterField field,vec2 place,uint first) {
+  vec3 wave=vec3(0);
+  [[dont_unroll]] for(uint level=first;level<waterLevels;++level) {
+    uint n=waterSide(level);
+    vec2 at=place/field.cells[level]-.5;
+    ivec2 cell=ivec2(floor(at)),corner=waterWindow(field.windows,level);
+    ivec2 edge=min(cell-corner,corner+int(n)-2-cell);
+    float inside=float(min(edge.x,edge.y));
+    if(inside<=1)continue;
+    WaterCells cells=waterCells(uint64_t(field),level);
+    if((cells.data[waterTile(cell,n)]|cells.data[waterTile(cell+1,n)])==0u)continue;
+    vec2 part=at-vec2(cell);
+    vec3 sum=vec3(0);
+    [[dont_unroll]] for(int i=0;i<4;++i) {
+      ivec2 step=ivec2(i&1,i>>1);
+      uvec2 c=uvec2(cell+step)&(n-1u);
+      uint index=(c.y*n+c.x)*2u;
+      vec2 w=mix(1-part,part,vec2(step));
+      sum+=vec3(unpackHalf2x16(cells.data[index]),unpackHalf2x16(cells.data[index+1u]).x)*w.x*w.y;
+    }
+    wave+=sum*min(inside*.05,1);
+  }
+  return wave;
+}
+#else
 // The surface at a place: its slope along the two axes, its height, and the
 // foam on it (0 to 1), from the windows `first` on.
 vec4 waterSample(WaterField field,vec2 place,uint first) {
@@ -82,6 +110,7 @@ vec4 waterSample(WaterField field,vec2 place,uint first) {
   return vec4(wave,1-clear);
 }
 vec3 waterWave(WaterField field,vec2 place,uint first) { return waterSample(field,place,first).xyz; }
+#endif
 bool waterCovered(WaterField field,ivec2 cell) {
   if(any(lessThan(cell,ivec2(0)))||any(greaterThanEqual(cell,ivec2(waterMaskSide))))return false;
   uint bit=uint(cell.y)*waterMaskSide+uint(cell.x);
@@ -151,6 +180,7 @@ vec3 waterNormal(Surface s,vec3 p,vec3 n,vec3 wo) {
   bent=normalize(bent)*side;
   return dot(bent,wo)>1e-3?bent:n;
 }
+#if !defined(INDIRECT_PASS) && !defined(SHARC_UPDATE_PASS) && !defined(ORCA_SPARSE_PASS)
 // Foam: as it thins it opens into a lace of bubbles, its cells ever wider.
 vec2 foamPoint(ivec2 c) {
   uvec2 v=uvec2(c)*1664525u+1013904223u;
@@ -203,6 +233,7 @@ bool waterFoam(Surface s,vec3 p,float distance,float chance,out float white,out 
   tilt=(vec2(middle,fine)-.4)*.35;
   return true;
 }
+#endif
 // How the waves gather light passing at p onto what lies `depth` world units
 // behind the surface (visibility.glsl causticTint, whose bending this is).
 float waterCaustic(Surface s,vec3 p,float depth) {
@@ -211,11 +242,22 @@ float waterCaustic(Surface s,vec3 p,float depth) {
   vec2 place=waterPlaneAxes(p,field.config.y);
   float cell=field.cells.x*2,strength=float(uint(frame.caustics)&255u)/255;
   vec2 slope[3];
+#if defined(INDIRECT_PASS) || defined(SHARC_UPDATE_PASS) || defined(ORCA_SPARSE_PASS)
+  // (Every shadow ray of a bounce holds this code: without the foam.)
+  const float shade=1;
   [[dont_unroll]] for(int i=0;i<3;++i)
     slope[i]=waterWave(field,place+vec2(i==1?cell:0,i==2?cell:0),0u).xy;
+#else
+  // Foam shades what lies below.
+  float shade=1;
+  [[dont_unroll]] for(int i=0;i<3;++i) {
+    vec4 wave=waterSample(field,place+vec2(i==1?cell:0,i==2?cell:0),0u);
+    slope[i]=wave.xy;
+    if(i==0)shade=1-.7*min(wave.w*field.uvAxes[0].w,1.);
+  }
+#endif
   float bend=min(depth,2/field.motion.w)*.25*strength*2.5/cell;
   mat2 stretch=mat2(1)-bend*mat2(slope[1]-slope[0],slope[2]-slope[0]);
-  // Foam shades what lies below.
-  return clamp(1/max(abs(determinant(stretch)),1e-3),1-strength,4.)*(1-.7*min(waterSample(field,place,0u).w*field.uvAxes[0].w,1.));
+  return clamp(1/max(abs(determinant(stretch)),1e-3),1-strength,4.)*shade;
 }
 #endif

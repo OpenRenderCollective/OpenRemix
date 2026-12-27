@@ -30,7 +30,9 @@ Static ground and walls return the waves; shallow water slows them.
   foam thins in some seconds; what is left opens into a lace that lingers. It lies in
   the simulation's cells beside the height, and is drawn as an opaque white
   surface with a procedural pattern (`water_waves.glsl` waterFoam), for camera
-  rays, the raster primary pass and bounces alike. It shades what lies below.
+  rays, the raster primary pass and mirror reflections. The bounce passes leave
+  foam out altogether, also from their shadow rays (waterCaustic): its code there
+  cost 1 to 2 ms a frame. It shades what lies below.
 - Drops fly up from the same places: 8192 a body, the oldest reused, simulated by
   `water.comp` (fly) and placed by `vertex-skin.comp` as small octahedra drawn out
   along their way. The raster primary pass alone draws them (`rasterPrimary`); no
@@ -66,6 +68,11 @@ Before foam and spray, measured in gm_construct's lake on an RTX 5070 (960x540 t
 mean frame with the waves on against off): 0.7 ms looking away, 1.8 to 2.5 ms
 calm, 2.0 ms wading, 2.7 to 3.5 ms with barrels towed through it. The
 simulation is 0.2 to 0.6 ms of that; the rest is tracing.
+Foam and spray add to the whole frame, against the build before them: 0.6 ms
+looking away, 0.8 ms calm, 1.2 ms wading, 1.7 to 2.3 ms with barrels, and about
+5 ms (+-4) with an explosion a second. Up to 1.5 ms of it is there with the
+waves off too: single frames of the indirect pass take twice as long, though its
+shader is the same but for one instruction. The cause is not known.
 The camera's underwater medium still begins at the flat surface.
 
 ## Settings (`rtx.native.pathtrace.`)
