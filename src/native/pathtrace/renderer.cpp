@@ -1,4 +1,5 @@
 #include "pathtrace/gpu.h"
+#include "platform/device_memory.h"
 #if REMIX_HAS_NUMOS
 #include "sky/renderer.h"
 #endif
@@ -286,7 +287,7 @@ namespace remix {
                                      .allocationSize = requirements.size,
                                      .memoryTypeIndex =
                                          memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    check(vkAllocateMemory(device, &allocate, nullptr, &out->memory));
+    check(platform::allocateMemory(device, memory, requirements.memoryTypeBits, allocate, &out->memory));
     check(vkBindImageMemory(device, out->handle, out->memory, 0));
     VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                   .image = out->handle,
@@ -319,7 +320,7 @@ namespace remix {
                                      .allocationSize = requirements.size,
                                      .memoryTypeIndex =
                                          memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    check(vkAllocateMemory(device, &allocate, nullptr, &out->memory));
+    check(platform::allocateMemory(device, memory, requirements.memoryTypeBits, allocate, &out->memory));
     check(vkBindImageMemory(device, out->handle, out->memory, 0));
     VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                   .image = out->handle,

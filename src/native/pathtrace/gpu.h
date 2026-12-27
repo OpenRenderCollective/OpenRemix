@@ -435,7 +435,8 @@ namespace remix {
     void launchSpares();
     // `warm`: also pays the driver's first-use costs (for a spare, off the render thread).
     static std::shared_ptr<trace::detail::BufferMemory> allocateBufferMemory(VkDevice device, VkDeviceSize size,
-                                                                             uint32_t type, bool host, bool warm);
+                                                                             uint32_t type, bool host, bool warm,
+                                                                             bool local = true);
     using Buffer = trace::detail::Buffer;
     using Image = trace::detail::Image;
     using Arena = trace::detail::Arena;

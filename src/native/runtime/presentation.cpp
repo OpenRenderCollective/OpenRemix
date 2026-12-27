@@ -827,7 +827,7 @@ namespace remix {
     } catch (VkResult result) {
       fail(result);
     } catch (const std::exception &error) {
-      SDL_Log("OpenRemix asynchronous frame failed: %s", error.what());
+      noteFailure(error.what());
       fail();
     } catch (...) {
       fail();
@@ -1091,7 +1091,7 @@ namespace remix {
     } catch (VkResult result) {
       return fail(result);
     } catch (const std::exception &error) {
-      SDL_Log("OpenRemix synchronous frame failed: %s", error.what());
+      noteFailure(error.what());
       return fail();
     } catch (...) {
       return fail();

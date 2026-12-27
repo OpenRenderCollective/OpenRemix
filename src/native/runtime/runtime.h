@@ -326,6 +326,7 @@ namespace remix {
     RasterRenderer &renderer() { return m_asyncActive ? *m_frameScene : m_raster; }
     const RasterRenderer &renderer() const { return m_asyncActive ? *m_frameScene : m_raster; }
     remixapi_ErrorCode fail(VkResult result = VK_ERROR_UNKNOWN);
+    void noteFailure(const char *what);
     void destroySharedFrame();
     void sharedBarrier(VkCommandBuffer command, bool acquire);
     // Outside a render pass, after the composite wrote the target's depth.

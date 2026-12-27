@@ -26,6 +26,10 @@
 #include "forward/probes/capture_cache.h"
 #include "upscale/xess.h"
 
+#include <string>
+#include <iomanip>
+#include <fstream>
+#include <ctime>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -240,11 +244,22 @@ namespace remix {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  void RemixNativeRuntime::noteFailure(const char *what) {
+    // Rendering ends here, and a host seldom shows what SDL logs: a line in the
+    // configuration folder too.
+    SDL_Log("OpenRemix stopped rendering: %s", what);
+    const auto path = config::Profiles::defaultDirectory() / "failure.txt";
+    if (std::ofstream file{path, std::ios::app}) {
+      const std::time_t now = std::time(nullptr);
+      file << std::put_time(std::localtime(&now), "%F %T") << "  frame " << m_presentationCount << ": " << what << '\n';
+    }
+  }
+
   remixapi_ErrorCode RemixNativeRuntime::fail(VkResult result) {
     m_failed = true;
     const bool firstLoss = result == VK_ERROR_DEVICE_LOST && !m_deviceLost;
     m_deviceLost |= result == VK_ERROR_DEVICE_LOST;
-    SDL_Log("Remix Vulkan failure: %d", static_cast<int>(result));
+    noteFailure(("Vulkan " + std::to_string(int(result))).c_str());
     if (firstLoss && m_deviceFault && m_device) {
       // The driver's account of the loss, once.
       const auto query =

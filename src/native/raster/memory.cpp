@@ -1,4 +1,5 @@
 #include "raster/gpu.h"
+#include "platform/device_memory.h"
 
 namespace remix {
   using namespace scene;
@@ -74,12 +75,12 @@ namespace remix {
     VkMemoryRequirements requirements;
     vkGetBufferMemoryRequirements(device, out->buffer, &requirements);
     out->allocationSize = requirements.size;
-    const VkMemoryAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    VkMemoryAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                              .allocationSize = requirements.size,
                                              .memoryTypeIndex = memoryType(requirements.memoryTypeBits, flags)};
+    check(platform::allocateMemory(device, memory, requirements.memoryTypeBits, allocation, &out->memory));
     if (flags == VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
       stagingMemoryFlags = memory.memoryTypes[allocation.memoryTypeIndex].propertyFlags;
-    check(vkAllocateMemory(device, &allocation, nullptr, &out->memory));
     check(vkBindBufferMemory(device, out->buffer, out->memory, 0));
     return out;
   }
@@ -139,7 +140,7 @@ namespace remix {
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = size, .memoryTypeIndex = type};
     // Out of memory: no block, and the image gets memory of its own (or its
     // caller's smaller mip chain).
-    if (vkAllocateMemory(device, &allocation, nullptr, &block->memory) != VK_SUCCESS)
+    if (platform::allocateMemory(device, allocation, true, &block->memory) != VK_SUCCESS)
       return nullptr;
     block->free.emplace(0, size);
     // The driver finishes a memory allocation at its first use: the first
@@ -196,11 +197,12 @@ namespace remix {
       check(vkCreateBuffer(device, &info, nullptr, &arena->buffer));
       VkMemoryRequirements requirements;
       vkGetBufferMemoryRequirements(device, arena->buffer, &requirements);
-      const uint32_t type = memoryType(requirements.memoryTypeBits, flags);
-      const VkMemoryAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      uint32_t type = memoryType(requirements.memoryTypeBits, flags);
+      VkMemoryAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                                .allocationSize = requirements.size,
                                                .memoryTypeIndex = type};
-      check(vkAllocateMemory(device, &allocation, nullptr, &arena->memory));
+      check(platform::allocateMemory(device, memory, requirements.memoryTypeBits, allocation, &arena->memory));
+      type = allocation.memoryTypeIndex;
       check(vkBindBufferMemory(device, arena->buffer, arena->memory, 0));
       if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
         void *mapped;
@@ -331,7 +333,7 @@ namespace remix {
     const auto t1 = Clock::now();
     VkMemoryRequirements requirements;
     vkGetImageMemoryRequirements(device, out->image, &requirements);
-    const VkMemoryAllocateInfo allocation = {
+    VkMemoryAllocateInfo allocation = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
         .allocationSize = requirements.size,
         .memoryTypeIndex = memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
@@ -369,7 +371,7 @@ namespace remix {
       out->blockOffset = offset;
       out->blockBytes = requirements.size;
     } else
-      check(vkAllocateMemory(device, &allocation, nullptr, &out->memory));
+      check(platform::allocateMemory(device, memory, requirements.memoryTypeBits, allocation, &out->memory));
     const auto t2 = Clock::now();
     out->bytes = requirements.size;
     check(vkBindImageMemory(device, out->image, out->block ? out->block->memory : out->memory, offset));
