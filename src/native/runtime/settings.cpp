@@ -780,6 +780,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.columnRise", FIELD(physics.columnRise), 0, 5));
         result.push_back(scalar("rtx.native.physics.flow.collision", FIELD(physics.collision), 0, 1));
         result.push_back(scalar("rtx.native.physics.flow.warmStart", FIELD(physics.warmStart), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.sharedMemory", FIELD(physics.sharedMemory), 0, 1));
         result.push_back(scalar("rtx.native.physics.flow.computeQueue", FIELD(physics.computeQueue), 0, 1));
         result.push_back(scalar("rtx.native.physics.flow.maxSources", FIELD(physics.maxSources), 1, 1024));
         result.push_back(scalar("rtx.native.physics.flow.spriteScale", FIELD(physics.spriteScale), 0.1, 3));

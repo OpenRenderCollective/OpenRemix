@@ -627,6 +627,7 @@ namespace remix {
     // The path tracer traverses CPU-built structures (no ray queries, or
     // REMIX_SOFTWARE_RAY_QUERY=1); m_rayQueries: enabled on m_device.
     bool m_softwareRayQuery = false, m_rayQueries = false;
+    bool m_flowSharing = false; // FlowTargets::extension() enabled on m_device.
     bool m_forwardSupported = false;
     bool m_forwardRaySupported = false;
     bool m_fragmentAtomics = false;

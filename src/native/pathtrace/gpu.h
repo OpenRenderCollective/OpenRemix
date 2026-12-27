@@ -936,6 +936,10 @@ namespace remix {
     // them many times a pixel), and the version of it they hold: swapped per
     // frame slot, copied in only when the slot's is not the volume's.
     std::unique_ptr<Buffer> flowCells;
+    // The volumes this frame slot traces, whose bricks may lie in buffers that
+    // Flow writes again once nobody holds them.
+    std::array<std::shared_ptr<const scene::FlowVolume>, 2> flowVolumes;
+    std::vector<uint32_t> flowMaps; // scratch
     uint64_t flowCellsVersion = ~0ull;
     // The IES profiles (NativeResources::iesProfiles) the buffer holds.
     std::shared_ptr<const std::vector<float>> iesUploaded;
@@ -1469,6 +1473,7 @@ namespace remix {
       std::vector<uint64_t> bloodReported;
       std::unique_ptr<Buffer> table, uniform, scratch, topScratch, sheetMaterials, instances[3], woundVertices,
           flowCells;
+      std::array<std::shared_ptr<const scene::FlowVolume>, 2> flowVolumes;
       uint64_t flowCellsVersion = ~0ull;
       uint64_t combinedPrefix = 0; // Tlas::prefix of the combined TLAS's instances
       std::unique_ptr<Buffer> tableUpload;

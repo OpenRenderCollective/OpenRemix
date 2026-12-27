@@ -6,10 +6,17 @@ uvec3 flowDims(uint box) { // bricks
                floatBitsToUint(frame.flowBoxes[box*5u+2u].x));
 }
 // The map's word for a brick of a box: 0 far from anything, 1 empty beside
-// one that is not, else where the brick is, from the map's start.
+// one that is not, else which brick it is (flowBrickBase).
 uint flowBrick(uint first,uvec3 n,ivec3 b) {
   return FlowCells(frame.flowCells).data[first+(uint(b.z)*n.y+uint(b.y))*n.x+uint(b.x)];
 }
+// Where a brick (a map's word past 1) starts, in the buffer that holds the
+// bricks of the box of that map: its address is ahead of the map.
+FlowCells flowBricks(uint first) {
+  FlowCells maps=FlowCells(frame.flowCells);
+  return FlowCells(uint64_t(maps.data[first-2u])|(uint64_t(maps.data[first-1u])<<32));
+}
+uint flowBrickBase(uint brick) { return 16u+(brick-2u)*516u; }
 // The stretch [t0, t1] of a ray inside a box, within [0, far].
 bool flowClip(uint box,vec3 origin,vec3 direction,float far,out float t0,out float t1) {
   vec3 lo=frame.flowBoxes[box*5u].xyz,hi=frame.flowBoxes[box*5u+1u].xyz;
@@ -26,7 +33,6 @@ bool flowClip(uint box,vec3 origin,vec3 direction,float far,out float t0,out flo
 float flowShadow(vec3 p,vec3 direction) {
   uint boxes=min(frame.flowConfig.x,8u);
   if(boxes==0u||frame.flowCells==0)return 1;
-  FlowCells cells=FlowCells(frame.flowCells);
   float sigma=frame.flowMedium.x*uintBitsToFloat(frame.flowConfig.w),depth=0,jitter=-1;
   for(uint b=0u;b<boxes;++b) {
     float t0,t1;
@@ -38,6 +44,7 @@ float flowShadow(vec3 p,vec3 direction) {
     vec3 lo=frame.flowBoxes[b*5u].xyz;
     uvec3 n=flowDims(b);
     uint first=floatBitsToUint(frame.flowBoxes[b*5u+2u].y);
+    FlowCells cells=flowBricks(first);
     float cellSize=(frame.flowBoxes[b*5u+1u].x-lo.x)/float(n.x*8u);
     float dt=max(3*cellSize,(t1-t0)*(1./64.));
     vec3 perUnit=direction/cellSize,start=(p-lo)/cellSize,towards=step(vec3(0),direction)*8.;
@@ -54,8 +61,9 @@ float flowShadow(vec3 p,vec3 direction) {
         continue;
       }
       uvec3 l=uvec3(c&7);
-      float root=float(cells.data[first+brick+2u+((l.z<<6)|(l.y<<3)|l.x)]&1023u)*(1./1023.);
-      depth+=root*root*uintBitsToFloat(cells.data[first+brick])*dt;
+      brick=flowBrickBase(brick);
+      float root=float(cells.data[brick+4u+((l.z<<6)|(l.y<<3)|l.x)]&1023u)*(1./1023.);
+      depth+=root*root*uintBitsToFloat(cells.data[brick+2u])*dt;
       t+=dt;
     }
   }

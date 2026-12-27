@@ -942,10 +942,12 @@ namespace remix {
       const auto &flow = resources.flowRender();
       frame.flowConfig[0] = 0;
       frame.flowCells = 0;
+      // (What the volumes hold on to is this slot's until its frame is done.)
+      flowVolumes = flow.volumes;
       size_t bytes = 0;
       for (const auto &volume : flow.volumes)
         if (volume)
-          bytes += volume->cells.size() * sizeof(uint32_t);
+          bytes += (volume->cells.size() + volume->bricks.size()) * sizeof(uint32_t);
       if (bytes) {
         const bool renewed = !flowCells || flowCells->host || flowCells->size < bytes;
         if (renewed) {
@@ -961,11 +963,24 @@ namespace remix {
         for (const auto &volume : flow.volumes) {
           if (!volume || volume->cells.empty())
             continue;
-          const size_t size = volume->cells.size() * sizeof(uint32_t);
           if (copy) {
-            const VkBufferCopy region = {
-                .srcOffset = stage(volume->cells.data(), size), .dstOffset = first * sizeof(uint32_t), .size = size};
-            vkCmdCopyBuffer(command, staging.buffer->handle, flowCells->handle, 1, &region);
+            // The maps, each box's told where its bricks are: where Flow
+            // wrote them, or after the maps.
+            flowMaps = volume->cells;
+            const uint64_t address = volume->address ? volume->address
+                                                     : flowCells->address + (first + flowMaps.size()) * sizeof(uint32_t);
+            for (const auto &box : volume->boxes)
+              std::memcpy(&flowMaps[box.offset - scene::flowMapPrefix], &address, sizeof(address));
+            const auto put = [&](const std::vector<uint32_t> &words, size_t at) {
+              if (words.empty())
+                return;
+              const size_t size = words.size() * sizeof(uint32_t);
+              const VkBufferCopy region = {
+                  .srcOffset = stage(words.data(), size), .dstOffset = at * sizeof(uint32_t), .size = size};
+              vkCmdCopyBuffer(command, staging.buffer->handle, flowCells->handle, 1, &region);
+            };
+            put(flowMaps, first);
+            put(volume->bricks, first + flowMaps.size());
           }
           for (size_t i = 0; i < volume->boxes.size() && boxes < scene::flowVolumeSlots; ++i) {
             const auto &box = volume->boxes[i];
@@ -985,7 +1000,7 @@ namespace remix {
             std::memcpy(&slot[2][1], &offset, 4);
             std::memcpy(&slot[3][3], &shape, 4);
           }
-          first += volume->cells.size();
+          first += volume->cells.size() + volume->bricks.size();
         }
         if (copy) {
           barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,

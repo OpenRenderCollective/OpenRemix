@@ -6,6 +6,7 @@ runtime_sources = files(
   'settings.cpp',
   'profiles.cpp',
   'device.cpp',
+  'flow_targets.cpp',
   'frame_generation.cpp',
   'frame_snapshot.cpp',
   'hdr_output.cpp',

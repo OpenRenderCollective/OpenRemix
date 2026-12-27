@@ -94,10 +94,19 @@ namespace remix::scene {
     float contrast = 1, meanSmoke = 0;
   };
   inline constexpr uint32_t flowBrickFar = 0, flowBrickNear = 1;
-  inline constexpr uint32_t flowBrickWords = 2 + 512;
+  // Flow's bricks as they lie in their buffer (NvFlowBrickExportParams.h): a
+  // map's word above flowBrickNear is a brick's place in it, plus flowBrickFirst.
+  inline constexpr uint32_t flowBrickFirst = 2, flowBrickHeader = 16, flowBrickWords = 516;
+  // Ahead of a box's map: the address of the buffer its bricks are in.
+  inline constexpr uint32_t flowMapPrefix = 2;
   struct FlowVolume {
     std::vector<FlowVolumeBox> boxes; // at most flowVolumeSlots
-    std::vector<uint32_t> cells;      // maps and bricks
+    std::vector<uint32_t> cells;      // the boxes' maps, each after its prefix
+    // The bricks: in the renderer's own memory, which Flow wrote (its address,
+    // and what keeps it while a frame reads it), or here, to be uploaded.
+    uint64_t address = 0;
+    std::shared_ptr<const void> owner;
+    std::vector<uint32_t> bricks;
     // Where the fire is, for its lights: temperature-weighted centre (world),
     // spread (world units) and emitted power (linear RGB, the emission table's
     // radiance per metre integrated over the box's volume in cubic metres) of

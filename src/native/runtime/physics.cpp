@@ -2,6 +2,7 @@
 // snapshot, the registry's explosions step NVIDIA Flow's simulation; the
 // volume it read back and a sphere light for each of its fires go into the
 // frame (NativeResources::flowRender, the API scene's lights).
+#include "runtime/flow_targets.h"
 #include "runtime/runtime.h"
 #include "scene/physics.h"
 #if REMIX_HAS_FLOW
@@ -180,6 +181,7 @@ namespace remix {
 
   struct RemixNativeRuntime::PhysicsRuntime {
 #if REMIX_HAS_FLOW
+    std::unique_ptr<FlowTargets> targets; // outlives the simulations below
     std::unique_ptr<physics::FlowSimulation> simulation, fires; // explosions; steady flames
     std::vector<scene::FlowRender::Blast> blasts;               // the last few
     uint64_t blastSerial = 0;
@@ -220,6 +222,7 @@ namespace remix {
     for (auto handle : m_physics->lights)
       if (handle)
         m_raster.destroyLight(handle);
+    m_raster.setFlowRender({}); // (it holds the volumes, and they the targets)
     m_physics.reset();
   }
 
@@ -372,6 +375,12 @@ namespace remix {
     if (!p.fire.enabled)
       state.fires.reset(); // its memory with it
     if (state.simulation || state.fires) {
+      // Flow writes its smoke where the tracer reads it.
+      if (!state.targets && m_flowSharing && p.sharedMemory)
+        state.targets = std::make_unique<FlowTargets>(m_physicalDevice, m_device);
+      physics::FlowTargetSource targets;
+      if (state.targets && p.sharedMemory && !state.targets->failed())
+        targets = [&](uint64_t bytes) { return state.targets->acquire(bytes); };
       const float metersPerUnitFlow = std::max(settings.trace.sceneScale, 1e-6f);
       physics::FlowSettings flow;
       flow.cellSize = p.cellSize;
@@ -436,7 +445,7 @@ namespace remix {
           if (!g.flame)
             wanted.push_back(request(g, 1.5f));
         state.sites.update(wanted, m_raster, state.bounds, frame.upAxis);
-        explosions = state.simulation->step(frame, flow, state.sites.scene(p.collision));
+        explosions = state.simulation->step(frame, flow, state.sites.scene(p.collision), targets);
         count(state.simulation->report());
       }
       if (state.fires) {
@@ -465,7 +474,7 @@ namespace remix {
         for (const auto &g : flames.groups)
           wanted.push_back(request(g, .75f));
         state.fireSites.update(wanted, m_raster, state.bounds, frame.upAxis);
-        fires = state.fires->step(flames, fire, state.fireSites.scene(p.collision));
+        fires = state.fires->step(flames, fire, state.fireSites.scene(p.collision), targets);
         count(state.fires->report());
       }
       std::array volumes = {explosions, fires};

@@ -20,6 +20,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include "runtime/flow_targets.h"
 #include "runtime/runtime.h"
 #include "forward/probes/cube_storage.h"
 #include "upscale/ngx.h"
@@ -172,6 +173,10 @@ namespace remix {
     };
     std::vector<const char *> extensions(std::begin(kRequiredDeviceExtensions), std::end(kRequiredDeviceExtensions));
 #if defined(__linux__) || defined(_WIN32)
+    // Flow's bricks, in memory that its device and this one share.
+    m_flowSharing = supportsDeviceExtension(selection.physicalDevice, FlowTargets::extension());
+    if (m_flowSharing && !m_headless)
+      extensions.push_back(FlowTargets::extension());
     if (m_headless) {
       extensions.clear();
 #if defined(_WIN32)

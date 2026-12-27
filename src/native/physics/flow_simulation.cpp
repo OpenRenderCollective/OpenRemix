@@ -1,4 +1,5 @@
 #include "physics/flow_simulation.h"
+#include <NvFlowBrickVolume.h>
 #include <NvFlowExt.h>
 #include <algorithm>
 #include <atomic>
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <condition_variable>
+#include <deque>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -98,7 +100,8 @@ namespace remix::physics {
     // readback that comes while one is being built waits for the next
     // (newer) one.
     struct Job {
-      std::vector<uint32_t> bricks;
+      std::vector<uint32_t> records, bricks; // bricks: whole, where they came with none
+      FlowTarget target;                    // or where they are
       float cellSize = 1; // world units
       FlowVolumeLimits limits;
       uint64_t generation = 0;
@@ -124,13 +127,23 @@ namespace remix::physics {
           busy = true;
           guard.unlock();
           auto volume = std::make_shared<scene::FlowVolume>();
+          if (!work.target.id)
+            work.records = flowBrickRecords(work.bricks.data(), work.bricks.size(), work.limits.temperatureContrast,
+                                            work.limits.emission.temperatureMax);
           const bool whole =
-              buildFlowVolume(work.bricks.data(), work.bricks.size(), work.cellSize, work.limits, *volume);
-          const uint32_t bytes = uint32_t(volume->cells.size() * sizeof(uint32_t));
+              buildFlowVolume(work.records.data(), work.records.size(), work.cellSize, work.limits, *volume);
+          const uint32_t bytes =
+              uint32_t((volume->cells.size() + size_t(work.records.empty() ? 0 : work.records[0]) * NV_FLOW_BRICK_STRIDE_WORDS) *
+                       sizeof(uint32_t));
+          volume->address = work.target.address;
+          volume->owner = std::move(work.target.owner);
+          if (!work.target.id)
+            volume->bricks = std::move(work.bricks);
+          work.target = {};
           if (volume->boxes.empty())
             volume.reset();
           guard.lock();
-          job.bricks.swap(work.bricks); // its memory, for the next
+          job.records.swap(work.records); // its memory, for the next
           busy = false;
           if (!whole)
             continue; // the volume before it stays
@@ -142,6 +155,9 @@ namespace remix::physics {
       }
     };
     Builder builder;
+    // The buffers of steps not yet seen to be done, oldest first.
+    std::deque<FlowTarget> written;
+    uint32_t bricks = 0; // the most a step held lately
     uint64_t generation = 1; // changes when the grid is cleared: older results are dropped
 
     State() {
@@ -200,7 +216,7 @@ namespace remix::physics {
     }
     NvFlowDeviceDesc desc{};
     desc.deviceIndex = chosen;
-    desc.enableExternalUsage = NV_FLOW_FALSE;
+    desc.enableExternalUsage = NV_FLOW_TRUE; // (FlowTarget)
     desc.logPrint = flowLog;
     desc.computeQueue = computeQueue;
     state->flowDevice = state->device->createDevice(state->manager, &desc);
@@ -240,7 +256,8 @@ namespace remix::physics {
   }
 
   std::shared_ptr<const scene::FlowVolume> FlowSimulation::step(const scene::PhysicsFrame &frame,
-                                                                const FlowSettings &settings, const FlowScene &scene) {
+                                                                const FlowSettings &settings, const FlowScene &scene,
+                                                                const FlowTargetSource &targets) {
     auto &s = *m_state;
     // REMIX_FLOW_PROFILE=1: the step's CPU phases, every 60 steps.
     static const bool profile = [] {
@@ -348,6 +365,23 @@ namespace remix::physics {
     exported.toSun = {settings.toSun[0], settings.toSun[1], settings.toSun[2]};
     exported.up = {up[0], up[1], up[2]};
     exported.fuelDarkening = std::max(settings.fuelDarkening, 0.f);
+    exported.glowContrast = std::max(settings.temperatureContrast, .01f);
+    exported.glowScale = settings.temperatureScale;
+    exported.glowMaximum = settings.emission.temperatureMax;
+    // The bricks stay on the GPU where the renderer has a buffer for them: room
+    // for half as many again as lately, in powers of two.
+    FlowTarget target;
+    if (targets) {
+      uint64_t room = 4096;
+      while (room < s.bricks + s.bricks / 2 && room < uint64_t(maxLocations) * 16)
+        room *= 2;
+      target = targets((NV_FLOW_BRICK_HEADER_WORDS + room * NV_FLOW_BRICK_STRIDE_WORDS) * sizeof(uint32_t));
+      if (target.id) {
+        exported.targetId = target.id;
+        exported.targetHandle = target.handle;
+        exported.targetBytes = target.bytes;
+      }
+    }
 
     // Each explosion: a fireball (fuel and heat, pushed out), a ring of dust
     // on the ground (cold, rolling outwards) and a column rising from the
@@ -591,6 +625,12 @@ namespace remix::physics {
     NvFlowGridParamsDesc params = {&snapshot, 1u};
     const auto beforeSimulate = std::chrono::steady_clock::now();
     s.grid->simulate(s.context, s.flowGrid, &params, NV_FLOW_FALSE);
+    if (target.imported)
+      target.imported();
+    if (target.id) {
+      target.imported = {};
+      s.written.push_back(target);
+    }
     s.idle = false;
     const auto afterSimulate = std::chrono::steady_clock::now();
 
@@ -599,12 +639,18 @@ namespace remix::physics {
     s.grid->getRenderData(s.context, s.flowGrid, &render);
     const NvFlowUint64 completed = s.contextInterface.getLastGlobalFrameCompleted(s.context);
     const NvFlowGridRenderDataBrickReadback *newest = nullptr;
-    for (NvFlowUint64 i = 0; i < render.bricks.readbackCount; ++i) {
-      const auto &r = render.bricks.readbacks[i];
-      if (r.globalFrameCompleted <= completed && r.globalFrameCompleted > s.decoded && r.data &&
-          (!newest || r.globalFrameCompleted > newest->globalFrameCompleted))
-        newest = &r;
-    }
+    const auto newer = [&](const NvFlowGridRenderDataBrickReadback *list, NvFlowUint64 count) {
+      for (NvFlowUint64 i = 0; i < count; ++i)
+        if (list[i].globalFrameCompleted <= completed && list[i].globalFrameCompleted > s.decoded && list[i].data &&
+            (!newest || list[i].globalFrameCompleted > newest->globalFrameCompleted))
+          newest = &list[i];
+    };
+    newer(render.bricks.records, render.bricks.recordCount);
+    const bool records = newest != nullptr;
+    if (!records)
+      newer(render.bricks.readbacks, render.bricks.readbackCount);
+    if (newest && newest->count)
+      s.bricks = std::max(newest->data[0], s.bricks - s.bricks / 64);
     uint32_t bytes = m_report.volumeBytes;
     {
       std::lock_guard guard(s.builder.lock);
@@ -620,19 +666,28 @@ namespace remix::physics {
       // The newest readback to the builder, if it is free.
       if (newest && !s.builder.queued && !s.builder.busy) {
         auto &job = s.builder.job;
-        job.bricks.assign(newest->data, newest->data + newest->count);
+        (records ? job.records : job.bricks).assign(newest->data, newest->data + newest->count);
+        job.target = {};
+        if (records) {
+          // Its buffer; those of the steps before it, done too, are free.
+          while (!s.written.empty() && !job.target.id) {
+            if (uint32_t(s.written.front().id) == newest->data[2])
+              job.target = std::move(s.written.front());
+            s.written.pop_front();
+          }
+        }
         job.cellSize = layer.densityCellSize / unitsPerWorld;
         auto &limits = job.limits;
         limits = {};
         limits.maxBoxes = settings.maxBoxes;
-        limits.temperatureScale = settings.temperatureScale;
         limits.temperatureContrast = settings.temperatureContrast;
         limits.emission = settings.emission;
         limits.metersPerUnit = frame.metersPerUnit;
         job.generation = s.generation;
-        s.builder.queued = true;
+        s.builder.queued = !records || job.target.id; // (else its buffer is gone)
         s.decoded = newest->globalFrameCompleted;
-        s.builder.wake.notify_one();
+        if (s.builder.queued)
+          s.builder.wake.notify_one();
       }
     }
     const auto beforeFlush = std::chrono::steady_clock::now();

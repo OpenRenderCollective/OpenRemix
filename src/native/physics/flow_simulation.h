@@ -3,6 +3,7 @@
 #include "physics/flow_volume.h"
 #include "scene/physics.h"
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -72,6 +73,17 @@ namespace remix::physics {
     }
   };
 
+  // A buffer of the renderer's for a step's bricks, which Flow writes from its
+  // own device (runtime/flow_targets.h).
+  struct FlowTarget {
+    uint64_t id = 0, address = 0, bytes = 0; // id 0: none
+    uint64_t handle = 0;                     // its memory's, with its first use
+    std::function<void()> imported;          // to call once Flow has taken that
+    std::shared_ptr<const void> owner;       // held while any of its bricks are to be read
+  };
+  // Of at least that many bytes, or none for now.
+  using FlowTargetSource = std::function<FlowTarget(uint64_t bytes)>;
+
   class FlowSimulation {
   public:
     // Null with `error` set when Flow's Vulkan device cannot be created on
@@ -88,7 +100,7 @@ namespace remix::physics {
     // One frame's step. Returns the newest volume read back (null while
     // nothing is visible); an empty frame stops stepping and clears the grid.
     std::shared_ptr<const scene::FlowVolume> step(const scene::PhysicsFrame &frame, const FlowSettings &settings,
-                                                  const FlowScene &scene);
+                                                  const FlowScene &scene, const FlowTargetSource &targets = {});
     scene::PhysicsRegistry::SimulationReport report() const { return m_report; }
 
   private:

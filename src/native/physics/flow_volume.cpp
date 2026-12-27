@@ -40,20 +40,49 @@ namespace remix::physics {
     }
   } // namespace
 
+  std::vector<uint32_t> flowBrickRecords(const uint32_t *data, size_t words, float contrast, float glowMaximum) {
+    int complete = 0;
+    const uint32_t count = NvFlowBricks_count(data, words, &complete);
+    std::vector<uint32_t> out(NV_FLOW_BRICK_RECORD_HEADER_WORDS + size_t(count) * NV_FLOW_BRICK_RECORD_WORDS);
+    out[0] = complete ? count : count + 1;
+    out[1] = count;
+    std::array<float, 256> curve;
+    for (int i = 0; i < 256; ++i)
+      curve[i] = std::pow(float(i) / 255.f, std::max(contrast, .01f));
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint32_t *brick = data + NV_FLOW_BRICK_HEADER_WORDS + size_t(i) * NV_FLOW_BRICK_STRIDE_WORDS;
+      uint32_t *record = &out[NV_FLOW_BRICK_RECORD_HEADER_WORDS + size_t(i) * NV_FLOW_BRICK_RECORD_WORDS];
+      std::copy_n(brick, 4, record);
+      const auto whole = NvFlowBricks_get(data, i);
+      const float scale = whole.maxTemperature / std::max(glowMaximum, 1e-6f) * 15.f;
+      uint32_t bins[NV_FLOW_BRICK_RECORD_BINS] = {};
+      for (uint32_t n = 0; n < NV_FLOW_BRICK_CELLS; ++n) {
+        const float x = std::min(curve[(whole.cells[n] >> 10) & 255u] * scale, 15.f);
+        const uint32_t bin = std::min(uint32_t(x), 14u), upper = uint32_t((x - float(bin)) * 64.f + .5f);
+        bins[bin] += 64 - upper, bins[bin + 1] += upper;
+        const uint32_t root = whole.cells[n] & 1023u;
+        record[12] += (root * root + 511) / 1023;
+      }
+      for (uint32_t b = 0; b < NV_FLOW_BRICK_RECORD_BINS; ++b)
+        record[4 + b / 2] |= bins[b] << (b % 2 * 16);
+    }
+    return out;
+  }
+
   bool buildFlowVolume(const uint32_t *data, size_t words, float cellSize, const FlowVolumeLimits &limits,
                        scene::FlowVolume &volume) {
     volume = {};
     int complete = 0;
-    const uint32_t count = NvFlowBricks_count(data, words, &complete);
+    const uint32_t count = NvFlowBrickRecords_count(data, words, nullptr, &complete);
     if (!complete)
       return false;
     if (count == 0)
       return true;
-    std::vector<NvFlowBrick> bricks(count);
+    std::vector<NvFlowBrickRecord> bricks(count);
     std::unordered_map<uint64_t, uint32_t> slot;
     slot.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
-      bricks[i] = NvFlowBricks_get(data, i);
+      bricks[i] = NvFlowBrickRecords_get(data, i);
       slot.emplace(brickKey(bricks[i].x, bricks[i].y, bricks[i].z), i);
     }
     // The bricks grouped where they touch.
@@ -110,31 +139,25 @@ namespace remix::physics {
     std::sort(clusters.begin(), clusters.end(), [](const Cluster &a, const Cluster &b) {
       return std::lexicographical_compare(a.lo, a.lo + 3, b.lo, b.lo + 3);
     });
-    // The bricks' temperatures, 0 to their maximum in 256 steps, as they glow:
-    // (t * scale) with the contrast folded in.
     const auto table = scene::flowEmissionTable(limits.emission);
     const float contrast = std::max(limits.temperatureContrast, .01f);
-    std::array<float, 256> curve;
-    for (int i = 0; i < 256; ++i)
-      curve[i] = std::pow(float(i) / 255.f, contrast);
     const float metres = cellSize * limits.metersPerUnit, cellVolume = metres * metres * metres;
     for (const auto &cluster : clusters) {
       if (cluster.volume() > limits.maxBoxBricks)
         continue;
       scene::FlowVolumeBox box;
       box.contrast = contrast;
-      box.offset = uint32_t(volume.cells.size());
+      box.offset = uint32_t(volume.cells.size()) + scene::flowMapPrefix;
       for (int a = 0; a < 3; ++a) {
         box.dims[a] = uint32_t(cluster.hi[a] - cluster.lo[a] + 1);
         box.min[a] = float(cluster.lo[a] * 8) * cellSize;
         box.max[a] = float((cluster.hi[a] + 1) * 8) * cellSize;
       }
-      // (No brick starts at a word its map has another meaning for.)
-      volume.cells.resize(box.offset + std::max<size_t>(cluster.volume(), scene::flowBrickNear + 1),
-                          scene::flowBrickFar);
+      volume.cells.resize(box.offset + cluster.volume(), scene::flowBrickFar);
       double weight = 0, centre[3] = {}, spread = 0, power[3] = {}, smoke = 0;
       uint64_t held = 0;
-      for (const auto &brick : bricks) {
+      for (uint32_t index = 0; index < count; ++index) {
+        const auto &brick = bricks[index];
         const int32_t at[3] = {brick.x, brick.y, brick.z};
         int32_t p[3];
         bool inside = true;
@@ -153,38 +176,25 @@ namespace remix::physics {
           for (int32_t y = std::max(p[1] - 1, 0); y <= std::min(p[1] + 1, int32_t(box.dims[1]) - 1); ++y)
             for (int32_t x = std::max(p[0] - 1, 0); x <= std::min(p[0] + 1, int32_t(box.dims[0]) - 1); ++x)
               map(x, y, z) = std::max(map(x, y, z), scene::flowBrickNear);
-        map(p[0], p[1], p[2]) = uint32_t(volume.cells.size()) - box.offset;
-        const float hottest = std::pow(std::max(brick.maxTemperature, 0.f), contrast) * limits.temperatureScale;
-        const size_t first = volume.cells.size();
-        volume.cells.resize(first + scene::flowBrickWords);
-        std::memcpy(&volume.cells[first], &brick.maxSmoke, 4);
-        std::memcpy(&volume.cells[first + 1], &hottest, 4);
-        std::memcpy(&volume.cells[first + 2], brick.cells, NV_FLOW_BRICK_CELLS * 4);
-        uint64_t roots = 0;
-        for (uint32_t n = 0; n < NV_FLOW_BRICK_CELLS; ++n) {
-          const uint64_t root = brick.cells[n] & 1023u;
-          roots += root * root;
-        }
-        smoke += double(roots) / (1023. * 1023.) * brick.maxSmoke;
-        if (hottest <= limits.emission.ignition)
+        map(p[0], p[1], p[2]) = scene::flowBrickFirst + index;
+        smoke += brick.smoke;
+        if (brick.maxTemperature <= limits.emission.ignition)
           continue;
-        for (uint32_t n = 0; n < NV_FLOW_BRICK_CELLS; ++n) {
-          const float t = curve[(brick.cells[n] >> 10) & 255u] * hottest;
-          if (t <= limits.emission.ignition)
-            continue;
-          const auto e = scene::flowEmissionAt(table, limits.emission.temperatureMax, t);
-          const double w = (e[0] * .2126 + e[1] * .7152 + e[2] * .0722) * cellVolume;
-          const uint32_t local[3] = {n & 7u, (n >> 3) & 7u, n >> 6};
-          weight += w;
-          for (int a = 0; a < 3; ++a) {
-            const double q = (at[a] * 8 + double(local[a]) + .5) * cellSize;
-            centre[a] += w * q;
-            spread += w * q * q;
-            power[a] += e[a] * cellVolume;
-          }
+        // Its light, from how many of its cells are how hot, as if from its middle.
+        float light[3] = {};
+        for (uint32_t bin = 1; bin < NV_FLOW_BRICK_RECORD_BINS; ++bin)
+          for (int a = 0; a < 3; ++a)
+            light[a] += NvFlowBrickRecord_bin(&brick, bin) * table[bin][a] * cellVolume;
+        const double w = light[0] * .2126 + light[1] * .7152 + light[2] * .0722;
+        weight += w;
+        for (int a = 0; a < 3; ++a) {
+          const double q = (at[a] * 8 + 4.) * cellSize;
+          centre[a] += w * q;
+          spread += w * (q * q + 5.25 * cellSize * cellSize);
+          power[a] += light[a];
         }
       }
-      box.meanSmoke = float(smoke / double(std::max<uint64_t>(held, 1) * NV_FLOW_BRICK_CELLS));
+      box.meanSmoke = float(smoke / double(std::max<uint64_t>(held, 1)));
       scene::FlowVolume::Glow glow;
       if (weight > 0) {
         double c2 = 0;

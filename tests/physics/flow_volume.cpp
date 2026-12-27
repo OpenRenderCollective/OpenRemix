@@ -35,7 +35,9 @@ namespace {
     }
     FlowVolume build(const remix::physics::FlowVolumeLimits &limits = {}, float cellSize = 1) const {
       FlowVolume v;
-      require(remix::physics::buildFlowVolume(words.data(), words.size(), cellSize, limits, v),
+      const auto records = remix::physics::flowBrickRecords(words.data(), words.size(), limits.temperatureContrast,
+                                                             limits.emission.temperatureMax);
+      require(remix::physics::buildFlowVolume(records.data(), records.size(), cellSize, limits, v),
               "A whole readback was refused");
       return v;
     }
@@ -44,14 +46,9 @@ namespace {
     const auto &b = v.boxes[box];
     return v.cells[b.offset + (z * b.dims[1] + y) * b.dims[0] + x];
   }
-  // Where a brick starts in the cells.
+  // Which brick a place leads to.
   uint32_t at(const FlowVolume &v, size_t box, uint32_t x, uint32_t y, uint32_t z) {
-    return v.boxes[box].offset + map(v, box, x, y, z);
-  }
-  float number(const FlowVolume &v, uint32_t word) {
-    float f;
-    std::memcpy(&f, &v.cells[word], 4);
-    return f;
+    return map(v, box, x, y, z) - remix::scene::flowBrickFirst;
   }
 } // namespace
 
@@ -67,9 +64,9 @@ int main() {
     require(a.dims[0] == 2 && a.dims[1] == 1 && a.dims[2] == 1, "The grouped box had the wrong bricks");
     require(approx(a.min[0], -4, 1e-4f) && approx(a.max[0], 4, 1e-4f) && approx(a.max[1], 4, 1e-4f),
             "The box was not placed by cell size");
-    require(number(v, at(v, 0, 0, 0, 0)) == 1 && number(v, at(v, 0, 1, 0, 0)) == 2 && number(v, at(v, 1, 0, 0, 0)) == 3,
+    require(at(v, 0, 0, 0, 0) == 0 && at(v, 0, 1, 0, 0) == 1 && at(v, 1, 0, 0, 0) == 2,
             "The map did not lead to each brick");
-    require((v.cells[at(v, 0, 1, 0, 0) + flowBrickWords - 1] & 1023) == 1023, "A brick lost its cells");
+    require(a.offset == flowMapPrefix && v.boxes[1].offset == 2 * flowMapPrefix + 2, "A map has no room for its address");
     require(approx(a.meanSmoke, 1.5f, 1e-4f), "The mean smoke was wrong");
     require(map(v, 1, 0, 0, 0) > flowBrickNear, "A lone brick's place read as an empty one's");
   }
@@ -112,12 +109,14 @@ int main() {
             "The glow's power was not the emission over the volume");
     require(g.radius > 3.5f && g.radius < 4.5f, "The glow's spread was wrong");
     require(Readback{}.brick(0, 0, 0, 1, 0).build(limits).glows[0].power[0] == 0, "Cold smoke glowed");
-    // Contrast, then scale: what the shader finds in the brick.
+    // Between two entries of the table, their mean.
+    const float step = limits.emission.temperatureMax / 15;
+    const auto between = Readback{}.brick(0, 0, 0, 1, 10.5f * step).build(limits);
+    require(approx(between.glows[0].power[0], (table[10][0] + table[11][0]) * 256, table[11][0] * 512 * 1e-2f),
+            "A brick's histogram lost its light");
+    // The power the cells are still to be taken to.
     limits.temperatureContrast = 2;
-    limits.temperatureScale = 3;
-    const auto shaped = Readback{}.brick(0, 0, 0, 1, .5f).build(limits);
-    require(approx(number(shaped, at(shaped, 0, 0, 0, 0) + 1), .75f, 1e-5f) && shaped.boxes[0].contrast == 2,
-            "The temperature was not shaped");
+    require(Readback{}.brick(0, 0, 0, 1, .5f).build(limits).boxes[0].contrast == 2, "The contrast was lost");
   }
   {
     // A readback that is cut short, or none.
@@ -125,7 +124,11 @@ int main() {
     require(!buildFlowVolume(nullptr, 0, 1, {}, v), "A null readback was taken");
     Readback cut;
     cut.brick(0, 0, 0, 1, 0).brick(1, 0, 0, 1, 0);
-    require(!buildFlowVolume(cut.words.data(), cut.words.size() - 1, 1, {}, v) && v.boxes.empty(),
+    const auto records = flowBrickRecords(cut.words.data(), cut.words.size(), 1, 2);
+    auto crowded = records;
+    crowded[1] = 1; // room for one of the two
+    require(!buildFlowVolume(crowded.data(), crowded.size(), 1, {}, v), "Bricks their buffer had no room for were taken");
+    require(!buildFlowVolume(records.data(), records.size() - 1, 1, {}, v) && v.boxes.empty(),
             "A readback cut short was taken");
   }
   {

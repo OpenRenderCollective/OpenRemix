@@ -21,14 +21,14 @@ bool flowCell(uint first,uvec3 n,float contrast,ivec3 c,out vec2 st,out vec2 lit
   if(any(lessThan(c,ivec3(0)))||any(greaterThanEqual(c,ivec3(n*8u))))return false;
   uint brick=flowBrick(first,n,c>>3);
   if(brick<2u)return false;
-  brick+=first;
-  FlowCells cells=FlowCells(frame.flowCells);
+  brick=flowBrickBase(brick);
+  FlowCells cells=flowBricks(first);
   uvec3 l=uvec3(c&7);
-  uint cell=cells.data[brick+2u+((l.z<<6)|(l.y<<3)|l.x)];
+  uint cell=cells.data[brick+4u+((l.z<<6)|(l.y<<3)|l.x)];
   if((cell&0x3ffffu)==0u)return false;
   float root=float(cell&1023u)/1023.,heat=float((cell>>10)&255u)/255.;
-  st=vec2(root*root*uintBitsToFloat(cells.data[brick]),
-          heat>0?pow(heat,contrast)*uintBitsToFloat(cells.data[brick+1u]):0.);
+  st=vec2(root*root*uintBitsToFloat(cells.data[brick+2u]),
+          heat>0?pow(heat,contrast)*uintBitsToFloat(cells.data[brick+3u]):0.);
   lit=vec2((cell>>18)&127u,cell>>25)/127.;
   return true;
 }
