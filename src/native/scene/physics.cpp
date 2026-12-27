@@ -131,6 +131,8 @@ namespace remix::scene {
     m_sources.clear();
     m_flames.clear();
     m_splashes.clear();
+    m_splatters.clear();
+    m_splatterStates.clear();
     m_groups.clear();
     m_sinceSource = m_sinceFlame = 1e30;
     m_frame = 0;
@@ -163,6 +165,73 @@ namespace remix::scene {
       list.push_back(s);
     }
     return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  const char *validateSplatter(const remixapi_SplatterInfoEXT &info) {
+    if (info.sType != REMIXAPI_STRUCT_TYPE_SPLATTER_INFO_EXT)
+      return "wrong sType";
+    if (info.flags & ~REMIXAPI_SPLATTER_SETTLED_EXT)
+      return "unknown flags";
+    const float values[] = {info.position.x, info.position.y, info.position.z, info.normal.x, info.normal.y, info.normal.z,
+                            info.origin.x, info.origin.y, info.origin.z, info.radius, info.amount, info.thinColor.x,
+                            info.thinColor.y, info.thinColor.z, info.deepColor.x, info.deepColor.y, info.deepColor.z};
+    for (float v : values)
+      if (!std::isfinite(v))
+        return "a value is not finite";
+    if (!(info.radius > 0) || !(info.amount >= 0 && info.amount <= 4))
+      return "radius or amount out of range";
+    if (info.normal.x == 0 && info.normal.y == 0 && info.normal.z == 0)
+      return "no normal";
+    return nullptr;
+  }
+
+  remixapi_ErrorCode PhysicsRegistry::splatter(const remixapi_SplatterInfoEXT &info, remixapi_SplatterHandleEXT *out) {
+    if (validateSplatter(info))
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    std::lock_guard lock(m_mutex);
+    Splatter s;
+    s.serial = m_nextSplatter++;
+    s.settled = info.flags & REMIXAPI_SPLATTER_SETTLED_EXT;
+    const auto copy = [](const remixapi_Float3D &from, float(&to)[3]) { to[0] = from.x, to[1] = from.y, to[2] = from.z; };
+    copy(info.position, s.position);
+    copy(info.normal, s.normal);
+    copy(info.origin, s.origin);
+    copy(info.thinColor, s.thin);
+    copy(info.deepColor, s.deep);
+    s.radius = info.radius;
+    s.amount = info.amount;
+    s.seed = info.seed;
+    const bool room = m_splatters.size() < 64;
+    if (room)
+      m_splatters.push_back(s);
+    m_splatterStates[s.serial] = room ? REMIXAPI_SPLATTER_PENDING_EXT : REMIXAPI_SPLATTER_FAILED_EXT;
+    while (m_splatterStates.size() > 8192)
+      m_splatterStates.erase(m_splatterStates.begin());
+    if (out)
+      *out = s.serial;
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  void PhysicsRegistry::clearSplatters() {
+    std::lock_guard lock(m_mutex);
+    m_splatters.clear();
+    m_splatterStates.clear();
+    Splatter s;
+    s.serial = m_nextSplatter++;
+    s.clear = true;
+    m_splatters.push_back(s);
+  }
+
+  uint32_t PhysicsRegistry::splatterState(remixapi_SplatterHandleEXT handle) const {
+    std::lock_guard lock(m_mutex);
+    const auto found = m_splatterStates.find(handle);
+    return found == m_splatterStates.end() ? REMIXAPI_SPLATTER_GONE_EXT : found->second;
+  }
+
+  void PhysicsRegistry::splatterPlaced(uint64_t serial, bool placed) {
+    std::lock_guard lock(m_mutex);
+    if (const auto found = m_splatterStates.find(serial); found != m_splatterStates.end())
+      found->second = placed ? REMIXAPI_SPLATTER_PLACED_EXT : REMIXAPI_SPLATTER_FAILED_EXT;
   }
 
   PhysicsFrame PhysicsRegistry::publish(const PublishSettings &settings) {
@@ -243,6 +312,8 @@ namespace remix::scene {
     m_sources.clear();
     m_flames.clear();
     frame.splashes.swap(m_splashes);
+    frame.splatters.swap(m_splatters);
+    m_splatters.clear();
     m_splashes.clear();
     // Disabled, explosions still age (and end) but none is simulated.
     m_statistics.explosions = uint32_t(frame.explosions.size());

@@ -170,6 +170,8 @@ namespace remix {
     // only changed units are built again (frame_tables.h).
     history.setFallback(&statics);
     water.wanted = prepared.water;
+    blood.wanted = prepared.blood;
+    prepareBlood(command);
     // Geometry and texture uploads are recorded while the tables are built.
     gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)");
     assembleJobs.clear(); // Only this command buffer's copies feed its jobs.
@@ -1008,6 +1010,7 @@ namespace remix {
     }
     if (configureWater(command, frame, options, resources))
       append(&water.frames, sizeof(water.frames)); // it moves: the scene changed
+    append(&blood.changes, sizeof(blood.changes)); // blood that ran or dried
     frame.upAxis = float(std::min(options.volumetricUpAxis, 2u));
     static const auto animationStart = std::chrono::steady_clock::now();
     if (flags.usesAnimationTime && !options.accumulate) {
@@ -1695,6 +1698,7 @@ namespace remix {
     lap(breakdown.primaryMilliseconds);
     stageTime(4);
     recordWater(command);
+    recordBlood(command, options, resources);
     recordRegir(command);
     recordVolume(command);
     recordSharc(command);
@@ -2591,6 +2595,16 @@ namespace remix {
       water = g.waterBodies.update(resources, eye.data() + 12, std::min(options.volumetricUpAxis, 2u),
                                    std::max(options.sceneScale, 1e-6f), options.waterSpray > 0);
     }
+    // Blood: its tiles join the frame's draws.
+    scene::BloodFrame blood;
+    if (options.blood && !g.software && !options.accumulate) {
+      static const auto began = std::chrono::steady_clock::now();
+      blood = g.bloodPatches.update(resources, resources.flowRender().splatters,
+                                    {options.bloodAmount, options.bloodTexel, options.bloodTiles, options.bloodFly},
+                                    std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() + 1,
+                                    std::min(options.volumetricUpAxis, 2u), std::max(options.sceneScale, 1e-6f));
+    } else if (!options.blood && g.bloodPatches.tiles())
+      g.bloodPatches.clear();
     scene::TraceFrame frame;
     if (profile) {
       resources.expandStatic();
@@ -2604,6 +2618,7 @@ namespace remix {
                                        filterEmission, g.surfaceEmissionCache);
     }
     frame.water = std::move(water);
+    frame.blood = std::move(blood);
     const auto classified = Clock::now();
     m_gpu->opacityCache.prune();
     const auto pruned = Clock::now();

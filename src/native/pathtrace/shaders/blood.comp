@@ -1,0 +1,236 @@
+#version 460
+// Tiles of blood on the scene's surfaces (blood.cpp, scene/blood.h). A cell
+// holds how thick the blood stands and how wet it is; drops that land are
+// stamped into it, thick blood runs down and spreads, and all of it dries.
+// What it looks like is written as texels, which are copied into the textures
+// of the tile's decal: no tracing shader knows of blood.
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(buffer_reference,std430,buffer_reference_align=16) buffer Cells { uint v[]; }; // two states of side^2 cells
+layout(buffer_reference,std430,buffer_reference_align=16) buffer Texels { uint v[]; };
+struct Stamp { vec2 place; float radius,stretch; vec2 way; float energy,thick; vec2 centre; uint seed,pad; }; // scene/blood.h BloodStamp
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Stamps { Stamp v[]; };
+struct Job {
+  uint64_t cells,beside[4],texels,stamps; // beside: left, right, above, below; 0: nothing there
+  uint first,count;
+  vec4 motion; // gravity along the tile, seconds a step, share of its wetness lost a second
+  vec4 look;   // fade, millimetres a cell, whether it runs, 0
+  vec4 thin,deep;
+  uvec4 state; // which state holds it; the same of those beside (bits 0-3), and whether they step along (4-7)
+};
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Jobs { Job v[]; };
+layout(push_constant) uniform Push { uint64_t jobs; uint index,pass,step,pad; } push;
+Job job=Jobs(push.jobs).v[push.index];
+const int side=256,rim=4,inner=side-2*rim;
+
+uint mixBits(uint v) { v=v*747796405u+2891336453u; v=((v>>((v>>28u)+4u))^v)*277803737u; return (v>>22u)^v; }
+float chance(uint v) { return float(mixBits(v)>>8u)*(1./16777216.); }
+// Noise round a circle: n values, smoothly joined. turn: 0 to 1.
+float ringNoise(uint seed,uint n,float turn) {
+  float x=fract(turn)*float(n);uint i=uint(x);float f=x-float(i);f=f*f*(3-2*f);
+  return mix(chance(seed+(i%n)*7919u),chance(seed+((i+1u)%n)*7919u),f);
+}
+float planeNoise(vec2 p,uint seed) {
+  ivec2 c=ivec2(floor(p));vec2 f=p-vec2(c);f=f*f*(3-2*f);
+  #define AT(right,below) chance(uint(c.x+(right))*1664525u+mixBits(uint(c.y+(below))+seed))
+  return mix(mix(AT(0,0),AT(1,0),f.x),mix(AT(0,1),AT(1,1),f.x),f.y);
+}
+uint now() { return job.state.x^(push.step&1u); }
+uint slot(ivec2 c,uint state) { return state*uint(side*side)+uint(c.y*side+c.x); }
+// A cell of this tile, or of the one beside it.
+vec2 cell(ivec2 c) {
+  int which=c.x<rim?0:c.x>=side-rim?1:c.y<rim?2:c.y>=side-rim?3:-1;
+  bool corner=(c.x<rim||c.x>=side-rim)&&(c.y<rim||c.y>=side-rim);
+  if(which>=0&&!corner&&job.beside[which]!=0ul) {
+    ivec2 there=c+ivec2(which==0?inner:which==1?-inner:0,which==2?inner:which==3?-inner:0);
+    uint state=(job.state.y>>which)&1u;
+    if(((job.state.y>>(which+4))&1u)!=0u)state^=push.step&1u;
+    return unpackHalf2x16(Cells(job.beside[which]).v[slot(there,state)]);
+  }
+  c=clamp(c,ivec2(0),ivec2(side-1));
+  return unpackHalf2x16(Cells(job.cells).v[slot(c,now())]);
+}
+
+// Drops land. A drop is round where it struck and drawn out ahead to a narrow
+// tail where it came in flat; a hard one throws spines from its rim.
+shared uint near[256];
+shared uint nearCount;
+void stampDrops() {
+  float mm=job.look.y;
+  vec2 low=(vec2(gl_WorkGroupID.xy*8u)-float(rim))*mm,high=low+8*mm;
+  Stamps stamps=Stamps(job.stamps);
+  // The drops that reach this group's cells.
+  if(gl_LocalInvocationIndex==0u)nearCount=0u;
+  barrier();memoryBarrierShared();
+  for(uint i=gl_LocalInvocationIndex;i<job.count;i+=64u) {
+    Stamp s=stamps.v[job.first+i];
+    float reach=max(s.radius,mm*.55)*s.stretch*(1.7+1.6*s.energy)*1.3+2*mm;
+    if(all(greaterThan(s.place+reach,low))&&all(lessThan(s.place-reach,high))) {
+      uint at=atomicAdd(nearCount,1u);
+      if(at<256u)near[at]=job.first+i;
+    }
+  }
+  barrier();memoryBarrierShared();
+  uint count=min(nearCount,256u);
+  if(count==0u)return;
+  ivec2 c=ivec2(gl_GlobalInvocationID.xy);
+  uint at=slot(c,job.state.x);
+  Cells cells=Cells(job.cells);
+  vec2 state=unpackHalf2x16(cells.v[at]);
+  // Four samples a cell, each building up its own height.
+  vec4 height=vec4(state.x);
+  bool struck=false;
+  [[dont_unroll]] for(uint i=0u;i<count;++i) {
+    Stamp s=stamps.v[near[i]];
+    float r=max(s.radius,mm*.55),thick=s.thick*min(s.radius*s.radius/(r*r),1.);
+    [[dont_unroll]] for(int k=0;k<4;++k) {
+      vec2 p=(vec2(c)-float(rim)+vec2(k&1,k>>1)*.5+.25)*mm;
+      vec2 d=p-s.place;
+      float u=dot(d,s.way),v=dot(d,vec2(-s.way.y,s.way.x));
+      float s1=min(s.stretch,1.9),drawn=max(s.stretch-1.15,0.);
+      u/=u<0?r*(.5+.5*s1):r*s1*(1+.55*min(drawn,2.2));
+      float tail=clamp(u,0.,1.);
+      v*=(1+tail*tail*min(drawn,2.)*1.1)/r;
+      float q=length(vec2(u,v));
+      if(q>2.8)continue;
+      if(r>3.6) {
+        float turn=atan(v,u)*.15915494+.5;
+        uint n=uint(clamp(7+r*1.1,8.,34.));
+        float forward=clamp(cos((turn-.5)*6.2831853)*.5+.5,0.,1.);
+        float spines=pow(max(ringNoise(s.seed,n,turn)-.5,0.),1.4);
+        q/=1+(ringNoise(s.seed+101u,5u,turn)-.5)*.35+(ringNoise(s.seed+211u,n*3u,turn)-.5)*.08+
+           s.energy*(.12+.88*forward*forward)*spines*5.2;
+      }
+      float cover=clamp((1-q)*r/(mm*.35)+.5,0.,1.);
+      if(cover<=0)continue;
+      float body=sqrt(max(1-q*q,0.)),edge=(q-.9)/.09;
+      float h=cover*thick*(.35+.65*body+(r>8?.25*exp(-edge*edge):0.));
+      height[k]=max(height[k],h)+.45*min(height[k],h);
+      struck=true;
+    }
+    if(r>6) {
+      // What is thrown on scrapes the film thin in lines out from its splash.
+      vec2 p=(vec2(c)-float(rim)+.5)*mm;
+      if(distance(p,s.place)<r*s.stretch*1.4) {
+        vec2 o=p-s.centre;float far=length(o)+1,turn=atan(o.y,o.x)*.15915494+.008*sin(far/23);
+        uint seed=floatBitsToUint(s.centre.x)*31u;
+        float streaks=ringNoise(seed,31u,turn)*.3+ringNoise(seed+5u,83u,turn)*.4+ringNoise(seed+9u,190u,turn)*.3;
+        float film=.72+(mix(.5,streaks,clamp(far/70,0.,1.))-.5)*1.5+(planeNoise(p/48,s.seed)-.5)*.9;
+        height*=mix(1.,clamp(film,.3,1.3),.6/(1+float(i)*.1));
+      }
+    }
+  }
+  if(struck)cells.v[at]=packHalf2x16(vec2(min(dot(height,vec4(.25)),2.5),.998));
+}
+
+// What passes from a cell to one beside it in a step: thick, wet blood is
+// pulled along by its weight and levels out, but wets a dry surface only once
+// it stands high enough there, unevenly, so that it runs in fingers.
+// Blood stays where it struck but for what is too much there, which gathers
+// and breaks loose in a few places; a run leaves only a film behind. A cell
+// that a run wetted says so by a wetness of 1 more.
+const float wettest=.998;
+bool ran(vec2 c) { return c.y>=1; }
+float wetness(vec2 c) { return ran(c)?c.y-1:c.y; }
+float rests(vec2 from,ivec2 c) {
+  uint seed=uint(job.cells>>16);
+  if(ran(from))return .04+.12*planeNoise(vec2(c)*vec2(.5,.04),seed+3u);
+  return .15+.9*planeNoise(vec2(c)*vec2(.12,.05),seed+7u);
+}
+float passes(vec2 from,vec2 to,ivec2 source,ivec2 target,float seconds) {
+  vec2 way=vec2(target-source);
+  float over=from.x-rests(from,source);
+  if(over<=0||wetness(from)<=0)return 0;
+  // It wets a dry surface only once it stands high enough there, unevenly.
+  if(to.x<.04) {
+    float holds=planeNoise(vec2(target)*vec2(.1,.012),uint(job.cells>>16));
+    if(from.x<(ran(from)?.15:.35)+holds*(way.y>0?.6:.9))return 0;
+  }
+  float pull=max(dot(way,job.motion.xy),0.)*320*from.x*over,level=max(from.x-to.x-.3,0.)*8;
+  return over*wetness(from)*min((pull+level)*seconds,.22);
+}
+void flow() {
+  ivec2 c=ivec2(gl_GlobalInvocationID.xy);
+  uint out_=slot(c,now()^1u);
+  Cells cells=Cells(job.cells);
+  vec2 here=cell(c);
+  float seconds=job.motion.z,wet=wetness(here);
+  bool running=ran(here);
+  if(job.look.z>0&&all(greaterThanEqual(c,ivec2(rim)))&&all(lessThan(c,ivec2(side-rim)))) {
+    float change=0,water=wet*here.x,mass=here.x;
+    [[dont_unroll]] for(int i=0;i<4;++i) {
+      ivec2 way=ivec2(i==0?-1:i==1?1:0,i==2?-1:i==3?1:0);
+      vec2 there=cell(c+way);
+      if(max(here.x,there.x)<.07)continue;
+      float leaves=passes(here,there,c,c+way,seconds),comes=passes(there,here,c+way,c,seconds);
+      change+=comes-leaves;
+      water+=comes*wetness(there);mass+=comes;
+    }
+    if(change!=0) {
+      running=running||here.x<.04;
+      here.x=max(here.x+change,0.);
+      if(mass>1e-4)wet=max(wet,water/mass);
+    }
+  }
+  // Thin blood dries first.
+  wet=clamp(wet-seconds*job.motion.w/(.45+here.x),0.,wettest);
+  here.y=wet+(running?1:0);
+  cells.v[out_]=packHalf2x16(here);
+}
+
+uint pack8(vec4 v) { return packUnorm4x8(clamp(v,0.,1.)); }
+vec3 encoded(vec3 c) { return pow(max(c,vec3(0)),vec3(1/2.2)); }
+// The texels: colour and cover, then normal and roughness.
+uint levelStart(uint level) {
+  uint at=0u;
+  for(uint i=0u;i<level;++i)at+=(uint(side)>>i)*(uint(side)>>i);
+  return at;
+}
+const uint texelCount=87360u; // of six levels
+void look() {
+  ivec2 c=ivec2(gl_GlobalInvocationID.xy);
+  vec2 here=cell(c);
+  // Its surface, which draws smooth where it has run together.
+  float h[4],around=0;bool whole=here.x>.03;
+  [[dont_unroll]] for(int i=0;i<4;++i) {
+    h[i]=cell(c+ivec2(i==0?-1:i==1?1:0,i==2?-1:i==3?1:0)).x;
+    around+=h[i]*.25;whole=whole&&h[i]>.03;
+  }
+  float k=whole?mix(here.x,around,.5):here.x,wet=clamp(wetness(here)*1.6,0.,1.);
+  vec3 colour=mix(job.deep.rgb,job.thin.rgb,exp(-k*2.3));
+  colour*=mix(.82,1.,wet);
+  float cover=(1-exp(-k*22))*job.look.x;
+  // Thick, wet blood shines; a film of it and dry blood do not (1: matte, as
+  // the tracer takes paint that is no smoother).
+  float stands=smoothstep(.2,.75,k),rough=mix(1.,mix(1.,.22,stands),wet);
+  vec2 slope=vec2(h[1]-h[0],h[3]-h[2])*.5*5/job.look.y*mix(.6,1.,wet);
+  vec3 n=normalize(vec3(-slope,1));
+  Texels texels=Texels(job.texels);
+  uint at=uint(c.y*side+c.x);
+  texels.v[at]=pack8(vec4(encoded(colour),cover));
+  texels.v[texelCount+at]=pack8(vec4(n*.5+.5,rough));
+}
+void shrink() {
+  uint level=push.step,n=uint(side)>>level;
+  uvec2 c=gl_GlobalInvocationID.xy;
+  if(any(greaterThanEqual(c,uvec2(n))))return;
+  Texels texels=Texels(job.texels);
+  uint from=levelStart(level-1u),to=levelStart(level)+c.y*n+c.x;
+  vec4 colour=vec4(0),surface=vec4(0);vec3 plain=vec3(0);
+  for(uint i=0u;i<4u;++i) {
+    uint at=from+(c.y*2u+(i>>1))*n*2u+c.x*2u+(i&1u);
+    vec4 a=unpackUnorm4x8(texels.v[at]);
+    colour+=vec4(a.rgb*a.a,a.a);plain+=a.rgb;
+    surface+=unpackUnorm4x8(texels.v[texelCount+at]);
+  }
+  texels.v[to]=pack8(vec4(colour.a>1e-3?colour.rgb/colour.a:plain*.25,colour.a*.25));
+  texels.v[texelCount+to]=pack8(surface*.25);
+}
+void main() {
+  if(push.pass==0u)stampDrops();
+  else if(push.pass==1u)flow();
+  else if(push.pass==2u)look();
+  else shrink();
+}

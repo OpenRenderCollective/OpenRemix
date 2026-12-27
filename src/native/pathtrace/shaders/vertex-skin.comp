@@ -64,10 +64,37 @@ void placeDrop(uint i, vec3 corner) {
   out_.f[3*i] = position.x; out_.f[3*i+1] = position.y; out_.f[3*i+2] = position.z;
   Target(job.target).v[i] = Vertex(vec4(position, normal.x), vec4(0, 0, normal.yz), vec4(1));
 }
+// A drop of blood in the air (blood.cpp), at `now` on its way.
+struct Flier { vec3 start; float birth; vec3 velocity; float seconds; vec3 colour; float radius; }; // scene/blood.h
+layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer Fliers { vec3 gravity; float now; Flier v[]; };
+void placeFlier(uint i, vec3 corner) {
+  Fliers fliers = Fliers(job.water & ~3ul);
+  const Flier drop = fliers.v[i / 6u];
+  const float at = fliers.now - drop.birth;
+  vec3 position = drop.start, normal = corner;
+  if (drop.radius > 0 && at >= 0 && at < drop.seconds) {
+    const vec3 velocity = drop.velocity + fliers.gravity * at;
+    const float speed = length(velocity);
+    const vec3 along = speed > 1e-6 ? velocity / speed : vec3(0, 0, 1);
+    const vec3 side = normalize(cross(along, abs(along.z) < .9 ? vec3(0, 0, 1) : vec3(1, 0, 0)));
+    const mat3 basis = mat3(along, side, cross(along, side));
+    normal = basis * corner;
+    // As long as it goes in a two hundredth of a second.
+    position += drop.velocity * at + .5 * fliers.gravity * at * at +
+                basis * (corner * vec3(drop.radius + speed * .0025, drop.radius, drop.radius));
+  }
+  Positions out_ = Positions(job.positions);
+  out_.f[3*i] = position.x; out_.f[3*i+1] = position.y; out_.f[3*i+2] = position.z;
+  Target(job.target).v[i] = Vertex(vec4(position, normal.x), vec4(0, 0, normal.yz), vec4(drop.colour, 1));
+}
 void main() {
   const uint i = gl_GlobalInvocationID.x;
   if (i >= job.count) return;
   const Vertex v = Source(job.source).v[i];
+  if ((job.water & 2ul) != 0ul) {
+    placeFlier(i, v.position.xyz);
+    return;
+  }
   if ((job.water & 1ul) != 0ul) {
     placeDrop(i, v.position.xyz);
     return;

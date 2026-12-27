@@ -1,4 +1,5 @@
 #include "scene/water.h"
+#include "scene/blood.h"
 #include "scene/resources.h"
 
 #include <algorithm>
@@ -217,31 +218,36 @@ namespace remix::scene {
     return m_mesh;
   }
 
+  std::shared_ptr<Mesh> dropMesh(uint32_t count) {
+    auto surface = std::make_shared<Surface>();
+    surface->vertices.reserve(count * 6);
+    surface->indices.reserve(count * 24);
+    for (uint32_t drop = 0; drop < count; ++drop) {
+      const uint32_t base = drop * 6;
+      for (int c = 0; c < 6; ++c) {
+        Vertex v{};
+        v.position[c / 2] = v.normal[c / 2] = c % 2 ? -1.f : 1.f;
+        std::fill_n(v.color, 4, 1.f);
+        surface->vertices.push_back(v);
+      }
+      for (uint32_t face = 0; face < 8; ++face) {
+        const uint32_t x = base + (face & 1), y = base + 2 + (face >> 1 & 1), z = base + 4 + (face >> 2);
+        const bool turned = ((face & 1) + (face >> 1 & 1) + (face >> 2)) % 2;
+        for (uint32_t i : {x, turned ? z : y, turned ? y : z})
+          surface->indices.push_back(i);
+      }
+    }
+    surface->bonesPerVertex = 1;
+    surface->weights.assign(surface->vertices.size(), 1.f);
+    surface->bones.assign(surface->vertices.size(), 0u);
+    auto mesh = std::make_shared<Mesh>();
+    mesh->surfaces.push_back(std::move(surface));
+    return mesh;
+  }
+
   void WaterBodies::addSpray(NativeResources &resources, const Draw &water) {
     if (!m_drops) {
-      auto surface = std::make_shared<Surface>();
-      surface->vertices.reserve(waterDrops * 6);
-      surface->indices.reserve(waterDrops * 24);
-      for (uint32_t drop = 0; drop < waterDrops; ++drop) {
-        const uint32_t base = drop * 6;
-        for (int c = 0; c < 6; ++c) {
-          Vertex v{};
-          v.position[c / 2] = v.normal[c / 2] = c % 2 ? -1.f : 1.f;
-          std::fill_n(v.color, 4, 1.f);
-          surface->vertices.push_back(v);
-        }
-        for (uint32_t face = 0; face < 8; ++face) {
-          const uint32_t x = base + (face & 1), y = base + 2 + (face >> 1 & 1), z = base + 4 + (face >> 2);
-          const bool turned = ((face & 1) + (face >> 1 & 1) + (face >> 2)) % 2;
-          for (uint32_t i : {x, turned ? z : y, turned ? y : z})
-            surface->indices.push_back(i);
-        }
-      }
-      surface->bonesPerVertex = 1;
-      surface->weights.assign(surface->vertices.size(), 1.f);
-      surface->bones.assign(surface->vertices.size(), 0u);
-      m_drops = std::make_shared<Mesh>();
-      m_drops->surfaces.push_back(std::move(surface));
+      m_drops = dropMesh(waterDrops);
       m_dropMaterial = std::make_shared<Material>();
       m_dropMaterial->pbr = true;
       m_dropMaterial->roughness = .12f;

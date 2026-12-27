@@ -593,7 +593,10 @@ namespace remix {
     ScopedTicks time{geometryTicks};
     auto &view = *conversion.view;
     auto &g = *view.geometry;
-    const VkDeviceAddress water = conversion.draw->water ? waterMeshField(conversion.draw->water - 1, conversion.draw->waterSpray) : 0;
+    const VkDeviceAddress water =
+        conversion.draw->bloodDrops ? (blood.fliers ? blood.fliers->address + 2 : 0)
+        : conversion.draw->water    ? waterMeshField(conversion.draw->water - 1, conversion.draw->waterSpray)
+                                    : 0;
     const auto &bones = *conversion.draw->bones;
     const size_t boneBytes = bones.size() * sizeof(scene::Matrix);
     // Read in place from the staging buffer (a few kilobytes per instance).

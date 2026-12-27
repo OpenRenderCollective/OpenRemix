@@ -42,6 +42,9 @@ typedef uint64_t remixapi_ExplosionHandleEXT; // 0: none
 // WATER_SPLASHES: volume sources take REMIXAPI_VOLUME_SOURCE_SPLASH_EXT
 // (rtx.native.pathtrace.waterWaves).
 #define REMIXAPI_PHYSICS_WATER_SPLASHES_EXT 0x8u
+// SPLATTERS: CreateSplatterEXT's blood is drawn
+// (rtx.native.pathtrace.blood). Without it, leave the game's own decals.
+#define REMIXAPI_PHYSICS_SPLATTERS_EXT 0x10u
 
 #define REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT ((remixapi_StructType)0x7fff1051)
 typedef struct remixapi_PhysicsCapabilitiesEXT {
@@ -110,6 +113,34 @@ typedef struct remixapi_VolumeSourceEXT {
   uint64_t group;
 } remixapi_VolumeSourceEXT;
 
+// Blood thrown by a hit: drops fly from `origin`, splatter over the still
+// surfaces they meet, run and dry. It lies on the static scene only
+// (StaticScene instances, and instances said to be static).
+typedef uint64_t remixapi_SplatterHandleEXT; // 0: none
+// SETTLED: made before it was seen: it lies there at once, dry within a second.
+#define REMIXAPI_SPLATTER_SETTLED_EXT 0x1u
+#define REMIXAPI_STRUCT_TYPE_SPLATTER_INFO_EXT ((remixapi_StructType)0x7fff1054)
+typedef struct remixapi_SplatterInfoEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  uint32_t flags;             // REMIXAPI_SPLATTER_*_EXT
+  remixapi_Float3D position;  // world, the middle of the stain, on the surface
+  remixapi_Float3D normal;    // the surface's, any length
+  remixapi_Float3D origin;    // world, the wound; `position` again: not known
+  float radius;               // half the size of the game's own decal, units, > 0
+  float amount;               // 0..4 (1: as much as such a decal shows)
+  remixapi_Float3D thinColor; // linear RGB of a film of it
+  remixapi_Float3D deepColor; // linear RGB where it stands thick
+  uint32_t seed;
+} remixapi_SplatterInfoEXT;
+// GetSplatterStateEXT. GONE: cleared, or too long ago to be told. PENDING:
+// not yet placed. PLACED: on a surface. FAILED: no still surface was found
+// there: show the game's own decal.
+#define REMIXAPI_SPLATTER_GONE_EXT 0u
+#define REMIXAPI_SPLATTER_PENDING_EXT 1u
+#define REMIXAPI_SPLATTER_PLACED_EXT 2u
+#define REMIXAPI_SPLATTER_FAILED_EXT 3u
+
 // Live counts are the last completed frame's.
 typedef struct remixapi_PhysicsStatisticsEXT {
   uint64_t structSize;     // caller sets to at least sizeof; written back
@@ -154,6 +185,20 @@ typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_EmitVolumeSourcesEXT)(cons
                                                                            uint32_t count);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_EmitVolumeSourcesEXT(const remixapi_VolumeSourceEXT *sources,
                                                                        uint32_t count);
+// Blood from a hit, at the next frame. out may be null. Invalid arguments: a
+// null info, a wrong sType, unknown flags, values that are not finite or
+// outside the ranges above, a zero normal.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_CreateSplatterEXT)(const remixapi_SplatterInfoEXT *info,
+                                                                        remixapi_SplatterHandleEXT *out);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateSplatterEXT(const remixapi_SplatterInfoEXT *info,
+                                                                    remixapi_SplatterHandleEXT *out);
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetSplatterStateEXT)(remixapi_SplatterHandleEXT splatter,
+                                                                          uint32_t *out);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSplatterStateEXT(remixapi_SplatterHandleEXT splatter,
+                                                                      uint32_t *out);
+// All blood gone (the game cleared its decals, or loads another level).
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_ClearSplattersEXT)(void);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_ClearSplattersEXT(void);
 #ifdef __cplusplus
 }
 #endif

@@ -56,3 +56,27 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_EmitVolumeSourcesEXT(const re
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   return physicsCall([&](auto &physics) { return physics.emit(sources, count); });
 }
+
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateSplatterEXT(const remixapi_SplatterInfoEXT *info,
+                                                                    remixapi_SplatterHandleEXT *out) {
+  if (!info)
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  return physicsCall([&](auto &physics) { return physics.splatter(*info, out); });
+}
+
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSplatterStateEXT(remixapi_SplatterHandleEXT splatter,
+                                                                      uint32_t *out) {
+  if (!out)
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  return physicsCall([&](auto &physics) {
+    *out = physics.splatterState(splatter);
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  });
+}
+
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_ClearSplattersEXT(void) {
+  return physicsCall([&](auto &physics) {
+    physics.clearSplatters();
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  });
+}

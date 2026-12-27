@@ -119,6 +119,9 @@ namespace remix {
       // its lock guards the texels. Its fingerprint is its identity, not its
       // contents; CPU consumers of the texels follow the rules in the header.
       bool dynamic = false;
+      // The GPU alone writes it (blood, scene/blood.h): `dynamic`, its levels
+      // empty here; it starts as zeros.
+      bool gpuWritten = false;
       mutable std::weak_ptr<Texture> linear;
       std::shared_ptr<Texture> encodedSource; // Keep a file-backed data view's weak path cache alive.
       uint64_t hash = 0;
@@ -622,6 +625,7 @@ namespace remix {
       // The moving mesh of a body of water (scene/water.h): its slot + 1. 0: none.
       uint32_t water = 0;
       bool waterSpray = false; // the drops over it instead, which no ray meets
+      bool bloodDrops = false; // drops of blood in the air (scene/blood.h), likewise
       // remixapi_InstanceInfoWoundCutEXT (null: none): cut away for every ray
       // and raster pass, evaluated at the mesh's own (bind pose) positions.
       std::shared_ptr<const WoundCut> wound;

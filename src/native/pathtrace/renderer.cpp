@@ -230,7 +230,7 @@ namespace remix {
     if (xrEyes.layout)
       pipeline::destroyPipelineLayout(device, xrEyes.layout, nullptr);
     xrEyes.texels.reset();
-    for (auto pipeline : {sparse.compact, sparse.arguments, volume.update, water.simulate, sheetTiles.classify, sheetTiles.plain,
+    for (auto pipeline : {sparse.compact, sparse.arguments, volume.update, water.simulate, blood.simulate, sheetTiles.classify, sheetTiles.plain,
                           sheetTiles.plainTemporal, sheetTiles.front, sheetTiles.frontTemporal}) {
       forgetLightingPipeline(pipeline);
       if (pipeline)
@@ -245,6 +245,8 @@ namespace remix {
     for (auto shader : shaders)
       if (shader)
         pipeline::destroyShaderModule(device, shader, nullptr);
+    if (blood.layout)
+      pipeline::destroyPipelineLayout(device, blood.layout, nullptr);
     if (water.layout)
       pipeline::destroyPipelineLayout(device, water.layout, nullptr);
     if (layout)

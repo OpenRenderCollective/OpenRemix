@@ -598,6 +598,12 @@ namespace remix {
     float waterWaveCell = .015f, waterWaveStrength = 1, waterWaveDamping = .3f;
     // Foam where the water is churned or breaks, and the drops thrown up (0: none).
     float waterFoam = 1, waterSpray = 1;
+    // Blood from the host's hits (scene/blood.h): how much, whether its drops
+    // are seen to fly and whether it runs, seconds until it is dry, millimetres
+    // a texel, and tiles of half a metre (at 2 mm) kept at most.
+    bool blood = true, bloodFly = true, bloodRun = true;
+    float bloodAmount = 1, bloodDrySeconds = 45, bloodTexel = 2;
+    uint32_t bloodTiles = 256;
     // Thin-film iridescence of materials that have it (remixapi_MaterialIridescenceEXT).
     bool iridescence = true;
     // Subsurface scattering of materials that have it (remixapi_MaterialSubsurfaceEXT).

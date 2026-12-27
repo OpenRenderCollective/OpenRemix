@@ -1287,7 +1287,7 @@ namespace remix::trace {
           })};
       input.viewModel = draw.viewModel;
       input.reflectionOnly = draw.reflectionOnly;
-      input.rasterOnly = draw.waterSpray;
+      input.rasterOnly = draw.waterSpray || draw.bloodDrops;
       input.cameraOnly = std::all_of(instance.begin(), instance.end(), [](const auto &surface) {
         const auto &material = *surface.draw.material;
         return surface.draw.cameraOnly || (material.rayPortal && !material.rayPortalOverOpaque);

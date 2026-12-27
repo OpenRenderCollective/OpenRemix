@@ -1112,6 +1112,29 @@ namespace remix {
       std::chrono::steady_clock::time_point time{};
     } water;
     scene::WaterBodies waterBodies; // prepareScene's thread
+    // Blood on the scene's surfaces (blood.cpp).
+    struct Blood {
+      struct Tile {
+        std::shared_ptr<Buffer> cells; // two states (blood.comp)
+        uint32_t which = 0;            // the state that holds it
+        bool baked = false;            // its textures show something of it
+        double looked = 0;             // when they were last written
+        float fade = 1;
+      };
+      VkPipelineLayout layout = VK_NULL_HANDLE;
+      VkPipeline simulate = VK_NULL_HANDLE;
+      bool failed = false;
+      std::unordered_map<uint64_t, Tile> tiles; // by scene::BloodTile's serial
+      std::unique_ptr<Buffer> texels;
+      std::shared_ptr<Buffer> fliers;
+      scene::BloodFrame wanted; // this frame's
+      double time = 0;
+      uint64_t taken = 0, changes = 0, frames = 0;
+    } blood;
+    scene::BloodPatches bloodPatches; // prepareScene's thread
+    bool bloodPipeline();
+    void prepareBlood(VkCommandBuffer command);
+    void recordBlood(VkCommandBuffer command, const TraceOptions &options, const RasterRenderer &resources);
     bool waterPipeline();
     VkDeviceAddress waterMeshField(uint32_t slot, bool spray);
     bool configureWater(VkCommandBuffer command, Frame &frame, const TraceOptions &options,

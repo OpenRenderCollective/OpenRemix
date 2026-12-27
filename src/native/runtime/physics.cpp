@@ -190,6 +190,7 @@ namespace remix {
     std::future<Started> starting, firesStarting; // those being made ready
 #endif
     bool failed = false, firesFailed = false;
+    std::vector<scene::Splatter> splatters; // the last hits
     std::vector<remixapi_LightHandle> lights; // runtime-owned, by slot
 #if REMIX_HAS_FLOW
     BoundsCache bounds;
@@ -290,6 +291,17 @@ namespace remix {
     if (state.blasts.size() > 32)
       state.blasts.erase(state.blasts.begin(), state.blasts.end() - 32);
     render.blasts = state.blasts;
+    if (!frame.splatters.empty()) {
+      // (The published frame has no meshes to look the static set's up in.)
+      const auto still = scene::bloodScene(m_raster);
+      for (auto splatter : frame.splatters) {
+        splatter.scene = still;
+        state.splatters.push_back(std::move(splatter));
+      }
+    }
+    if (state.splatters.size() > 256)
+      state.splatters.erase(state.splatters.begin(), state.splatters.end() - 256);
+    render.splatters = state.splatters;
     scene::FlowEmission emission;
     emission.temperatureMax = p.temperatureMax;
     emission.ignition = p.ignition;
@@ -468,6 +480,8 @@ namespace remix {
       flags |= REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT;
     if (traced && settings.trace.waterWaves)
       flags |= REMIXAPI_PHYSICS_WATER_SPLASHES_EXT;
+    if (traced && settings.trace.blood)
+      flags |= REMIXAPI_PHYSICS_SPLATTERS_EXT;
     registry.setCapabilities(flags, p.maxExplosions);
 
     // The fires' light: a sphere light at each box's glow, or, before the

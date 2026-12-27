@@ -1,8 +1,10 @@
 #pragma once
 #include <remix/remix_physics_ext.h>
+#include "scene/blood.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -22,6 +24,7 @@ namespace remix::scene {
 
   // A null message: valid.
   const char *validateExplosion(const remixapi_ExplosionInfoEXT &info);
+  const char *validateSplatter(const remixapi_SplatterInfoEXT &info);
   const char *validateVolumeSource(const remixapi_VolumeSourceEXT &source);
 
   struct Explosion {
@@ -68,6 +71,7 @@ namespace remix::scene {
     // The frame's flame sources (VOLUME_SOURCE_FLAME), likewise.
     std::vector<VolumeSource> flames;
     bool flamesVisible = false;
+    std::vector<Splatter> splatters;    // hits that threw blood since the last frame
     std::vector<VolumeSource> splashes; // what struck water since the last frame (VOLUME_SOURCE_SPLASH)
     // The flames alone, as the frame of a simulation of their own.
     PhysicsFrame flameFrame() const;
@@ -140,6 +144,7 @@ namespace remix::scene {
       float position[3] = {}, radius = 0, strength = 0;
     };
     std::vector<Blast> blasts;
+    std::vector<Splatter> splatters; // the last hits that threw blood, likewise (scene/blood.h)
   };
 
   class PhysicsRegistry {
@@ -149,6 +154,11 @@ namespace remix::scene {
     // This frame's volume sources, added to those of earlier calls since the
     // last publish (past maxSources, dropped; flames are counted apart).
     remixapi_ErrorCode emit(const remixapi_VolumeSourceEXT *sources, uint32_t count);
+    // Blood (scene/blood.h): a hit, every blood gone, and what became of a hit.
+    remixapi_ErrorCode splatter(const remixapi_SplatterInfoEXT &info, remixapi_SplatterHandleEXT *out);
+    void clearSplatters();
+    uint32_t splatterState(remixapi_SplatterHandleEXT handle) const;
+    void splatterPlaced(uint64_t serial, bool placed);
     // Every explosion and statistic gone (Shutdown).
     void reset();
 
@@ -195,6 +205,9 @@ namespace remix::scene {
     std::vector<Entry> m_entries; // oldest first
     std::vector<VolumeSource> m_sources, m_flames;
     std::vector<VolumeSource> m_splashes; // since the last publish
+    std::vector<Splatter> m_splatters; // since the last publish
+    std::map<uint64_t, uint32_t> m_splatterStates;
+    uint64_t m_nextSplatter = 1;
     uint32_t m_maxSources = 256;
     std::vector<SourceGroup> m_groups;
     double m_sinceSource = 1e30, m_sinceFlame = 1e30; // seconds since a frame had one

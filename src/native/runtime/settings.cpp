@@ -524,6 +524,13 @@ namespace remix::config {
         TRACE(waterWaveDamping, 0, 10);
         TRACE(waterFoam, 0, 2);
         TRACE(waterSpray, 0, 2);
+        TRACE(blood, 0, 1);
+        TRACE(bloodFly, 0, 1);
+        TRACE(bloodRun, 0, 1);
+        TRACE(bloodAmount, 0, 4);
+        TRACE(bloodDrySeconds, 1, 600);
+        TRACE(bloodTexel, 1, 8);
+        TRACE(bloodTiles, 16, 1024);
         TRACE(iridescence, 0, 1);
         TRACE(subsurface, 0, 1);
         result.push_back(

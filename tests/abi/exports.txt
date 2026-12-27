@@ -130,3 +130,6 @@ remixapi_CreateExplosionEXT
 remixapi_DestroyExplosionEXT
 remixapi_GetPhysicsStatisticsEXT
 remixapi_EmitVolumeSourcesEXT
+remixapi_CreateSplatterEXT
+remixapi_GetSplatterStateEXT
+remixapi_ClearSplattersEXT

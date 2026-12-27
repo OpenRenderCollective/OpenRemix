@@ -89,3 +89,6 @@ test('Physics effects: validation, lifetimes, budgets and emission', physics_tes
 water_bodies_test = executable('remix-water-bodies-test', 'water.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Water: found, covered and meshed', water_bodies_test)
+blood_test = executable('remix-blood-test', 'blood.cpp',
+  include_directories : test_includes, link_with : scene_library, dependencies : dependency('threads'))
+test('Blood: splashes, their tiles, and making way', blood_test)

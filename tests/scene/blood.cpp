@@ -1,0 +1,150 @@
+// Blood: a hit's splash, its drops over the still surfaces around it, the
+// tiles they lie on, and which of those make way.
+#include "scene/blood.h"
+#include "scene/resources.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+using remix::NativeResources;
+using namespace remix::scene;
+
+namespace {
+  constexpr float metersPerUnit = .01905f;
+  void require(bool condition, const char *what) {
+    if (!condition) {
+      std::fprintf(stderr, "%s\n", what);
+      std::exit(1);
+    }
+  }
+  // A square of `half` a side around a point, across two axes.
+  void quad(Surface &surface, std::array<float, 3> at, int a, int b, float half) {
+    const auto base = uint32_t(surface.vertices.size());
+    for (int i = 0; i < 4; ++i) {
+      Vertex v{};
+      std::copy(at.begin(), at.end(), v.position);
+      v.position[a] += i == 1 || i == 2 ? half : -half;
+      v.position[b] += i >= 2 ? half : -half;
+      surface.vertices.push_back(v);
+    }
+    for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u})
+      surface.indices.push_back(base + i);
+  }
+  Draw still(std::shared_ptr<Surface> surface) {
+    Draw draw;
+    draw.mesh = std::make_shared<Mesh>();
+    draw.mesh->surfaces.push_back(surface);
+    draw.surface = surface;
+    draw.material = std::make_shared<Material>();
+    draw.classification = 0;
+    return draw;
+  }
+  // Updates until the hits' flights are over (they run on threads), `at` on.
+  BloodFrame settle(BloodPatches &blood, NativeResources &resources, const Draw &scene,
+                    const std::vector<Splatter> &splatters, BloodSettings settings, double at) {
+    BloodFrame frame;
+    auto hits = splatters;
+    for (int i = 0; i < 60; ++i) {
+      resources.finishFrame();
+      resources.addDraw(scene);
+      for (auto &h : hits)
+        h.scene = bloodScene(resources);
+      frame = blood.update(resources, hits, settings, at + i * .05, 2, metersPerUnit);
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    return frame;
+  }
+  Splatter hit(uint64_t serial, std::array<float, 3> at, std::array<float, 3> normal) {
+    Splatter s;
+    s.serial = serial;
+    s.seed = uint32_t(serial) * 77;
+    std::copy(at.begin(), at.end(), s.position);
+    std::copy(normal.begin(), normal.end(), s.normal);
+    for (int k = 0; k < 3; ++k)
+      s.origin[k] = at[k] + normal[k] * 60 + (k == 1 ? 20 : 0);
+    s.thin[0] = .2f;
+    return s;
+  }
+} // namespace
+
+int main() {
+  {
+    // The same seed, the same splash; as wide as the game's decal.
+    const float way[2] = {1, 0};
+    const auto a = bloodPattern(5, way, .7f, 1, 1), b = bloodPattern(5, way, .7f, 1, 1);
+    require(a.size() == b.size() && a.size() > 300 && a[7].x == b[7].x, "A splash is not its seed's");
+    size_t near = 0;
+    for (const auto &d : a)
+      near += std::hypot(d.x, d.y) < 330;
+    require(near > a.size() * 7 / 10, "A splash does not keep to its size");
+    require(bloodPattern(5, way, .7f, 1, .3f).size() < a.size() * 6 / 10, "Less blood was not less");
+  }
+  // A wall (x = 0, facing +x) on a floor (z = 0).
+  auto surface = std::make_shared<Surface>();
+  quad(*surface, {0, 0, 200}, 1, 2, 200);
+  quad(*surface, {200, 0, 0}, 0, 1, 200);
+  const Draw scene = still(surface);
+  {
+    NativeResources resources;
+    BloodPatches blood;
+    const std::vector<Splatter> splatters = {hit(1, {0, 0, 20}, {1, 0, 0})};
+    const auto frame = settle(blood, resources, scene, splatters, {}, 1);
+    require(!frame.tiles.empty(), "A hit on a wall left no blood");
+    require(!frame.landings.empty(), "No drop landed");
+    int wall = 0, floor = 0, decals = 0;
+    for (const auto &tile : frame.tiles)
+      ++(tile.down[1] > .9f ? wall : floor);
+    require(wall && floor, "The splash did not reach both the wall and the floor below it");
+    for (const auto &draw : resources.draws())
+      if (draw.decal) {
+        ++decals;
+        require(draw.blend.enabled && draw.material->pbr && draw.material->texture->gpuWritten &&
+                    draw.surface->indices.size() >= 3,
+                "A tile is not drawn as a decal");
+        for (const auto &v : draw.surface->vertices) {
+          require(v.uv[0] > .01f && v.uv[0] < .99f && v.uv[1] > .01f && v.uv[1] < .99f, "A tile draws its rim");
+          require(std::fabs(v.position[0]) < .2f || std::fabs(v.position[2]) < .2f, "A tile left its surface");
+          require(v.position[2] > -.3f && v.position[0] > -.3f, "A tile hangs past the scene's edge");
+        }
+      }
+    require(decals == int(frame.tiles.size()), "Not every tile is drawn");
+    // Taken landings are not handed over again; a clearing takes everything.
+    blood.taken = frame.landings.back().number;
+    resources.finishFrame();
+    require(blood.update(resources, splatters, {}, 9, 2, metersPerUnit).landings.empty(), "A drop landed twice");
+    auto cleared = splatters;
+    cleared.push_back({});
+    cleared.back().serial = 2;
+    cleared.back().clear = true;
+    resources.finishFrame();
+    require(blood.update(resources, cleared, {}, 9.1, 2, metersPerUnit).tiles.empty(), "Clearing left blood");
+  }
+  {
+    // Nothing there: nothing placed.
+    NativeResources resources;
+    BloodPatches blood;
+    require(settle(blood, resources, scene, {hit(1, {5000, 0, 20}, {1, 0, 0})}, {}, 1).tiles.empty(),
+            "Blood hangs in the air");
+  }
+  {
+    // Two hits on one place share tiles; past the limit the oldest go.
+    NativeResources resources;
+    BloodPatches blood;
+    std::vector<Splatter> splatters = {hit(1, {200, 0, 0}, {0, 0, 1})};
+    const auto once = settle(blood, resources, scene, splatters, {}, 1);
+    splatters.push_back(hit(2, {200, 0, 0}, {0, 0, 1}));
+    const auto twice = settle(blood, resources, scene, splatters, {}, 5);
+    require(twice.tiles.size() < once.tiles.size() * 2, "Hits on one place do not share its tiles");
+    for (uint64_t i = 3; i < 40; ++i)
+      splatters.push_back(hit(i, {40 + float(i % 6) * 60, -150 + float(i / 6) * 50, 0}, {0, 0, 1}));
+    BloodSettings few;
+    few.tiles = 16;
+    settle(blood, resources, scene, splatters, few, 9);
+    const auto left = settle(blood, resources, scene, splatters, few, 20);
+    require(left.tiles.size() <= 16, "Old blood did not make way");
+  }
+  std::puts("blood: ok");
+}
