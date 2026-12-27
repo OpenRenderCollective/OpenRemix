@@ -1179,6 +1179,9 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   hit.self=min(self+through*hit.self,vec3(1)-hit.color.rgb);
   normal+=remaining*hit.n;
   hit.n=dot(normal,normal)>1e-12?shadingNormal(normal,hit.ng,hit.wo):hit.n;
+  // Glossy alpha paint (wet blood) reflects on a receiver without PBR too,
+  // which is matte itself: its layers sum to less than matte ones would.
+  if(!hit.pbr&&parameters.x<(1-remaining)*.98){hit.pbr=true;hit.rm=vec2(1,0);}
   parameters+=remaining*(finish.x>=0?finish:vec2(hit.rm.x*hit.rm.x,hit.rm.y));
   hit.rm=vec2(sqrt(max(parameters.x,0)),parameters.y);
   // A finish is a reflection even on a receiver without PBR (Lambert).
@@ -3958,6 +3961,9 @@ Hit wavefrontPeeled(Hit hit) {
   hit.self=min(self+through*hit.self,vec3(1)-hit.color.rgb);
   normal+=remaining*hit.n;
   hit.n=dot(normal,normal)>1e-12?shadingNormal(normal,hit.ng,hit.wo):hit.n;
+  // Glossy alpha paint (wet blood) reflects on a receiver without PBR too,
+  // which is matte itself: its layers sum to less than matte ones would.
+  if(!hit.pbr&&parameters.x<(1-remaining)*.98){hit.pbr=true;hit.rm=vec2(1,0);}
   parameters+=remaining*(finish.x>=0?finish:vec2(hit.rm.x*hit.rm.x,hit.rm.y));
   hit.rm=vec2(sqrt(max(parameters.x,0)),parameters.y);
   // A finish is a reflection even on a receiver without PBR (Lambert).
