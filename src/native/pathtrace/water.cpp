@@ -2,6 +2,7 @@
 #include "runtime/pipelines.h"
 
 #include <cstring>
+#include <utility>
 
 namespace remix {
   using namespace trace::detail;
@@ -106,7 +107,7 @@ namespace remix {
     w.steps = 0;
     const auto now = std::chrono::steady_clock::now();
     const float seconds = std::clamp(std::chrono::duration<float>(now - w.time).count(), 1e-4f, 1 / 15.f);
-    w.time = now;
+    const auto before = std::exchange(w.time, now);
     ++w.frames;
     const bool wanted = options.waterWaves && !software && !options.accumulate &&
                         std::any_of(w.wanted.bodies.begin(), w.wanted.bodies.end(),
@@ -125,6 +126,16 @@ namespace remix {
       for (auto &b : w.bodies)
         b.meshed = false;
       return false;
+    }
+    // Out of view every second frame does (the waves show in reflections yet).
+    const bool unseen = std::none_of(w.wanted.bodies.begin(), w.wanted.bodies.end(),
+                                     [](const scene::WaterBody &b) { return b.generation && b.seen; });
+    if (unseen && w.frames % 2 && w.field &&
+        std::all_of(std::begin(w.bodies), std::end(w.bodies), [](const auto &b) { return !b.generation || b.valid; }) &&
+        std::none_of(std::begin(w.bodies), std::end(w.bodies), [](const auto &b) { return b.meshed; })) {
+      w.time = before;
+      frame.waterField = w.field;
+      return true;
     }
     const uint32_t up = w.wanted.up, axes[2] = {up == 0 ? 1u : 0u, up == 2 ? 1u : 2u};
     const float units = 1 / w.wanted.unitsPerMeter, cell = std::clamp(options.waterWaveCell, .005f, .5f) / units;
@@ -230,6 +241,7 @@ namespace remix {
     barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    w.field = frame.waterField;
     return frame.waterField != 0;
   }
 

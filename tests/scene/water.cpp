@@ -119,6 +119,28 @@ int main() {
     require(kept, "A body of water was simulated anew as the camera moved");
   }
   {
+    // The mesh is there while the camera may see the water: from its middle at
+    // the origin, looking along x with 90 degrees each way (w = x, clip x = -y, clip y = z).
+    const auto meshes = [&](float turned) {
+      NativeResources resources;
+      resources.addDraw(sheet(water(), -50, {{300, -200, 900, 200}}));
+      WaterBodies bodies;
+      const float eye[3] = {};
+      const float clip[16] = {0, 0, 0, turned, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+      const auto frame = bodies.update(resources, eye, 2, metersPerUnit, true, clip);
+      int count = 0, simulated = 0, seen = 0;
+      for (const auto &draw : resources.draws())
+        count += draw.water != 0;
+      for (const auto &body : frame.bodies)
+        simulated += body.generation != 0, seen += body.generation && body.seen;
+      require(simulated == 1, "Water out of view was no longer simulated");
+      require(seen == (count != 0), "Unseen water was not told");
+      return count;
+    };
+    require(meshes(1) == 2, "Water in view had no mesh");
+    require(meshes(-1) == 0, "Water behind the camera had a mesh");
+  }
+  {
     // Out of reach: nothing.
     NativeResources resources;
     resources.addDraw(sheet(water(), 0, {{0, 0, 100, 100}}));

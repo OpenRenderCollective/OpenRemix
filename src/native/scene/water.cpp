@@ -272,8 +272,27 @@ namespace remix::scene {
     resources.addDraw(std::move(draw));
   }
 
+  namespace {
+    // Whether a box may be in the view, or a little beside it: a mesh that comes
+    // back needs a frame.
+    bool inView(const float *clip, const float (&low)[3], const float (&high)[3]) {
+      constexpr float beside = 1.3f;
+      for (int plane = 0; plane < 5; ++plane) { // left, right, below, above, behind
+        float farthest = 0;
+        for (int k = 0; k < 4; ++k) {
+          const float n = plane == 4 ? clip[k * 4 + 3]
+                                     : clip[k * 4 + 3] * beside + (plane & 1 ? -1.f : 1.f) * clip[k * 4 + plane / 2];
+          farthest += k == 3 ? n : std::max(n * low[k], n * high[k]);
+        }
+        if (farthest < 0)
+          return false;
+      }
+      return true;
+    }
+  } // namespace
+
   WaterFrame WaterBodies::update(NativeResources &resources, const float eye[3], uint32_t up, float metersPerUnit,
-                                 bool spray) {
+                                 bool spray, const float *clip) {
     if (m_updates++ % findEvery == 0)
       find(resources, up);
     uint32_t flat[2];
@@ -322,6 +341,24 @@ namespace remix::scene {
       body.distance = distance;
       for (int a = 0; a < 2; ++a)
         body.centre[a] = std::floor(eye[flat[a]] / step + .5f) * step;
+      // The camera alone meets the mesh: out of its view the flat surface does.
+      body.seen = !clip;
+      const float reach = waterMeshReach / metersPerUnit, rise = 2 / metersPerUnit;
+      for (size_t i = 0; i < group->boxes.size() && !body.seen; ++i) {
+        const auto &box = group->boxes[i];
+        float low[3], high[3];
+        bool within = true;
+        for (int a = 0; a < 2; ++a) {
+          low[flat[a]] = std::max(box[a], body.centre[a] - reach);
+          high[flat[a]] = std::min(box[2 + a], body.centre[a] + reach);
+          within = within && low[flat[a]] < high[flat[a]];
+        }
+        low[up] = body.height - rise;
+        high[up] = body.height + rise * 4; // (the spray flies higher)
+        body.seen = within && inView(clip, low, high);
+      }
+      if (!body.seen)
+        continue;
       Draw draw = group->draw;
       draw.mesh = mesh(up, metersPerUnit);
       draw.surface = draw.mesh->surfaces.front();

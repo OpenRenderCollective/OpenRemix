@@ -70,9 +70,11 @@ calm, 2.0 ms wading, 2.7 to 3.5 ms with barrels towed through it. The
 simulation is 0.2 to 0.6 ms of that; the rest is tracing.
 Foam and spray add to the whole frame, against the build before them: 0.6 ms
 looking away, 0.8 ms calm, 1.2 ms wading, 1.7 to 2.3 ms with barrels, and about
-5 ms (+-4) with an explosion a second. Up to 1.5 ms of it is there with the
-waves off too: single frames of the indirect pass take twice as long, though its
-shader is the same but for one instruction. The cause is not known.
+5 ms (+-4) with an explosion a second. (Single frames of the indirect pass
+that took twice as long, with the waves off too, were the test machine's
+60 Hz virtual display cutting in on frames over 16.7 ms.)
+With all of the water out of view its meshes, which only the camera meets, are
+left out and every second frame simulates: 0.4 ms in place of 0.8.
 The camera's underwater medium still begins at the flat surface.
 
 ## Settings (`rtx.native.pathtrace.`)

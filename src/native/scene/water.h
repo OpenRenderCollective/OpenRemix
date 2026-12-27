@@ -25,6 +25,7 @@ namespace remix::scene {
     // each, rows along the first axis. Only cells the water covers whole.
     std::shared_ptr<const std::vector<uint32_t>> mask;
     float maskOrigin[2] = {}, maskCell = 1;
+    bool seen = true; // some of it, near enough for the mesh, is in the camera's view or beside it
   };
   inline constexpr uint32_t waterMaskSide = 128;
   struct WaterFrame {
@@ -47,9 +48,10 @@ namespace remix::scene {
   class WaterBodies {
   public:
     // Finds the scene's water (every so often), picks the nearest bodies and
-    // adds their meshes to the frame's draws.
+    // adds the meshes of those the camera sees to the frame's draws. clip: its
+    // world to clip matrix (null: it sees all).
     WaterFrame update(NativeResources &resources, const float eye[3], uint32_t up, float metersPerUnit,
-                      bool spray = false);
+                      bool spray = false, const float *clip = nullptr);
 
   private:
     struct Group { // level triangles of one material at one height

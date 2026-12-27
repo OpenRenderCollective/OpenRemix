@@ -1113,6 +1113,7 @@ namespace remix {
       bool failed = false, running = false;
       uint32_t steps = 0;
       uint64_t frames = 0, lastBlast = 0;
+      VkDeviceAddress field = 0; // the last simulated frame's Frame::waterField
       std::chrono::steady_clock::time_point time{};
     } water;
     scene::WaterBodies waterBodies; // prepareScene's thread
