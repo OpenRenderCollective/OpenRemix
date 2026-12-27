@@ -266,6 +266,8 @@ namespace remix {
       const std::string_view file = from.where.file_name();
       what += " at " + std::string(file.substr(file.find_last_of("/\\") + 1)) + ":" + std::to_string(from.where.line()) +
               " (" + from.where.function_name() + ")";
+      if (from.limit)
+        what += ": " + std::to_string(from.count) + " of at most " + std::to_string(from.limit);
       from.known = false;
     }
     noteFailure(what.c_str());

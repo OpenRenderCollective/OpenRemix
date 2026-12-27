@@ -784,7 +784,7 @@ namespace remix {
           frame.domeTransform[row][col] = dome.worldToLocal[col * 4 + row];
       if (dome.texture) {
         if (textures.size() >= PathTracer::textureLimit)
-          platform::raise(VK_ERROR_TOO_MANY_OBJECTS);
+          platform::raiseLimit(textures.size(), PathTracer::textureLimit);
         // Nearest sampling showed every dome texel as a block on screen.
         auto material = resources.domeMaterial();
         frame.skyRadiance[3] = float(textures.size() + 1);
@@ -803,7 +803,7 @@ namespace remix {
         if (!cookies[i])
           continue;
         if (textures.size() >= PathTracer::textureLimit)
-          platform::raise(VK_ERROR_TOO_MANY_OBJECTS);
+          platform::raiseLimit(textures.size(), PathTracer::textureLimit);
         table[i] = uint32_t(textures.size() + 1);
         textures.push_back(resources.sampledTexture(resources.cookieMaterial(), cookies[i], command));
         if (resources.textureSrgb(cookies[i].get()))
@@ -2105,6 +2105,31 @@ namespace remix {
           }
         };
         wavefrontRound(0);
+      } else if (indirectPass.fastActive && indirectPass.fastPipeline && indirectPass.fallback &&
+                 frame.target[3] != 0 && options.samples == 1 && options.bounces > 0 && !orca.active) {
+        constexpr auto compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        constexpr auto indirectStage = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+        constexpr auto computeAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        const VkPipeline fastPipe =
+            rayProfile.path ? selectLightingPipeline(indirectPass.fastPipeline) : indirectPass.fastPipeline;
+        const uint32_t fastFeatures =
+            (decalMaterialsActive ? featureDecals : 0u) | (!hasBlendedGeometry ? (1u << 17) : 0u);
+        barrier(command, compute | indirectStage, computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdFillBuffer(command, indirectPass.fallback->handle, 0, 16, 0);
+        barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, compute, computeAccess);
+        {
+          gpu::GpuScope scope(command, "Trace indirect (SHARC fast path)", extent);
+          bindTrace(command, fastPipe, temporalLayout, fastFeatures);
+          vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+        }
+        barrier(command, compute, VK_ACCESS_SHADER_WRITE_BIT, compute | indirectStage,
+                computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+        {
+          gpu::GpuScope scope(command, "Trace indirect (fallback, SHARC query)", extent);
+          bindTrace(command, indirectPipeline, indirectLayout, indirectFeatures | (1u << 16));
+          vkCmdDispatchIndirect(command, indirectPass.fallback->handle, 0);
+        }
       } else {
         gpu::GpuScope scope(
             command, querySharc ? "Trace indirect (separate pass, SHARC query)" : "Trace indirect (separate pass)",

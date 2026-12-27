@@ -142,9 +142,18 @@ namespace remix::usd {
         auto resolved = ArGetResolver().Resolve(identifier);
         if (!resolved.empty())
           return resolved.GetPathString();
-        // A packaged mod's texture: in a Remix asset package, not on disk.
-        if (!identifier.empty() && !scene::packageOf(utf8Path(identifier)).empty())
-          return identifier;
+        // An unresolved search path ("textures/x.dds") can stay relative.
+        // Ask the host for it beside the authoring layer, never beside the exe.
+        if (!identifier.empty()) {
+          const auto texturePath = utf8Path(identifier);
+          const auto file = texturePath.is_absolute() ? texturePath : utf8Path(anchor).parent_path() / texturePath;
+          if (scene::readHostTexture(file)) {
+            const auto text = file.lexically_normal().generic_u8string();
+            return {text.begin(), text.end()};
+          }
+          if (!scene::packageOf(texturePath).empty())
+            return identifier;
+        }
         // A missing strong opinion must not silently fall back to a weaker texture.
         break;
       }

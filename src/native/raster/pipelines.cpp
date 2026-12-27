@@ -162,7 +162,7 @@ namespace remix {
       return it->second;
     }
     if (pipelines.size() >= 256) {
-      platform::raise(VK_ERROR_TOO_MANY_OBJECTS);
+      platform::raiseLimit(pipelines.size(), 256);
     }
     struct Timed {
       double &total;

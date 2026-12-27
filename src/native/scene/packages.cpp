@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <system_error>
@@ -362,6 +363,40 @@ namespace remix::scene {
     }
     void put(std::vector<uint8_t> &data, size_t at, uint32_t value) { std::memcpy(data.data() + at, &value, 4); }
   } // namespace
+
+  namespace {
+    // No API mutex on loader threads. Reset waits for outstanding reads before
+    // the application is allowed to release its archives.
+    std::shared_mutex readerLock;
+    remixapi_TextureReaderEXT host{};
+  } // namespace
+
+  remixapi_ErrorCode setTextureReader(const remixapi_TextureReaderEXT *reader) {
+    if (reader && (reader->structSize != sizeof(*reader) || reader->version != 1 || !reader->read || !reader->cacheKey))
+      return invalid;
+    std::unique_lock lock(readerLock);
+    if (reader && host.read)
+      return REMIXAPI_ERROR_CODE_ALREADY_EXISTS;
+    host = reader ? *reader : remixapi_TextureReaderEXT{};
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  uint64_t textureReaderKey() {
+    std::shared_lock lock(readerLock);
+    return host.cacheKey;
+  }
+
+  uint64_t readHostTexture(const std::filesystem::path &path, uint64_t offset, void *data, uint64_t bytes) {
+    std::shared_lock lock(readerLock);
+    if (!host.read || path.empty())
+      return 0;
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (error)
+      return 0;
+    const uint64_t n = host.read(host.userData, utf8(absolute.lexically_normal()).c_str(), offset, data, bytes);
+    return data ? (n == bytes ? n : 0) : (n <= maxTextureBytes ? n : 0);
+  }
 
   std::filesystem::path packageOf(const std::filesystem::path &path) {
     const auto found = find(path);

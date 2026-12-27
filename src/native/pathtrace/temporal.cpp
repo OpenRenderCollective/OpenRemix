@@ -22,6 +22,12 @@ namespace remix {
     }
     indirectPass.paths.reset();
     indirectPass.wavefrontActive = indirectPass.wavefrontFailed = false;
+    forgetLightingPipeline(indirectPass.fastPipeline);
+    if (indirectPass.fastPipeline)
+      pipeline::destroyPipeline(device, indirectPass.fastPipeline, nullptr);
+    indirectPass.fastPipeline = VK_NULL_HANDLE;
+    indirectPass.fallback.reset();
+    indirectPass.fastActive = indirectPass.fastFailed = false;
   }
 
   void PathTracer::Gpu::configureProfile(const TraceOptions &options) {
@@ -44,7 +50,7 @@ namespace remix {
   }
 
   void PathTracer::Gpu::configureIndirect(Frame &frame, const TraceOptions &options, bool querySharc) {
-    indirectPass.active = indirectPass.wavefrontActive = false;
+    indirectPass.active = indirectPass.wavefrontActive = indirectPass.fastActive = false;
     // Mode 1 (auto): only where the combined kernel's registers made it pay.
     const bool planned = indirectPlanned(options) &&
                          !(indirectPass.mode == 1 &&
@@ -86,6 +92,7 @@ namespace remix {
       return;
     }
     configureWavefront(frame, options);
+    configureIndirectFast(frame, options, querySharc);
   }
 
   // Its kernels, selected like the pass (selectLightingPipeline).
@@ -150,6 +157,45 @@ namespace remix {
         return; // compiling: the single kernel meanwhile
       pass.wavefrontFailed = true;
       std::fprintf(stderr, "Wavefront indirect pass unavailable (%d); using the single kernel\n", int(error));
+    }
+  }
+
+  // Lean bounce-1 SHARC fast-path pass (pathtrace.comp INDIRECT_FAST_PASS):
+  // handles raster-primary bounce-0 SHARC hits in a small register-light kernel
+  // and compacts remaining pixels into `fallback` for indirect-dispatched
+  // sharcIndirectTemporal. Compiles asynchronously off the activation batch.
+  void PathTracer::Gpu::configureIndirectFast(Frame &frame, const TraceOptions &options, bool querySharc) {
+    auto &pass = indirectPass;
+    if (!denoiser || !querySharc || software || options.wavefrontIndirect || options.samples != 1 ||
+        options.bounces == 0 || pass.fastFailed) {
+      if (pass.fallback && (options.wavefrontIndirect || !querySharc))
+        retiredBuffers.push_back(std::move(pass.fallback));
+      return;
+    }
+    try {
+      if (!pass.fastPipeline)
+        createLightingPipelines({{trace::Stage::sharcIndirectFastTemporal, temporalLayout, &pass.fastPipeline, false,
+                                  false, false, false, false, true}});
+      const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
+      const VkDeviceSize bytes = 16 + ((pixels + 3) / 4) * 16;
+      if (!pass.fallback || pass.fallback->size < bytes) {
+        auto next = buffer(bytes,
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                               VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           false);
+        if (pass.fallback)
+          retiredBuffers.push_back(std::move(pass.fallback));
+        pass.fallback = std::move(next);
+      }
+      frame.indirectFallback = pass.fallback->address;
+      pass.fastActive = true;
+    } catch (VkResult error) {
+      if (error == VK_ERROR_DEVICE_LOST)
+        throw;
+      if (error == VK_NOT_READY)
+        return; // compiling in background: single indirect kernel meanwhile
+      pass.fastFailed = true;
+      std::fprintf(stderr, "Indirect SHARC fast pass unavailable (%d); using the single kernel\n", int(error));
     }
   }
 

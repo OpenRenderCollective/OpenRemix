@@ -32,7 +32,13 @@ int main(int argc, char **argv) {
     startup.pNext = &editor;
     startup.windowTitle = "USD reload regression";
     startup.windowWidth = startup.windowHeight = 64;
+    remixapi_TextureReaderEXT reader{sizeof(reader), 1, nullptr, nullptr, 1};
+    reader.read = [](void *, const char *, uint64_t, void *, uint64_t) -> uint64_t { return 0; };
+    require(!remixapi_SetTextureReaderEXT(&reader), "install the host reader before startup");
     require(!api.Startup(&startup), "startup");
+    require(!remixapi_SetTextureReaderEXT(nullptr), "release the reader while running");
+    require(remixapi_SetTextureReaderEXT(&reader) == REMIXAPI_ERROR_CODE_ALREADY_EXISTS,
+            "new reader registration must precede startup");
     require(!api.SetConfigVariable("rtx.native.backend", "raster"), "raster backend");
     remixapi_USDLoadOptionsEXT options{sizeof(options), 1, path.c_str(), 0, 0, 0};
     remixapi_USDSceneHandleEXT first{}, second{};

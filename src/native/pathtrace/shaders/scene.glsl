@@ -167,6 +167,9 @@ layout(set=0,binding=3,std140) uniform Frame {
   // indirect shadow footprint; the shell's hand-off distance.
   uvec4 reliefConfig;
   vec4 reliefDepth, reliefParams, reliefShell;
+  // Compacted fallback pixel list written by INDIRECT_FAST_PASS and
+  // indirect-dispatched by INDIRECT_PASS (0: single-launch indirect pass).
+  uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
   uint64_t flowCells, flowLight; // Flow's fire and smoke (flow_volume.glsl): every box's brick map and bricks; the volumetrics' cells that light the smoke (0: none)
   uvec4 flowConfig; // boxes (0: none), march steps, the emission table's top temperature, metres per world unit (floats as bits)
   vec4 flowMedium; // the first box's of flowMedia

@@ -544,8 +544,9 @@ namespace remix::usd {
           if (it.key().ends_with("_texture") && it.value().is_string() && !it.value().get<std::string>().empty()) {
             result.dependencies.insert(it.value());
             // A packaged texture changes with its package.
-            if (std::error_code missing; !std::filesystem::exists(utf8Path(it.value().get<std::string>()), missing))
-              if (auto package = scene::packageOf(utf8Path(it.value().get<std::string>())); !package.empty())
+            const auto texture = utf8Path(it.value().get<std::string>());
+            if (std::error_code missing; !std::filesystem::exists(texture, missing) && !scene::readHostTexture(texture))
+              if (auto package = scene::packageOf(texture); !package.empty())
                 result.dependencies.insert(package.string());
           }
       }

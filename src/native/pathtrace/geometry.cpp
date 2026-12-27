@@ -817,7 +817,7 @@ namespace remix {
       g.geometries.clear();
       g.ranges.clear();
       if (!software && data.groups.size() > asProperties.maxGeometryCount)
-        platform::raise(VK_ERROR_TOO_MANY_OBJECTS);
+        platform::raiseLimit(data.groups.size(), asProperties.maxGeometryCount);
       // Stable addresses: the geometries' pNext chains point into these.
       g.micromapGeometries.clear();
       g.micromapUsage.clear();

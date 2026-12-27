@@ -136,8 +136,8 @@ namespace remix::metal::trace {
     // The wavefront indirect pass (pathtrace/gpu.h): Vulkan only.
     uint64_t wavefrontPaths = 0;
     uint32_t wavefrontStride = 0, wavefrontFlags = 0;
-    uint64_t primaryLocal = 0; // the split primary's results (Vulkan only; 0 here)
-    uint64_t sheetTiles = 0; // the sheet passes' tiles (Vulkan only; 0 here)
+    uint64_t primaryLocal = 0;                                  // the split primary's results (Vulkan only; 0 here)
+    uint64_t sheetTiles = 0;                                    // the sheet passes' tiles (Vulkan only; 0 here)
     float previousRayPortals[scene::rayPortalSlots][4][4] = {}; // (pathtrace/gpu.h) none here either
     // remixapi_DrawVolumeShaftsEXT (pathtrace/gpu.h, 32 slots): none drawn here.
     float volumeShafts[32][5][4] = {};
@@ -148,6 +148,8 @@ namespace remix::metal::trace {
     // a height map render flat.
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
+    uint64_t indirectFallback = 0; // Vulkan fast-path indirect fallback list (0 here)
+    uint32_t indirectFallbackPad[2] = {};
     // Flow's fire and smoke (pathtrace/gpu.h): not traced here.
     uint64_t flowCells = 0, flowLight = 0;
     uint32_t flowConfig[4] = {};
@@ -157,8 +159,9 @@ namespace remix::metal::trace {
     float flowMedia[8][4] = {};
   };
   static_assert(offsetof(Frame, volumeShafts) == 3456 && offsetof(Frame, volumeShaftConfig) == 3456 + 32 * 80 &&
-                offsetof(Frame, reliefConfig) == 6096 && offsetof(Frame, flowCells) == 6160);
-  static_assert(sizeof(Frame) == 7104 && offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, rayPortalPlanes) == 2880 &&
+                offsetof(Frame, reliefConfig) == 6096 && offsetof(Frame, indirectFallback) == 6160 && offsetof(Frame, flowCells) == 6176);
+  static_assert(sizeof(Frame) == 7120 && offsetof(Frame, previousRayPortals) == 2944 &&
+                offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, rayPortalPlanes) == 2880 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, waterField) == 2344 &&
                 offsetof(Frame, woundVertices) == 2328 && offsetof(Frame, sheetMaterials) == 2320 &&
                 offsetof(Frame, screenCameras) == 1808 && offsetof(Frame, srgbTextures) == 1280 &&
@@ -256,7 +259,8 @@ namespace remix::metal::denoise {
     ImageCount
   };
   static_assert(BaseImageCount == 22 && PbrSpecularInput == 29 && FrontNormal == 37 && PbrSpecularSh1 == 49 &&
-                    MovingA == 52 && LocalMotion == 54 && OpaqueDepth == 55 && SheetTransmittance == 56 && ImageCount == 57,
+                    MovingA == 52 && LocalMotion == 54 && OpaqueDepth == 55 && SheetTransmittance == 56 &&
+                    ImageCount == 57,
                 "Update the matching inputs.glsl bindings when changing image slots");
   // Shared std140 constants. Matrices are nonjittered, in Vulkan framebuffer coordinates.
   struct Frame {
