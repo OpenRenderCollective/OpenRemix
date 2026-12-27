@@ -190,7 +190,7 @@ const uint cameraOnlyInstanceMask=128u;
 bool viewModelPath=false;
 // The instance mask of shadow, light-visibility and bounce rays.
 uint secondaryMask(){return (frame.pathConfig.w&0xffu)|(viewModelPath?viewModelInstanceMask:0u);}
-uint reflectionOnlySecondaryMask(){return reflectionOnlyInstanceMask|((frame.pathConfig.w&blendedInstanceMask)!=0u?reflectionOnlyBlendedInstanceMask:0u);}
+uint reflectionOnlySecondaryMask(){return reflectionOnlyInstanceMask|((frame.pathConfig.w&blendedInstanceMask)>>1);}
 // Bounce (reflection and indirect) rays: the secondary mask plus reflection-only instances,
 // except on a view model's path: the player's own body, drawn around the camera, flickered in
 // the weapon's reflections and bounced light onto it.

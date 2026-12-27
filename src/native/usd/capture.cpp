@@ -215,8 +215,18 @@ namespace remix::usd {
           pixels.height = texture->pixels.height;
           pixels.srgb = texture->pixels.srgb;
           pixels.twoChannel = texture->pixels.twoChannel;
-          pixels.mips = texture->pixels.mips;
-          pixels.hdrMips = texture->pixels.hdrMips;
+          pixels.mipLevels = texture->pixels.levels();
+          pixels.hdr = texture->pixels.isHdr();
+          if (!texture->pixels.released && (!texture->pixels.mips.empty() || !texture->pixels.hdrMips.empty())) {
+            pixels.mips = texture->pixels.mips;
+            pixels.hdrMips = texture->pixels.hdrMips;
+          } else if (!texture->pixels.compressed) {
+            pixels.previewWidth = texture->pixels.previewWidth;
+            pixels.previewHeight = texture->pixels.previewHeight;
+            pixels.preview = texture->pixels.preview;
+            pixels.hdrPreview = texture->pixels.hdrPreview;
+            ++degraded_;
+          }
         }
         if (const auto &source = texture->pixels.compressed) {
           // A deep copy: the upload payload is released on the presenting

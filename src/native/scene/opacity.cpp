@@ -79,9 +79,18 @@ namespace remix::scene {
       return cache;
     }
     // Compressed textures carry a mip-0 bitmask of non-opaque texels (and
-    // per-block alpha ranges for micromaps). A fully opaque one needs no
-    // summed-area table (empty prefix = all solid).
-    if (p.compressed && p.compressed->transparent.empty()) {
+    // per-block alpha ranges for micromaps). A fully opaque texture needs no
+    // summed-area table (empty prefix = all solid). Populate per-texel
+    // alphaLevels lazily from upload blocks here before GPU upload releases them.
+    if (p.compressed) {
+      if (!p.compressed->hasAlpha && p.compressed->transparent.empty()) {
+        cache = std::move(next);
+        return cache;
+      }
+      if (!p.compressed->alphaLevelsBuilt)
+        populateCompressedAlphaLevels(*p.compressed, p.width, p.height);
+      texture->cpuBytesCached.store(p.cpuBytes(), std::memory_order_relaxed);
+    } else if (p.released && !p.hasAlpha) {
       cache = std::move(next);
       return cache;
     }
@@ -91,6 +100,7 @@ namespace remix::scene {
       uint32_t row = 0;
       for (uint32_t x = 0; x < p.width; ++x) {
         row += p.compressed ? p.compressed->transparentTexel(x, y, p.width)
+               : p.released ? p.alphaTexels[size_t(y) * p.width + x] != 255
                             : p.mips[0][4 * (size_t(y) * p.width + x) + 3] != 255;
         next->prefix[(size_t(y) + 1) * stride + x + 1] = next->prefix[size_t(y) * stride + x + 1] + row;
       }
@@ -224,10 +234,15 @@ namespace remix::scene {
       const auto &p = texture->pixels;
       // Resource decoding bounds dimensions to maxTextureDimension; reject malformed CPU
       // snapshots too, keeping prefix counts and allocation arithmetic bounded.
+      const size_t maskWords = (size_t(p.width) * p.height + 63) / 64;
+      const bool compressedOk = p.compressed && (p.compressed->transparent.empty() ||
+                                                 p.compressed->transparent.size() == maskWords);
+      const bool releasedOk = !p.compressed && p.released &&
+                              (!p.hasAlpha || p.alphaTexels.size() == size_t(p.width) * p.height);
+      const bool rawOk =
+          !p.compressed && !p.released && !p.mips.empty() && p.mips[0].size() == size_t(p.width) * p.height * 4;
       if (p.width && p.height && p.width <= maxTextureDimension && p.height <= maxTextureDimension &&
-          (p.compressed ? p.compressed->transparent.empty() ||
-                              p.compressed->transparent.size() == (size_t(p.width) * p.height + 63) / 64
-                        : !p.mips.empty() && p.mips[0].size() == size_t(p.width) * p.height * 4))
+          (compressedOk || releasedOk || rawOk))
         dimensions = {p.width, p.height};
     }
     // Coverage of a draw whose texcoords move does not depend on its offset (Scrolling).
@@ -401,7 +416,8 @@ namespace remix::scene {
           result->micromap =
               bakeMicromap(texelMargin, micromapLevel, draw, uv, *result, proof, usesTexture, &memo, layerFrame);
           layerBudgetLeft -= std::chrono::duration<double, std::milli>(Clock::now() - began).count();
-          if (memo.missFrames >= 6 && memo.hits * 8 < memo.misses && (memo.misses >= 16 || memo.cut)) {
+          if ((memo.missFrames >= 3 && memo.hits == 0 && (memo.misses >= 12 || memo.cut)) ||
+              (memo.missFrames >= 6 && memo.hits * 8 < memo.misses && (memo.misses >= 16 || memo.cut))) {
             memo.scrolling = true;
             memo.triangles.clear();
             if (cache.entries.size() >= 8)
@@ -464,6 +480,12 @@ namespace remix::scene {
         return;
       level = p.compressed->alphaBlocks;
       alphaShift = 2;
+    } else if (p.released) {
+      if (p.alphaTexels.size() != size_t(w) * h)
+        return;
+      level.resize(size_t(w) * h);
+      for (size_t i = 0; i < level.size(); ++i)
+        level[i] = {p.alphaTexels[i], p.alphaTexels[i]};
     } else {
       if (p.mips.empty())
         return;
@@ -543,6 +565,7 @@ namespace remix::scene {
     std::vector<uint8_t> states;
     std::string signature;
     bool proved = false;
+    bool bakedNow = memo && std::chrono::steady_clock::now() >= memo->deadline;
     auto apply = [&](const BakedTriangle &baked, uint32_t triangle) {
       micromap->opaque += baked.counts[M::Opaque];
       micromap->transparent += baked.counts[M::Transparent];
@@ -587,11 +610,14 @@ namespace remix::scene {
           continue;
         }
         // Out of the frame's time (LayerMemo::deadline): unknown for now.
-        if (std::chrono::steady_clock::now() >= memo->deadline) {
+        // Always let the first unbaked triangle finish so a triangle slower than
+        // layerBudgetMs still makes forward progress instead of livelocking.
+        if (bakedNow && std::chrono::steady_clock::now() >= memo->deadline) {
           micromap->indices[triangle] = M::FullyUnknownOpaque;
           memo->cut = true;
           continue;
         }
+        bakedNow = true;
         ++memo->misses;
         if (memo->lastMissFrame != frameIndex) {
           memo->lastMissFrame = frameIndex;
@@ -689,21 +715,10 @@ namespace remix::scene {
           std::fill_n(states.begin() + index * span, span, state);
           return;
         }
-        if (memo && at <= 4 && std::chrono::steady_clock::now() >= memo->deadline) {
-          memo->cut = true;
-          return;
-        }
-        for (uint32_t child = 0; child < 4; ++child) {
+        for (uint32_t child = 0; child < 4; ++child)
           self(self, at + 1, index * 4 + child);
-          if (memo && memo->cut)
-            return;
-        }
       };
       prove(prove, 0, 0);
-      if (memo && memo->cut) {
-        micromap->indices[triangle] = M::FullyUnknownOpaque;
-        continue;
-      }
       BakedTriangle baked;
       for (uint8_t state : states)
         ++baked.counts[state];
@@ -814,6 +829,11 @@ namespace remix::scene {
                                    std::shared_ptr<const OpacityPartition> partition,
                                    std::shared_ptr<const TextureEntries> texture, bool usesTexture,
                                    uint64_t content) {
+    // Build the alpha pyramid synchronously on the render thread before the
+    // background worker starts, so RasterRenderer::Gpu::uploadPixels() can
+    // release CPU mips immediately after upload without racing Baker::work().
+    if (texture && draw.material && draw.material->texture)
+      texture->buildAlpha(*draw.material->texture);
     const uint64_t epoch = baker->epoch.load(std::memory_order_relaxed);
     ++micromapBakes;
     const auto &owner = draw.material->texture;

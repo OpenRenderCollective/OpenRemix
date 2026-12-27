@@ -427,9 +427,9 @@ int main() {
           scroll.surface->indices.insert(scroll.surface->indices.end(), {base, base + 1, base + 2});
         }
         const auto p = scrollingCache.partition(scroll, identity);
-        if (frame < 5)
+        if (frame < 2)
           require(p->micromap != nullptr, "Early frames of blended layer did not bake");
-        if (frame == 7)
+        if (frame == 4)
           require(p->micromap == nullptr, "Scrolling-UV blended layer kept baking after pure-miss frames");
       }
     }

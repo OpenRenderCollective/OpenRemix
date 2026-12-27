@@ -276,11 +276,7 @@ namespace {
               for (const auto &[id, texture] : *sets[ui]) {
                 if (!texture)
                   continue;
-                uint64_t bytes = 0;
-                for (const auto &mip : texture->pixels.mips)
-                  bytes += mip.size();
-                for (const auto &mip : texture->pixels.hdrMips)
-                  bytes += mip.size() * sizeof(float);
+                const uint64_t bytes = texture->cpuBytesCached.load(std::memory_order_relaxed);
                 all[ui] += bytes;
                 ++counts[ui];
                 if (bytes < (8u << 20))

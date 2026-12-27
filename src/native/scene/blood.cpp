@@ -1,4 +1,5 @@
 #include "scene/blood.h"
+#include "scene/images.h"
 #include "scene/physics.h"
 #include "scene/resources.h"
 
@@ -148,10 +149,17 @@ namespace remix::scene {
         if (found != known.end() && found->second.first.lock() == texture)
           return found->second.second;
       }
-      const auto &p = texture->pixels;
+      // (After its upload an uncompressed texture keeps only its preview.)
+      std::unique_lock pixelsLock(uncompressedPixelsMutex());
+      const Texture *held = texture.get();
+      if (held->encodedSource && !held->pixels.compressed && held->pixels.mips.empty() && held->pixels.preview.empty())
+        held = held->encodedSource.get();
+      const auto &p = held->pixels;
       const std::vector<uint8_t> *texels = nullptr;
       if (p.compressed)
         texels = &p.compressed->preview;
+      else if (p.released)
+        texels = &p.preview;
       else
         for (const auto &mip : p.mips)
           if (!texels || (mip.size() >= 256 && !mip.empty()))
@@ -169,6 +177,7 @@ namespace remix::scene {
           red += linear[(*texels)[i]];
         shade = std::clamp(float(red / double(texels->size() / 4)) * material->tint[0] * 2.6f, .22f, 1.3f);
       }
+      pixelsLock.unlock();
       std::lock_guard guard(lock);
       if (known.size() > 16384)
         known.clear();
