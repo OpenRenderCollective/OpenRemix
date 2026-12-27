@@ -54,6 +54,8 @@ namespace remix {
     swap(sharc.pending, frame.sharcPending);
     swap(lightGuiding.readback, frame.guidingReadback);
     swap(lightGuiding.pending, frame.guidingPending);
+    swap(blood.reports, frame.bloodReports);
+    swap(blood.reported, frame.bloodReported);
     swap(lightBufferGeneration, frame.lightGeneration);
     swap(torchBufferGeneration, frame.torchGeneration);
     swap(emissiveBufferGeneration, frame.emissiveGeneration);

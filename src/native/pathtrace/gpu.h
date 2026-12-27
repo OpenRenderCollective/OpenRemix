@@ -1118,7 +1118,10 @@ namespace remix {
         std::shared_ptr<Buffer> cells; // two states (blood.comp)
         uint32_t which = 0;            // the state that holds it
         bool baked = false;            // its textures show something of it
-        double looked = 0;             // when they were last written
+        double looked = 0;             // when it last stepped
+        double painted = 0;            // when they were last written
+        uint32_t torn = 0;
+        bool stale = true;             // it changed since
         float fade = 1;
       };
       VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -1128,12 +1131,17 @@ namespace remix {
       std::unique_ptr<Buffer> texels;
       std::shared_ptr<Buffer> fliers;
       scene::BloodFrame wanted; // this frame's
-      double time = 0;
-      uint64_t taken = 0, changes = 0, frames = 0;
+      std::unordered_map<uint64_t, double> ran; // when each group of tiles last did (BloodTile::group)
+      uint64_t taken = 0, changes = 0;
+      uint32_t ticks = 0; // steps taken in all
+      // This frame slot's: what the GPU found of which tiles (swapFrame).
+      std::unique_ptr<Buffer> reports;
+      std::vector<uint64_t> reported;
     } blood;
     scene::BloodPatches bloodPatches; // prepareScene's thread
     bool bloodPipeline();
     void prepareBlood(VkCommandBuffer command);
+    void completeBlood();
     void recordBlood(VkCommandBuffer command, const TraceOptions &options, const RasterRenderer &resources);
     bool waterPipeline();
     VkDeviceAddress waterMeshField(uint32_t slot, bool spray);
@@ -1457,6 +1465,8 @@ namespace remix {
       uint32_t compactionCapacity = 0;
       bool timingPending = false, sharcPending = false, guidingPending = false, reusePending = false,
            rayPending = false;
+      std::unique_ptr<Buffer> bloodReports;
+      std::vector<uint64_t> bloodReported;
       std::unique_ptr<Buffer> table, uniform, scratch, topScratch, sheetMaterials, instances[3], woundVertices,
           flowCells;
       uint64_t flowCellsVersion = ~0ull;

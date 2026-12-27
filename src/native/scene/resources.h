@@ -108,6 +108,12 @@ namespace remix {
       m_paths.erase(std::filesystem::absolute(utf8Path(path)).lexically_normal());
     }
     void createMaterial(const remixapi_MaterialInfo &info, remixapi_MaterialHandle &handle);
+    // A material made in the process, under a handle of its own (a blood canvas's).
+    remixapi_MaterialHandle adoptMaterial(uint64_t handle, std::shared_ptr<scene::Material> material) {
+      m_materials[handle] = std::move(material);
+      ++m_resourceGeneration;
+      return reinterpret_cast<remixapi_MaterialHandle>(uintptr_t(handle));
+    }
     void setMaterialStreamUse(remixapi_MaterialHandle handle, std::shared_ptr<uint8_t> use) {
       auto it = m_materials.find(uint64_t(reinterpret_cast<uintptr_t>(handle)));
       if (it != m_materials.end())

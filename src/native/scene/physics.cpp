@@ -170,7 +170,7 @@ namespace remix::scene {
   const char *validateSplatter(const remixapi_SplatterInfoEXT &info) {
     if (info.sType != REMIXAPI_STRUCT_TYPE_SPLATTER_INFO_EXT)
       return "wrong sType";
-    if (info.flags & ~REMIXAPI_SPLATTER_SETTLED_EXT)
+    if (info.flags & ~(REMIXAPI_SPLATTER_SETTLED_EXT | REMIXAPI_SPLATTER_CANVAS_EXT))
       return "unknown flags";
     const float values[] = {info.position.x, info.position.y, info.position.z, info.normal.x, info.normal.y, info.normal.z,
                             info.origin.x, info.origin.y, info.origin.z, info.radius, info.amount, info.thinColor.x,
@@ -185,12 +185,27 @@ namespace remix::scene {
     return nullptr;
   }
 
-  remixapi_ErrorCode PhysicsRegistry::splatter(const remixapi_SplatterInfoEXT &info, remixapi_SplatterHandleEXT *out) {
+  remixapi_ErrorCode PhysicsRegistry::splatter(const remixapi_SplatterInfoEXT &info, remixapi_SplatterHandleEXT *out,
+                                               std::shared_ptr<BloodCanvas> *canvas) {
     if (validateSplatter(info))
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     std::lock_guard lock(m_mutex);
+    const bool on = info.flags & REMIXAPI_SPLATTER_CANVAS_EXT;
+    if (on && (!canvas || m_canvases.size() >= maxBloodCanvases))
+      return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     Splatter s;
     s.serial = m_nextSplatter++;
+    if (on)
+      {
+      *canvas = m_canvases[s.serial] = bloodCanvas(s.serial);
+      (*canvas)->radius = info.radius;
+      (*canvas)->thin = {info.thinColor.x, info.thinColor.y, info.thinColor.z};
+      (*canvas)->deep = {info.deepColor.x, info.deepColor.y, info.deepColor.z};
+      m_splatterStates[s.serial] = REMIXAPI_SPLATTER_PLACED_EXT;
+      if (out)
+        *out = s.serial;
+      return REMIXAPI_ERROR_CODE_SUCCESS;
+    }
     s.settled = info.flags & REMIXAPI_SPLATTER_SETTLED_EXT;
     const auto copy = [](const remixapi_Float3D &from, float(&to)[3]) { to[0] = from.x, to[1] = from.y, to[2] = from.z; };
     copy(info.position, s.position);
@@ -212,14 +227,62 @@ namespace remix::scene {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
-  void PhysicsRegistry::clearSplatters() {
+  remixapi_ErrorCode PhysicsRegistry::splash(remixapi_SplatterHandleEXT handle, float u, float v, float radius,
+                                             float amount, uint32_t seed, uint32_t flags) {
+    if (!std::isfinite(u) || !std::isfinite(v) || !std::isfinite(radius) || !(radius > 0) ||
+        !(amount >= 0 && amount <= 4) || (flags & ~REMIXAPI_SPLATTER_SETTLED_EXT))
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     std::lock_guard lock(m_mutex);
+    const auto found = m_canvases.find(handle);
+    if (found == m_canvases.end())
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    if (m_splatters.size() >= 64)
+      return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+    Splatter s;
+    s.serial = m_nextSplatter++;
+    s.canvas = found->second;
+    s.position[0] = u, s.position[1] = v;
+    s.radius = radius;
+    s.amount = amount;
+    s.seed = seed;
+    s.settled = flags & REMIXAPI_SPLATTER_SETTLED_EXT;
+    m_splatters.push_back(std::move(s));
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  std::shared_ptr<BloodCanvas> PhysicsRegistry::canvas(remixapi_SplatterHandleEXT handle) const {
+    std::lock_guard lock(m_mutex);
+    const auto found = m_canvases.find(handle);
+    return found == m_canvases.end() ? nullptr : found->second;
+  }
+
+  uint64_t PhysicsRegistry::destroyCanvas(remixapi_SplatterHandleEXT handle) {
+    std::lock_guard lock(m_mutex);
+    const auto found = m_canvases.find(handle);
+    if (found == m_canvases.end())
+      return 0;
+    const uint64_t material = found->second->material->sourceHash;
+    found->second->gone = true;
+    m_canvases.erase(found);
+    m_splatterStates.erase(handle);
+    return material;
+  }
+
+  std::vector<uint64_t> PhysicsRegistry::clearSplatters() {
+    std::lock_guard lock(m_mutex);
+    std::vector<uint64_t> materials;
+    for (auto &[handle, canvas] : m_canvases) {
+      canvas->gone = true;
+      materials.push_back(canvas->material->sourceHash);
+    }
+    m_canvases.clear();
     m_splatters.clear();
     m_splatterStates.clear();
     Splatter s;
     s.serial = m_nextSplatter++;
     s.clear = true;
     m_splatters.push_back(s);
+    return materials;
   }
 
   uint32_t PhysicsRegistry::splatterState(remixapi_SplatterHandleEXT handle) const {

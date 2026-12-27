@@ -45,6 +45,8 @@ typedef uint64_t remixapi_ExplosionHandleEXT; // 0: none
 // SPLATTERS: CreateSplatterEXT's blood is drawn
 // (rtx.native.pathtrace.blood). Without it, leave the game's own decals.
 #define REMIXAPI_PHYSICS_SPLATTERS_EXT 0x10u
+// SPLATTER_CANVASES: and blood on the host's own meshes (SPLATTER_CANVAS).
+#define REMIXAPI_PHYSICS_SPLATTER_CANVASES_EXT 0x20u
 
 #define REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT ((remixapi_StructType)0x7fff1051)
 typedef struct remixapi_PhysicsCapabilitiesEXT {
@@ -119,6 +121,13 @@ typedef struct remixapi_VolumeSourceEXT {
 typedef uint64_t remixapi_SplatterHandleEXT; // 0: none
 // SETTLED: made before it was seen: it lies there at once, dry within a second.
 #define REMIXAPI_SPLATTER_SETTLED_EXT 0x1u
+// CANVAS: blood on something that moves (a character). It is a square, 2 x
+// radius wide, that the host draws itself: as an alpha-blended decal on a mesh
+// whose texture coordinates 0..1 span it, with GetSplatterMaterialEXT's
+// material. It starts clean and takes its blood from SplashSplatterEXT:
+// position, normal, origin, amount and seed say nothing. It lives until
+// DestroySplatterEXT or ClearSplattersEXT; at most 128 do.
+#define REMIXAPI_SPLATTER_CANVAS_EXT 0x2u
 #define REMIXAPI_STRUCT_TYPE_SPLATTER_INFO_EXT ((remixapi_StructType)0x7fff1054)
 typedef struct remixapi_SplatterInfoEXT {
   remixapi_StructType sType;
@@ -199,6 +208,30 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSplatterStateEXT(remixapi_
 // All blood gone (the game cleared its decals, or loads another level).
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_ClearSplattersEXT)(void);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_ClearSplattersEXT(void);
+// A canvas's material, there from its creation. NOT a canvas, or gone:
+// INVALID_ARGUMENTS.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetSplatterMaterialEXT)(remixapi_SplatterHandleEXT splatter,
+                                                                             remixapi_MaterialHandle *out);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSplatterMaterialEXT(remixapi_SplatterHandleEXT splatter,
+                                                                         remixapi_MaterialHandle *out);
+// A hit on a canvas, at (u, v) of its texture. radius: half the size of the
+// splash, units; amount and flags (SETTLED or 0) as for CreateSplatterEXT. No
+// drops fly: it lies there at once, on what the canvas has already.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SplashSplatterEXT)(remixapi_SplatterHandleEXT splatter, float u,
+                                                                        float v, float radius, float amount,
+                                                                        uint32_t seed, uint32_t flags);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SplashSplatterEXT(remixapi_SplatterHandleEXT splatter, float u,
+                                                                    float v, float radius, float amount,
+                                                                    uint32_t seed, uint32_t flags);
+// Which way a canvas's blood runs now: gravity along its texture's axes, as a
+// share of all of it (0, 0: it lies level). Call it as the canvas turns.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_TurnSplatterEXT)(remixapi_SplatterHandleEXT splatter,
+                                                                      float downU, float downV);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_TurnSplatterEXT(remixapi_SplatterHandleEXT splatter, float downU,
+                                                                  float downV);
+// A canvas and its material gone. Others: ignored.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_DestroySplatterEXT)(remixapi_SplatterHandleEXT splatter);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_DestroySplatterEXT(remixapi_SplatterHandleEXT splatter);
 #ifdef __cplusplus
 }
 #endif

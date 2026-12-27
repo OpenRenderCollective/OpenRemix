@@ -133,3 +133,7 @@ remixapi_EmitVolumeSourcesEXT
 remixapi_CreateSplatterEXT
 remixapi_GetSplatterStateEXT
 remixapi_ClearSplattersEXT
+remixapi_GetSplatterMaterialEXT
+remixapi_SplashSplatterEXT
+remixapi_TurnSplatterEXT
+remixapi_DestroySplatterEXT

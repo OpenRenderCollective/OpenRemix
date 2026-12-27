@@ -103,9 +103,9 @@ namespace remix::scene {
       return cache;
     }
 
-    std::shared_ptr<Texture> writtenTexture(bool srgb, uint64_t hash) {
+    std::shared_ptr<Texture> writtenTexture(bool srgb, uint64_t hash, uint32_t side) {
       auto texture = std::make_shared<Texture>();
-      texture->pixels.width = texture->pixels.height = bloodSide;
+      texture->pixels.width = texture->pixels.height = side;
       texture->pixels.srgb = srgb;
       texture->pixels.mips.resize(bloodLevels);
       texture->gpuWritten = texture->dynamic = true;
@@ -113,6 +113,19 @@ namespace remix::scene {
       texture->hash = texture->contentHash = hash;
       texture->cutoutAlpha = 1; // no
       return texture;
+    }
+    // What a tile looks like, as the material of its decal.
+    std::shared_ptr<Material> bloodMaterial(uint64_t hash) {
+      auto material = std::make_shared<Material>();
+      material->texture = writtenTexture(true, hash, bloodPainted);
+      material->normalTexture = material->roughnessTexture = writtenTexture(false, hash + 1, bloodSide);
+      material->remap[0].channel = 3;
+      material->normalEncoding = 2;
+      material->pbr = true;
+      material->filter = 1;
+      material->wrapU = material->wrapV = 0;
+      material->sourceHash = hash;
+      return material;
     }
   } // namespace
 
@@ -163,6 +176,14 @@ namespace remix::scene {
       return shade;
     }
   } // namespace
+
+  std::shared_ptr<BloodCanvas> bloodCanvas(uint64_t serial) {
+    auto canvas = std::make_shared<BloodCanvas>();
+    canvas->material = bloodMaterial(0x424c434e00000000ull + serial * 2);
+    canvas->colour = canvas->material->texture;
+    canvas->surface = canvas->material->normalTexture;
+    return canvas;
+  }
 
   std::shared_ptr<const BloodScene> bloodScene(const NativeResources &resources) {
     auto scene = std::make_shared<BloodScene>();
@@ -467,6 +488,10 @@ namespace remix::scene {
     m_landings.clear();
     m_flights.clear();
     m_fliers.clear();
+    {
+      std::lock_guard guard(m_reportLock);
+      m_reports.clear();
+    }
     m_shown.reset();
     m_airborne = 0;
     ++m_cleared;
@@ -491,7 +516,7 @@ namespace remix::scene {
     if (best)
       return *best;
     Plane plane;
-    plane.id = ++m_planeSerial;
+    plane.id = plane.group = ++m_planeSerial;
     std::copy(normal, normal + 3, plane.normal);
     planeAxes(normal, m_up, plane.across, plane.along);
     plane.distance = dot(normal, point);
@@ -500,7 +525,7 @@ namespace remix::scene {
     return m_planes.emplace_back(plane);
   }
 
-  BloodPatches::Entry *BloodPatches::tileAt(const Plane &plane, int32_t x, int32_t y, const BloodTriangles *triangles,
+  BloodPatches::Entry *BloodPatches::tileAt(const Plane &plane, int32_t x, int32_t y, const std::shared_ptr<BloodTriangles> &triangles,
                                             const Splatter &splatter, double now) {
     for (auto &entry : m_tiles)
       if (entry.plane == plane.id && entry.place[0] == x && entry.place[1] == y)
@@ -583,11 +608,18 @@ namespace remix::scene {
     Entry entry;
     entry.plane = plane.id;
     entry.splatter = splatter.serial;
+    entry.triangles = triangles;
+    entry.hit = splatter;
+    entry.hit.scene.reset();
     entry.place[0] = x, entry.place[1] = y;
     auto &tile = entry.tile;
     tile.serial = ++m_serial;
-    tile.colour = writtenTexture(true, 0x424c4f4f44000000ull + tile.serial * 2);
-    tile.surface = writtenTexture(false, 0x424c4f4f44000000ull + tile.serial * 2 + 1);
+    auto material = bloodMaterial(0x424c4f4f44000000ull + tile.serial * 2);
+    tile.colour = material->texture;
+    tile.surface = material->normalTexture;
+    tile.millimetres = m_millimetres;
+    tile.seed = uint32_t(plane.id) * 977;
+    tile.grain[0] = float(x) * bloodInner - bloodRim, tile.grain[1] = float(y) * bloodInner - bloodRim;
     float down[3] = {};
     down[m_up] = -1;
     tile.down[0] = dot(down, plane.across);
@@ -597,14 +629,7 @@ namespace remix::scene {
       tile.thin[k] = plane.thin[k] * share, tile.deep[k] = plane.deep[k] * share;
     tile.struck = tile.begun = now;
     tile.settled = splatter.settled;
-    auto material = std::make_shared<Material>();
-    material->texture = tile.colour;
-    material->normalTexture = material->roughnessTexture = tile.surface;
-    material->remap[0].channel = 3;
-    material->normalEncoding = 2;
-    material->pbr = true;
-    material->wrapU = material->wrapV = 0;
-    material->sourceHash = tile.colour->hash;
+    findFoot(entry, plane);
     auto &draw = entry.draw;
     draw.mesh = std::make_shared<Mesh>();
     draw.mesh->surfaces.push_back(surface);
@@ -620,13 +645,192 @@ namespace remix::scene {
     return &m_tiles.back();
   }
 
+  BloodPatches::Entry *BloodPatches::find(uint64_t serial) {
+    const auto found =
+        std::find_if(m_tiles.begin(), m_tiles.end(), [&](const Entry &e) { return e.tile.serial == serial; });
+    return found == m_tiles.end() ? nullptr : &*found;
+  }
+
+  // Where a wall's tile meets the floor: looked for straight down its face.
+  void BloodPatches::findFoot(Entry &entry, const Plane &plane) {
+    auto &tile = entry.tile;
+    if (tile.down[1] < .9f || !entry.triangles)
+      return;
+    const float cell = m_millimetres * .001f / m_units; // world units
+    const float tall = (bloodInner + 4) * cell;
+    constexpr int columns = 9;
+    float rows[columns];
+    int first = -1, last = -1;
+    for (int i = 0; i < columns; ++i) {
+      rows[i] = -1;
+      const float x = (float(entry.place[0]) + (i + .5f) / columns) * bloodInner * cell,
+                  y = (float(entry.place[1]) * bloodInner - 2) * cell;
+      float from[3], way[3];
+      for (int k = 0; k < 3; ++k) {
+        from[k] = plane.normal[k] * (plane.distance + .4f) + plane.across[k] * x + plane.along[k] * y;
+        way[k] = plane.along[k] * tall;
+      }
+      size_t triangle = 0;
+      const float at = entry.triangles->cast(from, way, 1, triangle);
+      if (at < 0)
+        continue;
+      const float *p = entry.triangles->positions.data() + triangle * 9;
+      float e1[3], e2[3], n[3];
+      for (int k = 0; k < 3; ++k)
+        e1[k] = p[3 + k] - p[k], e2[k] = p[6 + k] - p[k];
+      cross(e1, e2, n);
+      if (!normalize(n) || std::abs(n[m_up]) < .6f)
+        continue;
+      if (first < 0)
+        for (int k = 0; k < 3; ++k)
+          entry.footNormal[k] = n[m_up] < 0 ? -n[k] : n[k];
+      rows[i] = std::clamp(at * (bloodInner + 4) - 2, 1.f, float(bloodInner - 1)) + bloodRim;
+      first = first < 0 ? i : first, last = i;
+    }
+    if (first < 0)
+      return;
+    // (A line from the first column to the last: blood.comp takes it at the tile's edges.)
+    const float slope = last > first ? (rows[last] - rows[first]) / float(last - first) : 0;
+    tile.foot[0] = rows[first] - slope * (first + .5f);
+    tile.foot[1] = rows[last] + slope * (columns - last - .5f);
+    tile.foot[2] = first ? bloodRim + float(first) * bloodInner / columns : 0;
+    tile.foot[3] = last < columns - 1 ? bloodRim + float(last + 1) * bloodInner / columns : float(bloodSide);
+  }
+
+  void BloodPatches::report(const std::vector<BloodReport> &reports) {
+    std::lock_guard guard(m_reportLock);
+    m_reports.insert(m_reports.end(), reports.begin(), reports.end());
+  }
+
+  // Where a tile's blood goes on: the tiles beside it, or the floor's at a wall's foot.
+  void BloodPatches::follow(const BloodReport &report, double now) {
+    Entry *entry = find(report.tile);
+    if (!entry)
+      return;
+    if (report.moved)
+      entry->tile.stirred = now;
+    if (!entry->triangles || entry->going >= 0 || m_full)
+      return;
+    const auto plane = std::find_if(m_planes.begin(), m_planes.end(), [&](const Plane &p) { return p.id == entry->plane; });
+    if (plane == m_planes.end())
+      return;
+    // (tileAt moves the tiles, planeFor the planes.)
+    const Plane own = *plane;
+    const auto triangles = entry->triangles;
+    const Splatter hit = entry->hit;
+    const int32_t x = entry->place[0], y = entry->place[1];
+    for (uint32_t side = 0; side < 4; ++side) {
+      if (!(report.wants & ~entry->tried & 1u << side))
+        continue;
+      entry->tried |= 1u << side;
+      tileAt(own, x + (side == 0 ? -1 : side == 1 ? 1 : 0), y + (side == 2 ? -1 : side == 3 ? 1 : 0), triangles, hit, now);
+      entry = find(report.tile);
+    }
+    if (!(report.wants & 16) || report.low > report.high || report.high >= bloodSide)
+      return;
+    const BloodTile wall = entry->tile;
+    float up[3];
+    std::copy_n(entry->footNormal, 3, up);
+    const float cell = m_millimetres * .001f / m_units;
+    for (uint32_t column = report.low;; column = std::min(column + 24, report.high)) {
+      const float u = (float(x) * bloodInner + float(column) - bloodRim + .5f) * cell,
+                  f = (float(column) - bloodRim) / float(bloodInner - 1),
+                  v = (float(y) * bloodInner + wall.foot[0] + (wall.foot[1] - wall.foot[0]) * f - bloodRim) * cell;
+      float point[3];
+      for (int k = 0; k < 3; ++k)
+        point[k] = own.normal[k] * (own.distance + cell) + own.across[k] * u + own.along[k] * v;
+      const Plane floor = planeFor(hit, point, up);
+      const float fu = dot(point, floor.across) / cell, fv = dot(point, floor.along) / cell;
+      const auto fx = int32_t(std::floor(fu / bloodInner)), fy = int32_t(std::floor(fv / bloodInner));
+      Entry *below = tileAt(floor, fx, fy, triangles, hit, now);
+      if (below && std::none_of(below->tile.feeds.begin(), below->tile.feeds.end(),
+                                [&](const BloodFeed &feed) { return feed.tile == wall.serial; })) {
+        BloodFeed feed;
+        feed.tile = wall.serial;
+        const float cx = float(fx) * bloodInner - bloodRim + .5f, cy = float(fy) * bloodInner - bloodRim + .5f;
+        const auto along = [&](const float axis[3], float(&out)[3]) {
+          out[0] = dot(floor.across, axis), out[1] = dot(floor.along, axis);
+          out[2] = dot(floor.normal, axis) * floor.distance / cell + cx * out[0] + cy * out[1];
+        };
+        along(own.across, feed.column);
+        feed.column[2] -= float(x) * bloodInner - bloodRim + .5f;
+        along(own.normal, feed.off);
+        feed.off[2] -= own.distance / cell;
+        below->tile.feeds.push_back(feed);
+        if (below->tile.feeds.size() > 8)
+          below->tile.feeds.erase(below->tile.feeds.begin());
+        below->going = -1;
+        // They run together from now on.
+        uint64_t joined = 0;
+        for (const auto &p : m_planes)
+          if (p.id == floor.id)
+            joined = p.group;
+        uint64_t with = 0;
+        for (const auto &p : m_planes)
+          if (p.id == own.id)
+            with = p.group;
+        for (auto &p : m_planes)
+          if (p.group == joined)
+            p.group = with;
+      }
+      if (column >= report.high)
+        break;
+    }
+  }
+
+  // A hit on a canvas: all of its drops lie there at once.
+  void BloodPatches::paint(const Splatter &splatter, const BloodSettings &settings, double now) {
+    const auto &canvas = *splatter.canvas;
+    auto entry = std::find_if(m_tiles.begin(), m_tiles.end(), [&](const Entry &e) { return e.canvas == splatter.canvas; });
+    if (entry == m_tiles.end()) {
+      Entry fresh;
+      fresh.canvas = splatter.canvas;
+      auto &tile = fresh.tile;
+      tile.serial = ++m_serial;
+      tile.colour = canvas.colour;
+      tile.surface = canvas.surface;
+      std::copy_n(canvas.thin.data(), 3, tile.thin);
+      std::copy_n(canvas.deep.data(), 3, tile.deep);
+      tile.begun = now;
+      tile.settled = true;
+      tile.canvas = true;
+      tile.millimetres = std::clamp(2 * canvas.radius * m_units * 1000 / bloodSide, .2f, 20.f);
+      tile.seed = splatter.seed;
+      m_tiles.push_back(std::move(fresh));
+      entry = std::prev(m_tiles.end());
+    }
+    auto &tile = entry->tile;
+    entry->splatter = splatter.serial;
+    tile.struck = now;
+    tile.settled &= splatter.settled;
+    // Round, or as it struck: no way is known.
+    const float way[2] = {1, 0};
+    const float wide = bloodSide * tile.millimetres, rim = bloodRim * tile.millimetres;
+    for (const auto &d :
+         bloodPattern(splatter.seed, way, 1, splatter.radius * m_units / .305f, splatter.amount * settings.amount)) {
+      Waiting w;
+      w.due = now;
+      w.tile = tile.serial;
+      auto &stamp = w.stamp;
+      stamp.centre[0] = splatter.position[0] * wide - rim, stamp.centre[1] = splatter.position[1] * wide - rim;
+      stamp.x = stamp.centre[0] + d.x, stamp.y = stamp.centre[1] + d.y;
+      stamp.centre[0] += d.centre[0], stamp.centre[1] += d.centre[1];
+      stamp.radius = d.radius, stamp.stretch = d.stretch;
+      std::copy_n(d.way, 2, stamp.way);
+      stamp.energy = d.energy, stamp.thick = d.thick;
+      stamp.seed = d.seed;
+      const float reach = d.radius * d.stretch;
+      if (std::min(stamp.x, stamp.y) > -reach && std::max(stamp.x, stamp.y) < wide + reach)
+        m_waiting.push_back(w);
+    }
+  }
+
   void BloodPatches::place(Flight &flight, const BloodSettings &, double now) {
     const auto &splatter = flight.splatter;
     const double millimetres = m_units * 1000.0, side = double(bloodInner) * m_millimetres;
     struct Part {
       std::vector<Waiting> stamps;
       float area = 0;
-      bool runs = false;
     };
     std::map<std::pair<uint64_t, std::pair<int32_t, int32_t>>, Part> parts;
     for (const auto &landed : flight.landed) {
@@ -648,35 +852,28 @@ namespace remix::scene {
           stamp.centre[0] = float(stamp.x + d.centre[0] - d.x), stamp.centre[1] = float(stamp.y + d.centre[1] - d.y);
           stamp.seed = d.seed;
           part.stamps.push_back(w);
-          if (i == tx && j == ty) {
+          if (i == tx && j == ty)
             part.area += 3.1416f * d.radius * d.radius * d.stretch;
-            part.runs |= d.radius > 8 && stamp.y > side - 320;
-          }
         }
     }
-    std::vector<std::pair<uint64_t, std::pair<int32_t, int32_t>>> below;
     for (auto &[key, part] : parts) {
       const auto plane =
           std::find_if(m_planes.begin(), m_planes.end(), [&](const Plane &p) { return p.id == key.first; });
       Entry *tile = tileAt(*plane, key.second.first, key.second.second,
-                           part.area >= leastArea ? flight.triangles.get() : nullptr, splatter, now);
+                           part.area >= leastArea ? flight.triangles : nullptr, splatter, now);
       if (!tile)
         continue;
       tile->splatter = splatter.serial;
       tile->going = -1;
       tile->tile.fade = 1;
       tile->tile.settled &= splatter.settled;
-      if (part.runs && tile->tile.down[1] > .5f)
-        below.push_back({key.first, {key.second.first, key.second.second + 1}});
+      // (What it can run into is what this hit saw.)
+      tile->triangles = flight.triangles;
+      tile->tried = 0;
       for (auto &w : part.stamps) {
         w.tile = tile->tile.serial;
         m_waiting.push_back(w);
       }
-    }
-    for (const auto &key : below) {
-      const auto plane =
-          std::find_if(m_planes.begin(), m_planes.end(), [&](const Plane &p) { return p.id == key.first; });
-      tileAt(*plane, key.second.first, key.second.second, flight.triangles.get(), splatter, now);
     }
     if (!flight.fliers.empty()) {
       m_fliers.resize(bloodFliers);
@@ -705,6 +902,11 @@ namespace remix::scene {
         clear();
         continue;
       }
+      if (s.canvas) {
+        if (!s.canvas->gone)
+          paint(s, settings, now);
+        continue;
+      }
       Site site;
       site.splatter = s;
       site.units = metersPerUnit;
@@ -727,6 +929,34 @@ namespace remix::scene {
       physics().splatterPlaced(flight.splatter.serial, placed);
     }
 
+    {
+      std::vector<BloodReport> reports;
+      {
+        std::lock_guard guard(m_reportLock);
+        reports.swap(m_reports);
+      }
+      for (const auto &r : reports)
+        follow(r, now);
+    }
+    std::erase_if(m_tiles, [](const Entry &e) { return e.canvas && e.canvas->gone; });
+    for (auto &e : m_tiles)
+      if (e.canvas) {
+        auto &tile = e.tile;
+        for (int k = 0; k < 2; ++k)
+          tile.down[k] = e.canvas->down[k];
+        // Its grain lies the way blood first ran down it.
+        const float slope = std::hypot(tile.down[0], tile.down[1]);
+        if (!e.tried && slope > .35f) {
+          e.tried = 1;
+          for (int k = 0; k < 2; ++k)
+            tile.grain[2 + k] = tile.down[k] / slope;
+        }
+        tile.group = ~tile.serial;
+      } else {
+        const auto plane = std::find_if(m_planes.begin(), m_planes.end(), [&](const Plane &p) { return p.id == e.plane; });
+        e.tile.group = plane == m_planes.end() ? e.plane : plane->group;
+      }
+
     // The drops that land now.
     const uint64_t drawn = taken.load(std::memory_order_acquire);
     std::erase_if(m_landings, [&](const BloodFrame::Landing &l) { return l.number <= drawn; });
@@ -744,14 +974,18 @@ namespace remix::scene {
 
     // Past the limit the oldest blood makes way.
     const size_t limit = std::clamp(settings.tiles, 16u, maxBloodTiles);
-    size_t staying = std::count_if(m_tiles.begin(), m_tiles.end(), [](const Entry &e) { return e.going < 0; });
+    size_t staying = std::count_if(m_tiles.begin(), m_tiles.end(), [](const Entry &e) { return e.going < 0 && !e.canvas; });
+    m_full = staying > limit - limit / 8; // (a run does not push out older blood)
     while (staying > limit) {
       Entry *oldest = nullptr;
       for (auto &e : m_tiles)
-        if (e.going < 0 && (!oldest || e.tile.struck < oldest->tile.struck))
+        if (e.going < 0 && !e.canvas && (!oldest || e.tile.struck < oldest->tile.struck))
           oldest = &e;
-      oldest->going = now;
-      --staying;
+      // All of its stain: single tiles gone would leave square holes in it.
+      const uint64_t stain = oldest->splatter;
+      for (auto &e : m_tiles)
+        if (e.going < 0 && !e.canvas && e.splatter == stain)
+          e.going = now, --staying;
     }
     std::erase_if(m_tiles, [&](Entry &e) {
       if (e.going < 0)
@@ -767,7 +1001,6 @@ namespace remix::scene {
     BloodFrame frame;
     frame.now = now;
     frame.cleared = m_cleared;
-    frame.millimetres = m_millimetres;
     frame.landings = m_landings;
     frame.tiles.reserve(m_tiles.size());
     for (auto &e : m_tiles) {
@@ -777,9 +1010,14 @@ namespace remix::scene {
           return o.plane == e.plane && o.place[0] == x && o.place[1] == y;
         });
         e.tile.beside[b] = beside == m_tiles.end() ? 0 : beside->tile.serial;
+        if (beside != m_tiles.end() && !e.canvas)
+          e.tile.torn = (e.tile.torn & ~(1u << b)) | uint32_t(beside->going >= 0) << b;
       }
+      if (e.canvas)
+        std::fill_n(e.tile.beside, 4, 0);
       frame.tiles.push_back(e.tile);
-      resources.addDraw(e.draw);
+      if (!e.canvas)
+        resources.addDraw(e.draw);
     }
     frame.gravity[up] = -9.81f / metersPerUnit;
     if (now < m_airborne && m_shown) {

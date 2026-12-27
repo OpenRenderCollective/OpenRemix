@@ -101,7 +101,7 @@ int main() {
     for (const auto &draw : resources.draws())
       if (draw.decal) {
         ++decals;
-        require(draw.blend.enabled && draw.material->pbr && draw.material->texture->gpuWritten &&
+        require(draw.blend.enabled && draw.material->pbr && draw.material->texture->gpuWritten && draw.material->filter &&
                     draw.surface->indices.size() >= 3,
                 "A tile is not drawn as a decal");
         for (const auto &v : draw.surface->vertices) {
@@ -121,6 +121,77 @@ int main() {
     cleared.back().clear = true;
     resources.finishFrame();
     require(blood.update(resources, cleared, {}, 9.1, 2, metersPerUnit).tiles.empty(), "Clearing left blood");
+  }
+  {
+    // A run goes on: into the tiles below, and at the wall's foot onto the floor.
+    NativeResources resources;
+    BloodPatches blood;
+    const std::vector<Splatter> splatters = {hit(1, {0, 0, 75}, {1, 0, 0})};
+    auto frame = settle(blood, resources, scene, splatters, {}, 1);
+    const auto next = [&] {
+      resources.finishFrame();
+      resources.addDraw(scene);
+      frame = blood.update(resources, splatters, {}, 5, 2, metersPerUnit);
+    };
+    const auto footed = [&]() -> const BloodTile * {
+      for (const auto &t : frame.tiles)
+        if (t.foot[2] < t.foot[3])
+          return &t;
+      return nullptr;
+    };
+    for (int i = 0; i < 12 && !footed(); ++i) {
+      std::vector<BloodReport> reports;
+      for (const auto &t : frame.tiles)
+        reports.push_back({t.serial, 1, 8, ~0u, 0});
+      blood.report(reports);
+      next();
+    }
+    const auto *wall = footed();
+    require(wall, "No tile of the wall reaches its foot");
+    require(wall->foot[2] <= 4 && wall->foot[3] >= 252 && std::fabs(wall->foot[0] - wall->foot[1]) < 1,
+            "A level floor is not where the wall ends");
+    // The foot is at z = 0: the tile's rows, from its place on the plane.
+    const float cell = .002f / metersPerUnit;
+    require(std::fabs((wall->grain[1] + wall->foot[0]) * cell) < 2 * cell, "The wall ends elsewhere");
+    const uint64_t serial = wall->serial;
+    const uint64_t group = wall->group;
+    blood.report({{serial, 1, 16, 100, 140}});
+    next();
+    int fed = 0;
+    for (const auto &t : frame.tiles)
+      for (const auto &f : t.feeds) {
+        ++fed;
+        require(f.tile == serial && t.group == group, "A floor's tile is fed by another");
+        require(std::fabs(std::hypot(f.off[0], f.off[1]) - 1) < 1e-3f &&
+                    std::fabs(f.off[0] * f.column[0] + f.off[1] * f.column[1]) < 1e-3f,
+                "A floor's cells do not lie before the wall");
+        // The cell at column 120, half a cell off the wall, is inside its tile or beside it.
+        const float a = 120 - f.column[2], b = .5f - f.off[2];
+        const float x = a * f.column[0] + b * f.off[0], y = a * f.column[1] + b * f.off[1];
+        require(x > -140 && x < 400 && y > -140 && y < 400, "A run's place on the floor is far from the tile");
+      }
+    require(fed > 0, "Nothing of the run got onto the floor");
+  }
+  {
+    // A canvas: at once, without a decal of its own, turning with its host.
+    NativeResources resources;
+    BloodPatches blood;
+    Splatter s = hit(1, {0, 0, 0}, {0, 0, 1});
+    s.canvas = bloodCanvas(1);
+    require(s.canvas->material->filter && s.canvas->material->texture->gpuWritten, "A canvas has no smooth texture");
+    s.position[0] = s.position[1] = .5f;
+    s.radius = 8;
+    s.canvas->down[0] = -.8f;
+    auto frame = blood.update(resources, {s}, {}, 1, 2, metersPerUnit);
+    require(frame.tiles.size() == 1 && frame.tiles[0].canvas && frame.landings.size() > 200 && resources.draws().empty(),
+            "A canvas was not painted at once");
+    require(frame.tiles[0].down[0] == -.8f && frame.tiles[0].grain[2] == -1, "A canvas does not turn");
+    Splatter again = s;
+    again.serial = 2;
+    frame = blood.update(resources, {s, again}, {}, 1.05, 2, metersPerUnit);
+    require(frame.tiles.size() == 1 && frame.tiles[0].struck > 1, "A second splash is not on the same canvas");
+    s.canvas->gone = true;
+    require(blood.update(resources, {s, again}, {}, 1.1, 2, metersPerUnit).tiles.empty(), "A canvas outlived its host");
   }
   {
     // Nothing there: nothing placed.

@@ -481,7 +481,7 @@ namespace remix {
     if (traced && settings.trace.waterWaves)
       flags |= REMIXAPI_PHYSICS_WATER_SPLASHES_EXT;
     if (traced && settings.trace.blood)
-      flags |= REMIXAPI_PHYSICS_SPLATTERS_EXT;
+      flags |= REMIXAPI_PHYSICS_SPLATTERS_EXT | REMIXAPI_PHYSICS_SPLATTER_CANVASES_EXT;
     registry.setCapabilities(flags, p.maxExplosions);
 
     // The fires' light: a sphere light at each box's glow, or, before the

@@ -155,8 +155,13 @@ namespace remix::scene {
     // last publish (past maxSources, dropped; flames are counted apart).
     remixapi_ErrorCode emit(const remixapi_VolumeSourceEXT *sources, uint32_t count);
     // Blood (scene/blood.h): a hit, every blood gone, and what became of a hit.
-    remixapi_ErrorCode splatter(const remixapi_SplatterInfoEXT &info, remixapi_SplatterHandleEXT *out);
-    void clearSplatters();
+    remixapi_ErrorCode splatter(const remixapi_SplatterInfoEXT &info, remixapi_SplatterHandleEXT *out,
+                                std::shared_ptr<BloodCanvas> *canvas = nullptr); // canvas: a new one, to be adopted
+    remixapi_ErrorCode splash(remixapi_SplatterHandleEXT handle, float u, float v, float radius, float amount,
+                              uint32_t seed, uint32_t flags);
+    std::shared_ptr<BloodCanvas> canvas(remixapi_SplatterHandleEXT handle) const;
+    uint64_t destroyCanvas(remixapi_SplatterHandleEXT handle); // its material (0: none)
+    std::vector<uint64_t> clearSplatters(); // the canvases' materials
     uint32_t splatterState(remixapi_SplatterHandleEXT handle) const;
     void splatterPlaced(uint64_t serial, bool placed);
     // Every explosion and statistic gone (Shutdown).
@@ -207,6 +212,7 @@ namespace remix::scene {
     std::vector<VolumeSource> m_splashes; // since the last publish
     std::vector<Splatter> m_splatters; // since the last publish
     std::map<uint64_t, uint32_t> m_splatterStates;
+    std::map<uint64_t, std::shared_ptr<BloodCanvas>> m_canvases;
     uint64_t m_nextSplatter = 1;
     uint32_t m_maxSources = 256;
     std::vector<SourceGroup> m_groups;
