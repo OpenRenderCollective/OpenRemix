@@ -335,6 +335,12 @@ namespace remix::scene {
       found->second = placed ? REMIXAPI_SPLATTER_PLACED_EXT : REMIXAPI_SPLATTER_FAILED_EXT;
   }
 
+  void PhysicsRegistry::splatterGone(uint64_t serial) {
+    std::lock_guard lock(m_mutex);
+    if (const auto found = m_splatterStates.find(serial); found != m_splatterStates.end())
+      found->second = REMIXAPI_SPLATTER_GONE_EXT;
+  }
+
   void PhysicsRegistry::offer(const AuthoredEmitter &emitter) {
     for (int k = 0; k < 3; ++k)
       if (!std::isfinite(emitter.position[k]) || !std::isfinite(emitter.velocity[k]))

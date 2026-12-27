@@ -198,6 +198,7 @@ namespace remix::scene {
     std::vector<uint64_t> clearSplatters();                    // the canvases' materials
     uint32_t splatterState(remixapi_SplatterHandleEXT handle) const;
     void splatterPlaced(uint64_t serial, bool placed);
+    void splatterGone(uint64_t serial); // it made way for others
     // An emitter of a mod's, for this frame. publish takes the nearest few.
     void offer(const AuthoredEmitter &emitter);
     // Every explosion and statistic gone (Shutdown).

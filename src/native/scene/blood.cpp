@@ -935,6 +935,7 @@ namespace remix::scene {
       m_flights.push_back(
           std::async(std::launch::async, [site = std::move(site)]() mutable { return fly(std::move(site)); }));
     }
+    const size_t limit = std::clamp(settings.tiles, 16u, maxBloodTiles);
     for (auto it = m_flights.begin(); it != m_flights.end();) {
       if (it->wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         ++it;
@@ -942,6 +943,15 @@ namespace remix::scene {
       }
       auto flight = it->get();
       it = m_flights.erase(it);
+      // What a map is stained with from the start (hundreds of decals, met at
+      // once from the air) pushes nothing out and leaves room for a fight: past
+      // three quarters it stays the host's own.
+      if (flight.splatter.settled && size_t(std::count_if(m_tiles.begin(), m_tiles.end(), [](const Entry &e) {
+                                       return !e.canvas;
+                                     })) >= limit - limit / 4) {
+        physics().splatterPlaced(flight.splatter.serial, false);
+        continue;
+      }
       place(flight, settings, now);
       const bool placed = std::any_of(m_tiles.begin(), m_tiles.end(),
                                       [&](const Entry &e) { return e.splatter == flight.splatter.serial; });
@@ -993,7 +1003,6 @@ namespace remix::scene {
     });
 
     // Past the limit the oldest blood makes way.
-    const size_t limit = std::clamp(settings.tiles, 16u, maxBloodTiles);
     size_t staying =
         std::count_if(m_tiles.begin(), m_tiles.end(), [](const Entry &e) { return e.going < 0 && !e.canvas; });
     m_full = staying > limit - limit / 8; // (a run does not push out older blood)
@@ -1007,6 +1016,19 @@ namespace remix::scene {
       for (auto &e : m_tiles)
         if (e.going < 0 && !e.canvas && e.splatter == stain)
           e.going = now, --staying;
+      physics().splatterGone(stain);
+    }
+    // (While it fades it still takes memory and texture slots: of that, a quarter
+    // of the limit at most, the longest faded first.)
+    for (size_t all = size_t(std::count_if(m_tiles.begin(), m_tiles.end(), [](const Entry &e) { return !e.canvas; }));
+         all > limit + limit / 4; --all) {
+      auto first = m_tiles.end();
+      for (auto it = m_tiles.begin(); it != m_tiles.end(); ++it)
+        if (!it->canvas && it->going >= 0 && (first == m_tiles.end() || it->going < first->going))
+          first = it;
+      if (first == m_tiles.end())
+        break;
+      m_tiles.erase(first);
     }
     std::erase_if(m_tiles, [&](Entry &e) {
       if (e.going < 0)

@@ -1,4 +1,7 @@
 #pragma once
+#include <atomic>
+#include <cstdio>
+#include <string>
 // The per-frame tables of the path tracer (surface table, primary draws, TLAS
 // inputs, SHARC and scene signature bytes, material descriptors, temporal
 // staging), built from a TraceFrame and, when in use, the persistent static
@@ -1016,6 +1019,34 @@ namespace remix::trace {
       return entry;
     }
 
+    // What fills the texture table, told the first time it is full.
+    static void slotsFull(const std::vector<DescriptorRequest> &requests, size_t base) {
+      static std::atomic<bool> told{false};
+      if (told.exchange(true))
+        return;
+      std::map<std::pair<uint64_t, int>, std::pair<uint32_t, const DescriptorRequest *>> uses;
+      for (const auto &r : requests) {
+        const auto *t = r.kind == DescriptorRequest::Map         ? r.texture->get()
+                        : r.kind == DescriptorRequest::Emission ? r.material->emissionTexture.get()
+                                                                 : r.material->texture.get();
+        auto &use = uses[{t ? t->hash : 0, int(r.kind)}];
+        ++use.first, use.second = &r;
+      }
+      std::vector<std::pair<uint32_t, std::string>> rows;
+      for (const auto &[key, use] : uses) {
+        const auto &m = *use.second->material;
+        char row[240];
+        std::snprintf(row, sizeof(row), "  %u x texture %016llx (%ux%u) kind %d, source %016llx, filter %d alpha test %d\n", use.first,
+                      (unsigned long long)key.first, m.texture ? m.texture->pixels.width : 0, m.texture ? m.texture->pixels.height : 0,
+                      key.second, (unsigned long long)m.sourceHash, int(m.filter), int(m.compare));
+        rows.push_back({use.first, row});
+      }
+      std::sort(rows.rbegin(), rows.rend());
+      std::string out = "[remix] the texture table is full: prefix " + std::to_string(base) + ", then " + std::to_string(requests.size()) + " of " + std::to_string(uses.size()) + " textures\n";
+      for (size_t i = 0; i < std::min<size_t>(rows.size(), 12); ++i)
+        out += rows[i].second;
+      std::fputs(out.c_str(), stderr);
+    }
     // The material's slot fields at its first use in a frame: descriptors are
     // numbered from base + requests.size(), fingerprints appended to bytes.
     // maps deduplicates PBR maps; prefixMaps holds the prefix's.
@@ -1030,10 +1061,14 @@ namespace remix::trace {
       };
       auto count = [&] { return base + requests.size(); };
       TraceSurface value;
+      // With the table full, a material shows the first texture and has no maps:
+      // wrong, but drawn, where a failure would end rendering.
       if (count() >= limit)
-        env.tooManyObjects();
-      value.textureState[0] = uint32_t(count());
-      requests.push_back({source, nullptr, DescriptorRequest::Albedo});
+        slotsFull(requests, base);
+      else {
+        value.textureState[0] = uint32_t(count());
+        requests.push_back({source, nullptr, DescriptorRequest::Albedo});
+      }
       const auto fingerprint = material.texture->fingerprint();
       append(&fingerprint, sizeof(fingerprint));
       const uint8_t sampler[] = {material.filter, material.wrapU, material.wrapV};
@@ -1089,10 +1124,10 @@ namespace remix::trace {
             *slotsOut[i] = found->second + 1;
             continue;
           }
+        if (count() >= limit && !maps.contains(key))
+          continue;
         auto [index, added] = maps.emplace(key, uint32_t(count()));
         if (added) {
-          if (count() >= limit)
-            env.tooManyObjects();
           requests.push_back({source, textures[i], DescriptorRequest::Map});
           const auto mapFingerprint = map->fingerprint();
           append(&mapFingerprint, sizeof(mapFingerprint));
@@ -1110,7 +1145,7 @@ namespace remix::trace {
       // sampler (a sampler material's albedo descriptor), in the film's fields.
       auto sampled = [&](const std::shared_ptr<scene::Material> &sampler) {
         if (count() >= limit)
-          env.tooManyObjects();
+          return uint32_t(0);
         const auto index = uint32_t(count());
         requests.push_back({sampler, nullptr, DescriptorRequest::Albedo});
         const auto samplerFingerprint = sampler->texture->fingerprint();
@@ -1153,11 +1188,9 @@ namespace remix::trace {
       }
       std::copy_n(material.emission, 3, value.emission);
       value.emission[3] = decode.selfIlluminationScale;
-      if (material.emissionTexture &&
+      if (material.emissionTexture && count() < limit &&
           (material.selfIllumination || material.emission[0] > 0 || material.emission[1] > 0 ||
            material.emission[2] > 0)) {
-        if (count() >= limit)
-          env.tooManyObjects();
         value.textureState[2] = uint32_t(count()) + 1;
         requests.push_back({source, nullptr, DescriptorRequest::Emission});
         const auto emissionFingerprint = material.emissionTexture->fingerprint();

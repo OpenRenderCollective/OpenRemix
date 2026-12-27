@@ -268,7 +268,7 @@ namespace remix {
               " (" + from.where.function_name() + ")";
       if (from.limit)
         what += ": " + std::to_string(from.count) + " of at most " + std::to_string(from.limit);
-      from.known = false;
+      from = {};
     }
     noteFailure(what.c_str());
     if (firstLoss && m_deviceFault && m_device) {

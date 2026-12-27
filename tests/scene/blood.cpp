@@ -217,6 +217,24 @@ int main() {
     settle(blood, resources, scene, splatters, few, 9);
     const auto left = settle(blood, resources, scene, splatters, few, 20);
     require(left.tiles.size() <= 16, "Old blood did not make way");
+    // A map's own stains, hundreds at once: never more than the limit and what
+    // fades, and none of the blood there before goes.
+    BloodPatches map;
+    BloodSettings some;
+    some.tiles = 32;
+    std::vector<Splatter> stains = {hit(1000, {100, 0, 0}, {0, 0, 1})};
+    const uint64_t fresh = settle(map, resources, scene, stains, some, 30).tiles.front().serial;
+    size_t mostTiles = 0;
+    for (uint64_t i = 0; i < 80; ++i) {
+      stains.push_back(hit(1001 + i, {-150 + float(i % 10) * 40, -150 + float(i / 10) * 40, 0}, {0, 0, 1}));
+      stains.back().settled = true;
+      if (i % 8 == 7)
+        mostTiles = std::max(mostTiles, settle(map, resources, scene, stains, some, 31 + double(i) * .01).tiles.size());
+    }
+    const auto full = settle(map, resources, scene, stains, some, 33).tiles;
+    require(mostTiles <= 40 && full.size() <= 40, "A stained map passed the limit");
+    require(std::any_of(full.begin(), full.end(), [&](const BloodTile &t) { return t.serial == fresh; }),
+            "A map's stains pushed out fresh blood");
   }
   std::puts("blood: ok");
 }
