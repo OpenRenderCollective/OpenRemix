@@ -76,7 +76,7 @@ namespace remix::physics {
   public:
     // Null with `error` set when Flow's Vulkan device cannot be created on
     // the GPU of that UUID (all zero: the first).
-    static std::unique_ptr<FlowSimulation> create(const uint8_t (&deviceUuid)[16], std::string &error);
+    static std::unique_ptr<FlowSimulation> create(const uint8_t (&deviceUuid)[16], bool computeQueue, std::string &error);
     ~FlowSimulation();
     FlowSimulation(const FlowSimulation &) = delete;
     FlowSimulation &operator=(const FlowSimulation &) = delete;

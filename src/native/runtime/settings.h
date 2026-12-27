@@ -55,6 +55,7 @@ namespace remix::config {
     // Make the simulations ready when a host asks for physics effects, not at
     // the first explosion or fire (which would wait a third of a second).
     bool warmStart = true;
+    bool computeQueue = false; // Flow on a queue of its own, beside the renderer's work
     // Simulation steps a second: the volume changes at most this often (a
     // game at 120 fps shows smoother smoke at 120, for twice Flow's GPU time).
     float stepsPerSecond = 60;

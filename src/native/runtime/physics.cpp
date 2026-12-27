@@ -190,6 +190,7 @@ namespace remix {
     std::future<Started> starting, firesStarting; // those being made ready
 #endif
     bool failed = false, firesFailed = false;
+    bool computeQueue = false; // the simulations' (PhysicsSettings::computeQueue)
     std::vector<scene::Splatter> splatters; // the last hits
     std::vector<remixapi_LightHandle> lights; // runtime-owned, by slot
 #if REMIX_HAS_FLOW
@@ -328,11 +329,11 @@ namespace remix {
       physics::FlowSettings warm;
       warm.maxBlocks = maxBlocks;
       warm.cellSize = cellSize;
-      starting = std::async(std::launch::async, [uuid, warm] {
+      starting = std::async(std::launch::async, [uuid, warm, queue = p.computeQueue] {
         uint8_t id[16];
         std::copy(uuid.begin(), uuid.end(), id);
         Started started;
-        started.simulation = physics::FlowSimulation::create(id, started.error);
+        started.simulation = physics::FlowSimulation::create(id, queue, started.error);
         if (started.simulation)
           started.simulation->warm(warm);
         return started;
@@ -357,6 +358,11 @@ namespace remix {
       }
     };
     const auto flames = frame.flameFrame();
+    if (state.computeQueue != p.computeQueue) { // they start again on the other queue
+      state.computeQueue = p.computeQueue;
+      state.starting = {}, state.firesStarting = {};
+      state.simulation.reset(), state.fires.reset();
+    }
     if (publish.enabled) {
       start(state.simulation, state.starting, state.failed, !frame.empty(), p.maxBlocks, p.cellSize, "explosions");
       if (p.fire.enabled)

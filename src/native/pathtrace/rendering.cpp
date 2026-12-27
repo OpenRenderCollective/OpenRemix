@@ -1518,7 +1518,7 @@ namespace remix {
     configureSheetTiles(frame, options, extent, denoiser != nullptr);
     // Flow's smoke takes the scene's light from the same cells as LIT sprites
     // (flow_volume.glsl flowSceneLight).
-    configureVolume(command, frame, options, resources.litOverlays() || frame.flowConfig[0] != 0);
+    configureVolume(command, frame, options, resources.litOverlays());
     frame.flowLight = 0;
     if (frame.flowConfig[0] && volume.lightAddress) {
       frame.flowLight = volume.lightAddress;

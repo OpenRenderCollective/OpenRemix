@@ -452,6 +452,18 @@ void volumeUpdate(uint index) {
     if(entered){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
     return;
   }
+  // Lit for the smoke alone (volumeConfig.x bit 3): only the cells it is in,
+  // and those beside them, which its samples interpolate.
+  if((frame.volumeConfig.x&8u)!=0u) {
+    vec3 low=(vec3(cell)-1)*size,high=(vec3(cell)+2)*size;
+    bool within=false;
+    for(uint b=0u;b<min(frame.flowConfig.x,8u)&&!within;++b)
+      within=all(lessThan(low,frame.flowBoxes[b*5u+1u].xyz))&&all(greaterThan(high,frame.flowBoxes[b*5u].xyz));
+    if(!within) {
+      if(entered){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
+      return;
+    }
+  }
   uint state=hash(index^hash(frame.volumeFrame.x^0x766f6c75u));
   vec3 p=(vec3(cell)+vec3(lightRandom(state),lightRandom(state),lightRandom(state)))*size;
   vec3 light=vec3(0),sky=vec3(0);

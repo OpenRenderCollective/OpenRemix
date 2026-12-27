@@ -1,6 +1,7 @@
 #include "physics/flow_simulation.h"
 #include <NvFlowExt.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -8,7 +9,9 @@
 #include <cstdlib>
 #include <condition_variable>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -32,7 +35,46 @@ namespace remix::physics {
     constexpr uint64_t sourceLuid = 1ull << 56;
   } // namespace
 
+  // REMIX_FLOW_PROFILE=1: Flow's own GPU times by pass, which the renderer's
+  // timers do not see (another device), to flow-<n>.txt in the settings
+  // folder (REMIX_CONFIG_DIR) every 60 steps.
+  struct GpuProfile {
+    std::map<std::string, std::pair<double, uint32_t>> passes; // seconds, dispatches
+    uint32_t steps = 0;
+    size_t emitters = 0, blocks = 0;
+    std::FILE *record = nullptr;
+    ~GpuProfile() {
+      if (record)
+        std::fclose(record);
+    }
+    int number = 0;
+    static void take(void *user, NvFlowUint64, NvFlowUint count, NvFlowProfilerEntry *entries) {
+      auto &p = *static_cast<GpuProfile *>(user);
+      for (NvFlowUint i = 0; i < count; ++i) {
+        auto &pass = p.passes[entries[i].label];
+        pass.first += entries[i].gpuDeltaTime, ++pass.second;
+      }
+      if (++p.steps < 60)
+        return;
+      const char *folder = std::getenv("REMIX_CONFIG_DIR");
+      const std::string path = (folder ? std::string(folder) + "/" : std::string()) + "flow-" + std::to_string(p.number) + ".txt";
+      double total = 0;
+      for (const auto &[label, pass] : p.passes)
+        total += pass.first;
+      if (std::FILE *f = std::fopen(path.c_str(), "w")) {
+        std::fprintf(f, "%.3f ms a step, %.1f emitters, %.0f blocks\n", total * 1000 / p.steps,
+                     double(p.emitters) / p.steps, double(p.blocks) / p.steps);
+        for (const auto &[label, pass] : p.passes)
+          std::fprintf(f, "%8.4f ms %6.1f x %s\n", pass.first * 1000 / p.steps, double(pass.second) / p.steps, label.c_str());
+        std::fclose(f);
+      }
+      p.passes.clear();
+      p.steps = 0, p.emitters = p.blocks = 0;
+    }
+  };
+
   struct FlowSimulation::State {
+    GpuProfile gpu;
     NvFlowDeviceInterface *device = nullptr;
     NvFlowGridInterface *grid = nullptr;
     NvFlowDeviceManager *manager = nullptr;
@@ -42,7 +84,7 @@ namespace remix::physics {
     NvFlowContextInterface contextInterface{};
     NvFlowGrid *flowGrid = nullptr;
     uint32_t maxLocations = 0;
-    double time = 0;
+    double time = 0, owed = 0; // owed: seconds since the last step
     uint64_t version = 0, flushed = 0, decoded = 0;
     bool idle = true;
     // The collision mesh in Flow's units, uploaded when its version changes.
@@ -129,7 +171,8 @@ namespace remix::physics {
   FlowSimulation::FlowSimulation(std::unique_ptr<State> state) : m_state(std::move(state)) {}
   FlowSimulation::~FlowSimulation() = default;
 
-  std::unique_ptr<FlowSimulation> FlowSimulation::create(const uint8_t (&deviceUuid)[16], std::string &error) {
+  std::unique_ptr<FlowSimulation> FlowSimulation::create(const uint8_t (&deviceUuid)[16], bool computeQueue,
+                                                         std::string &error) {
     auto state = std::make_unique<State>();
     state->device = NvFlowGetDeviceInterface(eNvFlowContextApi_vulkan);
     state->grid = NvFlowGetGridInterface();
@@ -159,6 +202,7 @@ namespace remix::physics {
     desc.deviceIndex = chosen;
     desc.enableExternalUsage = NV_FLOW_FALSE;
     desc.logPrint = flowLog;
+    desc.computeQueue = computeQueue;
     state->flowDevice = state->device->createDevice(state->manager, &desc);
     if (!state->flowDevice) {
       error = "Flow could not create its Vulkan device";
@@ -213,6 +257,26 @@ namespace remix::physics {
       m_report = {};
       return nullptr;
     }
+    // Between steps there is nothing to do for the GPU: Flow would lay out,
+    // light and copy the same grid again. The volume before may be ready.
+    // (Flow is handed whole steps, and what is left over waits here.)
+    const double stepSeconds = 1.0 / std::clamp(settings.stepsPerSecond, 15.f, 240.f);
+    const double owed = s.owed + std::clamp(frame.seconds, 0.0, .1);
+    const double steps = std::max(std::floor(owed / stepSeconds + 1e-3), s.idle ? 1.0 : 0.0);
+    if (steps < 1) {
+      s.owed = owed;
+      std::lock_guard guard(s.builder.lock);
+      if (s.builder.ready) {
+        s.builder.ready = false;
+        if (s.builder.resultGeneration == s.generation) {
+          m_volume = std::move(s.builder.result);
+          m_report.volumeBytes = s.builder.resultBytes;
+        }
+        s.builder.result.reset();
+      }
+      return m_volume;
+    }
+    s.owed = std::max(owed - steps * stepSeconds, 0.0);
     const uint32_t maxLocations = std::clamp(settings.maxBlocks, 64u, 65536u);
     if (!s.flowGrid || maxLocations != s.maxLocations) {
       NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
@@ -270,6 +334,7 @@ namespace remix::physics {
     // Only the blocks the smoke is about to enter, not every block's six
     // neighbours: the same smoke in about a fifth fewer blocks.
     layer.summaryAllocate.neighborReach = .1f;
+    layer.blockMinLifetime = 2;
     auto &vorticity = layer.vorticity;
     vorticity.isotropic = NV_FLOW_TRUE;
     vorticity.forceScale = std::max(settings.vorticity, 0.f);
@@ -314,7 +379,7 @@ namespace remix::physics {
         auto &p = spheres.back();
         p.luid = emitterLuid + (e.handle << 4) + part;
         p.velocityIsWorldSpace = NV_FLOW_TRUE;
-        p.allocationScale = 1.5f;
+        p.allocationScale = 1; // (room beyond it comes as the gas gets there: neighborReach)
         p.multisample = NV_FLOW_TRUE; // round, not the grid's steps
         p.velocity = {e.velocity[0] * unitsPerWorld, e.velocity[1] * unitsPerWorld, e.velocity[2] * unitsPerWorld};
         p.temperature = p.fuel = p.smoke = p.divergence = 0;
@@ -388,7 +453,7 @@ namespace remix::physics {
       auto &p = spheres.back();
       p.luid = sourceLuid + i;
       p.velocityIsWorldSpace = NV_FLOW_TRUE;
-      p.allocationScale = 1.5f;
+      p.allocationScale = 1; // (room beyond it comes as the gas gets there: neighborReach)
       p.multisample = NV_FLOW_TRUE; // round, not the grid's steps
       for (int k = 0; k < 3; ++k) {
         (&p.position.x)[k] = src.position[k] * unitsPerWorld;
@@ -436,6 +501,27 @@ namespace remix::physics {
       }
     }
 
+    if (profile) {
+      if (s.version == 0) {
+        static std::atomic<int> simulations{0};
+        s.gpu.number = simulations++;
+        const char *folder = std::getenv("REMIX_CONFIG_DIR");
+        s.gpu.record = std::fopen(
+            ((folder ? std::string(folder) + "/" : std::string()) + "flow-" + std::to_string(s.gpu.number) + ".emitters").c_str(),
+            "wb");
+        s.device->enableProfiler(s.context, &s.gpu, GpuProfile::take);
+      }
+      s.gpu.emitters += spheres.size();
+      s.gpu.blocks += m_report.activeBlocks;
+      // And the emitters themselves, while the file is under 100 MB, for
+      // flow/bench's scene `replay`: a step's count, then its parameters.
+      if (s.gpu.record && std::ftell(s.gpu.record) < 100 << 20) {
+        const uint32_t head[2] = {uint32_t(spheres.size()), uint32_t(steps)};
+        std::fwrite(head, sizeof(head), 1, s.gpu.record);
+        std::fwrite(spheres.data(), sizeof(spheres[0]), spheres.size(), s.gpu.record);
+        std::fflush(s.gpu.record);
+      }
+    }
     std::vector<NvFlowUint8 *> sphereData(spheres.size());
     for (size_t i = 0; i < spheres.size(); ++i)
       sphereData[i] = reinterpret_cast<NvFlowUint8 *>(&spheres[i]);
@@ -493,7 +579,7 @@ namespace remix::physics {
         {s.version + 1, &NvFlowGridEmitterMeshParams_NvFlowReflectDataType, meshData.data(), meshData.size()},
     };
     ++s.version;
-    const float seconds = float(std::clamp(frame.seconds, 0.0, .1));
+    const float seconds = float(steps * stepSeconds);
     s.time += seconds;
     NvFlowGridParamsDescSnapshot snapshot{};
     snapshot.snapshot.version = s.version;
