@@ -3172,7 +3172,10 @@ void indirectFallbackEnqueue(ivec2 p,bool add) {
     atomicMax(list.header.y,(groups+32767u)/32768u);
     atomicMax(list.header.z,1u);
   }
-  if(add)list.pixels[subgroupBroadcastFirst(base)+rank]=uint(p.x)|(uint(p.y)<<16);
+  // Outside the branch: only the elected invocation holds the base, and it
+  // need not be one that adds.
+  base=subgroupBroadcastFirst(base);
+  if(add)list.pixels[base+rank]=uint(p.x)|(uint(p.y)<<16);
 }
 #endif
 #endif
