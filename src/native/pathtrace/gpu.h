@@ -342,8 +342,9 @@ namespace remix::trace::detail {
     // smoke. flowCells: every box's brick map and bricks (scene::FlowVolumeBox).
     // flowConfig: boxes (0: none), most march steps, the emission table's
     // top temperature and metres per world unit (float bits). flowMedia: each
-    // box's extinction per metre at density 1, and its smoke's albedo (rgb;
-    // flowMedium: the first box's). Extinction below 0: its magnitude, and the
+    // box's extinction per metre at density 1, its smoke's albedo (unorm4x8
+    // bits), and what its hottest gas takes of the light through it, per metre
+    // (flowMedium: the first box's). Extinction below 0: its magnitude, and the
     // box's temperatures are how dark its smoke is (0 to 1), not heat. flowBoxes:
     // per box its minimum (w: bricks along x, bits), maximum (w: along y),
     // (bricks along z, the map's first word, 0, 0) as bits, its fire's power

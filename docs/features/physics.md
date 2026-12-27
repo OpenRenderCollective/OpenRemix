@@ -80,7 +80,10 @@ clearance): the middle of a burning prop's flames is inside the prop. Only
 the static scene stops a fire's flames, not the thing that burns, and the
 scene is gathered again when a fire has moved out of what was.
 
-Hosts pass a few sources a fire, at its base or on the burning model's
+Hosts keep fog to themselves (func_smokevolume's sprites are tens of metres wide):
+no grid holds it.
+
+Hosts pass a few sources a fire (more for one on much ground), at its base or on the burning model's
 surface; the simulation makes the flames above them. Without
 `FLAME_SOURCES`, keep drawing the game's own.
 
@@ -102,7 +105,7 @@ switches itself off and says why in the log; rendering goes on.
 | `stepsPerSecond` | 60 | Simulation steps a second: the volume changes at most this often. |
 | `sharedMemory` | 1 | Flow writes its bricks into the renderer's memory; 0: they go through system memory. |
 | `computeQueue` | 0 | Run Flow on a compute queue (no faster where it was tried). |
-| `calmStepsPerSecond`, `calmDistance` | 30, 30 | The same while everything simulated is old smoke, out of view or farther away than this many metres. Fires and explosions each decide for themselves. |
+| `calmStepsPerSecond`, `calmDistance` | 30, 30 | The same while everything simulated is old smoke, out of view or farther away than this many metres, and whenever frames take more than 22 ms. Fires and explosions each decide for themselves. |
 | `smokeFade`, `coolingRate`, `buoyancy`, `vorticity` | 0.25, 20, 2, 5 | Flow's advection: smoke fade per second, cooling, lift per temperature, vorticity confinement. |
 | `turbulence` | 10 | Curl noise stirring the fire and the smoke, m/s²: a smooth ball at 0, billows higher up. |
 | `fuelDarkening` | 0.5 | How much less gas that has yet to burn glows (e^-x per unit of fuel): flames as sheets, not lumps. |
@@ -127,11 +130,12 @@ switches itself off and says why in the log; rendering goes on.
 | Setting | Default | |
 |---|---|---|
 | `enabled` | 1 | Simulate steady fires (the `FLAME_SOURCES` capability). |
-| `cellSize`, `maxBlocks` | 0.02, 1024 | Metres a cell, Flow's sparse blocks at most. |
+| `cellSize`, `maxBlocks` | 0.02, 1024 | Metres a cell, Flow's sparse blocks at most. A fire on much ground burns in cells up to four times as wide, so that the grid holds it. |
 | `coolingRate`, `buoyancy`, `vorticity`, `turbulence`, `fuelDarkening` | 3, 13, 5, 9, 0.8 | As the explosions'. |
 | `burnRate`, `heatPerBurn`, `smokePerBurn`, `smokeFade` | 1, 2, 0.4, 0.6 | As the explosions'. |
 | `heat`, `fuel` | 1, 2 | A source's at density 1; more fuel: taller flames. |
 | `sourceScale`, `flicker` | 0.7, 0.7 | A source's sphere over its radius, and how unevenly it burns. |
+| `soot` | 18 | How much of what burns behind them a large fire's flames hide, per metre at their hottest. A small fire's hide nothing. |
 | `glow`, `contrast` | 1.15, 2.2 | The temperatures on the emission table, and how much the hottest gas stands out. |
 
 ### `rtx.native.physics.flow.vapour.` and more
@@ -139,7 +143,7 @@ switches itself off and says why in the log; rendering goes on.
 | Setting | Default | |
 |---|---|---|
 | `vapour.enabled` | 1 | Simulate steam and light smoke (the `VAPOUR_SOURCES` capability). |
-| `vapour.cellSize`, `vapour.maxBlocks` | 0.05, 768 | Metres a cell, Flow's sparse blocks at most. |
+| `vapour.cellSize`, `vapour.maxBlocks` | 0.05, 768 | Metres a cell (wider for a tall column, as a large fire's), Flow's sparse blocks at most. |
 | `vapour.smoke`, `vapour.density`, `vapour.color` | 1.8, 3, white | A source's smoke at density 1, its extinction per metre, its albedo. |
 | `vapour.fade`, `vapour.coolingRate`, `vapour.buoyancy`, `vapour.vorticity`, `vapour.turbulence` | 0.75, 0.8, 2.2, 4, 7 | As the explosions'; `fade` is a share a second. |
 | `push` | 1 | How firmly things push smoke and fire; 0: nothing does. |

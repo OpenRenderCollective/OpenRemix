@@ -8,9 +8,10 @@
 // B-spline's: smooth where the grid's cells would show, for a quarter of
 // trilinear's reads.
 // Smoke absorbs and scatters: extinction frame.flowMedia[box].x per metre at
-// density 1, albedo frame.flowMedia[box].yzw (below 0: a box whose smoke tells
+// density 1, albedo the bits of .y (.x below 0: a box whose smoke tells
 // how dark it is where others have their heat). The fire emits by its temperature
-// (frame.flowEmission, radiance per metre of path). The sun's and the sky's
+// (frame.flowEmission, radiance per metre of path), and in a large one its
+// glowing soot hides what burns behind (.z per metre, in the hottest gas). The sun's and the sky's
 // transmittance through the smoke are in its cells (Flow's brick export); the
 // fire's light on it is that of its glow. The scene's shadow on the sun:
 // raster fog's sun map where it runs, else one ray a box. The sky's and the
@@ -123,7 +124,8 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
   for(uint h=0u;h<hit&&transmittance>1e-3;++h) {
     uint b=order[h];
     float sigma=abs(frame.flowMedia[b].x)*metersPerUnit; // per world unit at density 1
-    vec3 albedo=frame.flowMedia[b].yzw;
+    vec3 albedo=unpackUnorm4x8(floatBitsToUint(frame.flowMedia[b].y)).rgb;
+    float soot=frame.flowMedia[b].z*metersPerUnit*.5/max(uintBitsToFloat(frame.flowConfig.z),1e-3);
     bool marked=frame.flowMedia[b].x<0; // its heat is how dark the smoke is
     float t0,t1;
     flowClip(b,origin,direction,far,t0,t1);
@@ -201,8 +203,11 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
         }
       }
       // The emission is the fire's own, unattenuated within its step.
+      // (Not so in a large one, by its soot.)
+      float hidden=soot*(a.y+b2.y)*step_;
+      if(hidden>1e-3)emitted*=(1-exp(-hidden))/hidden;
       light+=transmittance*(emitted+tint*segment*scattered*12.566371);
-      transmittance*=1-segment;
+      transmittance*=(1-segment)*exp(-hidden);
       if(transmittance<1e-3)break;
     }
   }

@@ -16,6 +16,16 @@ namespace remix::physics {
   // clip matrix (row vectors); none: everything counts as seen.
   bool flowCalm(const scene::PhysicsFrame &frame, const float *eye, const float *clip, float distance);
 
+  // About how much room the gas off these sources takes, cubic metres: the
+  // ground they cover, `spread` metres wider than their spheres (`scale` times
+  // the radius they came with), from the lowest to `rise` metres over the highest.
+  float flowRoom(const std::vector<scene::VolumeSource> &sources, float metersPerUnit, uint32_t upAxis, float scale,
+                 float spread, float rise);
+  // The cells for that much room, metres: `finest`, or as much coarser as keeps
+  // it within a third of `maxBlocks`, in steps of a quarter, up to 4 times. Those
+  // in use (`current`, 0: none) stay until they are too fine, or two steps too coarse.
+  float flowCells(float room, float finest, uint32_t maxBlocks, float current);
+
   struct FlowVolumeLimits {
     uint32_t maxBoxes = scene::flowVolumeSlots;
     // A box's bricks, empty ones too (its map's words): a group that would

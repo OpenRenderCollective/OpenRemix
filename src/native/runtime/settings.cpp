@@ -815,6 +815,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.fire.fuel", FIELD(physics.fire.fuel), 0, 10));
         result.push_back(scalar("rtx.native.physics.flow.fire.glow", FIELD(physics.fire.glow), 0, 4));
         result.push_back(scalar("rtx.native.physics.flow.fire.contrast", FIELD(physics.fire.contrast), 0.5, 4));
+        result.push_back(scalar("rtx.native.physics.flow.fire.soot", FIELD(physics.fire.soot), 0, 60));
         result.push_back(scalar("rtx.native.physics.flow.fire.sourceScale", FIELD(physics.fire.sourceScale), 0.1, 3));
         result.push_back(scalar("rtx.native.physics.flow.fire.flicker", FIELD(physics.fire.flicker), 0, 1));
         result.push_back(scalar("rtx.native.physics.flow.vapour.enabled", FIELD(physics.vapour.enabled), 0, 1));

@@ -193,6 +193,29 @@ int main() {
     require(flowCalm(frame, eye, clip, 30), "A fire that is out was lively");
   }
   {
+    // The room a fire takes, and cells that hold it.
+    std::vector<remix::scene::VolumeSource> fire(1);
+    fire[0].radius = 10;
+    const float one = flowRoom(fire, .0254f, 2, 1, .25f, 2);
+    require(one > 1.5f && one < 6, "A campfire's room was wrong");
+    fire.push_back(fire[0]);
+    require(approx(flowRoom(fire, .0254f, 2, 1, .25f, 2), one, 1e-4f), "Flames in one place took twice the room");
+    require(flowCells(one, .02f, 1024, 0) == .02f, "A campfire's cells were coarse");
+    fire.clear();
+    for (int i = 0; i < 48; ++i) {
+      remix::scene::VolumeSource s;
+      s.position[0] = float(i % 8) * 40, s.position[1] = float(i / 8) * 40, s.radius = 20;
+      fire.push_back(s);
+    }
+    const float pyre = flowRoom(fire, .0254f, 2, 1, .25f, 2), cells = flowCells(pyre, .02f, 1024, 0);
+    require(pyre > 100 && pyre < 260 && cells > .03f && cells < .06f, "A pyre's cells were wrong");
+    require(flowCells(pyre * .8f, .02f, 1024, cells) == cells &&
+                flowCells(pyre * 1.05f, .02f, 1024, cells * 1.25f) == cells * 1.25f,
+            "The cells changed with a flicker");
+    require(flowCells(one, .02f, 1024, cells) == .02f && flowCells(1e9f, .02f, 1024, 0) <= .0801f,
+            "The cells stayed coarse");
+  }
+  {
     // What moves pushes: a pole as balls along it, a body as one a bone.
     FlowBounds pole;
     pole.min[0] = -40, pole.max[0] = 40, pole.min[1] = pole.min[2] = -4, pole.max[1] = pole.max[2] = 4;

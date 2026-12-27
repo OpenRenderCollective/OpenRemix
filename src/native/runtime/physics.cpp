@@ -248,7 +248,10 @@ namespace remix {
     std::future<Started> starting, firesStarting, vapourStarting; // those being made ready
 #endif
     bool failed = false, firesFailed = false, vapourFailed = false;
-    bool computeQueue = false;                // the simulations' (PhysicsSettings::computeQueue)
+    bool computeQueue = false;            // the simulations' (PhysicsSettings::computeQueue)
+    float fireCells = 0, vapourCells = 0; // metres (physics::flowCells); 0: nothing burns, no steam
+    double pace = 0;                      // seconds a frame, smoothed
+    bool slow = false;
     std::vector<scene::Splatter> splatters;   // the last hits
     std::vector<remixapi_LightHandle> lights; // runtime-owned, by slot
 #if REMIX_HAS_FLOW
@@ -674,6 +677,14 @@ namespace remix {
       medium.density = kind == 2 ? p.vapour.density : p.smokeDensity;
       std::copy_n(kind == 2 ? p.vapour.color : p.smokeColor, 3, medium.colour);
     }
+#if REMIX_HAS_FLOW
+    // How much of a large fire it is, 0 to 1. Through metres of flame the light
+    // adds up to white: there the front hides the rest, burns less brightly and
+    // with more between its hottest licks and the others.
+    const float large =
+        state.fireCells > 0 ? std::clamp((state.fireCells / std::max(p.fire.cellSize, 1e-3f) - 1) * 2, 0.f, 1.f) : 0.f;
+    render.media[1].soot = p.fire.soot * large;
+#endif
     render.marchSteps = p.marchSteps;
     auto blast = [&](const float (&position)[3], float radius, float strength) {
       state.blasts.push_back({++state.blastSerial, {position[0], position[1], position[2]}, radius, strength});
@@ -803,8 +814,12 @@ namespace remix {
         eye = {world[12], world[13], world[14]};
         clip = &m_raster.camera(REMIXAPI_CAMERA_TYPE_WORLD)[0];
       }
+      // (And where the frames are slow: a frame that steps twice is slower still.)
+      if (seconds > 0)
+        state.pace += (seconds - state.pace) * .1;
+      state.slow = state.pace > (state.slow ? 1. / 55 : 1. / 45);
       auto rate = [&](const scene::PhysicsFrame &of) {
-        return physics::flowCalm(of, clip ? eye.data() : nullptr, clip, p.calmDistance)
+        return state.slow || physics::flowCalm(of, clip ? eye.data() : nullptr, clip, p.calmDistance)
                    ? std::min(p.stepsPerSecond, p.calmStepsPerSecond)
                    : p.stepsPerSecond;
       };
@@ -888,7 +903,13 @@ namespace remix {
       }
       if (state.fires) {
         auto fire = flow;
-        fire.cellSize = p.fire.cellSize;
+        // A pyre burns in coarser cells than a campfire: the grid has to hold it.
+        state.fireCells = flames.empty()
+                              ? 0.f
+                              : physics::flowCells(physics::flowRoom(flames.sources, metersPerUnitFlow, frame.upAxis,
+                                                                     p.fire.sourceScale, .35f, 3),
+                                                   p.fire.cellSize, p.fire.maxBlocks, state.fireCells);
+        fire.cellSize = state.fireCells > 0 ? state.fireCells : p.fire.cellSize;
         fire.stepsPerSecond = rate(flames);
         fire.maxBlocks = p.fire.maxBlocks;
         fire.coolingRate = p.fire.coolingRate;
@@ -907,8 +928,8 @@ namespace remix {
         fire.flameFuel = p.fire.fuel;
         fire.flameScale = p.fire.sourceScale;
         fire.flameFlicker = p.fire.flicker;
-        fire.temperatureScale = p.fire.glow;
-        fire.temperatureContrast = p.fire.contrast;
+        fire.temperatureScale = p.fire.glow * (1 - .17f * large);
+        fire.temperatureContrast = p.fire.contrast + large;
         std::vector<SiteRequest> wanted;
         for (const auto &g : flames.groups)
           wanted.push_back(request(g, .75f));
@@ -922,7 +943,12 @@ namespace remix {
       }
       if (state.vapour) {
         auto steam = flow;
-        steam.cellSize = p.vapour.cellSize;
+        state.vapourCells = vapours.empty()
+                                ? 0.f
+                                : physics::flowCells(physics::flowRoom(vapours.sources, metersPerUnitFlow, frame.upAxis,
+                                                                       p.spriteScale, .4f, .5f),
+                                                     p.vapour.cellSize, p.vapour.maxBlocks, state.vapourCells);
+        steam.cellSize = state.vapourCells > 0 ? state.vapourCells : p.vapour.cellSize;
         steam.maxBlocks = p.vapour.maxBlocks;
         // (Soft and slow: fewer steps show only where something stirs it.)
         const bool stirred = !pushes[2].empty() || std::any_of(state.plumes.begin(), state.plumes.end(),

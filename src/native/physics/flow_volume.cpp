@@ -7,6 +7,48 @@
 #include <unordered_map>
 
 namespace remix::physics {
+  float flowRoom(const std::vector<scene::VolumeSource> &sources, float metersPerUnit, uint32_t upAxis, float scale,
+                 float spread, float rise) {
+    constexpr float side = .5f; // columns of ground, metres
+    const int up = int(std::min(upAxis, 2u)), x = (up + 1) % 3, y = (up + 2) % 3;
+    std::unordered_map<uint64_t, std::pair<float, float>> columns;
+    for (const auto &source : sources) {
+      const float at[3] = {source.position[0] * metersPerUnit, source.position[1] * metersPerUnit,
+                           source.position[2] * metersPerUnit};
+      const float radius = std::min(source.radius * metersPerUnit * scale + spread, 10.f);
+      if (!std::isfinite(at[0] + at[1] + at[2] + radius) || std::abs(at[x]) > 1e6f || std::abs(at[y]) > 1e6f)
+        continue;
+      const int reach = int(std::ceil(radius / side));
+      const int cx = int(std::floor(at[x] / side)), cy = int(std::floor(at[y] / side));
+      for (int i = -reach; i <= reach; ++i)
+        for (int j = -reach; j <= reach; ++j) {
+          const float dx = (float(cx + i) + .5f) * side - at[x], dy = (float(cy + j) + .5f) * side - at[y];
+          if (dx * dx + dy * dy > radius * radius)
+            continue;
+          const auto [it, added] = columns.try_emplace(uint64_t(uint32_t(cx + i)) << 32 | uint32_t(cy + j),
+                                                       at[up] - radius, at[up] + radius);
+          if (!added)
+            it->second = {std::min(it->second.first, at[up] - radius), std::max(it->second.second, at[up] + radius)};
+        }
+    }
+    double room = 0;
+    for (const auto &[key, span] : columns)
+      room += double(span.second - span.first + rise) * side * side;
+    return float(room);
+  }
+
+  float flowCells(float room, float finest, uint32_t maxBlocks, float current) {
+    constexpr float step = 1.25f, most = 4;
+    constexpr double blockCells = 32 * 16 * 16;
+    const float needed = float(std::cbrt(std::max(room, 0.f) / (blockCells * std::max(maxBlocks / 3, 1u))));
+    float cells = finest;
+    while (cells < needed && cells * step <= finest * most)
+      cells *= step;
+    if (current >= finest && current >= cells && current < cells * step * step * .99f)
+      return current;
+    return cells;
+  }
+
   bool flowCalm(const scene::PhysicsFrame &frame, const float *eye, const float *clip, float distance) {
     const float metres = std::max(frame.metersPerUnit, 1e-6f);
     // A sphere the camera sees, and near it.

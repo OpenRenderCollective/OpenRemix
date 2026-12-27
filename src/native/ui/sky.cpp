@@ -594,6 +594,9 @@ namespace remix::ui {
       SliderFloat("Contrast", &physics.fire.contrast, .5f, 4.f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("How much the hottest licks stand out of the rest of the fire.");
+      SliderFloat("Soot", &physics.fire.soot, 0.f, 40.f, "%.0f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much the flames of a large fire hide those behind them.");
       SliderFloat("Hollow", &physics.fire.fuelDarkening, 0.f, 4.f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("How much less gas that has yet to burn glows: flames as sheets, not lumps.");

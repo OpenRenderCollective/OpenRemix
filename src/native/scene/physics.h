@@ -166,6 +166,7 @@ namespace remix::scene {
     struct Medium {
       float density = 3.5f;
       float colour[3] = {.38f, .35f, .31f};
+      float soot = 0; // what the hottest gas takes of the light through it, per metre
     };
     std::array<Medium, 3> media;
     uint32_t marchSteps = 128; // at most, through a box

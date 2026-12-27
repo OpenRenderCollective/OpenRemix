@@ -101,6 +101,9 @@ namespace remix::config {
       // Its temperatures on the emission's scale (colour and brightness), and
       // how much the hottest gas stands out.
       float glow = 1.15f, contrast = 2.2f;
+      // How much of what burns behind them a large fire's flames hide, per
+      // metre at their hottest (a fire that burns in cells of cellSize: none).
+      float soot = 18;
       bool operator==(const Fire &) const = default;
     } fire;
     // Steam, mist and thin light smoke (VAPOUR): a third simulation, made when

@@ -105,6 +105,7 @@ namespace remix::physics {
     std::vector<FlowPush> shots; // of frames without a step
     int draining = 0;            // empty steps left, which let the memory of what is over go
     double time = 0, owed = 0;   // owed: seconds since the last step
+    double clearedAt = 0;        // when the grid last was
     uint64_t version = 0, flushed = 0, decoded = 0;
     bool idle = true;
     // The collision mesh in Flow's units, uploaded when its version changes.
@@ -382,13 +383,17 @@ namespace remix::physics {
     NvFlowGridSimulateLayerParams layer = NvFlowGridSimulateLayerParams_default;
     layer.luid = 1;
     layer.densityCellSize = std::max(settings.cellSize, .01f) * unitsPerMeter;
+    // (Blocks are counted in cells: what was there would be elsewhere, so it goes.)
+    const bool clear = s.idle || s.cellSize != layer.densityCellSize;
+    if (clear)
+      s.clearedAt = s.time;
     if (s.cellSize != layer.densityCellSize) {
       // Readbacks do not tell their cells' size: those of the old one are dropped.
       s.cellSize = layer.densityCellSize;
       s.decoded = s.flushed;
       ++s.generation;
     }
-    layer.forceClear = s.idle ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+    layer.forceClear = clear ? NV_FLOW_TRUE : NV_FLOW_FALSE;
     layer.stepsPerSecond = std::clamp(settings.stepsPerSecond, 15.f, 240.f);
     // A slow frame catches up by at most a few steps (no spiral of ever longer frames).
     layer.maxStepsPerSimulate = 4;
@@ -590,8 +595,10 @@ namespace remix::physics {
         const float phase = p.position.x * .13f + p.position.y * .17f + p.position.z * .11f;
         const float wave = .5f + .25f * float(std::sin(s.time * 13 + phase) + std::sin(s.time * 21.7 + phase * 1.7));
         // A new fire catches at once, and flickers once it burns.
-        const bool kindling = std::any_of(frame.groups.begin(), frame.groups.end(),
-                                          [&](const scene::SourceGroup &g) { return g.id == src.group && g.age < .4; });
+        const bool kindling = s.time - s.clearedAt < .4 ||
+                              std::any_of(
+                                  frame.groups.begin(), frame.groups.end(),
+                                  [&](const scene::SourceGroup &g) { return g.id == src.group && g.age < .4; });
         const float flicker = kindling ? 0.f : std::clamp(settings.flameFlicker, 0.f, 1.f);
         const float strength = density * (1 - flicker * (1 - wave));
         p.radius = std::max(src.radius * unitsPerWorld * settings.flameScale, layer.densityCellSize * 1.5f);
@@ -740,7 +747,7 @@ namespace remix::physics {
     snapshot.snapshot.typeSnapshotCount = 3u;
     snapshot.absoluteSimTime = s.time;
     snapshot.deltaTime = seconds;
-    snapshot.globalForceClear = s.idle ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+    snapshot.globalForceClear = clear ? NV_FLOW_TRUE : NV_FLOW_FALSE;
     NvFlowGridParamsDesc params = {&snapshot, 1u};
     const auto beforeSimulate = std::chrono::steady_clock::now();
     s.grid->simulate(s.context, s.flowGrid, &params, NV_FLOW_FALSE);

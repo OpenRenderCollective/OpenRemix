@@ -989,8 +989,11 @@ namespace remix {
             auto &slot = frame.flowBoxes[boxes];
             auto &medium = frame.flowMedia[boxes++];
             medium[0] = kind == 2 ? -flow.media[kind].density : flow.media[kind].density; // (below 0: marked)
+            uint32_t albedo = 0;
             for (int c = 0; c < 3; ++c)
-              medium[1 + c] = std::clamp(flow.media[kind].colour[c], 0.f, 1.f);
+              albedo |= uint32_t(std::lround(std::clamp(flow.media[kind].colour[c], 0.f, 1.f) * 255)) << (8 * c);
+            std::memcpy(&medium[1], &albedo, 4);
+            medium[2] = std::max(flow.media[kind].soot, 0.f);
             for (int a = 0; a < 3; ++a) {
               slot[0][a] = box.min[a], slot[1][a] = box.max[a];
               slot[3][a] = glow.power[a], slot[4][a] = glow.centre[a];

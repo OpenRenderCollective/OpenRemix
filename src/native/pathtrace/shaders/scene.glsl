@@ -172,7 +172,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 flowMedium; // the first box's of flowMedia
   vec4 flowBoxes[40]; // 5 per box: minimum (w: bricks along x, bits), maximum (w: along y), (bricks along z, the map's first word; box 0: flowLight's cell size, cells a side | levels << 16) as bits, fire power (w: unorm2x16 of contrast / 8, mean smoke / 16), fire centre (w: spread)
   vec4 flowEmission[16]; // temperature to radiance: rgb, w temperature
-  vec4 flowMedia[8]; // each box's smoke: extinction per metre at density 1, albedo (rgb)
+  vec4 flowMedia[8]; // each box's smoke: extinction per metre at density 1, albedo (unorm4x8 bits), its hottest gas's absorption per metre
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;
