@@ -15,8 +15,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <condition_variable>
 #include <cstdlib>
+#include <functional>
 #include <future>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 
 namespace remix {
@@ -176,12 +180,62 @@ namespace remix {
         return out;
       }
     };
+
+    // Flow's steps are recorded and submitted here, beside the frame: they are
+    // on its own Vulkan device, and nobody waits for them but the next ones.
+    class StepThread {
+    public:
+      ~StepThread() {
+        {
+          std::lock_guard guard(m_lock);
+          m_stop = true;
+        }
+        m_wake.notify_all();
+        if (m_thread.joinable())
+          m_thread.join();
+      }
+      // Until what was given is done. What the steps use is the caller's again.
+      void wait() {
+        std::unique_lock guard(m_lock);
+        m_done.wait(guard, [&] { return !m_work; });
+      }
+      // After wait().
+      void run(std::function<void()> work) {
+        {
+          std::lock_guard guard(m_lock);
+          m_work = std::move(work);
+          if (!m_thread.joinable())
+            m_thread = std::thread([this] { loop(); });
+        }
+        m_wake.notify_all();
+      }
+
+    private:
+      void loop() {
+        std::unique_lock guard(m_lock);
+        for (;;) {
+          m_wake.wait(guard, [&] { return m_stop || m_work; });
+          if (!m_work)
+            return;
+          guard.unlock();
+          m_work(); // (nobody replaces it before it is done)
+          guard.lock();
+          m_work = {};
+          m_done.notify_all();
+        }
+      }
+      std::mutex m_lock;
+      std::condition_variable m_wake, m_done;
+      std::function<void()> m_work;
+      bool m_stop = false;
+      std::thread m_thread;
+    };
 #endif
   } // namespace
 
   struct RemixNativeRuntime::PhysicsRuntime {
 #if REMIX_HAS_FLOW
-    std::unique_ptr<FlowTargets> targets; // outlives the simulations below
+    std::unique_ptr<FlowTargets> targets, fireTargets; // outlive the simulations below
     std::unique_ptr<physics::FlowSimulation> simulation, fires; // explosions; steady flames
     std::vector<scene::FlowRender::Blast> blasts;               // the last few
     uint64_t blastSerial = 0;
@@ -203,6 +257,7 @@ namespace remix {
     // The two simulations' volumes last shown, and a count of their changes.
     std::array<std::shared_ptr<const scene::FlowVolume>, 2> volumes;
     uint64_t version = 0;
+    StepThread steps; // last: it ends before what it steps
 #endif
   };
 
@@ -238,6 +293,9 @@ namespace remix {
     if (!m_physics)
       m_physics.reset(new PhysicsRuntime);
     auto &state = *m_physics;
+#if REMIX_HAS_FLOW
+    state.steps.wait(); // the last frame's (long done, or the game is that fast)
+#endif
     const auto &settings = m_profiles.current();
     const auto &p = settings.physics;
     auto &registry = scene::physics();
@@ -376,16 +434,36 @@ namespace remix {
       state.fires.reset(); // its memory with it
     if (state.simulation || state.fires) {
       // Flow writes its smoke where the tracer reads it.
-      if (!state.targets && m_flowSharing && p.sharedMemory)
-        state.targets = std::make_unique<FlowTargets>(m_physicalDevice, m_device);
-      physics::FlowTargetSource targets;
-      if (state.targets && p.sharedMemory && !state.targets->failed())
-        targets = [&](uint64_t bytes) { return state.targets->acquire(bytes); };
+      // (Each simulation has buffers of its own: they differ in size.)
+      auto shared = [&](std::unique_ptr<FlowTargets> &buffers, bool used) -> physics::FlowTargetSource {
+        if (!buffers && used && m_flowSharing && p.sharedMemory)
+          buffers = std::make_unique<FlowTargets>(m_physicalDevice, m_device);
+        if (!buffers || buffers->failed())
+          return {};
+        if (!used || !p.sharedMemory) {
+          buffers->trim();
+          return {};
+        }
+        return [&buffers](uint64_t bytes) { return buffers->acquire(bytes); };
+      };
       const float metersPerUnitFlow = std::max(settings.trace.sceneScale, 1e-6f);
       physics::FlowSettings flow;
       flow.cellSize = p.cellSize;
       flow.maxBlocks = p.maxBlocks;
-      flow.stepsPerSecond = p.stepsPerSecond;
+      // Fewer steps for what is old, far or out of sight.
+      std::array<float, 3> eye{};
+      const float *clip = nullptr;
+      if (m_raster.cameraValid()) {
+        const auto world = scene::inverse(m_raster.view(REMIXAPI_CAMERA_TYPE_WORLD));
+        eye = {world[12], world[13], world[14]};
+        clip = &m_raster.camera(REMIXAPI_CAMERA_TYPE_WORLD)[0];
+      }
+      auto rate = [&](const scene::PhysicsFrame &of) {
+        return physics::flowCalm(of, clip ? eye.data() : nullptr, clip, p.calmDistance)
+                   ? std::min(p.stepsPerSecond, p.calmStepsPerSecond)
+                   : p.stepsPerSecond;
+      };
+      flow.stepsPerSecond = rate(frame);
       flow.smokeFade = p.smokeFade;
       flow.coolingRate = p.coolingRate;
       flow.buoyancy = p.buoyancy;
@@ -437,6 +515,7 @@ namespace remix {
       const bool both = state.simulation && state.fires && !frame.empty() && !flames.empty();
       flow.maxBoxes = both ? scene::flowVolumeSlots / 2 : scene::flowVolumeSlots;
       std::shared_ptr<const scene::FlowVolume> explosions, fires;
+      std::function<void()> stepExplosions, stepFires; // with copies of all they need
       if (state.simulation) {
         std::vector<SiteRequest> wanted;
         for (const auto &e : frame.explosions)
@@ -445,12 +524,18 @@ namespace remix {
           if (!g.flame)
             wanted.push_back(request(g, 1.5f));
         state.sites.update(wanted, m_raster, state.bounds, frame.upAxis);
-        explosions = state.simulation->step(frame, flow, state.sites.scene(p.collision), targets);
+        if (!frame.empty())
+          explosions = state.simulation->newest();
         count(state.simulation->report());
+        stepExplosions = [simulation = state.simulation.get(), frame, flow, site = state.sites.scene(p.collision),
+                          buffers = shared(state.targets, !frame.empty())] {
+          simulation->step(frame, flow, site, buffers);
+        };
       }
       if (state.fires) {
         auto fire = flow;
         fire.cellSize = p.fire.cellSize;
+        fire.stepsPerSecond = rate(flames);
         fire.maxBlocks = p.fire.maxBlocks;
         fire.coolingRate = p.fire.coolingRate;
         fire.buoyancy = p.fire.buoyancy;
@@ -474,9 +559,21 @@ namespace remix {
         for (const auto &g : flames.groups)
           wanted.push_back(request(g, .75f));
         state.fireSites.update(wanted, m_raster, state.bounds, frame.upAxis);
-        fires = state.fires->step(flames, fire, state.fireSites.scene(p.collision), targets);
+        if (!flames.empty())
+          fires = state.fires->newest();
         count(state.fires->report());
+        stepFires = [simulation = state.fires.get(), flames, fire, site = state.fireSites.scene(p.collision),
+                     buffers = shared(state.fireTargets, !flames.empty())] {
+          simulation->step(flames, fire, site, buffers);
+        };
       }
+      if (stepExplosions || stepFires)
+        state.steps.run([stepExplosions = std::move(stepExplosions), stepFires = std::move(stepFires)] {
+          if (stepExplosions)
+            stepExplosions();
+          if (stepFires)
+            stepFires();
+        });
       std::array volumes = {explosions, fires};
       if (volumes != state.volumes) {
         state.volumes = std::move(volumes);

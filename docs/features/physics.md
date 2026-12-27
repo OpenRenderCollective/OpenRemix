@@ -37,13 +37,17 @@ Each Present, before the frame's snapshot (`runtime/physics.cpp`):
    (or a ring of dust along the ground, with `SOURCES`) and per volume
    source, the gathered triangles as a collision mesh emitter,
    `stepsPerSecond` steps a second. Flow runs in centimetres.
-4. The fork's brick export is read back, typically two frames old: the 8³
-   bricks with something to see, four bytes a cell (smoke, temperature, and
-   the sun's and the sky's transmittance through the smoke). A worker thread
-   (`physics/flow_volume.cpp`) groups them into at most eight boxes, each
-   with a map to its bricks, and sums a glow for each.
+   The step is recorded on a thread of its own, beside the frame.
+4. The fork's brick export writes the 8³ bricks with something to see, four
+   bytes a cell (smoke, temperature, and the sun's and the sky's transmittance
+   through the smoke), into a buffer the renderer shares with Flow
+   (`runtime/flow_targets.cpp`). Only a record of 64 bytes a brick is read
+   back, typically two frames later. A worker thread
+   (`physics/flow_volume.cpp`) groups the bricks into at most eight boxes, each
+   with a map to its bricks, and sums a glow for each. Where memory cannot be
+   shared, or with `sharedMemory` 0, the bricks are read back whole.
 5. The boxes go into the frame (`Frame.flowBoxes`, a device-local per-slot
-   buffer of maps and bricks uploaded when the volume changes); a sphere light per glow, or
+   buffer of maps, uploaded when the volume changes); a sphere light per glow, or
    a flash at an explosion before its first volume, joins the frame's lights.
 
 The path tracer marches camera rays through the boxes in the camera fog pass
@@ -93,9 +97,12 @@ switches itself off and says why in the log; rendering goes on.
 | `maxExplosions` | 8 | Live explosions at most (1–64). |
 | `linger` | 8 | Seconds an explosion stays after its source stops. |
 | `cellSize` | 0.04 | Metres a simulation cell. |
-| `maxBlocks` | 2560 | Flow's sparse blocks (32×16×16 cells each, 0.36 MB of video memory, all taken at the start). One explosion fills 100–500, by its size. As they fill up, smoke fades sooner; past three quarters the faintest blocks go first, so a new explosion always has room. |
+| `maxBlocks` | 2560 | Flow's sparse blocks (32×16×16 cells each, 0.41 MB of video memory) at most. A grid starts with a fifth of them, grows with the smoke, and gives the memory back once it is gone. One explosion fills 100–500, by its size. As they fill up, smoke fades sooner; past three quarters the faintest blocks go first, so a new explosion always has room. |
 | `warmStart` | 1 | Start the simulations in the background once a host asks for the capabilities, so the first explosion or fire doesn't wait for them. |
 | `stepsPerSecond` | 60 | Simulation steps a second: the volume changes at most this often. |
+| `sharedMemory` | 1 | Flow writes its bricks into the renderer's memory; 0: they go through system memory. |
+| `computeQueue` | 0 | Run Flow on a compute queue (no faster where it was tried). |
+| `calmStepsPerSecond`, `calmDistance` | 30, 30 | The same while everything simulated is old smoke, out of view or farther away than this many metres. Fires and explosions each decide for themselves. |
 | `smokeFade`, `coolingRate`, `buoyancy`, `vorticity` | 0.25, 20, 2, 5 | Flow's advection: smoke fade per second, cooling, lift per temperature, vorticity confinement. |
 | `turbulence` | 10 | Curl noise stirring the fire and the smoke, m/s²: a smooth ball at 0, billows higher up. |
 | `fuelDarkening` | 0.5 | How much less gas that has yet to burn glows (e^-x per unit of fuel): flames as sheets, not lumps. |
@@ -120,7 +127,7 @@ switches itself off and says why in the log; rendering goes on.
 | Setting | Default | |
 |---|---|---|
 | `enabled` | 1 | Simulate steady fires (the `FLAME_SOURCES` capability). |
-| `cellSize`, `maxBlocks` | 0.02, 1024 | Metres a cell, Flow's sparse blocks. |
+| `cellSize`, `maxBlocks` | 0.02, 1024 | Metres a cell, Flow's sparse blocks at most. |
 | `coolingRate`, `buoyancy`, `vorticity`, `turbulence`, `fuelDarkening` | 3, 13, 5, 9, 0.8 | As the explosions'. |
 | `burnRate`, `heatPerBurn`, `smokePerBurn`, `smokeFade` | 1, 2, 0.4, 0.6 | As the explosions'. |
 | `heat`, `fuel` | 1, 2 | A source's at density 1; more fuel: taller flames. |
@@ -138,7 +145,9 @@ the statistics and an **Explode** button (an explosion in front of the camera).
   scene's triangles.
 - `samples/remix-cornell`: `FIRE=1` keeps a fire burning on the floor. `EXPLODE=N` starts an explosion on the floor at
   frame N and prints the statistics; `REMIX_FLOW_PROFILE=1` prints the
-  step's CPU phases and each gathered site. `PASSES=N` prints the GPU passes'
+  step's CPU phases and each gathered site. It also writes
+  `flow-<n>.txt` (Flow's GPU passes, blocks, memory, CPU time; every 60 steps) and
+  `flow-<n>.emitters` (what `flow/bench` replays, up to 100 MB) into `REMIX_CONFIG_DIR`. `PASSES=N` prints the GPU passes'
   mean times over the last N frames.
 
 ## Build

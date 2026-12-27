@@ -32,6 +32,10 @@ namespace remix::physics {
     // Flow is tuned in centimetres (its defaults are Omniverse's): world
     // units to the simulation's.
     constexpr float unitsPerMeter = 100;
+    // A grid starts with this part of its most blocks, and grows and shrinks
+    // with the smoke; memory no step used lately is let go after a few steps.
+    constexpr uint32_t startShare = 5;
+    constexpr int keptSteps = 3;
     constexpr uint64_t emitterLuid = 1ull << 40;
     // The frame's volume sources, by their place in the frame's list.
     constexpr uint64_t sourceLuid = 1ull << 56;
@@ -44,6 +48,10 @@ namespace remix::physics {
     std::map<std::string, std::pair<double, uint32_t>> passes; // seconds, dispatches
     uint32_t steps = 0;
     size_t emitters = 0, blocks = 0;
+    uint64_t bytes = 0; // the device memory Flow holds
+    // Steps whose bricks had a buffer of the renderer's, and that Flow wrote there.
+    uint32_t offered = 0, shared = 0;
+    double cpu = 0; // milliseconds of the caller's thread
     std::FILE *record = nullptr;
     ~GpuProfile() {
       if (record)
@@ -64,14 +72,14 @@ namespace remix::physics {
       for (const auto &[label, pass] : p.passes)
         total += pass.first;
       if (std::FILE *f = std::fopen(path.c_str(), "w")) {
-        std::fprintf(f, "%.3f ms a step, %.1f emitters, %.0f blocks\n", total * 1000 / p.steps,
-                     double(p.emitters) / p.steps, double(p.blocks) / p.steps);
+        std::fprintf(f, "%.3f ms a step, %.1f emitters, %.0f blocks, %.0f MB, %u offered %u shared, cpu %.3f ms a step (its thread)\n", total * 1000 / p.steps,
+                     double(p.emitters) / p.steps, double(p.blocks) / p.steps, double(p.bytes) / 1048576., p.offered, p.shared, p.cpu / p.steps);
         for (const auto &[label, pass] : p.passes)
           std::fprintf(f, "%8.4f ms %6.1f x %s\n", pass.first * 1000 / p.steps, double(pass.second) / p.steps, label.c_str());
         std::fclose(f);
       }
       p.passes.clear();
-      p.steps = 0, p.emitters = p.blocks = 0;
+      p.steps = 0, p.emitters = p.blocks = 0, p.offered = p.shared = 0, p.cpu = 0;
     }
   };
 
@@ -86,6 +94,9 @@ namespace remix::physics {
     NvFlowContextInterface contextInterface{};
     NvFlowGrid *flowGrid = nullptr;
     uint32_t maxLocations = 0;
+    uint64_t room = 0; // bricks a target has room for
+    std::vector<uint64_t> held; // the targets Flow has the memory of
+    int draining = 0; // empty steps left, which let the memory of what is over go
     double time = 0, owed = 0; // owed: seconds since the last step
     uint64_t version = 0, flushed = 0, decoded = 0;
     bool idle = true;
@@ -93,6 +104,38 @@ namespace remix::physics {
     std::vector<NvFlowFloat3> collisionPositions;
     std::vector<int> collisionIndices, collisionCounts;
     uint64_t collisionVersion = 0, collisionUpload = 0;
+
+    // One step of an empty grid of the first size.
+    void drain() {
+      NvFlowGridDesc desc = NvFlowGridDesc_default;
+      desc.maxLocations = std::max(maxLocations / startShare, 64u);
+      desc.maxLocationsGrown = maxLocations;
+      if (draining == keptSteps + 4)
+        grid->resetGrid(context, flowGrid, &desc);
+      --draining;
+      NvFlowGridSimulateLayerParams layer = NvFlowGridSimulateLayerParams_default;
+      layer.luid = 1;
+      layer.densityCellSize = cellSize;
+      layer.forceClear = NV_FLOW_TRUE;
+      layer.brickExport.enabled = NV_FLOW_FALSE;
+      NvFlowUint8 *layers[1] = {reinterpret_cast<NvFlowUint8 *>(&layer)};
+      ++version;
+      NvFlowDatabaseTypeSnapshot type = {version, &NvFlowGridSimulateLayerParams_NvFlowReflectDataType, layers, 1u};
+      time += 1. / 60;
+      NvFlowGridParamsDescSnapshot snapshot{};
+      snapshot.snapshot = {version, &type, 1u};
+      snapshot.absoluteSimTime = time;
+      snapshot.deltaTime = 1.f / 60;
+      snapshot.globalForceClear = NV_FLOW_TRUE;
+      NvFlowGridParamsDesc params = {&snapshot, 1u};
+      grid->simulate(context, flowGrid, &params, NV_FLOW_FALSE);
+      NvFlowUint64 value = 0;
+      device->flush(queue, &value, nullptr, nullptr);
+      flushed = decoded = value;
+      if (!draining)
+        written.clear(); // (their steps are long done)
+      held.clear(); // (with nothing to export Flow lets go of every target)
+    }
 
     float cellSize = 0;
     // The readbacks become volumes on a thread of their own: Present only
@@ -255,6 +298,20 @@ namespace remix::physics {
     step(frame, settings, {}); // idle: cleared when the first effect comes
   }
 
+  std::shared_ptr<const scene::FlowVolume> FlowSimulation::newest() {
+    auto &s = *m_state;
+    std::lock_guard guard(s.builder.lock);
+    if (s.builder.ready) {
+      s.builder.ready = false;
+      if (s.builder.resultGeneration == s.generation) {
+        m_volume = std::move(s.builder.result);
+        m_report.volumeBytes = s.builder.resultBytes;
+      }
+      s.builder.result.reset();
+    }
+    return m_volume;
+  }
+
   std::shared_ptr<const scene::FlowVolume> FlowSimulation::step(const scene::PhysicsFrame &frame,
                                                                 const FlowSettings &settings, const FlowScene &scene,
                                                                 const FlowTargetSource &targets) {
@@ -267,9 +324,13 @@ namespace remix::physics {
     const auto begin = std::chrono::steady_clock::now();
     if (frame.empty() || !frame.enabled) {
       // Nothing left to show: the grid is cleared when the next explosion comes.
-      if (!s.idle)
+      if (!s.idle) {
         ++s.generation;
+        s.draining = keptSteps + 4;
+      }
       s.idle = true;
+      if (s.draining && s.flowGrid)
+        s.drain();
       m_volume.reset();
       m_report = {};
       return nullptr;
@@ -282,27 +343,23 @@ namespace remix::physics {
     const double steps = std::max(std::floor(owed / stepSeconds + 1e-3), s.idle ? 1.0 : 0.0);
     if (steps < 1) {
       s.owed = owed;
-      std::lock_guard guard(s.builder.lock);
-      if (s.builder.ready) {
-        s.builder.ready = false;
-        if (s.builder.resultGeneration == s.generation) {
-          m_volume = std::move(s.builder.result);
-          m_report.volumeBytes = s.builder.resultBytes;
-        }
-        s.builder.result.reset();
-      }
-      return m_volume;
+      return newest();
     }
     s.owed = std::max(owed - steps * stepSeconds, 0.0);
     const uint32_t maxLocations = std::clamp(settings.maxBlocks, 64u, 65536u);
     if (!s.flowGrid || maxLocations != s.maxLocations) {
       NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
-      gridDesc.maxLocations = maxLocations;
-      if (!s.flowGrid)
+      gridDesc.maxLocations = std::max(maxLocations / startShare, 64u);
+      gridDesc.maxLocationsGrown = maxLocations;
+      if (!s.flowGrid) {
         s.flowGrid =
             s.grid->createGrid(&s.contextInterface, s.context, NvFlowGetOpList(), NvFlowGetExtOpList(), &gridDesc);
-      else
+        // (Two pools: the grid's own and the device's.)
+        s.grid->setResourceMinLifetime(s.context, s.flowGrid, keptSteps);
+        s.device->setResourceMinLifetime(s.context, keptSteps);
+      } else {
         s.grid->resetGrid(s.context, s.flowGrid, &gridDesc);
+      }
       s.maxLocations = maxLocations;
     }
     if (profile && s.version == 0)
@@ -369,16 +426,20 @@ namespace remix::physics {
     exported.glowScale = settings.temperatureScale;
     exported.glowMaximum = settings.emission.temperatureMax;
     // The bricks stay on the GPU where the renderer has a buffer for them: room
-    // for half as many again as lately, in powers of two.
+    // for a third more than lately; the size holds until that is too few, or
+    // three times too many.
     FlowTarget target;
+    std::function<void(bool)> opened;
     if (targets) {
-      uint64_t room = 4096;
-      while (room < s.bricks + s.bricks / 2 && room < uint64_t(maxLocations) * 16)
-        room *= 2;
-      target = targets((NV_FLOW_BRICK_HEADER_WORDS + room * NV_FLOW_BRICK_STRIDE_WORDS) * sizeof(uint32_t));
+      const uint64_t needed = s.bricks + s.bricks / 5, most = uint64_t(maxLocations) * 16;
+      if (s.room < std::min(needed, most) || s.room > std::max<uint64_t>(needed * 3, 4096))
+        s.room = std::clamp<uint64_t>((s.bricks + s.bricks / 2 + 2047) / 2048 * 2048, 4096, std::max<uint64_t>(most, 4096));
+      target = targets((NV_FLOW_BRICK_HEADER_WORDS + s.room * NV_FLOW_BRICK_STRIDE_WORDS) * sizeof(uint32_t));
       if (target.id) {
         exported.targetId = target.id;
-        exported.targetHandle = target.handle;
+        // (Flow lets go of those it has not written to for a while.)
+        if (std::find(s.held.begin(), s.held.end(), target.id) == s.held.end())
+          exported.targetHandle = target.open(opened);
         exported.targetBytes = target.bytes;
       }
     }
@@ -547,6 +608,9 @@ namespace remix::physics {
       }
       s.gpu.emitters += spheres.size();
       s.gpu.blocks += m_report.activeBlocks;
+      NvFlowDeviceMemoryStats memory{};
+      s.device->getMemoryStats(s.flowDevice, &memory);
+      s.gpu.bytes = memory.deviceMemoryBytes;
       // And the emitters themselves, while the file is under 100 MB, for
       // flow/bench's scene `replay`: a step's count, then its parameters.
       if (s.gpu.record && std::ftell(s.gpu.record) < 100 << 20) {
@@ -625,18 +689,23 @@ namespace remix::physics {
     NvFlowGridParamsDesc params = {&snapshot, 1u};
     const auto beforeSimulate = std::chrono::steady_clock::now();
     s.grid->simulate(s.context, s.flowGrid, &params, NV_FLOW_FALSE);
-    if (target.imported)
-      target.imported();
-    if (target.id) {
-      target.imported = {};
-      s.written.push_back(target);
-    }
     s.idle = false;
     const auto afterSimulate = std::chrono::steady_clock::now();
 
     // The newest readback the GPU has finished, if it is newer than the last.
     NvFlowGridRenderData render{};
     s.grid->getRenderData(s.context, s.flowGrid, &render);
+    s.held.assign(render.bricks.targetIds, render.bricks.targetIds + render.bricks.targetIdCount);
+    // (A step with nothing to export writes none, and no records come of it.)
+    if (target.id)
+      ++s.gpu.offered;
+    if (target.id && render.bricks.targetWritten == target.id) {
+      ++s.gpu.shared;
+      target.open = {};
+      s.written.push_back(target);
+    }
+    if (opened)
+      opened(std::find(s.held.begin(), s.held.end(), target.id) != s.held.end());
     const NvFlowUint64 completed = s.contextInterface.getLastGlobalFrameCompleted(s.context);
     const NvFlowGridRenderDataBrickReadback *newest = nullptr;
     const auto newer = [&](const NvFlowGridRenderDataBrickReadback *list, NvFlowUint64 count) {
@@ -722,6 +791,7 @@ namespace remix::physics {
         s.decoded ? uint32_t(std::min<uint64_t>(s.flushed - std::min(s.flushed, s.decoded), 255)) : 0;
     m_report.milliseconds =
         float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+    s.gpu.cpu += m_report.milliseconds;
     return m_volume;
   }
 } // namespace remix::physics

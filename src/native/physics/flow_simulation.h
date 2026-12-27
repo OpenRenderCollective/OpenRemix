@@ -9,11 +9,10 @@
 #include <vector>
 
 // NVIDIA Flow (third_party/physx): one sparse grid on Flow's own Vulkan
-// device, on the GPU the renderer uses. Each Present runs a step with a
-// source for every emitting explosion and takes the newest grid Flow has
-// read back (its bricks of smoke and temperature, a frame or two old) into
-// a scene::FlowVolume. Flow submits to its own queue, so its GPU work runs
-// beside the renderer's; nothing is shared but the CPU copy.
+// device, on the GPU the renderer uses. A step runs a source for every emitting
+// explosion, and writes the bricks of smoke and temperature into a buffer of
+// the renderer's (FlowTarget). What they are, 64 bytes a brick, is read back
+// a frame or two later and becomes a scene::FlowVolume.
 namespace remix::physics {
   struct FlowSettings {
     float cellSize = .04f;      // metres
@@ -77,8 +76,9 @@ namespace remix::physics {
   // own device (runtime/flow_targets.h).
   struct FlowTarget {
     uint64_t id = 0, address = 0, bytes = 0; // id 0: none
-    uint64_t handle = 0;                     // its memory's, with its first use
-    std::function<void()> imported;          // to call once Flow has taken that
+    // Its memory's handle (0: it has none), for a Flow that does not hold the
+    // buffer, and what to call after the step: whether Flow took it.
+    std::function<uint64_t(std::function<void(bool)> &after)> open;
     std::shared_ptr<const void> owner;       // held while any of its bricks are to be read
   };
   // Of at least that many bytes, or none for now.
@@ -101,6 +101,9 @@ namespace remix::physics {
     // nothing is visible); an empty frame stops stepping and clears the grid.
     std::shared_ptr<const scene::FlowVolume> step(const scene::PhysicsFrame &frame, const FlowSettings &settings,
                                                   const FlowScene &scene, const FlowTargetSource &targets = {});
+    // The newest volume there is, between two steps: one step() read back and
+    // that has been built since.
+    std::shared_ptr<const scene::FlowVolume> newest();
     scene::PhysicsRegistry::SimulationReport report() const { return m_report; }
 
   private:

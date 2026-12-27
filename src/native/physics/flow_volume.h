@@ -10,6 +10,12 @@
 // smoke's own shadows already in them) grouped into at most
 // scene::flowVolumeSlots boxes, each with a map to its bricks. CPU only.
 namespace remix::physics {
+  // Whether what a simulation shows can do with fewer steps: nothing in it is
+  // both lively (an explosion's first seconds, a source at work), in the
+  // camera's view and within `distance` metres. clip: the camera's world to
+  // clip matrix (row vectors); none: everything counts as seen.
+  bool flowCalm(const scene::PhysicsFrame &frame, const float *eye, const float *clip, float distance);
+
   struct FlowVolumeLimits {
     uint32_t maxBoxes = scene::flowVolumeSlots;
     // A box's bricks, empty ones too (its map's words): a group that would

@@ -51,7 +51,7 @@ namespace remix::config {
     uint32_t maxExplosions = 8;
     float linger = 8;          // seconds an explosion stays after its source stops
     float cellSize = .04f;     // metres
-    uint32_t maxBlocks = 2560; // Flow's sparse blocks (0.36 MB of video memory each, taken at once)
+    uint32_t maxBlocks = 2560; // Flow's sparse blocks at most (0.41 MB of video memory each, taken as needed)
     // Make the simulations ready when a host asks for physics effects, not at
     // the first explosion or fire (which would wait a third of a second).
     bool warmStart = true;
@@ -60,6 +60,8 @@ namespace remix::config {
     // Simulation steps a second: the volume changes at most this often (a
     // game at 120 fps shows smoother smoke at 120, for twice Flow's GPU time).
     float stepsPerSecond = 60;
+    float calmStepsPerSecond = 30; // while all it shows is old, out of sight or farther than
+    float calmDistance = 30;       // metres
     float smokeFade = .25f, coolingRate = 20, buoyancy = 2, vorticity = 5;
     float turbulence = 10;     // curl noise stirring the fire and the smoke, m/s^2
     float fuelDarkening = .5f; // how much less gas that has yet to burn glows (e^-x per unit of fuel)

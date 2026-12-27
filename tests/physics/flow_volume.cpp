@@ -159,5 +159,35 @@ int main() {
     const auto moved = transformBounds(local, raised);
     require(approx(moved.min[2], 10, 1e-5f) && approx(moved.max[2], 11, 1e-5f), "Bounds did not follow the model");
   }
+  {
+    // When fewer steps will do. The camera is at the origin and looks along
+    // +x, 90 degrees each way: clip x is -y, clip y is z, w is x.
+    float clip[16] = {};
+    clip[3] = 1, clip[4] = -1, clip[9] = 1;
+    const float eye[3] = {0, 0, 0};
+    remix::scene::PhysicsFrame frame;
+    require(flowCalm(frame, eye, clip, 30), "A frame of nothing was lively");
+    remix::scene::Explosion e;
+    e.position[0] = 10, e.radius = 1;
+    frame.explosions = {e};
+    require(!flowCalm(frame, eye, clip, 30), "A new explosion in view was calm");
+    require(flowCalm(frame, eye, clip, 5) && !flowCalm(frame, eye, clip, 8), "The distance is not to its smoke");
+    frame.explosions[0].age = 4;
+    require(flowCalm(frame, eye, clip, 30), "Old smoke was lively");
+    frame.explosions[0].age = 0, frame.explosions[0].position[0] = -10;
+    require(flowCalm(frame, eye, clip, 30), "An explosion behind the camera was lively");
+    require(!flowCalm(frame, eye, nullptr, 30), "Without a camera something was out of sight");
+    frame.explosions[0].position[0] = 10, frame.explosions[0].position[1] = 20;
+    require(flowCalm(frame, eye, clip, 30), "An explosion beside the view was lively");
+    frame.explosions[0].position[1] = 12;
+    require(!flowCalm(frame, eye, clip, 30), "One whose smoke reaches the view was calm");
+    frame.explosions.clear();
+    remix::scene::SourceGroup fire;
+    fire.min[0] = 9, fire.max[0] = 10;
+    frame.groups = {fire};
+    require(!flowCalm(frame, eye, clip, 30), "A burning fire was calm");
+    frame.groups[0].idle = 2;
+    require(flowCalm(frame, eye, clip, 30), "A fire that is out was lively");
+  }
   std::puts("flow volume ok");
 }

@@ -7,6 +7,51 @@
 #include <unordered_map>
 
 namespace remix::physics {
+  bool flowCalm(const scene::PhysicsFrame &frame, const float *eye, const float *clip, float distance) {
+    const float metres = std::max(frame.metersPerUnit, 1e-6f);
+    // A sphere the camera sees, and near it.
+    auto seen = [&](const float (&centre)[3], float radius) {
+      if (eye) {
+        float squared = 0;
+        for (int k = 0; k < 3; ++k)
+          squared += (centre[k] - eye[k]) * (centre[k] - eye[k]);
+        if ((std::sqrt(squared) - radius) * metres > distance)
+          return false;
+      }
+      if (!clip)
+        return true;
+      // The planes left, right, below, above and behind: w + x >= 0, ...
+      for (int plane = 0; plane < 5; ++plane) {
+        float n[4];
+        for (int k = 0; k < 4; ++k)
+          n[k] = clip[k * 4 + 3] + (plane == 4 ? 0.f : (plane & 1 ? -1.f : 1.f) * clip[k * 4 + plane / 2]);
+        const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (n[0] * centre[0] + n[1] * centre[1] + n[2] * centre[2] + n[3] < -radius * length)
+          return false;
+      }
+      return true;
+    };
+    // (Smoke spreads past its source: a few radii, a few metres at least.)
+    for (const auto &e : frame.explosions)
+      if (e.age < 2.5 && seen(e.position, std::max(e.radius * 3, 3 / metres)))
+        return false;
+    for (const auto &g : frame.groups) {
+      if (g.idle > 1)
+        continue;
+      float centre[3], extent = 0;
+      for (int k = 0; k < 3; ++k) {
+        centre[k] = (g.min[k] + g.max[k]) * .5f;
+        extent = std::max(extent, (g.max[k] - g.min[k]) * .5f);
+      }
+      if (seen(centre, extent + 2 / metres))
+        return false;
+    }
+    // A source of no group: nothing tells how long it has been there.
+    return std::none_of(frame.sources.begin(), frame.sources.end(), [&](const scene::VolumeSource &v) {
+      return !v.group && seen(v.position, v.radius + 2 / metres);
+    });
+  }
+
   namespace {
     uint64_t brickKey(int32_t x, int32_t y, int32_t z) {
       // 21 bits a coordinate.

@@ -764,6 +764,8 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.cellSize", FIELD(physics.cellSize), 0.02, 2));
         result.push_back(scalar("rtx.native.physics.flow.maxBlocks", FIELD(physics.maxBlocks), 64, 65536));
         result.push_back(scalar("rtx.native.physics.flow.stepsPerSecond", FIELD(physics.stepsPerSecond), 15, 240));
+        result.push_back(scalar("rtx.native.physics.flow.calmStepsPerSecond", FIELD(physics.calmStepsPerSecond), 15, 240));
+        result.push_back(scalar("rtx.native.physics.flow.calmDistance", FIELD(physics.calmDistance), 0, 1000));
         result.push_back(scalar("rtx.native.physics.flow.smokeFade", FIELD(physics.smokeFade), 0, 10));
         result.push_back(scalar("rtx.native.physics.flow.coolingRate", FIELD(physics.coolingRate), 0, 20));
         result.push_back(scalar("rtx.native.physics.flow.buoyancy", FIELD(physics.buoyancy), 0, 20));

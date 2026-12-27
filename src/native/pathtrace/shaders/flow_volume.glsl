@@ -16,13 +16,16 @@
 // lamps' light at the smoke, shadowed by the scene, comes from the
 // volumetrics' cells (flowSceneLight), lit while there is smoke to see.
 // The cell at c of a box: (smoke, temperature) and (sun, sky) transmittance.
-bool flowCell(uint first,uvec3 n,float contrast,ivec3 c,out vec2 st,out vec2 lit) {
+// near3, word: a brick of the box and its word in the map, read already.
+bool flowCell(FlowCells cells,uint first,uvec3 n,float contrast,ivec3 near3,uint word,ivec3 c,out vec2 st,out vec2 lit) {
   st=vec2(0);lit=vec2(1);
-  if(any(lessThan(c,ivec3(0)))||any(greaterThanEqual(c,ivec3(n*8u))))return false;
-  uint brick=flowBrick(first,n,c>>3);
+  uint brick=word;
+  if((c>>3)!=near3) {
+    if(any(lessThan(c,ivec3(0)))||any(greaterThanEqual(c,ivec3(n*8u))))return false;
+    brick=flowBrick(first,n,c>>3);
+  }
   if(brick<2u)return false;
   brick=flowBrickBase(brick);
-  FlowCells cells=flowBricks(first);
   uvec3 l=uvec3(c&7);
   uint cell=cells.data[brick+4u+((l.z<<6)|(l.y<<3)|l.x)];
   if((cell&0x3ffffu)==0u)return false;
@@ -125,6 +128,7 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
     vec3 lo=frame.flowBoxes[b*5u].xyz;
     uvec3 n=flowDims(b);
     uint first=floatBitsToUint(frame.flowBoxes[b*5u+2u].y);
+    FlowCells cells=flowBricks(first);
     float cellSize=(frame.flowBoxes[b*5u+1u].x-lo.x)/float(n.x*8u);
     vec4 fire=frame.flowBoxes[b*5u+3u]; // power (rgb)
     vec4 glow=frame.flowBoxes[b*5u+4u]; // centre, spread
@@ -143,7 +147,8 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
     for(uint i=0u;i<most*2u&&t<t1;++i) {
       vec3 q=start+perCell*t;
       ivec3 brick=clamp(ivec3(floor(q))>>3,ivec3(0),ivec3(n)-1);
-      if(flowBrick(first,n,brick)==0u) {
+      uint word=flowBrick(first,n,brick);
+      if(word==0u) {
         // Nothing here or beside: on to where the ray leaves the brick.
         vec3 leave=(vec3(brick*8)+towards-q)/(perCell+(1-abs(sign(perCell)))*1e-12);
         leave=mix(leave,vec3(1e30),lessThan(abs(perCell),vec3(1e-9)));
@@ -151,7 +156,9 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
         continue;
       }
       vec3 p=origin+direction*t;
-      t+=dt;
+      // Behind most of the smoke a longer step hides as well as it did there.
+      float step_=transmittance<.3?2*dt:dt;
+      t+=step_;
       // A triangle distribution, by the inverse of its integral: with the
       // cell's own width it makes the quadratic B-spline.
       vec3 u=fract(offsets+float(i)*vec3(.8191725,.6710436,.5497005))*2-1;
@@ -159,12 +166,12 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
       // That cell and the one mirrored through q: across a gradient the two err
       // by as much either way, and most of the noise is gone.
       vec2 a,b2,litA,litB;
-      bool some=flowCell(first,n,shape.x,ivec3(floor(q+shift)),a,litA);
-      if(!flowCell(first,n,shape.x,ivec3(floor(q-shift)),b2,litB)&&!some)continue;
+      bool some=flowCell(cells,first,n,shape.x,brick,word,ivec3(floor(q+shift)),a,litA);
+      if(!flowCell(cells,first,n,shape.x,brick,word,ivec3(floor(q-shift)),b2,litB)&&!some)continue;
       float smoke=(a.x+b2.x)*.5;
       vec2 lit=smoke>0?(litA*a.x+litB*b2.x)/(a.x+b2.x):vec2(1);
-      float segment=1-exp(-smoke*sigma*dt);
-      vec3 emitted=(flowEmission(a.y)+flowEmission(b2.y))*(.5*dt*metersPerUnit);
+      float segment=1-exp(-smoke*sigma*step_);
+      vec3 emitted=(flowEmission(a.y)+flowEmission(b2.y))*(.5*step_*metersPerUnit);
       vec3 scattered=vec3(0);
       if(segment>1e-4) {
         if((taken&7u)==0u) {

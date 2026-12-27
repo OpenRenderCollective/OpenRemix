@@ -20,7 +20,7 @@ namespace remix {
     constexpr auto handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 #endif
     // As many as a simulation's step being written, the ones read back or
-    // built, and the frames in flight hold at once, for the two simulations.
+    // built, and the frames in flight hold at once.
     constexpr size_t mostSlots = 14;
     void check(VkResult result) {
       if (result != VK_SUCCESS)
@@ -33,7 +33,6 @@ namespace remix {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     uint64_t id = 0, address = 0, bytes = 0;
-    bool given = false; // Flow has its handle
     ~Slot() {
       if (buffer)
         vkDestroyBuffer(device, buffer, nullptr);
@@ -50,11 +49,15 @@ namespace remix {
 #endif
   }
 
+  void FlowTargets::trim() {
+    std::erase_if(m_slots, [](const auto &slot) { return slot.use_count() == 1; });
+  }
+
   physics::FlowTarget FlowTargets::acquire(uint64_t bytes) {
     if (m_failed)
       return {};
     // (Held by this list alone: no volume, and no frame that traces one.)
-    std::erase_if(m_slots, [&](const auto &slot) { return slot.use_count() == 1 && slot->bytes < bytes; });
+    std::erase_if(m_slots, [&](const auto &slot) { return slot.use_count() == 1 && slot->bytes != bytes; });
     auto found = std::find_if(m_slots.begin(), m_slots.end(), [](const auto &slot) { return slot.use_count() == 1; });
     if (found == m_slots.end()) {
       if (m_slots.size() >= mostSlots)
@@ -112,35 +115,34 @@ namespace remix {
     target.address = slot.address;
     target.bytes = slot.bytes;
     target.owner = *found;
-    if (!slot.given) {
+    target.open = [device = m_device, memory = slot.memory](std::function<void(bool)> &after) -> uint64_t {
 #if defined(_WIN32)
       HANDLE handle = nullptr;
       const auto get =
-          reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR>(vkGetDeviceProcAddr(m_device, "vkGetMemoryWin32HandleKHR"));
+          reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryWin32HandleKHR"));
       VkMemoryGetWin32HandleInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR};
-      info.memory = slot.memory;
+      info.memory = memory;
       info.handleType = handleType;
-      if (!get || get(m_device, &info, &handle) != VK_SUCCESS || !handle) {
-        m_failed = true;
-        return {};
-      }
-      target.handle = uint64_t(reinterpret_cast<uintptr_t>(handle));
+      if (!get || get(device, &info, &handle) != VK_SUCCESS || !handle)
+        return 0;
       // (Importing does not take the handle: it is closed once Flow has.)
-      target.imported = [handle] { CloseHandle(handle); };
+      after = [handle](bool) { CloseHandle(handle); };
+      return uint64_t(reinterpret_cast<uintptr_t>(handle));
 #else
       int fd = -1;
-      const auto get = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(m_device, "vkGetMemoryFdKHR"));
+      const auto get = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
       VkMemoryGetFdInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
-      info.memory = slot.memory;
+      info.memory = memory;
       info.handleType = handleType;
-      if (!get || get(m_device, &info, &fd) != VK_SUCCESS || fd <= 0) {
-        m_failed = true;
-        return {};
-      }
-      target.handle = uint64_t(fd); // (importing takes it)
+      if (!get || get(device, &info, &fd) != VK_SUCCESS || fd <= 0)
+        return 0;
+      after = [fd](bool took) { // (importing takes it)
+        if (!took)
+          close(fd);
+      };
+      return uint64_t(fd);
 #endif
-      slot.given = true;
-    }
+    };
     return target;
   }
 } // namespace remix

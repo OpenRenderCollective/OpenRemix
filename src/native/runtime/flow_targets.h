@@ -16,6 +16,8 @@ namespace remix {
     // One of at least `bytes` that nobody holds, or none: all are in use, or
     // memory cannot be shared here (then never again).
     physics::FlowTarget acquire(uint64_t bytes);
+    // Lets go of those nobody holds.
+    void trim();
     bool failed() const { return m_failed; }
 
   private:
