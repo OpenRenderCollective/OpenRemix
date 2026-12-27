@@ -13,7 +13,12 @@
 #include <random>
 #include <thread>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#ifdef small
+#undef small // Windows RPC headers
+#endif
 
 using namespace remix::scene;
 using namespace remix::test;
@@ -179,6 +184,38 @@ int main(int argc, char **argv) {
   const auto small = texture("assets\\textures\\floor.n.rtex.dds", 131, 260, 130, 9, 4, true, false);
   const auto plain = texture("assets\\textures\\ui.dds", 37, 16, 8, 5, 5, false);
   writePackage(root / "mod_00.pkg", {large, small, plain});
+
+  // A host may serve the bytes directly from an archive. A preview should
+  // read only the mip tail. A loose edit and a reset both bypass the host.
+  struct Host {
+    std::vector<uint8_t> data;
+    uint64_t bytes = 0;
+    bool shortRead = false;
+  } host{readPackaged(root / "assets/textures/wall.a.rtex.dds")};
+  const auto hosted = root / "host.dds";
+  remixapi_TextureReaderEXT reader{sizeof(reader), 1, &host, nullptr, 123};
+  reader.read = [](void *userData, const char *path, uint64_t offset, void *out, uint64_t size) -> uint64_t {
+    auto &h = *static_cast<Host *>(userData);
+    if (!std::string_view(path).ends_with("/host.dds"))
+      return 0;
+    if (!out)
+      return h.data.size();
+    require(offset <= h.data.size() && size <= h.data.size() - offset, "bounded host read");
+    std::memcpy(out, h.data.data() + offset, size);
+    h.bytes += size;
+    return size - h.shortRead;
+  };
+  require(!setTextureReader(&reader) && textureReaderKey() == 123, "register host");
+  expectBlocks(loadTexturePreview(hosted, 256), large, 4, "host preview");
+  require(host.bytes == 148 + concat(large, 4).size(), "preview skips large mips");
+  expectBlocks(loadTexture(hosted), large, 0, "host full texture");
+  host.shortRead = true;
+  rejected([&] { loadTexture(hosted); });
+  const auto loose = readPackaged(root / "assets/textures/floor.n.rtex.dds");
+  std::ofstream(hosted, std::ios::binary).write(reinterpret_cast<const char *>(loose.data()), loose.size());
+  expectBlocks(loadTexture(hosted), small, 0, "loose edit wins");
+  fs::remove(hosted);
+  require(!setTextureReader(nullptr) && !readHostTexture(hosted), "reset host");
 
   // Lookups: matched without case or separator style, from the nearest folder.
   require(packageOf(root / "assets/textures/wall.a.rtex.dds") == root / "mod_00.pkg", "case-insensitive lookup");

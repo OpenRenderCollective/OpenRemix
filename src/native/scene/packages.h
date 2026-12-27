@@ -1,9 +1,15 @@
 #pragma once
+#include <remix/remix_usd_ext.h>
 #include <cstdint>
 #include <filesystem>
 #include <vector>
 
 namespace remix::scene {
+  remixapi_ErrorCode setTextureReader(const remixapi_TextureReaderEXT *reader);
+  uint64_t textureReaderKey();
+  uint64_t readHostTexture(const std::filesystem::path &path, uint64_t offset = 0, void *data = nullptr,
+                           uint64_t bytes = 0);
+
   // Remix asset packages (.pkg, .rtxio): the files dxvk-remix reads through RTX IO.
   // A packaged mod ships its textures inside them instead of as loose DDS files;
   // each package names its textures by their paths relative to the folder it sits

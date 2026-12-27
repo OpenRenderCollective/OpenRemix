@@ -2,6 +2,7 @@
 #include "scene/light_bvh.h"
 #include "scene/particles.h"
 #if REMIX_HAS_USD
+#include "scene/packages.h"
 #include "usd/capture.h"
 #include "usd/mods.h"
 #endif
@@ -67,6 +68,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_Shutdown() {
     std::lock_guard lock(g_apiMutex);
 #if REMIX_HAS_USD
     remix::usd::stopMods(g_runtime.raster());
+    remix::scene::setTextureReader(nullptr);
 #endif
     remixapi_ErrorCode status = g_runtime.shutdown();
     if (status == REMIXAPI_ERROR_CODE_SUCCESS) {

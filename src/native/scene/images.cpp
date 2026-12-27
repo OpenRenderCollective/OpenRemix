@@ -973,29 +973,48 @@ namespace remix::scene {
     return preview;
   }
 
+  namespace {
+    // Use the very same decoder and mip selection for loose and host files.
+    struct TextureInput {
+      const std::filesystem::path &path;
+      std::ifstream disk;
+      uint64_t length;
+      explicit TextureInput(const std::filesystem::path &name)
+          : path(name), disk(name, std::ios::binary | std::ios::ate),
+            length(disk ? uint64_t(disk.tellg()) : readHostTexture(path)) {
+        if ((disk && !length) || length > 512ull * 1024 * 1024)
+          throw invalid;
+      }
+      bool read(uint64_t at, uint8_t *out, size_t bytes) {
+        if (at > length || bytes > length - at)
+          throw invalid;
+        if (!disk.is_open())
+          return readHostTexture(path, at, out, bytes) == bytes;
+        disk.seekg(std::streamoff(at));
+        return bool(disk.read(reinterpret_cast<char *>(out), std::streamsize(bytes)));
+      }
+    };
+  } // namespace
+
   Pixels loadTexture(const std::filesystem::path &path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) {
+    TextureInput file(path);
+    if (!file.length) {
       // A packaged mod's texture (scene/packages.h).
       if (auto packaged = readPackaged(path); !packaged.empty())
         return decodeTextureFile(packaged);
       throw REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     }
-    const auto length = file.tellg();
-    if (length <= 0 || length > 512 * 1024 * 1024) {
-      throw invalid;
-    }
-    std::vector<uint8_t> data(static_cast<size_t>(length));
-    file.seekg(0);
-    if (!file.read(reinterpret_cast<char *>(data.data()), length)) {
+    std::vector<uint8_t> data(size_t(file.length));
+    if (!file.read(0, data.data(), data.size())) {
       throw invalid;
     }
     return decodeTextureFile(data);
   }
 
   Pixels loadTexturePreview(const std::filesystem::path &path, uint32_t maxEdge) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) {
+    TextureInput file(path);
+    const auto length = file.length;
+    if (!length) {
       // A packaged mod's texture: only the levels that fit are read and inflated.
       // One without a level that small takes the whole-texture path below.
       auto packaged = readPackaged(path, maxEdge);
@@ -1007,7 +1026,6 @@ namespace remix::scene {
         return preview;
       return previewOf(loadTexture(path), maxEdge);
     }
-    const auto length = uint64_t(file.tellg());
     // Bytes per block of a block-compressed DDS's header, else 0.
     const auto blockBytes = [](const std::vector<uint8_t> &header) -> uint64_t {
       if (word(header, 0) != 0x20534444 || !(word(header, 80) & 4))
@@ -1043,13 +1061,14 @@ namespace remix::scene {
       return 0;
     };
     std::vector<uint8_t> header(size_t(std::min<uint64_t>(length, 148)));
-    file.seekg(0);
-    if (length >= 128 && file.read(reinterpret_cast<char *>(header.data()), std::streamsize(header.size()))) {
+    if (length >= 128 && file.read(0, header.data(), header.size())) {
       if (const uint64_t bytes = blockBytes(header)) {
         const uint32_t levels = word(header, 28);
         uint32_t width = word(header, 16), height = word(header, 12), level = 0;
         const size_t headerSize = word(header, 84) == 0x30315844 ? 148 : 128;
         uint64_t offset = headerSize;
+        if (levels > 32 || width > maxTextureDimension || height > maxTextureDimension)
+          throw invalid;
         while (std::max(width, height) > maxEdge && level + 1 < levels) {
           offset += uint64_t((width + 3) / 4) * ((height + 3) / 4) * bytes;
           width = std::max(1u, width / 2);
@@ -1059,8 +1078,7 @@ namespace remix::scene {
         if (std::max(width, height) <= maxEdge && offset < length) {
           std::vector<uint8_t> data(header.begin(), header.begin() + headerSize);
           data.resize(headerSize + size_t(length - offset));
-          file.seekg(std::streamoff(offset));
-          if (file.read(reinterpret_cast<char *>(data.data() + headerSize), std::streamsize(length - offset))) {
+          if (file.read(offset, data.data() + headerSize, size_t(length - offset))) {
             const auto set = [&](size_t at, uint32_t value) { std::memcpy(data.data() + at, &value, 4); };
             set(12, height);
             set(16, width);
@@ -1070,7 +1088,7 @@ namespace remix::scene {
         }
       }
     }
-    file.close();
+    file.disk.close();
     return previewOf(loadTexture(path), maxEdge);
   }
 

@@ -1,5 +1,6 @@
 #include "usd/mod_cache.h"
 #include "platform/utf8_path.h"
+#include "scene/packages.h"
 #include "scene/types.h"
 #include <algorithm>
 #include <chrono>
@@ -57,11 +58,14 @@ namespace remix::usd {
       return Json::array({0, 0});
     }
     Json identity(double meters, uint32_t axis) {
-      return {{"format", format},
-              {"vertex", sizeof(scene::Vertex)},
-              {"runtime", runtimeStamp()},
-              {"meters", meters},
-              {"axis", axis}};
+      Json key = {{"format", format},
+                  {"vertex", sizeof(scene::Vertex)},
+                  {"runtime", runtimeStamp()},
+                  {"meters", meters},
+                  {"axis", axis}};
+      if (const auto reader = scene::textureReaderKey())
+        key["textureReader"] = reader;
+      return key;
     }
     template <class T> uint64_t arrayBytes(const std::vector<T> &values) { return values.size() * sizeof(T); }
   } // namespace
@@ -213,6 +217,12 @@ namespace remix::usd {
                                                     std::filesystem::file_time_type loadStarted) {
     if (file.empty())
       return std::nullopt;
+    // A failed archive check can be retried next launch. Don't cache the
+    // resulting missing paths, which wouldn't appear among the dependencies.
+    if (scene::textureReaderKey() && snapshot.scene.contains("warnings"))
+      for (const auto &warning : snapshot.scene["warnings"])
+        if (warning.is_string() && warning.get_ref<const std::string &>().starts_with("Unresolved texture "))
+          return std::nullopt;
     Json tables = {{"identity", identity(meters, axis)},
                    {"scene", snapshot.scene},
                    {"stamps", Json::array()},
