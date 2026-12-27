@@ -154,10 +154,11 @@ namespace remix::metal::trace {
     float flowMedium[4] = {};
     float flowBoxes[8][5][4] = {};
     float flowEmission[16][4] = {};
+    float flowMedia[8][4] = {};
   };
   static_assert(offsetof(Frame, volumeShafts) == 3456 && offsetof(Frame, volumeShaftConfig) == 3456 + 32 * 80 &&
                 offsetof(Frame, reliefConfig) == 6096 && offsetof(Frame, flowCells) == 6160);
-  static_assert(sizeof(Frame) == 6976 && offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, rayPortalPlanes) == 2880 &&
+  static_assert(sizeof(Frame) == 7104 && offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, rayPortalPlanes) == 2880 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, waterField) == 2344 &&
                 offsetof(Frame, woundVertices) == 2328 && offsetof(Frame, sheetMaterials) == 2320 &&
                 offsetof(Frame, screenCameras) == 1808 && offsetof(Frame, srgbTextures) == 1280 &&

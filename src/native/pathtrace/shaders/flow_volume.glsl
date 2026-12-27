@@ -7,8 +7,9 @@
 // it and its mirror image, so that the mean over samples is a quadratic
 // B-spline's: smooth where the grid's cells would show, for a quarter of
 // trilinear's reads.
-// Smoke absorbs and scatters: extinction frame.flowMedium.x per metre at
-// density 1, albedo frame.flowMedium.yzw. The fire emits by its temperature
+// Smoke absorbs and scatters: extinction frame.flowMedia[box].x per metre at
+// density 1, albedo frame.flowMedia[box].yzw (below 0: a box whose smoke tells
+// how dark it is where others have their heat). The fire emits by its temperature
 // (frame.flowEmission, radiance per metre of path). The sun's and the sky's
 // transmittance through the smoke are in its cells (Flow's brick export); the
 // fire's light on it is that of its glow. The scene's shadow on the sun:
@@ -91,8 +92,6 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
   uint boxes=min(frame.flowConfig.x,8u);
   if(boxes==0u||frame.flowCells==0)return;
   float metersPerUnit=uintBitsToFloat(frame.flowConfig.w);
-  float sigma=frame.flowMedium.x*metersPerUnit; // per world unit at density 1
-  vec3 albedo=frame.flowMedium.yzw;
   vec3 toSun=normalize(-frame.lightDirection.xyz);
   // Henyey-Greenstein, forward scattering dust (g 0.3), per steradian.
   const float g=.3;
@@ -123,6 +122,9 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
   uint most=max(frame.flowConfig.y,4u);
   for(uint h=0u;h<hit&&transmittance>1e-3;++h) {
     uint b=order[h];
+    float sigma=abs(frame.flowMedia[b].x)*metersPerUnit; // per world unit at density 1
+    vec3 albedo=frame.flowMedia[b].yzw;
+    bool marked=frame.flowMedia[b].x<0; // its heat is how dark the smoke is
     float t0,t1;
     flowClip(b,origin,direction,far,t0,t1);
     vec3 lo=frame.flowBoxes[b*5u].xyz;
@@ -171,7 +173,8 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
       float smoke=(a.x+b2.x)*.5;
       vec2 lit=smoke>0?(litA*a.x+litB*b2.x)/(a.x+b2.x):vec2(1);
       float segment=1-exp(-smoke*sigma*step_);
-      vec3 emitted=(flowEmission(a.y)+flowEmission(b2.y))*(.5*step_*metersPerUnit);
+      vec3 emitted=marked?vec3(0):(flowEmission(a.y)+flowEmission(b2.y))*(.5*step_*metersPerUnit);
+      vec3 tint=marked?albedo*(1-.95*(a.y*a.x+b2.y*b2.x)/max(a.x+b2.x,1e-6)):albedo;
       vec3 scattered=vec3(0);
       if(segment>1e-4) {
         if((taken&7u)==0u) {
@@ -190,11 +193,11 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
           // than its spread, through the box's mean smoke.
           float spread=max(glow.w,cellSize)*metersPerUnit,d=length(p-glow.xyz)*metersPerUnit;
           float reach=max(d,spread);
-          scattered+=fire.rgb*(exp(-frame.flowMedium.x*shape.y*max(d-spread,0.))/(157.91367*reach*reach)); // (4 pi)^2
+          scattered+=fire.rgb*(exp(-frame.flowMedia[b].x*shape.y*max(d-spread,0.))/(157.91367*reach*reach)); // (4 pi)^2
         }
       }
       // The emission is the fire's own, unattenuated within its step.
-      light+=transmittance*(emitted+albedo*segment*scattered*12.566371);
+      light+=transmittance*(emitted+tint*segment*scattered*12.566371);
       transmittance*=1-segment;
       if(transmittance<1e-3)break;
     }

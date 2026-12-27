@@ -44,6 +44,7 @@ namespace remix::scene {
     float position[3] = {}, velocity[3] = {};
     float radius = 1, density = 1;
     uint64_t group = 0;
+    float shade = 1; // of vapour: remixapi_VolumeSourceShadeEXT
   };
   // The sources of one host group (not 0) so far: the bounds of their
   // spheres, and seconds since the last of them (a group goes after the
@@ -54,6 +55,7 @@ namespace remix::scene {
     double idle = 0, age = 0; // since its last source, and its first
     // Of flame sources: the bounds are the last frame's with any (a fire moves).
     bool flame = false;
+    bool vapour = false; // of vapour sources
   };
 
   struct PhysicsFrame {
@@ -73,8 +75,14 @@ namespace remix::scene {
     bool flamesVisible = false;
     std::vector<Splatter> splatters;    // hits that threw blood since the last frame
     std::vector<VolumeSource> splashes; // what struck water since the last frame (VOLUME_SOURCE_SPLASH)
-    // The flames alone, as the frame of a simulation of their own.
+    std::vector<VolumeSource> vapours;  // the frame's vapour sources, like its flames
+    bool vapoursVisible = false;
+    std::vector<VolumeSource> pushes; // what moves the smoke (VOLUME_SOURCE_PUSH), and shots since the last frame (SHOT)
+    // The explosions, the flames or the vapour alone, each as the frame of a
+    // simulation of its own.
+    PhysicsFrame smokeFrame() const;
     PhysicsFrame flameFrame() const;
+    PhysicsFrame vapourFrame() const;
     bool empty() const { return explosions.empty() && sources.empty() && !sourcesVisible; }
   };
 
@@ -136,14 +144,19 @@ namespace remix::scene {
   // What a frame traces of the simulation (NativeResources::flowRender): the
   // volume and how it is drawn (runtime/physics.cpp from the settings).
   struct FlowRender {
-    // The explosions' and the fires' (null: nothing to trace), at most
-    // flowVolumeSlots boxes in all. Those of the two may overlap.
-    std::array<std::shared_ptr<const FlowVolume>, 2> volumes;
+    // The explosions', the fires' and the vapour's (null: nothing to trace), at
+    // most flowVolumeSlots boxes in all. Those of different ones may overlap.
+    std::array<std::shared_ptr<const FlowVolume>, 3> volumes;
     uint64_t version = 0;                                             // changes when they do
     std::array<std::array<float, 4>, flowEmissionEntries> emission{}; // flowEmissionTable
     float temperatureMax = 2;
-    float smokeDensity = 3.5f;                // extinction per metre at density 1
-    float smokeColor[3] = {.38f, .35f, .31f}; // the smoke's albedo: dust, light enough to show its shape
+    // What each volume's smoke is: its extinction per metre at density 1, and
+    // its albedo (dust: light enough to show its shape).
+    struct Medium {
+      float density = 3.5f;
+      float colour[3] = {.38f, .35f, .31f};
+    };
+    std::array<Medium, 3> media;
     uint32_t marchSteps = 128;                // at most, through a box
     // Explosions that began and things that struck water a moment ago, by
     // number (rising): each disturbs the water it is at once
@@ -217,7 +230,7 @@ namespace remix::scene {
     mutable std::mutex m_mutex;
     mutable std::atomic<bool> m_asked{false};
     std::vector<Entry> m_entries; // oldest first
-    std::vector<VolumeSource> m_sources, m_flames;
+    std::vector<VolumeSource> m_sources, m_flames, m_vapours, m_pushes;
     std::vector<VolumeSource> m_splashes; // since the last publish
     std::vector<Splatter> m_splatters; // since the last publish
     std::map<uint64_t, uint32_t> m_splatterStates;
@@ -225,7 +238,7 @@ namespace remix::scene {
     uint64_t m_nextSplatter = 1;
     uint32_t m_maxSources = 256;
     std::vector<SourceGroup> m_groups;
-    double m_sinceSource = 1e30, m_sinceFlame = 1e30; // seconds since a frame had one
+    double m_sinceSource = 1e30, m_sinceFlame = 1e30, m_sinceVapour = 1e30; // seconds since a frame had one
     remixapi_ExplosionHandleEXT m_next = 1;
     uint64_t m_frame = 0;
     uint32_t m_flags = 0, m_maxExplosions = 8;

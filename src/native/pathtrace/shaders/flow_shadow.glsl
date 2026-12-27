@@ -33,8 +33,9 @@ bool flowClip(uint box,vec3 origin,vec3 direction,float far,out float t0,out flo
 float flowShadow(vec3 p,vec3 direction) {
   uint boxes=min(frame.flowConfig.x,8u);
   if(boxes==0u||frame.flowCells==0)return 1;
-  float sigma=frame.flowMedium.x*uintBitsToFloat(frame.flowConfig.w),depth=0,jitter=-1;
+  float depth=0,jitter=-1; // depth: optical
   for(uint b=0u;b<boxes;++b) {
+    float sigma=abs(frame.flowMedia[b].x)*uintBitsToFloat(frame.flowConfig.w);
     float t0,t1;
     if(!flowClip(b,p,direction,1e30,t0,t1))continue;
     if(jitter<0) {
@@ -49,7 +50,7 @@ float flowShadow(vec3 p,vec3 direction) {
     float dt=max(3*cellSize,(t1-t0)*(1./64.));
     vec3 perUnit=direction/cellSize,start=(p-lo)/cellSize,towards=step(vec3(0),direction)*8.;
     float t=t0+jitter*dt;
-    for(uint i=0u;i<96u&&t<t1&&depth*sigma<6;++i) {
+    for(uint i=0u;i<96u&&t<t1&&depth<6;++i) {
       vec3 q=start+perUnit*t;
       ivec3 c=clamp(ivec3(floor(q)),ivec3(0),ivec3(n*8u)-1);
       uint brick=flowBrick(first,n,c>>3);
@@ -63,9 +64,9 @@ float flowShadow(vec3 p,vec3 direction) {
       uvec3 l=uvec3(c&7);
       brick=flowBrickBase(brick);
       float root=float(cells.data[brick+4u+((l.z<<6)|(l.y<<3)|l.x)]&1023u)*(1./1023.);
-      depth+=root*root*uintBitsToFloat(cells.data[brick+2u])*dt;
+      depth+=root*root*uintBitsToFloat(cells.data[brick+2u])*dt*sigma;
       t+=dt;
     }
   }
-  return exp(-depth*sigma);
+  return exp(-depth);
 }

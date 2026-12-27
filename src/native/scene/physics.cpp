@@ -3,13 +3,18 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 
 namespace remix::scene {
   namespace {
     constexpr uint32_t knownFlags = REMIXAPI_EXPLOSION_NO_LIGHT_EXT | REMIXAPI_EXPLOSION_NO_SMOKE_EXT |
                                     REMIXAPI_EXPLOSION_UNDERWATER_EXT | REMIXAPI_EXPLOSION_SOURCES_EXT;
     constexpr uint32_t sourceFlags = REMIXAPI_VOLUME_SOURCE_FIRE_EXT | REMIXAPI_VOLUME_SOURCE_SMOKE_EXT |
-                                     REMIXAPI_VOLUME_SOURCE_FLAME_EXT | REMIXAPI_VOLUME_SOURCE_SPLASH_EXT;
+                                     REMIXAPI_VOLUME_SOURCE_FLAME_EXT | REMIXAPI_VOLUME_SOURCE_SPLASH_EXT |
+                                     REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT | REMIXAPI_VOLUME_SOURCE_PUSH_EXT |
+                                     REMIXAPI_VOLUME_SOURCE_SHOT_EXT;
+    constexpr uint32_t loneFlags = REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT | REMIXAPI_VOLUME_SOURCE_PUSH_EXT |
+                                   REMIXAPI_VOLUME_SOURCE_SHOT_EXT;
     bool finite(const remixapi_Float3D &v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
   } // namespace
 
@@ -31,6 +36,15 @@ namespace remix::scene {
     return nullptr;
   }
 
+  // The shade its chain tells: -1 when it does not, NaN when it is no number.
+  static float sourceShade(const remixapi_VolumeSourceEXT &source) {
+    for (auto next = static_cast<const remixapi_VolumeSourceShadeEXT *>(source.pNext); next;
+         next = static_cast<const remixapi_VolumeSourceShadeEXT *>(next->pNext))
+      if (next->sType == REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_SHADE_EXT)
+        return next->shade >= 0 && next->shade <= 1 ? next->shade : std::numeric_limits<float>::quiet_NaN();
+    return -1;
+  }
+
   const char *validateVolumeSource(const remixapi_VolumeSourceEXT &source) {
     if (source.sType != REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_EXT)
       return "wrong sType";
@@ -40,28 +54,42 @@ namespace remix::scene {
       return "FLAME with FIRE or SMOKE";
     if ((source.flags & REMIXAPI_VOLUME_SOURCE_SPLASH_EXT) && source.flags != REMIXAPI_VOLUME_SOURCE_SPLASH_EXT)
       return "SPLASH with another flag";
+    if ((source.flags & loneFlags) && (source.flags & (source.flags - 1)))
+      return "VAPOUR, PUSH or SHOT with another flag";
     if (!finite(source.position) || !finite(source.velocity))
       return "position or velocity not finite";
     if (!std::isfinite(source.radius) || source.radius <= 0)
       return "radius not above 0";
     if (!std::isfinite(source.density) || source.density < 0 || source.density > 4)
       return "density outside 0..4";
+    if (std::isnan(sourceShade(source)))
+      return "shade outside 0..1";
     return nullptr;
   }
 
-  PhysicsFrame PhysicsFrame::flameFrame() const {
-    PhysicsFrame out;
-    out.enabled = enabled;
-    out.seconds = seconds;
-    out.frame = frame;
-    out.metersPerUnit = metersPerUnit;
-    out.upAxis = upAxis;
-    out.sources = flames;
-    out.sourcesVisible = flamesVisible;
-    std::copy_if(groups.begin(), groups.end(), std::back_inserter(out.groups),
-                 [](const SourceGroup &g) { return g.flame; });
+  namespace {
+    PhysicsFrame part(const PhysicsFrame &whole, const std::vector<VolumeSource> &sources, bool visible, bool flame,
+                      bool vapour) {
+      PhysicsFrame out;
+      out.enabled = whole.enabled;
+      out.seconds = whole.seconds;
+      out.frame = whole.frame;
+      out.metersPerUnit = whole.metersPerUnit;
+      out.upAxis = whole.upAxis;
+      out.sources = sources;
+      out.sourcesVisible = visible;
+      std::copy_if(whole.groups.begin(), whole.groups.end(), std::back_inserter(out.groups),
+                   [&](const SourceGroup &g) { return g.flame == flame && g.vapour == vapour; });
+      return out;
+    }
+  } // namespace
+  PhysicsFrame PhysicsFrame::smokeFrame() const {
+    auto out = part(*this, sources, sourcesVisible, false, false);
+    out.explosions = explosions;
     return out;
   }
+  PhysicsFrame PhysicsFrame::flameFrame() const { return part(*this, flames, flamesVisible, true, false); }
+  PhysicsFrame PhysicsFrame::vapourFrame() const { return part(*this, vapours, vapoursVisible, false, true); }
 
   std::array<std::array<float, 4>, flowEmissionEntries> flowEmissionTable(const FlowEmission &emission) {
     std::array<std::array<float, 4>, flowEmissionEntries> table{};
@@ -131,10 +159,12 @@ namespace remix::scene {
     m_sources.clear();
     m_flames.clear();
     m_splashes.clear();
+    m_vapours.clear();
+    m_pushes.clear();
     m_splatters.clear();
     m_splatterStates.clear();
     m_groups.clear();
-    m_sinceSource = m_sinceFlame = 1e30;
+    m_sinceSource = m_sinceFlame = m_sinceVapour = 1e30;
     m_frame = 0;
     m_flags = 0;
     m_statistics = {};
@@ -152,6 +182,8 @@ namespace remix::scene {
       const auto &in = sources[i];
       auto &list = in.flags & REMIXAPI_VOLUME_SOURCE_SPLASH_EXT  ? m_splashes
                    : in.flags & REMIXAPI_VOLUME_SOURCE_FLAME_EXT ? m_flames
+                   : in.flags & REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT ? m_vapours
+                   : in.flags & (REMIXAPI_VOLUME_SOURCE_PUSH_EXT | REMIXAPI_VOLUME_SOURCE_SHOT_EXT) ? m_pushes
                                                                  : m_sources;
       if (list.size() >= m_maxSources)
         continue;
@@ -162,6 +194,8 @@ namespace remix::scene {
       s.radius = in.radius;
       s.density = in.density;
       s.group = in.group;
+      if (const float shade = sourceShade(in); shade >= 0)
+        s.shade = shade;
       list.push_back(s);
     }
     return REMIXAPI_ERROR_CODE_SUCCESS;
@@ -332,18 +366,19 @@ namespace remix::scene {
     const double linger = std::max(settings.linger, 0.f);
     for (auto &g : m_groups)
       g.idle += seconds, g.age += seconds;
-    auto gather = [&](const std::vector<VolumeSource> &sources, bool flame) {
+    auto gather = [&](const std::vector<VolumeSource> &sources, bool flame, bool vapour = false) {
       std::vector<uint64_t> seen; // flame groups met this frame
       for (const auto &source : sources) {
         if (!source.group)
           continue;
         auto found = std::find_if(m_groups.begin(), m_groups.end(),
-                                  [&](const SourceGroup &g) { return g.id == source.group && g.flame == flame; });
+                                  [&](const SourceGroup &g) { return g.id == source.group && g.flame == flame && g.vapour == vapour; });
         const bool added = found == m_groups.end();
         if (added) {
           SourceGroup g;
           g.id = source.group;
           g.flame = flame;
+          g.vapour = vapour;
           m_groups.push_back(g);
           found = m_groups.end() - 1;
         }
@@ -362,18 +397,25 @@ namespace remix::scene {
     };
     gather(m_sources, false);
     gather(m_flames, true);
+    gather(m_vapours, false, true);
     std::erase_if(m_groups, [&](const SourceGroup &g) { return g.idle > linger; });
     m_sinceSource = m_sources.empty() ? m_sinceSource + seconds : 0;
     m_sinceFlame = m_flames.empty() ? m_sinceFlame + seconds : 0;
+    m_sinceVapour = m_vapours.empty() ? m_sinceVapour + seconds : 0;
     if (settings.enabled) {
       frame.sources.swap(m_sources);
       frame.groups = m_groups;
       frame.sourcesVisible = m_sinceSource <= linger;
       frame.flames.swap(m_flames);
       frame.flamesVisible = m_sinceFlame <= linger;
+      frame.vapours.swap(m_vapours);
+      frame.vapoursVisible = m_sinceVapour <= linger;
+      frame.pushes.swap(m_pushes);
     }
     m_sources.clear();
     m_flames.clear();
+    m_vapours.clear();
+    m_pushes.clear();
     frame.splashes.swap(m_splashes);
     frame.splatters.swap(m_splatters);
     m_splatters.clear();

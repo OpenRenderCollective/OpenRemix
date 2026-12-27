@@ -6,6 +6,7 @@
 #include "runtime/runtime.h"
 #include "scene/physics.h"
 #if REMIX_HAS_FLOW
+#include "physics/flow_movers.h"
 #include "physics/flow_scene.h"
 #include "physics/flow_simulation.h"
 #include "physics/flow_volume.h"
@@ -235,17 +236,18 @@ namespace remix {
 
   struct RemixNativeRuntime::PhysicsRuntime {
 #if REMIX_HAS_FLOW
-    std::unique_ptr<FlowTargets> targets, fireTargets; // outlive the simulations below
-    std::unique_ptr<physics::FlowSimulation> simulation, fires; // explosions; steady flames
+    std::unique_ptr<FlowTargets> targets, fireTargets, vapourTargets; // outlive the simulations below
+    // Explosions; steady flames; steam and light smoke.
+    std::unique_ptr<physics::FlowSimulation> simulation, fires, vapour;
     std::vector<scene::FlowRender::Blast> blasts;               // the last few
     uint64_t blastSerial = 0;
     struct Started {
       std::unique_ptr<physics::FlowSimulation> simulation;
       std::string error;
     };
-    std::future<Started> starting, firesStarting; // those being made ready
+    std::future<Started> starting, firesStarting, vapourStarting; // those being made ready
 #endif
-    bool failed = false, firesFailed = false;
+    bool failed = false, firesFailed = false, vapourFailed = false;
     bool computeQueue = false; // the simulations' (PhysicsSettings::computeQueue)
     std::vector<scene::Splatter> splatters; // the last hits
     std::vector<remixapi_LightHandle> lights; // runtime-owned, by slot
@@ -253,9 +255,32 @@ namespace remix {
     BoundsCache bounds;
 #endif
 #if REMIX_HAS_FLOW
-    SiteSet sites, fireSites;
-    // The two simulations' volumes last shown, and a count of their changes.
-    std::array<std::shared_ptr<const scene::FlowVolume>, 2> volumes;
+    SiteSet sites, fireSites, vapourSites;
+    // The simulations' volumes last shown, and a count of their changes.
+    std::array<std::shared_ptr<const scene::FlowVolume>, 3> volumes;
+    // What moves through them, and each mesh as the balls it moves as.
+    physics::FlowMovers movers;
+    struct Body {
+      std::weak_ptr<scene::Surface> surface;
+      physics::MoverBody body;
+    };
+    std::unordered_map<const scene::Surface *, Body> bodies;
+    // Plumes of steam that rise off water, and fires it put out (by group: how long ago).
+    struct Plume {
+      float position[3] = {}, radius = 1, energy = 1; // units
+      double age = 0;
+      uint64_t group = 0;
+    };
+    std::vector<Plume> plumes;
+    // Shots whose way through the smoke stays open yet.
+    struct Shot {
+      scene::VolumeSource source;
+      double age = 0;
+    };
+    std::vector<Shot> shots;
+    uint64_t plumeSerial = 0;
+    std::unordered_map<uint64_t, double> drowned;
+    double steamSince = 1e30; // seconds since the runtime's own vapour last came
     uint64_t version = 0;
     StepThread steps; // last: it ends before what it steps
 #endif
@@ -269,6 +294,302 @@ namespace remix {
     // 4 pi^2 r^2 L matches the volume's 4 pi P.
     float sphereRadiance(float power, float meters) { return power / (3.14159265f * std::max(meters * meters, 1e-6f)); }
 
+
+#if REMIX_HAS_FLOW
+    // Balls that throw the gas outwards around a point.
+    void burst(const float (&centre)[3], float radius, float speed, float firm, std::vector<physics::FlowPush> &out) {
+      for (int i = 0; i < 14; ++i) { // a cube's sides and corners
+        float way[3] = {};
+        if (i < 6)
+          way[i / 2] = i % 2 ? 1.f : -1.f;
+        else
+          for (int k = 0; k < 3; ++k)
+            way[k] = (i - 6) >> k & 1 ? .57735f : -.57735f;
+        physics::FlowPush push;
+        for (int k = 0; k < 3; ++k) {
+          push.position[k] = centre[k] + way[k] * radius * .6f;
+          push.velocity[k] = way[k] * speed;
+        }
+        push.radius = radius * .42f;
+        push.firm = firm;
+        out.push_back(push);
+      }
+    }
+
+    // What moves the smoke and the fire this frame: what the host says does,
+    // new explosions near what was there before, and what moves in the scene.
+    template <class State>
+    void gatherPushes(State &state, const scene::PhysicsFrame &frame, const NativeResources &resources, const float *eye,
+                      double seconds, float metersPerUnit, uint32_t upAxis, float strength,
+                      std::array<std::vector<physics::FlowPush>, 3> &out) {
+      constexpr size_t mostPushes = 64, mostShots = 640; // balls, of each simulation
+      const float units = 1 / metersPerUnit;
+      // Where there is any (the volumes last shown, and a little around them).
+      std::array<std::vector<physics::FlowBounds>, 3> regions;
+      bool any = false;
+      for (size_t kind = 0; kind < regions.size(); ++kind)
+        if (const auto &volume = state.volumes[kind])
+          for (const auto &box : volume->boxes) {
+            physics::FlowBounds b;
+            for (int k = 0; k < 3; ++k)
+              b.min[k] = box.min[k] - .3f * units, b.max[k] = box.max[k] + .3f * units;
+            regions[kind].push_back(b);
+            any = true;
+          }
+      const auto give = [&](const physics::FlowPush &push) {
+        physics::FlowBounds ball;
+        for (int k = 0; k < 3; ++k)
+          ball.min[k] = push.position[k] - push.radius, ball.max[k] = push.position[k] + push.radius;
+        for (size_t kind = 0; kind < regions.size(); ++kind)
+          if (out[kind].size() < mostPushes &&
+              std::any_of(regions[kind].begin(), regions[kind].end(), [&](const auto &r) { return r.overlaps(ball); }))
+            out[kind].push_back(push);
+      };
+      state.movers.begin(seconds, metersPerUnit);
+      if (!any) {
+        state.movers.end(0);
+        state.shots.clear();
+        return;
+      }
+      for (const auto &source : frame.pushes) {
+        physics::FlowPush push;
+        push.radius = source.radius;
+        if (source.flags & REMIXAPI_VOLUME_SOURCE_PUSH_EXT) {
+          std::copy_n(source.position, 3, push.position);
+          std::copy_n(source.velocity, 3, push.velocity);
+          push.firm = std::min(source.density * strength, 1.f);
+          give(push);
+        } else if (state.shots.size() < 24)
+          state.shots.push_back({source});
+      }
+      // A shot: a row of balls along what of its way lies in the smoke, open
+      // for a moment and closing from the outside.
+      constexpr double open = .22;
+      for (auto &shot : state.shots) {
+        const auto &source = shot.source;
+        const float left = float(1 - shot.age / open);
+        physics::FlowPush push;
+        push.once = shot.age == 0;
+        shot.age += seconds;
+        float length = 0;
+        for (int k = 0; k < 3; ++k)
+          length += source.velocity[k] * source.velocity[k];
+        length = std::sqrt(length);
+        if (!(length > 0))
+          continue;
+        push.cut = true;
+        push.radius = std::max(source.radius * (.45f + .55f * left), .05f * units);
+        push.firm = std::min(.3f * strength * left, 1.f);
+        for (int k = 0; k < 3; ++k)
+          push.velocity[k] = source.velocity[k] / length * 6 * units;
+        for (size_t kind = 0; kind < regions.size(); ++kind)
+          for (const auto &r : regions[kind]) {
+            float from = 0, to = 1;
+            for (int k = 0; k < 3; ++k) {
+              const float v = source.velocity[k];
+              if (std::fabs(v) < 1e-9f) {
+                if (source.position[k] < r.min[k] || source.position[k] > r.max[k])
+                  to = -1;
+                continue;
+              }
+              const float a = (r.min[k] - source.position[k]) / v, b = (r.max[k] - source.position[k]) / v;
+              from = std::max(from, std::min(a, b)), to = std::min(to, std::max(a, b));
+            }
+            const float step = push.radius * 1.3f / length;
+            for (float t = from; t <= to && out[kind].size() < mostShots; t += step) {
+              for (int k = 0; k < 3; ++k)
+                push.position[k] = source.position[k] + source.velocity[k] * t;
+              out[kind].push_back(push);
+            }
+          }
+      }
+      std::erase_if(state.shots, [](const auto &s) { return s.age > open; });
+      // An explosion throws the smoke that was there aside. (Not its own: the
+      // explosions' takes part only where another left some.)
+      for (const auto &e : frame.explosions) {
+        if (e.age > .1)
+          continue;
+        const bool others = std::any_of(frame.explosions.begin(), frame.explosions.end(), [&](const scene::Explosion &o) {
+          float d2 = 0;
+          for (int k = 0; k < 3; ++k)
+            d2 += (o.position[k] - e.position[k]) * (o.position[k] - e.position[k]);
+          return o.age > .7 && d2 < 9 * (e.radius + o.radius) * (e.radius + o.radius);
+        });
+        std::vector<physics::FlowPush> around;
+        burst(e.position, e.radius * 2, 9 * units * std::sqrt(std::max(e.energy, .1f)), std::min(.6f * strength, 1.f), around);
+        for (size_t kind = others ? 0 : 1; kind < out.size(); ++kind)
+          if (!regions[kind].empty())
+            out[kind].insert(out[kind].end(), around.begin(), around.end());
+      }
+      // The scene's things.
+      std::erase_if(state.bodies, [](const auto &b) { return b.second.surface.expired(); });
+      const auto reaches = [&](physics::FlowBounds b) {
+        for (int k = 0; k < 3; ++k)
+          b.min[k] -= units, b.max[k] += units;
+        return std::any_of(regions.begin(), regions.end(), [&](const auto &list) {
+          return std::any_of(list.begin(), list.end(), [&](const auto &r) { return r.overlaps(b); });
+        });
+      };
+      for (const auto &d : resources.draws()) {
+        if (!d.traced() || d.viewModel || d.blend.enabled || d.decal || d.water || d.waterSpray || d.bloodDrops ||
+            !d.surface || d.surface->vertices.empty() || !d.instanceId || d.classification == 0)
+          continue;
+        const bool skinned = d.bones && !d.bones->empty() && d.surface->bonesPerVertex;
+        auto &known = state.bodies[d.surface.get()];
+        if (known.surface.lock() != d.surface) {
+          known.surface = d.surface;
+          const auto &s = *d.surface;
+          known.body = skinned && s.weights.size() >= s.vertices.size() * s.bonesPerVertex &&
+                               s.bones.size() >= s.vertices.size() * s.bonesPerVertex
+                           ? physics::skinnedBody(s.vertices[0].position, sizeof(scene::Vertex) / sizeof(float),
+                                                  s.vertices.size(), s.weights.data(), s.bones.data(), s.bonesPerVertex)
+                           : physics::rigidBody(state.bounds.get(d.surface));
+        }
+        if (known.body.balls.empty() || known.body.skinned != skinned)
+          continue;
+        physics::FlowBounds box;
+        if (skinned) { // (where its first bone's ball is, and a person around it)
+          const auto &ball = known.body.balls.front();
+          if (ball.bone >= d.bones->size())
+            continue;
+          const auto &m = (*d.bones)[ball.bone];
+          for (int k = 0; k < 3; ++k) {
+            const float at = m[k] * ball.centre[0] + m[4 + k] * ball.centre[1] + m[8 + k] * ball.centre[2] + m[12 + k];
+            box.min[k] = at - 1.5f * units, box.max[k] = at + 1.5f * units;
+          }
+        } else
+          box = physics::transformBounds(state.bounds.get(d.surface), d.model.data());
+        // (What is as large as a room is the map's: a door at most.)
+        float largest = 0;
+        for (int k = 0; k < 3; ++k)
+          largest = std::max(largest, box.max[k] - box.min[k]);
+        if (largest * metersPerUnit > 8 || !reaches(box))
+          continue;
+        state.movers.add(d.instanceId * 0x9e3779b97f4a7c15ull ^ (uint64_t(d.surfaceIndex) << 32 | d.instanceIndex), known.body,
+                         d.model.data(), skinned ? (*d.bones)[0].data() : nullptr, skinned ? d.bones->size() : 0);
+      }
+      // Whoever holds the camera.
+      if (eye)
+        for (int i = 0; i < 3; ++i) {
+          float at[3] = {eye[0], eye[1], eye[2]};
+          at[upAxis] -= (.1f + .55f * float(i)) * units;
+          state.movers.add(1 + uint64_t(i), at, .28f * units);
+        }
+      for (const auto &ball : state.movers.end(mostPushes)) {
+        physics::FlowPush push;
+        std::copy_n(ball.position, 3, push.position);
+        std::copy_n(ball.velocity, 3, push.velocity);
+        push.radius = ball.radius * 1.35f; // (what it drags along, too)
+        push.firm = std::min(.8f * strength, 1.f);
+        give(push);
+      }
+    }
+
+    // Water and fire: explosions below the surface, and what strikes it hard,
+    // throw a plume of steam and mist off it; fire below it is out, and hisses
+    // for a moment.
+    template <class State>
+    void steamOffWater(State &state, scene::PhysicsFrame &frame, float metersPerUnit, const PathTracer &tracer) {
+      const float units = 1 / std::max(metersPerUnit, 1e-6f);
+      const uint32_t up = std::min(frame.upAxis, 2u);
+      const auto plume = [&](const float (&at)[3], float height, float radius, float energy) {
+        typename State::Plume made;
+        std::copy_n(at, 3, made.position);
+        made.position[up] = height;
+        made.radius = radius;
+        made.energy = energy;
+        made.group = (1ull << 62) + ++state.plumeSerial;
+        if (state.plumes.size() < 8)
+          state.plumes.push_back(made);
+      };
+      float height = 0;
+      for (auto &e : frame.explosions)
+        if (e.started && tracer.waterOver(e.position, std::max(e.radius * 1.5f, 3 * units), height)) {
+          const float depth = (height - e.position[up]) / std::max(e.radius, 1e-6f);
+          plume(e.position, height, e.radius * .45f, e.energy * std::max(1 - depth * .5f, .2f));
+        }
+      // (A ring as wide as a person is no bullet's.)
+      for (const auto &splash : frame.splashes)
+        if (splash.radius * metersPerUnit > .7f)
+          plume(splash.position, splash.position[up], splash.radius * 1.3f, std::min(splash.density, 1.5f));
+      std::function<void(const float (&)[3], float, uint64_t)> belongs;
+      state.steamSince += frame.seconds;
+      const auto emit = [&](const float (&at)[3], float radius, float density, float rise, uint64_t group) {
+        scene::VolumeSource v;
+        v.flags = REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT;
+        std::copy_n(at, 3, v.position);
+        v.velocity[up] = rise;
+        v.radius = radius;
+        v.density = density;
+        v.group = group;
+        frame.vapours.push_back(v);
+        state.steamSince = 0;
+        belongs(at, radius, group);
+      };
+      belongs = [&](const float (&at)[3], float radius, uint64_t group) {
+        auto g = std::find_if(frame.groups.begin(), frame.groups.end(),
+                              [&](const scene::SourceGroup &o) { return o.vapour && o.id == group; });
+        if (g == frame.groups.end()) {
+          scene::SourceGroup made;
+          made.id = group;
+          made.vapour = true;
+          for (int k = 0; k < 3; ++k)
+            made.min[k] = at[k] - radius, made.max[k] = at[k] + radius;
+          frame.groups.push_back(made);
+        }
+      };
+      for (auto &p : state.plumes) {
+        const float t = float(p.age / .7);
+        if (t < 1) {
+          // A column that climbs, and a skirt around its foot.
+          const float speed = (8 + 6 * std::sqrt(p.energy)) * units * (1 - .7f * t);
+          float at[3] = {p.position[0], p.position[1], p.position[2]};
+          for (int i = 0; i < 3; ++i) {
+            at[up] = p.position[up] + p.radius * (.3f + .9f * float(i) * (.4f + t));
+            emit(at, p.radius * (2.6f - .4f * float(i)), 1.5f * (1 - t * .7f), speed, p.group);
+          }
+          for (int i = 0; i < 6; ++i) {
+            const float angle = float(i) * 1.0472f + float(p.group % 7);
+            float ring[3] = {p.position[0], p.position[1], p.position[2]};
+            ring[up == 0 ? 1 : 0] += std::cos(angle) * p.radius * (1 + t);
+            ring[up == 2 ? 1 : 2] += std::sin(angle) * p.radius * (1 + t);
+            ring[up] += p.radius * .2f;
+            emit(ring, p.radius * 1.5f, .9f * (1 - t), speed * .25f, p.group);
+          }
+        }
+        belongs(p.position, p.radius * 2, p.group); // (its scene, while its mist is about)
+        p.age += frame.seconds;
+      }
+      std::erase_if(state.plumes, [](const auto &p) { return p.age > 8; });
+      // Fire under water: out.
+      std::vector<uint64_t> wet;
+      const auto drown = [&](scene::VolumeSource &source, bool burns) {
+        float surface = 0;
+        if (!burns || !tracer.waterOver(source.position, 20 * units, surface))
+          return false;
+        const auto [entry, fresh] = state.drowned.try_emplace(source.group, 0.);
+        if (std::find(wet.begin(), wet.end(), source.group) == wet.end())
+          entry->second += frame.seconds;
+        wet.push_back(source.group);
+        if (entry->second < 1.6 && surface - source.position[up] < 1.5f * units &&
+            std::count(wet.begin(), wet.end(), source.group) <= 8) {
+          float at[3] = {source.position[0], source.position[1], source.position[2]};
+          at[up] = surface + .15f * units;
+          emit(at, std::max(source.radius * 3, .7f * units), 1.4f * float(1 - entry->second / 1.6), 2.2f * units,
+               source.group ^ 1ull << 61);
+        }
+        return true;
+      };
+      std::erase_if(frame.flames, [&](auto &s) { return drown(s, true); });
+      std::erase_if(frame.sources, [&](auto &s) { return drown(s, s.flags & REMIXAPI_VOLUME_SOURCE_FIRE_EXT); });
+      if (state.drowned.size() > 256)
+        state.drowned.clear();
+      std::erase_if(state.drowned, [&](const auto &d) {
+        return std::none_of(frame.groups.begin(), frame.groups.end(), [&](const auto &g) { return g.id == d.first; });
+      });
+      frame.vapoursVisible |= state.steamSince < 8;
+    }
+#endif
   } // namespace
 
   void RemixNativeRuntime::destroyPhysics() {
@@ -335,12 +656,15 @@ namespace remix {
 #if !REMIX_HAS_FLOW
     publish.enabled = false;
 #endif
-    const auto frame = registry.publish(publish);
+    auto frame = registry.publish(publish);
 
     scene::FlowRender render;
     render.temperatureMax = p.temperatureMax;
-    render.smokeDensity = p.smokeDensity;
-    std::copy(std::begin(p.smokeColor), std::end(p.smokeColor), render.smokeColor);
+    for (size_t kind = 0; kind < render.media.size(); ++kind) {
+      auto &medium = render.media[kind];
+      medium.density = kind == 2 ? p.vapour.density : p.smokeDensity;
+      std::copy_n(kind == 2 ? p.vapour.color : p.smokeColor, 3, medium.colour);
+    }
     render.marchSteps = p.marchSteps;
     auto blast = [&](const float (&position)[3], float radius, float strength) {
       state.blasts.push_back({++state.blastSerial, {position[0], position[1], position[2]}, radius, strength});
@@ -418,21 +742,32 @@ namespace remix {
         std::fprintf(stderr, "[remix] Flow %s are off: %s\n", what, started.error.c_str());
       }
     };
-    const auto flames = frame.flameFrame();
+    if (p.waterSteam && p.vapour.enabled && traced)
+      steamOffWater(state, frame, settings.trace.sceneScale, *m_pathTracer);
+    const auto blasts = frame.smokeFrame(), flames = frame.flameFrame(), vapours = frame.vapourFrame();
     if (state.computeQueue != p.computeQueue) { // they start again on the other queue
       state.computeQueue = p.computeQueue;
-      state.starting = {}, state.firesStarting = {};
-      state.simulation.reset(), state.fires.reset();
+      state.starting = {}, state.firesStarting = {}, state.vapourStarting = {};
+      state.simulation.reset(), state.fires.reset(), state.vapour.reset();
     }
     if (publish.enabled) {
       start(state.simulation, state.starting, state.failed, !frame.empty(), p.maxBlocks, p.cellSize, "explosions");
       if (p.fire.enabled)
         start(state.fires, state.firesStarting, state.firesFailed, !flames.empty(), p.fire.maxBlocks, p.fire.cellSize,
               "fires");
+      // (Nobody waits for this one: what comes before it is ready is not shown.)
+      if (p.vapour.enabled && !state.vapour && !state.vapourFailed && (state.vapourStarting.valid() || !vapours.empty())) {
+        if (!state.vapourStarting.valid())
+          begin(state.vapourStarting, p.vapour.maxBlocks, p.vapour.cellSize);
+        start(state.vapour, state.vapourStarting, state.vapourFailed, false, p.vapour.maxBlocks, p.vapour.cellSize,
+              "vapour");
+      }
     }
     if (!p.fire.enabled)
       state.fires.reset(); // its memory with it
-    if (state.simulation || state.fires) {
+    if (!p.vapour.enabled)
+      state.vapour.reset();
+    if (state.simulation || state.fires || state.vapour) {
       // Flow writes its smoke where the tracer reads it.
       // (Each simulation has buffers of its own: they differ in size.)
       auto shared = [&](std::unique_ptr<FlowTargets> &buffers, bool used) -> physics::FlowTargetSource {
@@ -463,7 +798,7 @@ namespace remix {
                    ? std::min(p.stepsPerSecond, p.calmStepsPerSecond)
                    : p.stepsPerSecond;
       };
-      flow.stepsPerSecond = rate(frame);
+      flow.stepsPerSecond = rate(blasts);
       flow.smokeFade = p.smokeFade;
       flow.coolingRate = p.coolingRate;
       flow.buoyancy = p.buoyancy;
@@ -512,25 +847,35 @@ namespace remix {
         report.milliseconds += r.milliseconds;
       };
       // Both simulations' boxes share the frame's.
-      const bool both = state.simulation && state.fires && !frame.empty() && !flames.empty();
-      flow.maxBoxes = both ? scene::flowVolumeSlots / 2 : scene::flowVolumeSlots;
-      std::shared_ptr<const scene::FlowVolume> explosions, fires;
-      std::function<void()> stepExplosions, stepFires; // with copies of all they need
+      const int shown = int(state.simulation && !blasts.empty()) + int(state.fires && !flames.empty()) +
+                        int(state.vapour && !vapours.empty());
+      flow.maxBoxes = shown < 2 ? scene::flowVolumeSlots : shown == 2 ? scene::flowVolumeSlots / 2 : 2;
+      std::shared_ptr<const scene::FlowVolume> explosions, fires, vapour;
+      // What pushes the gas, for each simulation.
+      std::array<std::vector<physics::FlowPush>, 3> pushes;
+      if (p.push > 0 && shown)
+        gatherPushes(state, frame, m_raster, m_raster.cameraValid() ? eye.data() : nullptr, seconds, metersPerUnitFlow,
+                     upAxis, p.push, pushes);
+      const auto scene = [&](SiteSet &sites, size_t kind) {
+        auto out = sites.scene(p.collision);
+        out.pushes = std::move(pushes[kind]);
+        return out;
+      };
+      std::vector<std::function<void()>> steps; // with copies of all they need
       if (state.simulation) {
         std::vector<SiteRequest> wanted;
-        for (const auto &e : frame.explosions)
+        for (const auto &e : blasts.explosions)
           wanted.push_back({e.handle, {e.position[0], e.position[1], e.position[2]}, e.radius});
-        for (const auto &g : frame.groups)
-          if (!g.flame)
-            wanted.push_back(request(g, 1.5f));
+        for (const auto &g : blasts.groups)
+          wanted.push_back(request(g, 1.5f));
         state.sites.update(wanted, m_raster, state.bounds, frame.upAxis);
-        if (!frame.empty())
+        if (!blasts.empty())
           explosions = state.simulation->newest();
         count(state.simulation->report());
-        stepExplosions = [simulation = state.simulation.get(), frame, flow, site = state.sites.scene(p.collision),
-                          buffers = shared(state.targets, !frame.empty())] {
-          simulation->step(frame, flow, site, buffers);
-        };
+        steps.push_back([simulation = state.simulation.get(), blasts, flow, site = scene(state.sites, 0),
+                         buffers = shared(state.targets, !blasts.empty())] {
+          simulation->step(blasts, flow, site, buffers);
+        });
       }
       if (state.fires) {
         auto fire = flow;
@@ -562,19 +907,51 @@ namespace remix {
         if (!flames.empty())
           fires = state.fires->newest();
         count(state.fires->report());
-        stepFires = [simulation = state.fires.get(), flames, fire, site = state.fireSites.scene(p.collision),
-                     buffers = shared(state.fireTargets, !flames.empty())] {
+        steps.push_back([simulation = state.fires.get(), flames, fire, site = scene(state.fireSites, 1),
+                         buffers = shared(state.fireTargets, !flames.empty())] {
           simulation->step(flames, fire, site, buffers);
-        };
-      }
-      if (stepExplosions || stepFires)
-        state.steps.run([stepExplosions = std::move(stepExplosions), stepFires = std::move(stepFires)] {
-          if (stepExplosions)
-            stepExplosions();
-          if (stepFires)
-            stepFires();
         });
-      std::array volumes = {explosions, fires};
+      }
+      if (state.vapour) {
+        auto steam = flow;
+        steam.cellSize = p.vapour.cellSize;
+        steam.maxBlocks = p.vapour.maxBlocks;
+        // (Soft and slow: fewer steps show only where something stirs it.)
+        const bool stirred = !pushes[2].empty() ||
+                             std::any_of(state.plumes.begin(), state.plumes.end(), [](const auto &p) { return p.age < 1.5; });
+        steam.stepsPerSecond = stirred ? rate(vapours) : std::min(p.stepsPerSecond, p.calmStepsPerSecond);
+        steam.coolingRate = p.vapour.coolingRate;
+        steam.buoyancy = p.vapour.buoyancy;
+        steam.vorticity = p.vapour.vorticity;
+        steam.turbulence = p.vapour.turbulence;
+        steam.turbulenceSize = .5f;
+        steam.turbulenceSmoke = 1;
+        steam.smokeFade = p.vapour.fade;
+        steam.smokeDensity = p.vapour.density;
+        steam.vapourSmoke = p.vapour.smoke;
+        steam.dustWeight = 0;
+        steam.marked = true;
+        steam.temperatureScale = steam.temperatureContrast = 1;
+        steam.emission.scale = 0;
+        steam.maxBoxes = std::min(flow.maxBoxes, 4u);
+        std::vector<SiteRequest> wanted;
+        for (const auto &g : vapours.groups)
+          wanted.push_back(request(g, 1.f));
+        state.vapourSites.update(wanted, m_raster, state.bounds, frame.upAxis);
+        if (!vapours.empty())
+          vapour = state.vapour->newest();
+        count(state.vapour->report());
+        steps.push_back([simulation = state.vapour.get(), vapours, steam, site = scene(state.vapourSites, 2),
+                         buffers = shared(state.vapourTargets, !vapours.empty())] {
+          simulation->step(vapours, steam, site, buffers);
+        });
+      }
+      if (!steps.empty())
+        state.steps.run([steps = std::move(steps)] {
+          for (const auto &step : steps)
+            step();
+        });
+      std::array volumes = {explosions, fires, vapour};
       if (volumes != state.volumes) {
         state.volumes = std::move(volumes);
         ++state.version;
@@ -587,6 +964,10 @@ namespace remix {
       flags |= REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT;
     if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.fire.enabled && !state.firesFailed)
       flags |= REMIXAPI_PHYSICS_FLAME_SOURCES_EXT;
+    if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.vapour.enabled && !state.vapourFailed)
+      flags |= REMIXAPI_PHYSICS_VAPOUR_SOURCES_EXT;
+    if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.push > 0)
+      flags |= REMIXAPI_PHYSICS_PUSH_SOURCES_EXT;
 #endif
     if (flags && traced)
       flags |= REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT;

@@ -178,7 +178,7 @@ int main() {
     auto bad = good;
     bad.flags = 0;
     require(validateVolumeSource(bad), "A source without flags was accepted");
-    bad = good, bad.flags = 0x10;
+    bad = good, bad.flags = 0x4000;
     require(validateVolumeSource(bad), "An unknown source flag was accepted");
     bad = good, bad.radius = -1;
     require(validateVolumeSource(bad), "A negative source radius was accepted");
@@ -212,6 +212,31 @@ int main() {
     registry.emit(many.data(), 2);
     require(registry.publish(off).sources.empty(), "A disabled frame had sources");
     require(registry.publish(step(.1, 1)).sources.empty(), "Sources outlived their frame");
+  }
+  {
+    // Vapour, pushes and shots: each a list of its own, none of them smoke.
+    PhysicsRegistry registry;
+    remixapi_VolumeSourceEXT several[3] = {source(1, 7), source(2, 0), source(3, 0)};
+    several[0].flags = REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT;
+    several[1].flags = REMIXAPI_VOLUME_SOURCE_PUSH_EXT;
+    several[2].flags = REMIXAPI_VOLUME_SOURCE_SHOT_EXT;
+    require(registry.emit(several, 3) == REMIXAPI_ERROR_CODE_SUCCESS, "The new sources were refused");
+    remixapi_VolumeSourceShadeEXT shade{REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_SHADE_EXT, nullptr, 2};
+    several[0].pNext = &shade;
+    require(registry.emit(several, 1) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS, "A shade above 1 was taken");
+    shade.shade = .25f;
+    registry.emit(several, 1);
+    auto mixed = several[0];
+    mixed.flags |= REMIXAPI_VOLUME_SOURCE_SMOKE_EXT;
+    require(registry.emit(&mixed, 1) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS, "Vapour was taken as smoke too");
+    auto frame = registry.publish(step(.02));
+    require(frame.vapours.size() == 2 && frame.vapours[0].shade == 1 && frame.vapours[1].shade == .25f && frame.pushes.size() == 2 && frame.sources.empty() && frame.smokeFrame().empty(),
+            "The new sources went elsewhere");
+    require(frame.vapourFrame().groups.size() == 1 && frame.smokeFrame().groups.empty() && frame.flameFrame().groups.empty(),
+            "Vapour's group is not its own");
+    frame = registry.publish(step(.5));
+    require(frame.pushes.empty() && frame.vapoursVisible && !frame.vapourFrame().empty(), "Vapour went with its source");
+    require(registry.publish(step(1)).vapourFrame().empty(), "Vapour never went");
   }
   {
     // Flames: apart from the explosions' sources, their groups' bounds the

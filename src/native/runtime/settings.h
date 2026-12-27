@@ -103,6 +103,22 @@ namespace remix::config {
       float glow = 1.15f, contrast = 2.2f;
       bool operator==(const Fire &) const = default;
     } fire;
+    // Steam, mist and thin light smoke (VAPOUR): a third simulation, made when
+    // the first comes.
+    struct Vapour {
+      bool enabled = true;
+      float cellSize = .05f;    // metres
+      uint32_t maxBlocks = 768; // Flow's sparse blocks
+      float coolingRate = .8f, buoyancy = 2.2f, vorticity = 4, turbulence = 7, fade = .75f;
+      float smoke = 1.8f, density = 3; // a source's, of density 1; extinction per metre
+      float color[3] = {.86f, .88f, .9f};
+      bool operator==(const Vapour &) const = default;
+    } vapour;
+    // What moves through smoke and fire pushes it: the scene's things, the
+    // player, new explosions. 0: nothing does.
+    float push = 1;
+    // Explosions under water throw up a plume; fire that meets it goes out in steam.
+    bool waterSteam = true;
     bool operator==(const PhysicsSettings &) const = default;
   };
   // OpenXR stereo (runtime/xr_session.h, scene/stereo.h). The world is traced

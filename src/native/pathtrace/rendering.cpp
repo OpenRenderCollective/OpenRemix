@@ -960,7 +960,8 @@ namespace remix {
         frame.flowCells = flowCells->address;
         uint32_t boxes = 0;
         size_t first = 0; // the volume's first word in the buffer
-        for (const auto &volume : flow.volumes) {
+        for (size_t kind = 0; kind < flow.volumes.size(); ++kind) {
+          const auto &volume = flow.volumes[kind];
           if (!volume || volume->cells.empty())
             continue;
           if (copy) {
@@ -985,7 +986,11 @@ namespace remix {
           for (size_t i = 0; i < volume->boxes.size() && boxes < scene::flowVolumeSlots; ++i) {
             const auto &box = volume->boxes[i];
             const auto &glow = volume->glows[i];
-            auto &slot = frame.flowBoxes[boxes++];
+            auto &slot = frame.flowBoxes[boxes];
+            auto &medium = frame.flowMedia[boxes++];
+            medium[0] = kind == 2 ? -flow.media[kind].density : flow.media[kind].density; // (below 0: marked)
+            for (int c = 0; c < 3; ++c)
+              medium[1 + c] = std::clamp(flow.media[kind].colour[c], 0.f, 1.f);
             for (int a = 0; a < 3; ++a) {
               slot[0][a] = box.min[a], slot[1][a] = box.max[a];
               slot[3][a] = glow.power[a], slot[4][a] = glow.centre[a];
@@ -1012,14 +1017,13 @@ namespace remix {
         std::memcpy(&frame.flowConfig[2], &flow.temperatureMax, 4);
         const float metersPerUnit = options.sceneScale;
         std::memcpy(&frame.flowConfig[3], &metersPerUnit, 4);
-        frame.flowMedium[0] = flow.smokeDensity;
-        for (int c = 0; c < 3; ++c)
-          frame.flowMedium[1 + c] = std::clamp(flow.smokeColor[c], 0.f, 1.f);
+        std::copy_n(frame.flowMedia[0], 4, frame.flowMedium);
         for (uint32_t i = 0; i < scene::flowEmissionEntries; ++i)
           std::copy(flow.emission[i].begin(), flow.emission[i].end(), frame.flowEmission[i]);
         // The volume changes every simulation step: the scene with it.
         append(&flow.version, sizeof(flow.version));
         append(frame.flowBoxes, sizeof(frame.flowBoxes[0]) * boxes);
+        append(frame.flowMedia, sizeof(frame.flowMedia[0]) * boxes);
       }
       append(frame.flowConfig, sizeof(frame.flowConfig));
     }

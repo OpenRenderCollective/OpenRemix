@@ -614,6 +614,23 @@ namespace remix::ui {
       ImGui::PopID();
     }
     ImGui::SeparatorText("Look");
+    Checkbox("Steam and light smoke", &physics.vapour.enabled);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("The game's steam, chimneys and lasting smoke, simulated apart from the explosions");
+    if (physics.vapour.enabled) {
+      ImGui::PushID("vapour");
+      SliderFloat("Amount", &physics.vapour.smoke, 0.f, 5.f, "%.2f");
+      SliderFloat("Thickness", &physics.vapour.density, 0.f, 10.f, "%.2f /m");
+      SliderFloat("Fade", &physics.vapour.fade, 0.f, 4.f, "%.2f");
+      SliderFloat("Lift", &physics.vapour.buoyancy, 0.f, 20.f, "%.2f");
+      SliderFloat("Turbulence", &physics.vapour.turbulence, 0.f, 40.f, "%.1f m/s2");
+      ColorEdit3("Colour", physics.vapour.color, ImGuiColorEditFlags_Float);
+      Checkbox("Water throws steam", &physics.waterSteam);
+      ImGui::PopID();
+    }
+    SliderFloat("Things push smoke", &physics.push, 0.f, 4.f, "%.2f");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Props, people, the player, explosions and shots move smoke and fire; 0: nothing does");
     SliderFloat("Smoke density", &physics.smokeDensity, 0.f, 10.f, "%.2f /m");
     ColorEdit3("Smoke colour", physics.smokeColor, ImGuiColorEditFlags_Float);
     SliderFloat("Fire brightness", &physics.emissionScale, 0.f, 400.f, "%.1f", ImGuiSliderFlags_Logarithmic);

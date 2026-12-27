@@ -39,6 +39,7 @@ namespace remix::physics {
     constexpr uint64_t emitterLuid = 1ull << 40;
     // The frame's volume sources, by their place in the frame's list.
     constexpr uint64_t sourceLuid = 1ull << 56;
+    constexpr uint64_t pushLuid = 1ull << 57;
   } // namespace
 
   // REMIX_FLOW_PROFILE=1: Flow's own GPU times by pass, which the renderer's
@@ -96,6 +97,7 @@ namespace remix::physics {
     uint32_t maxLocations = 0;
     uint64_t room = 0; // bricks a target has room for
     std::vector<uint64_t> held; // the targets Flow has the memory of
+    std::vector<FlowPush> shots; // of frames without a step
     int draining = 0; // empty steps left, which let the memory of what is over go
     double time = 0, owed = 0; // owed: seconds since the last step
     uint64_t version = 0, flushed = 0, decoded = 0;
@@ -343,6 +345,9 @@ namespace remix::physics {
     const double steps = std::max(std::floor(owed / stepSeconds + 1e-3), s.idle ? 1.0 : 0.0);
     if (steps < 1) {
       s.owed = owed;
+      for (const auto &push : scene.pushes)
+        if (push.once && s.shots.size() < 256)
+          s.shots.push_back(push);
       return newest();
     }
     s.owed = std::max(owed - steps * stepSeconds, 0.0);
@@ -421,7 +426,16 @@ namespace remix::physics {
     exported.smokeExtinction = settings.smokeDensity / unitsPerMeter;
     exported.toSun = {settings.toSun[0], settings.toSun[1], settings.toSun[2]};
     exported.up = {up[0], up[1], up[2]};
-    exported.fuelDarkening = std::max(settings.fuelDarkening, 0.f);
+    exported.fuelDarkening = settings.marked ? -1.f : std::max(settings.fuelDarkening, 0.f);
+    if (settings.marked) {
+      advection.burnPerTemp = 0;
+      // (By a share a second, which keeps the mark's: `fade` takes as much from all.)
+      advection.smoke.damping = advection.smoke.fade;
+      advection.smoke.fade = .02f;
+      advection.fuel = advection.smoke;
+      advection.fuel.fade = 0;
+      exported.temperatureThreshold = 1e6f;
+    }
     exported.glowContrast = std::max(settings.temperatureContrast, .01f);
     exported.glowScale = settings.temperatureScale;
     exported.glowMaximum = settings.emission.temperatureMax;
@@ -594,7 +608,41 @@ namespace remix::physics {
         p.smoke = settings.spriteSmoke * density;
         p.coupleRateSmoke = 5;
       }
+      if (src.flags & REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT) {
+        p.smoke = settings.vapourSmoke * density;
+        p.temperature = settings.vapourHeat;
+        p.fuel = settings.marked ? p.smoke * std::clamp(1 - src.shade, 0.f, 1.f) : 0.f;
+        p.coupleRateSmoke = p.coupleRateTemperature = 6;
+        p.coupleRateFuel = settings.marked ? 6.f : 0.f;
+        p.coupleRateVelocity = speed > layer.densityCellSize ? 10.f : 0.f;
+      }
     }
+    // What moves through the gas, or beside it (none of it makes room of its own).
+    uint64_t pushed = 0;
+    const auto push = [&](const FlowPush &from) {
+      spheres.push_back(NvFlowEmitterSphereParams_default);
+      auto &p = spheres.back();
+      p.luid = pushLuid + pushed++;
+      p.velocityIsWorldSpace = NV_FLOW_TRUE;
+      p.allocationScale = 0;
+      p.multisample = NV_FLOW_TRUE;
+      for (int k = 0; k < 3; ++k) {
+        (&p.position.x)[k] = from.position[k] * unitsPerWorld;
+        (&p.velocity.x)[k] = from.velocity[k] * unitsPerWorld;
+      }
+      p.radius = std::max(from.radius * unitsPerWorld, layer.densityCellSize);
+      p.temperature = p.fuel = p.smoke = p.divergence = 0;
+      p.coupleRateTemperature = p.coupleRateFuel = p.coupleRateDivergence = 0;
+      p.coupleRateSmoke = from.cut ? 480.f : 0.f; // (all of it, in one step)
+      if (settings.marked)
+        p.coupleRateFuel = p.coupleRateSmoke;
+      p.coupleRateVelocity = 60 * std::clamp(from.firm, 0.f, 1.f);
+    };
+    for (const auto &shot : s.shots)
+      push(shot);
+    s.shots.clear();
+    for (const auto &one : scene.pushes)
+      push(one);
 
     if (profile) {
       if (s.version == 0) {

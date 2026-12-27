@@ -3,6 +3,7 @@
 
 #include <array>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace remix {
@@ -53,7 +54,21 @@ namespace remix::scene {
     WaterFrame update(NativeResources &resources, const float eye[3], uint32_t up, float metersPerUnit,
                       bool spray = false, const float *clip = nullptr);
 
+    // The water over a place: its surface's height, where `p` lies below it by
+    // up to `deep`. Any thread; what the last find saw.
+    bool surfaceOver(const float p[3], float deep, float &height) const;
+
   private:
+    struct Sheet {
+      float height = 0;
+      std::vector<std::array<float, 6>> triangles;
+    };
+    struct Sheets {
+      uint32_t up = 2;
+      std::vector<Sheet> all;
+    };
+    mutable std::mutex m_sheetLock;
+    std::shared_ptr<const Sheets> m_sheets;
     struct Group { // level triangles of one material at one height
       const Material *material = nullptr;
       Draw draw; // of the first

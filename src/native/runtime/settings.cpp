@@ -817,6 +817,21 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.physics.flow.fire.contrast", FIELD(physics.fire.contrast), 0.5, 4));
         result.push_back(scalar("rtx.native.physics.flow.fire.sourceScale", FIELD(physics.fire.sourceScale), 0.1, 3));
         result.push_back(scalar("rtx.native.physics.flow.fire.flicker", FIELD(physics.fire.flicker), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.enabled", FIELD(physics.vapour.enabled), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.cellSize", FIELD(physics.vapour.cellSize), 0.01, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.maxBlocks", FIELD(physics.vapour.maxBlocks), 64, 16384));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.coolingRate", FIELD(physics.vapour.coolingRate), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.buoyancy", FIELD(physics.vapour.buoyancy), 0, 40));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.vorticity", FIELD(physics.vapour.vorticity), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.turbulence", FIELD(physics.vapour.turbulence), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.fade", FIELD(physics.vapour.fade), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.smoke", FIELD(physics.vapour.smoke), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.density", FIELD(physics.vapour.density), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.color.r", FIELD(physics.vapour.color[0]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.color.g", FIELD(physics.vapour.color[1]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.color.b", FIELD(physics.vapour.color[2]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.push", FIELD(physics.push), 0, 4));
+        result.push_back(scalar("rtx.native.physics.flow.waterSteam", FIELD(physics.waterSteam), 0, 1));
         result.push_back({"rtx.hideInstanceTextures",
             [](const Settings &s) {
               std::string text;

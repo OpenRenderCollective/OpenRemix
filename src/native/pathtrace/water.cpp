@@ -61,6 +61,10 @@ namespace remix {
     };
   } // namespace
 
+  bool PathTracer::waterOver(const float p[3], float deep, float &height) const {
+    return m_gpu->waterBodies.surfaceOver(p, deep, height);
+  }
+
   bool PathTracer::Gpu::waterPipeline() {
     auto &w = water;
     if (w.simulate || w.failed)

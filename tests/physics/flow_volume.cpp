@@ -2,6 +2,7 @@
 // and their maps, glows and refusing what is cut short; and the
 // scene around an explosion (physics/flow_scene.h).
 #include "physics/flow_scene.h"
+#include "physics/flow_movers.h"
 #include "physics/flow_volume.h"
 #include <cmath>
 #include <cstdio>
@@ -188,6 +189,47 @@ int main() {
     require(!flowCalm(frame, eye, clip, 30), "A burning fire was calm");
     frame.groups[0].idle = 2;
     require(flowCalm(frame, eye, clip, 30), "A fire that is out was lively");
+  }
+  {
+    // What moves pushes: a pole as balls along it, a body as one a bone.
+    FlowBounds pole;
+    pole.min[0] = -40, pole.max[0] = 40, pole.min[1] = pole.min[2] = -4, pole.max[1] = pole.max[2] = 4;
+    const auto rod = rigidBody(pole);
+    require(rod.balls.size() == 4 && rod.balls[0].centre[0] < -30 && rod.balls[3].centre[0] > 30, "A pole was no row of balls");
+    float still[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, moved[16];
+    std::copy_n(still, 16, moved);
+    moved[13] = 1; // 1 unit in 10 ms, 0.0254 m each: 2.5 m/s
+    FlowMovers movers;
+    const auto frame = [&](const float *model) {
+      movers.begin(.01, .0254f);
+      movers.add(5, rod, model, nullptr, 0);
+      return movers.end(8);
+    };
+    require(frame(still).empty() && frame(still).empty(), "A thing at rest pushed");
+    const auto pushing = frame(moved);
+    require(pushing.size() == 4 && pushing[0].velocity[1] > 15 && approx(pushing[0].velocity[0], 0, 1e-3f), "A moving thing did not push");
+    moved[13] = 4000;
+    require(frame(moved).empty(), "A thing put elsewhere pushed");
+    // Two bones, of which one moves.
+    std::vector<float> places, weights;
+    std::vector<uint32_t> bones;
+    for (int i = 0; i < 40; ++i) {
+      places.insert(places.end(), {float(i % 5), float(i / 5 % 4), i < 20 ? 0.f : 60.f});
+      weights.push_back(1), bones.push_back(i < 20 ? 0 : 1);
+    }
+    const auto person = skinnedBody(places.data(), 3, 40, weights.data(), bones.data(), 1);
+    require(person.balls.size() == 2 && person.balls[1].centre[2] > 50, "A body's bones were not told apart");
+    float pose[32];
+    std::copy_n(still, 16, pose), std::copy_n(still, 16, pose + 16);
+    const auto walk = [&] {
+      movers.begin(.01, .0254f);
+      movers.add(6, person, still, pose, 2);
+      return movers.end(8);
+    };
+    walk();
+    pose[16 + 12] = 1;
+    const auto limb = walk();
+    require(limb.size() == 1 && limb[0].position[2] > 50, "The bone at rest pushed, or the other did not");
   }
   std::puts("flow volume ok");
 }

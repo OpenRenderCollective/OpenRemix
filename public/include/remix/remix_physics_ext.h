@@ -47,6 +47,11 @@ typedef uint64_t remixapi_ExplosionHandleEXT; // 0: none
 #define REMIXAPI_PHYSICS_SPLATTERS_EXT 0x10u
 // SPLATTER_CANVASES: and blood on the host's own meshes (SPLATTER_CANVAS).
 #define REMIXAPI_PHYSICS_SPLATTER_CANVASES_EXT 0x20u
+// VAPOUR_SOURCES: volume sources take REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT
+// (rtx.native.physics.flow.vapour.enabled). PUSH_SOURCES: and PUSH and SHOT
+// (rtx.native.physics.flow.push).
+#define REMIXAPI_PHYSICS_VAPOUR_SOURCES_EXT 0x40u
+#define REMIXAPI_PHYSICS_PUSH_SOURCES_EXT 0x80u
 
 #define REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT ((remixapi_StructType)0x7fff1051)
 typedef struct remixapi_PhysicsCapabilitiesEXT {
@@ -99,6 +104,18 @@ typedef struct remixapi_ExplosionInfoEXT {
 // here (a bullet): passed once, it leaves a ring of waves. radius is the
 // hole's; density its force. Alone, without the other flags.
 #define REMIXAPI_VOLUME_SOURCE_SPLASH_EXT 0x8u
+// VAPOUR: steam, mist, thin light smoke (density: its opacity). Simulated
+// apart from the explosions, white (rtx.native.physics.flow.vapour.*): it
+// rises, spreads and is soon gone. Alone, without the other flags.
+#define REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT 0x10u
+// PUSH: adds nothing, and moves the smoke and fire within the sphere along
+// with `velocity`; density: how firmly (1: they take it on at once). What the
+// scene holds pushes them by itself (rtx.native.physics.flow.push): this is
+// for what it does not. SHOT: something small went from `position` by
+// `velocity` (units, its whole way) at once, and cuts through them. radius:
+// its wake's. Passed once. Each alone, without the other flags.
+#define REMIXAPI_VOLUME_SOURCE_PUSH_EXT 0x20u
+#define REMIXAPI_VOLUME_SOURCE_SHOT_EXT 0x40u
 
 #define REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_EXT ((remixapi_StructType)0x7fff1053)
 typedef struct remixapi_VolumeSourceEXT {
@@ -114,6 +131,16 @@ typedef struct remixapi_VolumeSourceEXT {
   // group once, keeping its smoke out of walls. 0: the source alone.
   uint64_t group;
 } remixapi_VolumeSourceEXT;
+
+// Of a VAPOUR source, in its pNext chain: how light it is (its albedo as a
+// share of the vapour's colour; without this, 1). Below 1 it is smoke: a
+// chimney's, a smouldering wreck's.
+#define REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_SHADE_EXT ((remixapi_StructType)0x7fff1055)
+typedef struct remixapi_VolumeSourceShadeEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  float shade; // 0..1
+} remixapi_VolumeSourceShadeEXT;
 
 // Blood thrown by a hit: drops fly from `origin`, splatter over the still
 // surfaces they meet, run and dry. It lies on the static scene only

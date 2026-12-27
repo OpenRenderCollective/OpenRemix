@@ -169,9 +169,10 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 reliefDepth, reliefParams, reliefShell;
   uint64_t flowCells, flowLight; // Flow's fire and smoke (flow_volume.glsl): every box's brick map and bricks; the volumetrics' cells that light the smoke (0: none)
   uvec4 flowConfig; // boxes (0: none), march steps, the emission table's top temperature, metres per world unit (floats as bits)
-  vec4 flowMedium; // extinction per metre at density 1, the smoke's albedo (rgb)
+  vec4 flowMedium; // the first box's of flowMedia
   vec4 flowBoxes[40]; // 5 per box: minimum (w: bricks along x, bits), maximum (w: along y), (bricks along z, the map's first word; box 0: flowLight's cell size, cells a side | levels << 16) as bits, fire power (w: unorm2x16 of contrast / 8, mean smoke / 16), fire centre (w: spread)
   vec4 flowEmission[16]; // temperature to radiance: rgb, w temperature
+  vec4 flowMedia[8]; // each box's smoke: extinction per metre at density 1, albedo (rgb)
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;

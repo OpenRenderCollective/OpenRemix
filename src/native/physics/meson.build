@@ -8,7 +8,7 @@ if flow_enabled
   # The volume's CPU side (bricks to boxes): no Flow, so tests link it alone.
   # Optimized in debug builds too: its loops over every cell at -O0 cost
   # milliseconds a frame.
-  flow_volume_library = static_library('remix_flow_volume', 'flow_volume.cpp', 'flow_scene.cpp',
+  flow_volume_library = static_library('remix_flow_volume', 'flow_volume.cpp', 'flow_scene.cpp', 'flow_movers.cpp',
     include_directories : physics_includes, override_options : ['optimization=2'],
     cpp_args : cpp.get_supported_arguments('-Wno-missing-field-initializers'),
     gnu_symbol_visibility : 'hidden', pic : true)

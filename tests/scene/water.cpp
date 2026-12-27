@@ -73,6 +73,14 @@ int main() {
     WaterBodies bodies;
     const float eye[3] = {500, 500, -100};
     const auto frame = bodies.update(resources, eye, 2, metersPerUnit);
+    float height = 0;
+    const float below[3] = {500, 500, -200}, above[3] = {500, 500, -100}, island[3] = {1500, 1500, -200},
+                pooled[3] = {4300, 100, 0};
+    require(bodies.surfaceOver(below, 100, height) && height == -160, "The surface over a place under water was not found");
+    require(!bodies.surfaceOver(below, 30, height), "Water too far above counted");
+    require(!bodies.surfaceOver(above, 100, height), "A place above the water was under it");
+    require(!bodies.surfaceOver(island, 100, height), "There was water over an island");
+    require(bodies.surfaceOver(pooled, 100, height) && height == 40, "The pool was not found");
     int found = 0;
     const WaterBody *big = nullptr;
     for (const auto &body : frame.bodies)

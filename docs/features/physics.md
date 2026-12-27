@@ -9,10 +9,10 @@ simulation; the host asks for explosions through `remix_physics_ext.h`.
 
 | Call | |
 |---|---|
-| `remixapi_GetPhysicsCapabilitiesEXT` | `FLOW_VOLUMES`: explosions are simulated. `TRACED_VOLUMES`: the path tracer draws them (raster draws only their light). `FLAME_SOURCES`: steady fires are simulated too. `maxExplosions`. |
+| `remixapi_GetPhysicsCapabilitiesEXT` | `FLOW_VOLUMES`: explosions are simulated. `TRACED_VOLUMES`: the path tracer draws them (raster draws only their light). `FLAME_SOURCES`: steady fires are simulated too. `VAPOUR_SOURCES`, `PUSH_SOURCES`: so are steam and light smoke, and what moves them. `maxExplosions`. |
 | `remixapi_CreateExplosionEXT` | Starts an explosion at the next frame: position, radius (the fireball's reach), energy 0.1–10 (1: a grenade), duration 0.02–2 s (0: 0.15), smoke 0–4, inherited velocity, seed; flags `NO_LIGHT`, `NO_SMOKE`, `UNDERWATER`, `SOURCES`. The handle out may be null: explosions end by themselves. |
 | `remixapi_DestroyExplosionEXT` | Stops the source at once; its smoke lingers and fades as any other's. |
-| `remixapi_EmitVolumeSourcesEXT` | This frame's volume sources: the game's own fire and smoke sprites (centre, half size, velocity, density 0–4; `FIRE`, `SMOKE`; a host group id), each emitting for one step. An explosion created with `SOURCES` adds only what the sprites lack (the dust along the ground, the light, the scene's collision). `FLAME` alone: the base of a fire that goes on burning (see Fires). |
+| `remixapi_EmitVolumeSourcesEXT` | This frame's volume sources: the game's own fire and smoke sprites (centre, half size, velocity, density 0–4; `FIRE`, `SMOKE`; a host group id), each emitting for one step. An explosion created with `SOURCES` adds only what the sprites lack (the dust along the ground, the light, the scene's collision). `FLAME` alone: the base of a fire that goes on burning (see Fires). `VAPOUR` alone: steam and light smoke, as dark as a `remixapi_VolumeSourceShadeEXT` in its chain says. `PUSH`, `SHOT` alone: what moves smoke, and what flies through it (see What moves smoke). |
 | `remixapi_GetPhysicsStatisticsEXT` | Live, requested and dropped explosions; Flow's blocks, the volume's bytes, latency in frames, the step's CPU time. |
 
 Units are the scene's; `rtx.native.pathtrace.sceneScale` gives metres per
@@ -134,15 +134,55 @@ switches itself off and says why in the log; rendering goes on.
 | `sourceScale`, `flicker` | 0.7, 0.7 | A source's sphere over its radius, and how unevenly it burns. |
 | `glow`, `contrast` | 1.15, 2.2 | The temperatures on the emission table, and how much the hottest gas stands out. |
 
+### `rtx.native.physics.flow.vapour.` and more
+
+| Setting | Default | |
+|---|---|---|
+| `vapour.enabled` | 1 | Simulate steam and light smoke (the `VAPOUR_SOURCES` capability). |
+| `vapour.cellSize`, `vapour.maxBlocks` | 0.05, 768 | Metres a cell, Flow's sparse blocks at most. |
+| `vapour.smoke`, `vapour.density`, `vapour.color` | 1.8, 3, white | A source's smoke at density 1, its extinction per metre, its albedo. |
+| `vapour.fade`, `vapour.coolingRate`, `vapour.buoyancy`, `vapour.vorticity`, `vapour.turbulence` | 0.75, 0.8, 2.2, 4, 7 | As the explosions'; `fade` is a share a second. |
+| `push` | 1 | How firmly things push smoke and fire; 0: nothing does. |
+| `waterSteam` | 1 | Water throws plumes and puts out fire (see Water and fire). |
+
 The developer panel's Sky & effects tab has a **Physics** section with these,
 the statistics and an **Explode** button (an explosion in front of the camera).
+
+## Steam and light smoke
+
+`VAPOUR` sources feed a third simulation, made when the first one comes (what
+comes in the third of a second before it is ready is not shown). Nothing in it
+burns, so Flow's fuel channel carries how dark the smoke is: the brick export
+tells fuel over smoke in place of the temperature, and the march shades from
+the vapour's colour towards black by it. White steam and a chimney's grey share
+one grid. It steps at `calmStepsPerSecond` unless something stirs it.
+
+## What moves smoke
+
+While there is smoke or fire, `runtime/physics.cpp` (gatherPushes) hands each
+simulation up to 64 balls that take the gas in them along and add none:
+
+- what moves in the scene: opaque dynamic draws, as a few balls along their
+  longest side, or one for each larger bone (`physics/flow_movers.cpp`), at the
+  speed their transforms change. The host does nothing for this;
+- whoever holds the camera;
+- a new explosion, outwards, where smoke of another was there before;
+- the host's `PUSH` sources.
+
+A `SHOT` clears a channel along its way, which stays open for a fifth of a second.
+
+## Water and fire
+
+With the traced water (`docs/features/water-waves.md`), an explosion under the
+surface, or a splash wider than 0.7 m, throws a column of vapour off it; fire
+below the surface is out, and steams for a moment (steamOffWater).
 
 ## Testing
 
 - `tests/scene/physics.cpp`: validation, lifetimes, budgets, sources, flames
-  and groups, the emission table.
+  and groups, vapour, pushes and shots, the emission table.
 - `tests/physics/flow_volume.cpp`: boxes and their maps, glows, cut readbacks, the
-  scene's triangles.
+  scene's triangles, calm steps, moving bodies.
 - `samples/remix-cornell`: `FIRE=1` keeps a fire burning on the floor. `EXPLODE=N` starts an explosion on the floor at
   frame N and prints the statistics; `REMIX_FLOW_PROFILE=1` prints the
   step's CPU phases and each gathered site. It also writes

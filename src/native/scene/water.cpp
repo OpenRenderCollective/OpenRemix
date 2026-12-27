@@ -96,6 +96,42 @@ namespace remix::scene {
         for (const auto &draw : entry.records)
           add(draw);
       });
+    auto sheets = std::make_shared<Sheets>();
+    sheets->up = up;
+    for (const auto &group : m_groups)
+      sheets->all.push_back({group.height, group.triangles});
+    std::lock_guard lock(m_sheetLock);
+    m_sheets = std::move(sheets);
+  }
+
+  bool WaterBodies::surfaceOver(const float p[3], float deep, float &height) const {
+    std::shared_ptr<const Sheets> sheets;
+    {
+      std::lock_guard lock(m_sheetLock);
+      sheets = m_sheets;
+    }
+    if (!sheets)
+      return false;
+    uint32_t flat[2];
+    axes(sheets->up, flat);
+    const float x = p[flat[0]], y = p[flat[1]], z = p[sheets->up];
+    bool found = false;
+    for (const auto &sheet : sheets->all) {
+      if (sheet.height <= z || sheet.height > z + deep || (found && sheet.height > height))
+        continue;
+      for (const auto &t : sheet.triangles) {
+        const auto side = [&](int a, int b) {
+          return (t[b * 2] - t[a * 2]) * (y - t[a * 2 + 1]) - (t[b * 2 + 1] - t[a * 2 + 1]) * (x - t[a * 2]);
+        };
+        const float s0 = side(0, 1), s1 = side(1, 2), s2 = side(2, 0);
+        if ((s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0)) {
+          found = true;
+          height = sheet.height;
+          break;
+        }
+      }
+    }
+    return found;
   }
 
   void WaterBodies::cover(const Group &group, float metersPerUnit, WaterBody &body) {

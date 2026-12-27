@@ -341,8 +341,10 @@ namespace remix::trace::detail {
     // Physics effects (scene::FlowRender, flow_volume.glsl): Flow's fire and
     // smoke. flowCells: every box's brick map and bricks (scene::FlowVolumeBox).
     // flowConfig: boxes (0: none), most march steps, the emission table's
-    // top temperature and metres per world unit (float bits). flowMedium:
-    // extinction per metre at density 1, the smoke's albedo (rgb). flowBoxes:
+    // top temperature and metres per world unit (float bits). flowMedia: each
+    // box's extinction per metre at density 1, and its smoke's albedo (rgb;
+    // flowMedium: the first box's). Extinction below 0: its magnitude, and the
+    // box's temperatures are how dark its smoke is (0 to 1), not heat. flowBoxes:
     // per box its minimum (w: bricks along x, bits), maximum (w: along y),
     // (bricks along z, the map's first word, 0, 0) as bits, its fire's power
     // (rgb, per steradian; w: a unorm2x16 of the contrast / 8 and the mean smoke / 16) and
@@ -357,13 +359,14 @@ namespace remix::trace::detail {
     float flowMedium[4] = {};
     alignas(16) float flowBoxes[scene::flowVolumeSlots][5][4] = {};
     float flowEmission[scene::flowEmissionEntries][4] = {};
+    float flowMedia[scene::flowVolumeSlots][4] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
                 offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
                 offsetof(Frame, flowCells) == 3456 + volumeShaftSlots * 80 + 144 &&
                 sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 144 + 16 + 32 + scene::flowVolumeSlots * 80 +
-                                     scene::flowEmissionEntries * 16);
+                                     scene::flowEmissionEntries * 16 + scene::flowVolumeSlots * 16);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, waterField) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -938,7 +941,7 @@ namespace remix {
     std::unique_ptr<Buffer> flowCells;
     // The volumes this frame slot traces, whose bricks may lie in buffers that
     // Flow writes again once nobody holds them.
-    std::array<std::shared_ptr<const scene::FlowVolume>, 2> flowVolumes;
+    std::array<std::shared_ptr<const scene::FlowVolume>, 3> flowVolumes;
     std::vector<uint32_t> flowMaps; // scratch
     uint64_t flowCellsVersion = ~0ull;
     // The IES profiles (NativeResources::iesProfiles) the buffer holds.
@@ -1474,7 +1477,7 @@ namespace remix {
       std::vector<uint64_t> bloodReported;
       std::unique_ptr<Buffer> table, uniform, scratch, topScratch, sheetMaterials, instances[3], woundVertices,
           flowCells;
-      std::array<std::shared_ptr<const scene::FlowVolume>, 2> flowVolumes;
+      std::array<std::shared_ptr<const scene::FlowVolume>, 3> flowVolumes;
       uint64_t flowCellsVersion = ~0ull;
       uint64_t combinedPrefix = 0; // Tlas::prefix of the combined TLAS's instances
       std::unique_ptr<Buffer> tableUpload;

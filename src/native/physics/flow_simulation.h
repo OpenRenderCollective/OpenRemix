@@ -51,6 +51,18 @@ namespace remix::physics {
     // (unit, world), extinction per metre at smoke density 1.
     float toSun[3] = {0, 0, 1};
     float smokeDensity = 3.5f;
+    // Vapour sources: the smoke, and the warmth that lifts it, of one of density 1.
+    float vapourSmoke = 1.f, vapourHeat = 1.f;
+    bool marked = false; // nothing burns: fuel is how dark the smoke is, told in place of its heat
+  };
+
+  // Something that moves the gas and adds none.
+  struct FlowPush {
+    float position[3] = {}, velocity[3] = {}; // world units, and those a second
+    float radius = 1;                         // world units
+    float firm = 1;                           // 0..1: how much of the velocity the gas takes on in a step
+    bool cut = false;                         // the smoke in its way is gone (a shot)
+    bool once = false;                        // of this frame alone: kept for the next step
   };
 
   // The scene around the explosions (runtime/physics.cpp): the triangles
@@ -64,6 +76,7 @@ namespace remix::physics {
     const FlowTriangles *collision = nullptr;
     uint64_t collisionVersion = 0;
     std::vector<FlowSite> sites;
+    std::vector<FlowPush> pushes;
     float ground(uint64_t handle) const {
       for (const auto &s : sites)
         if (s.handle == handle)
