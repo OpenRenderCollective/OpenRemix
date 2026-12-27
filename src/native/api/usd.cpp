@@ -53,7 +53,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetTextureReaderEXT(const rem
 #if REMIX_HAS_USD
   try {
     std::lock_guard lock(remix::api::g_apiMutex);
-    if (remix::api::g_runtime.isInitialized())
+    if (reader && remix::api::g_runtime.isInitialized())
       return REMIXAPI_ERROR_CODE_ALREADY_EXISTS;
     return remix::scene::setTextureReader(reader);
   } catch (...) {
