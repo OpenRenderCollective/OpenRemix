@@ -1,6 +1,7 @@
 #include "api/state.h"
 #include <remix/remix_usd_ext.h>
 #if REMIX_HAS_USD
+#include "scene/packages.h"
 #include "usd/mods.h"
 #include "usd/submission.h"
 #include <atomic>
@@ -48,6 +49,21 @@ namespace {
 } // namespace
 #endif
 extern "C" {
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetTextureReaderEXT(const remixapi_TextureReaderEXT *reader) {
+#if REMIX_HAS_USD
+  try {
+    std::lock_guard lock(remix::api::g_apiMutex);
+    if (remix::api::g_runtime.isInitialized())
+      return REMIXAPI_ERROR_CODE_ALREADY_EXISTS;
+    return remix::scene::setTextureReader(reader);
+  } catch (...) {
+    return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+  }
+#else
+  (void)reader;
+  return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
+#endif
+}
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_LoadUSDSceneEXT(const remixapi_USDLoadOptionsEXT *options,
                                                                    remixapi_USDSceneHandleEXT *handle) {
   if (handle)
