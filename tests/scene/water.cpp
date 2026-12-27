@@ -76,7 +76,8 @@ int main() {
     float height = 0;
     const float below[3] = {500, 500, -200}, above[3] = {500, 500, -100}, island[3] = {1500, 1500, -200},
                 pooled[3] = {4300, 100, 0};
-    require(bodies.surfaceOver(below, 100, height) && height == -160, "The surface over a place under water was not found");
+    require(bodies.surfaceOver(below, 100, height) && height == -160,
+            "The surface over a place under water was not found");
     require(!bodies.surfaceOver(below, 30, height), "Water too far above counted");
     require(!bodies.surfaceOver(above, 100, height), "A place above the water was under it");
     require(!bodies.surfaceOver(island, 100, height), "There was water over an island");

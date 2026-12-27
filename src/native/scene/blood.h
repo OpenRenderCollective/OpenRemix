@@ -20,7 +20,7 @@ namespace remix {
 namespace remix::scene {
   // A tile's texels a side: `bloodRim` on each side repeat what lies beside it.
   inline constexpr uint32_t bloodSide = 256, bloodRim = 4, bloodInner = bloodSide - 2 * bloodRim;
-  inline constexpr uint32_t bloodLevels = 6; // of its textures
+  inline constexpr uint32_t bloodLevels = 6;              // of its textures
   inline constexpr uint32_t bloodPainted = 2 * bloodSide; // its colour's texels a side
   inline constexpr size_t maxBloodCanvases = 128;
   inline constexpr uint32_t bloodFliers = 2048;
@@ -123,15 +123,15 @@ namespace remix::scene {
     double stirred = 0;           // when its blood last moved
     float millimetres = 2;        // a cell
     bool canvas = false;
-    uint64_t group = 0;           // tiles that blood may pass between run together
-    uint32_t seed = 0;            // of its surface's grain
-    float grain[4] = {0, 0, 0, 1};  // its first cell on its plane; the way blood ran there first
-    float foot[4] = {0, 0, 1, 0};   // blood.comp Job
+    uint64_t group = 0;            // tiles that blood may pass between run together
+    uint32_t seed = 0;             // of its surface's grain
+    float grain[4] = {0, 0, 0, 1}; // its first cell on its plane; the way blood ran there first
+    float foot[4] = {0, 0, 1, 0};  // blood.comp Job
     std::vector<BloodFeed> feeds;
   };
   struct BloodFrame {
-    double now = 0;        // seconds
-    uint64_t cleared = 0;  // counts clearings
+    double now = 0;       // seconds
+    uint64_t cleared = 0; // counts clearings
     std::vector<BloodTile> tiles;
     // Drops landing since the renderer last took any (BloodPatches::taken).
     struct Landing {
@@ -181,12 +181,12 @@ namespace remix::scene {
       uint64_t plane = 0, splatter = 0; // the last hit on it
       int32_t place[2] = {};
       Draw draw;
-      double going = -1; // since when it makes way
+      double going = -1;                         // since when it makes way
       std::shared_ptr<BloodTriangles> triangles; // the surfaces around, for the tiles it runs into
       Splatter hit;                              // whose blood it is
       uint32_t tried = 0;                        // where it cannot go on (BloodReport::wants)
       std::shared_ptr<BloodCanvas> canvas;
-      float footNormal[3] = {};                  // the floor's at its foot
+      float footNormal[3] = {}; // the floor's at its foot
     };
     // What a hit became, on a thread of its own.
     struct Site;
@@ -226,7 +226,7 @@ namespace remix::scene {
     std::shared_ptr<Material> m_flierMaterial;
     std::mutex m_reportLock;
     std::vector<BloodReport> m_reports;
-    bool m_full = false; // nearly as many tiles as may be
+    bool m_full = false;   // nearly as many tiles as may be
     double m_airborne = 0; // until when any drop flies
     size_t m_nextFlier = 0;
     uint64_t m_seen = 0, m_serial = 0, m_planeSerial = 0, m_landing = 0, m_cleared = 0, m_updates = 0;

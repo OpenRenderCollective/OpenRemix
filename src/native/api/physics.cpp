@@ -39,7 +39,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetPhysicsCapabilitiesEXT(rem
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateExplosionEXT(const remixapi_ExplosionInfoEXT *info,
-                                                                     remixapi_ExplosionHandleEXT *out) {
+                                                                      remixapi_ExplosionHandleEXT *out) {
   if (!info)
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   return physicsCall([&](auto &physics) { return physics.create(*info, out); });
@@ -60,14 +60,14 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetPhysicsStatisticsEXT(remix
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_EmitVolumeSourcesEXT(const remixapi_VolumeSourceEXT *sources,
-                                                                       uint32_t count) {
+                                                                        uint32_t count) {
   if (count && !sources)
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   return physicsCall([&](auto &physics) { return physics.emit(sources, count); });
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateSplatterEXT(const remixapi_SplatterInfoEXT *info,
-                                                                    remixapi_SplatterHandleEXT *out) {
+                                                                     remixapi_SplatterHandleEXT *out) {
   if (!info)
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   std::shared_ptr<remix::scene::BloodCanvas> canvas;
@@ -78,7 +78,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateSplatterEXT(const remix
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSplatterStateEXT(remixapi_SplatterHandleEXT splatter,
-                                                                      uint32_t *out) {
+                                                                       uint32_t *out) {
   if (!out)
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   return physicsCall([&](auto &physics) {
@@ -98,7 +98,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_ClearSplattersEXT(void) {
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSplatterMaterialEXT(remixapi_SplatterHandleEXT splatter,
-                                                                         remixapi_MaterialHandle *out) {
+                                                                          remixapi_MaterialHandle *out) {
   if (!out)
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   *out = nullptr;
@@ -112,13 +112,13 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSplatterMaterialEXT(remixa
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SplashSplatterEXT(remixapi_SplatterHandleEXT splatter, float u,
-                                                                    float v, float radius, float amount,
-                                                                    uint32_t seed, uint32_t flags) {
+                                                                     float v, float radius, float amount, uint32_t seed,
+                                                                     uint32_t flags) {
   return physicsCall([&](auto &physics) { return physics.splash(splatter, u, v, radius, amount, seed, flags); });
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_TurnSplatterEXT(remixapi_SplatterHandleEXT splatter, float downU,
-                                                                  float downV) {
+                                                                   float downV) {
   if (!std::isfinite(downU) || !std::isfinite(downV))
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   return physicsCall([&](auto &physics) {

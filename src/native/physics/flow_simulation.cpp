@@ -68,15 +68,20 @@ namespace remix::physics {
       if (++p.steps < 60)
         return;
       const char *folder = std::getenv("REMIX_CONFIG_DIR");
-      const std::string path = (folder ? std::string(folder) + "/" : std::string()) + "flow-" + std::to_string(p.number) + ".txt";
+      const std::string path =
+          (folder ? std::string(folder) + "/" : std::string()) + "flow-" + std::to_string(p.number) + ".txt";
       double total = 0;
       for (const auto &[label, pass] : p.passes)
         total += pass.first;
       if (std::FILE *f = std::fopen(path.c_str(), "w")) {
-        std::fprintf(f, "%.3f ms a step, %.1f emitters, %.0f blocks, %.0f MB, %u offered %u shared, cpu %.3f ms a step (its thread)\n", total * 1000 / p.steps,
-                     double(p.emitters) / p.steps, double(p.blocks) / p.steps, double(p.bytes) / 1048576., p.offered, p.shared, p.cpu / p.steps);
+        std::fprintf(f,
+                     "%.3f ms a step, %.1f emitters, %.0f blocks, %.0f MB, %u offered %u shared, cpu %.3f ms a step "
+                     "(its thread)\n",
+                     total * 1000 / p.steps, double(p.emitters) / p.steps, double(p.blocks) / p.steps,
+                     double(p.bytes) / 1048576., p.offered, p.shared, p.cpu / p.steps);
         for (const auto &[label, pass] : p.passes)
-          std::fprintf(f, "%8.4f ms %6.1f x %s\n", pass.first * 1000 / p.steps, double(pass.second) / p.steps, label.c_str());
+          std::fprintf(f, "%8.4f ms %6.1f x %s\n", pass.first * 1000 / p.steps, double(pass.second) / p.steps,
+                       label.c_str());
         std::fclose(f);
       }
       p.passes.clear();
@@ -95,11 +100,11 @@ namespace remix::physics {
     NvFlowContextInterface contextInterface{};
     NvFlowGrid *flowGrid = nullptr;
     uint32_t maxLocations = 0;
-    uint64_t room = 0; // bricks a target has room for
-    std::vector<uint64_t> held; // the targets Flow has the memory of
+    uint64_t room = 0;           // bricks a target has room for
+    std::vector<uint64_t> held;  // the targets Flow has the memory of
     std::vector<FlowPush> shots; // of frames without a step
-    int draining = 0; // empty steps left, which let the memory of what is over go
-    double time = 0, owed = 0; // owed: seconds since the last step
+    int draining = 0;            // empty steps left, which let the memory of what is over go
+    double time = 0, owed = 0;   // owed: seconds since the last step
     uint64_t version = 0, flushed = 0, decoded = 0;
     bool idle = true;
     // The collision mesh in Flow's units, uploaded when its version changes.
@@ -136,7 +141,7 @@ namespace remix::physics {
       flushed = decoded = value;
       if (!draining)
         written.clear(); // (their steps are long done)
-      held.clear(); // (with nothing to export Flow lets go of every target)
+      held.clear();      // (with nothing to export Flow lets go of every target)
     }
 
     float cellSize = 0;
@@ -146,8 +151,8 @@ namespace remix::physics {
     // (newer) one.
     struct Job {
       std::vector<uint32_t> records, bricks; // bricks: whole, where they came with none
-      FlowTarget target;                    // or where they are
-      float cellSize = 1; // world units
+      FlowTarget target;                     // or where they are
+      float cellSize = 1;                    // world units
       FlowVolumeLimits limits;
       uint64_t generation = 0;
     };
@@ -177,9 +182,9 @@ namespace remix::physics {
                                             work.limits.emission.temperatureMax);
           const bool whole =
               buildFlowVolume(work.records.data(), work.records.size(), work.cellSize, work.limits, *volume);
-          const uint32_t bytes =
-              uint32_t((volume->cells.size() + size_t(work.records.empty() ? 0 : work.records[0]) * NV_FLOW_BRICK_STRIDE_WORDS) *
-                       sizeof(uint32_t));
+          const uint32_t bytes = uint32_t(
+              (volume->cells.size() + size_t(work.records.empty() ? 0 : work.records[0]) * NV_FLOW_BRICK_STRIDE_WORDS) *
+              sizeof(uint32_t));
           volume->address = work.target.address;
           volume->owner = std::move(work.target.owner);
           if (!work.target.id)
@@ -202,7 +207,7 @@ namespace remix::physics {
     Builder builder;
     // The buffers of steps not yet seen to be done, oldest first.
     std::deque<FlowTarget> written;
-    uint32_t bricks = 0; // the most a step held lately
+    uint32_t bricks = 0;     // the most a step held lately
     uint64_t generation = 1; // changes when the grid is cleared: older results are dropped
 
     State() {
@@ -447,7 +452,8 @@ namespace remix::physics {
     if (targets) {
       const uint64_t needed = s.bricks + s.bricks / 5, most = uint64_t(maxLocations) * 16;
       if (s.room < std::min(needed, most) || s.room > std::max<uint64_t>(needed * 3, 4096))
-        s.room = std::clamp<uint64_t>((s.bricks + s.bricks / 2 + 2047) / 2048 * 2048, 4096, std::max<uint64_t>(most, 4096));
+        s.room =
+            std::clamp<uint64_t>((s.bricks + s.bricks / 2 + 2047) / 2048 * 2048, 4096, std::max<uint64_t>(most, 4096));
       target = targets((NV_FLOW_BRICK_HEADER_WORDS + s.room * NV_FLOW_BRICK_STRIDE_WORDS) * sizeof(uint32_t));
       if (target.id) {
         exported.targetId = target.id;
@@ -488,7 +494,7 @@ namespace remix::physics {
         auto &p = spheres.back();
         p.luid = emitterLuid + (e.handle << 4) + part;
         p.velocityIsWorldSpace = NV_FLOW_TRUE;
-        p.allocationScale = 1; // (room beyond it comes as the gas gets there: neighborReach)
+        p.allocationScale = 1;        // (room beyond it comes as the gas gets there: neighborReach)
         p.multisample = NV_FLOW_TRUE; // round, not the grid's steps
         p.velocity = {e.velocity[0] * unitsPerWorld, e.velocity[1] * unitsPerWorld, e.velocity[2] * unitsPerWorld};
         p.temperature = p.fuel = p.smoke = p.divergence = 0;
@@ -562,7 +568,7 @@ namespace remix::physics {
       auto &p = spheres.back();
       p.luid = sourceLuid + i;
       p.velocityIsWorldSpace = NV_FLOW_TRUE;
-      p.allocationScale = 1; // (room beyond it comes as the gas gets there: neighborReach)
+      p.allocationScale = 1;        // (room beyond it comes as the gas gets there: neighborReach)
       p.multisample = NV_FLOW_TRUE; // round, not the grid's steps
       for (int k = 0; k < 3; ++k) {
         (&p.position.x)[k] = src.position[k] * unitsPerWorld;
@@ -649,9 +655,10 @@ namespace remix::physics {
         static std::atomic<int> simulations{0};
         s.gpu.number = simulations++;
         const char *folder = std::getenv("REMIX_CONFIG_DIR");
-        s.gpu.record = std::fopen(
-            ((folder ? std::string(folder) + "/" : std::string()) + "flow-" + std::to_string(s.gpu.number) + ".emitters").c_str(),
-            "wb");
+        s.gpu.record = std::fopen(((folder ? std::string(folder) + "/" : std::string()) + "flow-" +
+                                   std::to_string(s.gpu.number) + ".emitters")
+                                      .c_str(),
+                                  "wb");
         s.device->enableProfiler(s.context, &s.gpu, GpuProfile::take);
       }
       s.gpu.emitters += spheres.size();

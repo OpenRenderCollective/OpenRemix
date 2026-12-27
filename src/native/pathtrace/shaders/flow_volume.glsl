@@ -175,6 +175,10 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
       float segment=1-exp(-smoke*sigma*step_);
       vec3 emitted=marked?vec3(0):(flowEmission(a.y)+flowEmission(b2.y))*(.5*step_*metersPerUnit);
       vec3 tint=marked?albedo*(1-.95*(a.y*a.x+b2.y*b2.x)/max(a.x+b2.x,1e-6)):albedo;
+      // Light that scatters many times in white smoke: what leaves a cloud of
+      // this albedo over what leaves it after one, and the way in through its
+      // own shadow the longer. (Dust and soot take up nearly all of it.)
+      if(marked){tint/=1-.72*tint;lit=sqrt(lit);}
       vec3 scattered=vec3(0);
       if(segment>1e-4) {
         if((taken&7u)==0u) {

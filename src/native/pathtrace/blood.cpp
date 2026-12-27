@@ -17,7 +17,7 @@ namespace remix {
     constexpr VkDeviceSize colourCount = 349440, surfaceCount = 87360;             // blood.comp
     static_assert(side == 256 && levels == 6 && scene::bloodPainted == 512);
     constexpr VkDeviceSize texelBytes = ((colourCount + surfaceCount) * 4 + 255) & ~VkDeviceSize(255);
-    constexpr uint32_t batch = 16;                                                   // tiles whose texels fit at once
+    constexpr uint32_t batch = 16; // tiles whose texels fit at once
     // Blood runs for as long as any of it moves (stillSeconds without: it lies),
     // at most runSeconds. Its tiles step and are painted anew every quickTurn
     // seconds, and quietTurn past quickSeconds after they were struck, with as
@@ -186,7 +186,8 @@ namespace remix {
       for (const auto &feed : t.feeds)
         if (const auto found = bySerial.find(feed.tile); found != bySerial.end())
           w.runs = w.runs || lively[found->second];
-      const double dries = t.settled ? settledSeconds : std::min(dry * 2 + 1 + std::max(t.stirred - t.struck, 0.0), 600.0);
+      const double dries =
+          t.settled ? settledSeconds : std::min(dry * 2 + 1 + std::max(t.stirred - t.struck, 0.0), 600.0);
       const bool drying = now - t.struck < dries;
       auto &group = groups[t.group];
       w.goes = (w.runs && group.turn) || t.fade != w.state->fade || t.torn != w.state->torn ||
@@ -203,7 +204,8 @@ namespace remix {
     for (const auto &[id, group] : groups)
       if (group.runs)
         due.push_back(id);
-    std::sort(due.begin(), due.end(), [&](uint64_t x, uint64_t y) { return b.ran[x] != b.ran[y] ? b.ran[x] < b.ran[y] : x < y; });
+    std::sort(due.begin(), due.end(),
+              [&](uint64_t x, uint64_t y) { return b.ran[x] != b.ran[y] ? b.ran[x] < b.ran[y] : x < y; });
     uint32_t left = mostSteps;
     for (uint64_t id : due) {
       auto &group = groups[id];

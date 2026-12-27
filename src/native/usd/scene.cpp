@@ -725,6 +725,33 @@ namespace remix::usd {
   Usd_PrimFlagsPredicate traversal() {
     return UsdTraverseInstanceProxies(UsdPrimIsActive && UsdPrimIsLoaded && !UsdPrimIsAbstract);
   }
+  namespace {
+    // An emitter of the runtime's fire, smoke or steam (docs/features/usd-mods.md):
+    // an Xform that authors openremix:flow:kind. Null: this prim is none.
+    Json emitter_json(const UsdPrim &prim, const GfMatrix4d &world, Json &warnings) {
+      const auto kind = attribute(prim, "openremix:flow:kind", TfToken()).GetString();
+      if (kind.empty() || !attribute(prim, "openremix:flow:enabled", true))
+        return nullptr;
+      if (kind != "fire" && kind != "smoke" && kind != "steam") {
+        warnings.push_back(prim.GetPath().GetString() + ": openremix:flow:kind \"" + kind +
+                           "\" is not fire, smoke or steam");
+        return nullptr;
+      }
+      const auto number = [&](const char *name, float fallback, float low, float high) {
+        const float value = attribute(prim, name, fallback);
+        return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+      };
+      const auto velocity = attribute(prim, "openremix:flow:velocity", GfVec3f(0));
+      return {{"id", prim.GetPath().GetString()},
+              {"transform", matrix_json(world)},
+              {"kind", kind},
+              {"radius", number("openremix:flow:radius", 10, 1e-4f, 1e6f)},
+              {"strength", number("openremix:flow:strength", 1, 0, 4)},
+              {"shade", number("openremix:flow:shade", kind == "smoke" ? .3f : 1.f, 0, 1)},
+              {"distance", number("openremix:flow:distance", 40, 1, 1000)},
+              {"velocity", {velocity[0], velocity[1], velocity[2]}}};
+    }
+  } // namespace
   Json compose_lights(const UsdStageRefPtr &stage, uint64_t revision) {
     Json result{{"revision", revision}, {"lights", Json::array()}, {"warnings", Json::array()}};
     UsdGeomXformCache transforms(UsdTimeCode::EarliestTime());
@@ -782,6 +809,7 @@ namespace remix::usd {
                 {"meshes", Json::array()},
                 {"materials", Json::array()},
                 {"lights", Json::array()},
+                {"emitters", Json::array()},
                 {"cameras", Json::array()},
                 {"warnings", Json::array()},
                 {"up_axis", UsdGeomGetStageUpAxis(stage).GetString()},
@@ -1074,6 +1102,8 @@ namespace remix::usd {
                                      {"transform", matrix_json(world)},
                                      {"focal_length", attribute(prim, "focalLength", 50.f)},
                                      {"horizontal_aperture", attribute(prim, "horizontalAperture", 20.955f)}});
+      } else if (auto emitter = emitter_json(prim, world, result["warnings"]); !emitter.is_null()) {
+        result["emitters"].push_back(std::move(emitter));
       }
     }
     if (!deferred.empty()) {

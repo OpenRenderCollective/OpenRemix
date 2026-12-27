@@ -534,8 +534,9 @@ namespace remix::scene {
     return m_planes.emplace_back(plane);
   }
 
-  BloodPatches::Entry *BloodPatches::tileAt(const Plane &plane, int32_t x, int32_t y, const std::shared_ptr<BloodTriangles> &triangles,
-                                            const Splatter &splatter, double now) {
+  BloodPatches::Entry *BloodPatches::tileAt(const Plane &plane, int32_t x, int32_t y,
+                                            const std::shared_ptr<BloodTriangles> &triangles, const Splatter &splatter,
+                                            double now) {
     for (auto &entry : m_tiles)
       if (entry.plane == plane.id && entry.place[0] == x && entry.place[1] == y)
         return &entry;
@@ -720,7 +721,8 @@ namespace remix::scene {
       entry->tile.stirred = now;
     if (!entry->triangles || entry->going >= 0 || m_full)
       return;
-    const auto plane = std::find_if(m_planes.begin(), m_planes.end(), [&](const Plane &p) { return p.id == entry->plane; });
+    const auto plane =
+        std::find_if(m_planes.begin(), m_planes.end(), [&](const Plane &p) { return p.id == entry->plane; });
     if (plane == m_planes.end())
       return;
     // (tileAt moves the tiles, planeFor the planes.)
@@ -732,7 +734,14 @@ namespace remix::scene {
       if (!(report.wants & ~entry->tried & 1u << side))
         continue;
       entry->tried |= 1u << side;
-      tileAt(own, x + (side == 0 ? -1 : side == 1 ? 1 : 0), y + (side == 2 ? -1 : side == 3 ? 1 : 0), triangles, hit, now);
+      tileAt(own,
+             x + (side == 0   ? -1
+                  : side == 1 ? 1
+                              : 0),
+             y + (side == 2   ? -1
+                  : side == 3 ? 1
+                              : 0),
+             triangles, hit, now);
       entry = find(report.tile);
     }
     if (!(report.wants & 16) || report.low > report.high || report.high >= bloodSide)
@@ -757,7 +766,7 @@ namespace remix::scene {
         BloodFeed feed;
         feed.tile = wall.serial;
         const float cx = float(fx) * bloodInner - bloodRim + .5f, cy = float(fy) * bloodInner - bloodRim + .5f;
-        const auto along = [&](const float axis[3], float(&out)[3]) {
+        const auto along = [&](const float axis[3], float (&out)[3]) {
           out[0] = dot(floor.across, axis), out[1] = dot(floor.along, axis);
           out[2] = dot(floor.normal, axis) * floor.distance / cell + cx * out[0] + cy * out[1];
         };
@@ -790,7 +799,8 @@ namespace remix::scene {
   // A hit on a canvas: all of its drops lie there at once.
   void BloodPatches::paint(const Splatter &splatter, const BloodSettings &settings, double now) {
     const auto &canvas = *splatter.canvas;
-    auto entry = std::find_if(m_tiles.begin(), m_tiles.end(), [&](const Entry &e) { return e.canvas == splatter.canvas; });
+    auto entry =
+        std::find_if(m_tiles.begin(), m_tiles.end(), [&](const Entry &e) { return e.canvas == splatter.canvas; });
     if (entry == m_tiles.end()) {
       Entry fresh;
       fresh.canvas = splatter.canvas;
@@ -962,7 +972,8 @@ namespace remix::scene {
         }
         tile.group = ~tile.serial;
       } else {
-        const auto plane = std::find_if(m_planes.begin(), m_planes.end(), [&](const Plane &p) { return p.id == e.plane; });
+        const auto plane =
+            std::find_if(m_planes.begin(), m_planes.end(), [&](const Plane &p) { return p.id == e.plane; });
         e.tile.group = plane == m_planes.end() ? e.plane : plane->group;
       }
 
@@ -983,7 +994,8 @@ namespace remix::scene {
 
     // Past the limit the oldest blood makes way.
     const size_t limit = std::clamp(settings.tiles, 16u, maxBloodTiles);
-    size_t staying = std::count_if(m_tiles.begin(), m_tiles.end(), [](const Entry &e) { return e.going < 0 && !e.canvas; });
+    size_t staying =
+        std::count_if(m_tiles.begin(), m_tiles.end(), [](const Entry &e) { return e.going < 0 && !e.canvas; });
     m_full = staying > limit - limit / 8; // (a run does not push out older blood)
     while (staying > limit) {
       Entry *oldest = nullptr;

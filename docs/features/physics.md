@@ -155,7 +155,10 @@ comes in the third of a second before it is ready is not shown). Nothing in it
 burns, so Flow's fuel channel carries how dark the smoke is: the brick export
 tells fuel over smoke in place of the temperature, and the march shades from
 the vapour's colour towards black by it. White steam and a chimney's grey share
-one grid. It steps at `calmStepsPerSecond` unless something stirs it.
+one grid. White vapour is lit as light that scatters in it many times leaves it (an
+approximation); dark smoke is not. It steps at `calmStepsPerSecond` unless something stirs it.
+
+USD mods place fires, smoke and steam of their own ([USD mods](usd-mods.md#fire-smoke-and-steam)).
 
 ## What moves smoke
 

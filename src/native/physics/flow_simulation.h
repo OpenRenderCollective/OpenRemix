@@ -92,7 +92,7 @@ namespace remix::physics {
     // Its memory's handle (0: it has none), for a Flow that does not hold the
     // buffer, and what to call after the step: whether Flow took it.
     std::function<uint64_t(std::function<void(bool)> &after)> open;
-    std::shared_ptr<const void> owner;       // held while any of its bricks are to be read
+    std::shared_ptr<const void> owner; // held while any of its bricks are to be read
   };
   // Of at least that many bytes, or none for now.
   using FlowTargetSource = std::function<FlowTarget(uint64_t bytes)>;
@@ -101,7 +101,8 @@ namespace remix::physics {
   public:
     // Null with `error` set when Flow's Vulkan device cannot be created on
     // the GPU of that UUID (all zero: the first).
-    static std::unique_ptr<FlowSimulation> create(const uint8_t (&deviceUuid)[16], bool computeQueue, std::string &error);
+    static std::unique_ptr<FlowSimulation> create(const uint8_t (&deviceUuid)[16], bool computeQueue,
+                                                  std::string &error);
     ~FlowSimulation();
     FlowSimulation(const FlowSimulation &) = delete;
     FlowSimulation &operator=(const FlowSimulation &) = delete;

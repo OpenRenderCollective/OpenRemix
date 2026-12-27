@@ -1,3 +1,4 @@
+#include "scene/physics.h"
 #include "usd/mods.h"
 #include "usd/submission.h"
 #include <chrono>
@@ -79,6 +80,25 @@ def Xform "RootNode" {
    def DomeLight "environment" {
     float inputs:intensity = 683
    }
+   def Xform "fire" {
+    token openremix:flow:kind = "fire"
+    float openremix:flow:radius = 2
+    float openremix:flow:strength = 1.5
+    double3 xformOp:translate = (0,3,0)
+    float3 xformOp:scale = (2,2,2)
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+   }
+   def Xform "chimney" {
+    token openremix:flow:kind = "smoke"
+    float3 openremix:flow:velocity = (0,1,0)
+   }
+   def Xform "off" {
+    token openremix:flow:kind = "steam"
+    bool openremix:flow:enabled = false
+   }
+   def Xform "wrong" {
+    token openremix:flow:kind = "lava"
+   }
   }
  }
  def Scope "Looks" {
@@ -146,6 +166,29 @@ custom int preserveOriginalDrawCall = 0
     require(identities.size() == 4, "attachments derive identities from repeated live parents");
     auto lights = resources.sphereLights();
     require(lights.size() == 2 && lights[0].id != lights[1].id, "attached lights have distinct identities");
+    {
+      // Its fire and smoke, for each of the two instances drawn: the registry's flames and vapour.
+      scene::PhysicsRegistry::PublishSettings step;
+      step.seconds = .02;
+      step.spriteScale = .5f;
+      const auto frame = scene::physics().publish(step);
+      require(frame.flames.size() == 2 && frame.vapours.size() == 2, "a mod's emitters did not work, or one that is off did");
+      const auto &fire = frame.flames[0], &chimney = frame.vapours[0];
+      require(fire.group && fire.group != frame.flames[1].group, "two instances' fires were one");
+      require(std::fabs(fire.radius - 4) < 1e-3f && std::fabs(fire.density - 1.5f) < 1e-3f &&
+                  std::fabs(fire.position[1] - chimney.position[1] - 3) < 1e-3f,
+              "an emitter's place, size or strength was lost");
+      require(std::fabs(chimney.radius - 20) < 1e-3f && std::fabs(chimney.shade - .3f) < 1e-3f && chimney.velocity[1] == 1,
+              "smoke's own numbers were lost");
+      // From far away none works.
+      const float away[3] = {0, 1000, 0};
+      scene::AuthoredEmitter one;
+      one.id = 5;
+      scene::physics().offer(one);
+      step.eye = away;
+      require(scene::physics().publish(step).flames.empty(), "a fire far away burned");
+      scene::physics().reset();
+    }
     require(!resources.dome().enabled, "a mesh replacement's dome light does not become the world's");
     require(resources.draws().back().material->texture->pixels.mips[0][0] == 200,
             "material-only hash override and Windows texture path");

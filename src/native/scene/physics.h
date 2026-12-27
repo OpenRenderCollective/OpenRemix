@@ -58,6 +58,16 @@ namespace remix::scene {
     bool vapour = false; // of vapour sources
   };
 
+  // An emitter of fire, smoke or steam that a USD mod or scene places
+  // (usd/submission.cpp), offered each frame it is drawn. World units.
+  struct AuthoredEmitter {
+    enum Kind : uint32_t { Fire, Smoke, Steam } kind = Fire;
+    uint64_t id = 0; // the same each frame, another for each instance
+    float position[3] = {}, velocity[3] = {};
+    float radius = 1, strength = 1, shade = 1;
+    float distance = 40; // metres from the camera it works within
+  };
+
   struct PhysicsFrame {
     bool enabled = false;
     double seconds = 0; // since the previous frame
@@ -77,7 +87,8 @@ namespace remix::scene {
     std::vector<VolumeSource> splashes; // what struck water since the last frame (VOLUME_SOURCE_SPLASH)
     std::vector<VolumeSource> vapours;  // the frame's vapour sources, like its flames
     bool vapoursVisible = false;
-    std::vector<VolumeSource> pushes; // what moves the smoke (VOLUME_SOURCE_PUSH), and shots since the last frame (SHOT)
+    std::vector<VolumeSource>
+        pushes; // what moves the smoke (VOLUME_SOURCE_PUSH), and shots since the last frame (SHOT)
     // The explosions, the flames or the vapour alone, each as the frame of a
     // simulation of its own.
     PhysicsFrame smokeFrame() const;
@@ -157,7 +168,7 @@ namespace remix::scene {
       float colour[3] = {.38f, .35f, .31f};
     };
     std::array<Medium, 3> media;
-    uint32_t marchSteps = 128;                // at most, through a box
+    uint32_t marchSteps = 128; // at most, through a box
     // Explosions that began and things that struck water a moment ago, by
     // number (rising): each disturbs the water it is at once
     // (pathtrace/water.cpp). strength: the surface's speed, m/s.
@@ -183,9 +194,11 @@ namespace remix::scene {
                               uint32_t seed, uint32_t flags);
     std::shared_ptr<BloodCanvas> canvas(remixapi_SplatterHandleEXT handle) const;
     uint64_t destroyCanvas(remixapi_SplatterHandleEXT handle); // its material (0: none)
-    std::vector<uint64_t> clearSplatters(); // the canvases' materials
+    std::vector<uint64_t> clearSplatters();                    // the canvases' materials
     uint32_t splatterState(remixapi_SplatterHandleEXT handle) const;
     void splatterPlaced(uint64_t serial, bool placed);
+    // An emitter of a mod's, for this frame. publish takes the nearest few.
+    void offer(const AuthoredEmitter &emitter);
     // Every explosion and statistic gone (Shutdown).
     void reset();
 
@@ -198,6 +211,9 @@ namespace remix::scene {
       float linger = 8;
       float metersPerUnit = 1;
       uint32_t upAxis = 2;
+      const float *eye = nullptr; // the camera's place (null: not known)
+      float spriteScale = 1;      // a vapour source's sphere over its radius (FlowSettings)
+      uint32_t maxAuthored = 12;  // emitters of mods at work at once
     };
     PhysicsFrame publish(const PublishSettings &settings);
 
@@ -232,6 +248,8 @@ namespace remix::scene {
     std::vector<Entry> m_entries; // oldest first
     std::vector<VolumeSource> m_sources, m_flames, m_vapours, m_pushes;
     std::vector<VolumeSource> m_splashes; // since the last publish
+    std::vector<AuthoredEmitter> m_offered;
+    std::vector<uint64_t> m_atWork;    // the authored ones the last frame took
     std::vector<Splatter> m_splatters; // since the last publish
     std::map<uint64_t, uint32_t> m_splatterStates;
     std::map<uint64_t, std::shared_ptr<BloodCanvas>> m_canvases;

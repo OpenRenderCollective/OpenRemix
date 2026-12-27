@@ -101,8 +101,8 @@ int main() {
     for (const auto &draw : resources.draws())
       if (draw.decal) {
         ++decals;
-        require(draw.blend.enabled && draw.material->pbr && draw.material->texture->gpuWritten && draw.material->filter &&
-                    draw.surface->indices.size() >= 3,
+        require(draw.blend.enabled && draw.material->pbr && draw.material->texture->gpuWritten &&
+                    draw.material->filter && draw.surface->indices.size() >= 3,
                 "A tile is not drawn as a decal");
         for (const auto &v : draw.surface->vertices) {
           require(v.uv[0] > .01f && v.uv[0] < .99f && v.uv[1] > .01f && v.uv[1] < .99f, "A tile draws its rim");
@@ -183,7 +183,8 @@ int main() {
     s.radius = 8;
     s.canvas->down[0] = -.8f;
     auto frame = blood.update(resources, {s}, {}, 1, 2, metersPerUnit);
-    require(frame.tiles.size() == 1 && frame.tiles[0].canvas && frame.landings.size() > 200 && resources.draws().empty(),
+    require(frame.tiles.size() == 1 && frame.tiles[0].canvas && frame.landings.size() > 200 &&
+                resources.draws().empty(),
             "A canvas was not painted at once");
     require(frame.tiles[0].down[0] == -.8f && frame.tiles[0].grain[2] == -1, "A canvas does not turn");
     Splatter again = s;

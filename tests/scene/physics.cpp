@@ -230,12 +230,15 @@ int main() {
     mixed.flags |= REMIXAPI_VOLUME_SOURCE_SMOKE_EXT;
     require(registry.emit(&mixed, 1) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS, "Vapour was taken as smoke too");
     auto frame = registry.publish(step(.02));
-    require(frame.vapours.size() == 2 && frame.vapours[0].shade == 1 && frame.vapours[1].shade == .25f && frame.pushes.size() == 2 && frame.sources.empty() && frame.smokeFrame().empty(),
+    require(frame.vapours.size() == 2 && frame.vapours[0].shade == 1 && frame.vapours[1].shade == .25f &&
+                frame.pushes.size() == 2 && frame.sources.empty() && frame.smokeFrame().empty(),
             "The new sources went elsewhere");
-    require(frame.vapourFrame().groups.size() == 1 && frame.smokeFrame().groups.empty() && frame.flameFrame().groups.empty(),
+    require(frame.vapourFrame().groups.size() == 1 && frame.smokeFrame().groups.empty() &&
+                frame.flameFrame().groups.empty(),
             "Vapour's group is not its own");
     frame = registry.publish(step(.5));
-    require(frame.pushes.empty() && frame.vapoursVisible && !frame.vapourFrame().empty(), "Vapour went with its source");
+    require(frame.pushes.empty() && frame.vapoursVisible && !frame.vapourFrame().empty(),
+            "Vapour went with its source");
     require(registry.publish(step(1)).vapourFrame().empty(), "Vapour never went");
   }
   {

@@ -37,7 +37,7 @@ namespace {
     FlowVolume build(const remix::physics::FlowVolumeLimits &limits = {}, float cellSize = 1) const {
       FlowVolume v;
       const auto records = remix::physics::flowBrickRecords(words.data(), words.size(), limits.temperatureContrast,
-                                                             limits.emission.temperatureMax);
+                                                            limits.emission.temperatureMax);
       require(remix::physics::buildFlowVolume(records.data(), records.size(), cellSize, limits, v),
               "A whole readback was refused");
       return v;
@@ -67,7 +67,8 @@ int main() {
             "The box was not placed by cell size");
     require(at(v, 0, 0, 0, 0) == 0 && at(v, 0, 1, 0, 0) == 1 && at(v, 1, 0, 0, 0) == 2,
             "The map did not lead to each brick");
-    require(a.offset == flowMapPrefix && v.boxes[1].offset == 2 * flowMapPrefix + 2, "A map has no room for its address");
+    require(a.offset == flowMapPrefix && v.boxes[1].offset == 2 * flowMapPrefix + 2,
+            "A map has no room for its address");
     require(approx(a.meanSmoke, 1.5f, 1e-4f), "The mean smoke was wrong");
     require(map(v, 1, 0, 0, 0) > flowBrickNear, "A lone brick's place read as an empty one's");
   }
@@ -128,7 +129,8 @@ int main() {
     const auto records = flowBrickRecords(cut.words.data(), cut.words.size(), 1, 2);
     auto crowded = records;
     crowded[1] = 1; // room for one of the two
-    require(!buildFlowVolume(crowded.data(), crowded.size(), 1, {}, v), "Bricks their buffer had no room for were taken");
+    require(!buildFlowVolume(crowded.data(), crowded.size(), 1, {}, v),
+            "Bricks their buffer had no room for were taken");
     require(!buildFlowVolume(records.data(), records.size() - 1, 1, {}, v) && v.boxes.empty(),
             "A readback cut short was taken");
   }
@@ -195,7 +197,8 @@ int main() {
     FlowBounds pole;
     pole.min[0] = -40, pole.max[0] = 40, pole.min[1] = pole.min[2] = -4, pole.max[1] = pole.max[2] = 4;
     const auto rod = rigidBody(pole);
-    require(rod.balls.size() == 4 && rod.balls[0].centre[0] < -30 && rod.balls[3].centre[0] > 30, "A pole was no row of balls");
+    require(rod.balls.size() == 4 && rod.balls[0].centre[0] < -30 && rod.balls[3].centre[0] > 30,
+            "A pole was no row of balls");
     float still[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, moved[16];
     std::copy_n(still, 16, moved);
     moved[13] = 1; // 1 unit in 10 ms, 0.0254 m each: 2.5 m/s
@@ -207,7 +210,8 @@ int main() {
     };
     require(frame(still).empty() && frame(still).empty(), "A thing at rest pushed");
     const auto pushing = frame(moved);
-    require(pushing.size() == 4 && pushing[0].velocity[1] > 15 && approx(pushing[0].velocity[0], 0, 1e-3f), "A moving thing did not push");
+    require(pushing.size() == 4 && pushing[0].velocity[1] > 15 && approx(pushing[0].velocity[0], 0, 1e-3f),
+            "A moving thing did not push");
     moved[13] = 4000;
     require(frame(moved).empty(), "A thing put elsewhere pushed");
     // Two bones, of which one moves.

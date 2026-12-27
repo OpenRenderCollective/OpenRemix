@@ -100,11 +100,10 @@ namespace remix {
         check(vkBindBufferMemory(m_device, slot->buffer, slot->memory, 0));
         const VkBufferDeviceAddressInfo address{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, slot->buffer};
         // (By name: the raster backend runs with loaders older than Vulkan 1.2.)
-        const auto addressOf = reinterpret_cast<PFN_vkGetBufferDeviceAddressKHR>(
-            [&] {
-              const auto core = vkGetDeviceProcAddr(m_device, "vkGetBufferDeviceAddress");
-              return core ? core : vkGetDeviceProcAddr(m_device, "vkGetBufferDeviceAddressKHR");
-            }());
+        const auto addressOf = reinterpret_cast<PFN_vkGetBufferDeviceAddressKHR>([&] {
+          const auto core = vkGetDeviceProcAddr(m_device, "vkGetBufferDeviceAddress");
+          return core ? core : vkGetDeviceProcAddr(m_device, "vkGetBufferDeviceAddressKHR");
+        }());
         if (!addressOf)
           throw VK_ERROR_FEATURE_NOT_PRESENT;
         slot->address = addressOf(m_device, &address);
