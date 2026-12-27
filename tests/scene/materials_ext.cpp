@@ -1112,6 +1112,29 @@ namespace {
     invalid([&] { open.transmissionDispersionAbbeNumber = -1; });
     invalid([&] { open.coatTangentRotation = 2; });
     invalid([&] { open.transmissionScatterAnisotropy = -2; });
+    // remixapi_MaterialDetailNormalEXT: without a map, no detail; its numbers are checked.
+    {
+      remixapi_MaterialDetailNormalEXT detail{};
+      detail.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_DETAIL_NORMAL_EXT;
+      detail.pNext = &opaque;
+      detail.repeatsPerUnit = 100;
+      detail.coatStrength = .1f;
+      open.pNext = &detail;
+      r.createMaterial(info, handle);
+      const auto plain = drawn(r, quad(r, 0xc3, handle));
+      require(plain->openPbr.enabled && !plain->openPbr.detailNormalTexture && plain->openPbr.detailCoat == 0,
+              "Detail normal: no map, no detail");
+      const auto bad = [&](auto change) {
+        const auto saved = detail;
+        change();
+        rejected([&] { r.createMaterial(info, handle); });
+        detail = saved;
+      };
+      bad([&] { detail.repeatsPerUnit = 0; });
+      bad([&] { detail.coatStrength = 2; });
+      bad([&] { detail.baseStrength = std::numeric_limits<float>::quiet_NaN(); });
+      open.pNext = &opaque;
+    }
     // Not with PBR shading switched off.
     remixapi_MaterialInfoPbrEXT pbr{};
     pbr.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_PBR_EXT;

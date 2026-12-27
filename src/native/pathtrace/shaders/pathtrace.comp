@@ -819,6 +819,40 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
         float ior=1+(unpackHalf2x16(s.layers1.z).y-1)*iorScale;
         l.specularF0=min(l.specularWeight*openF0(ior+(ior/l.coatIor-ior)*l.coat),.99999);
       }
+      // remixapi_MaterialDetailNormalEXT (layers4.y's high half: its slot + 1; layers4.z: its repeats per
+      // object-space unit; layers4.w: half2(coat strength, base strength)): the map tiled triplanar in object
+      // space, each axis's plane its sample, weighted by the object-space normal; its red and green the tangent
+      // offsets in that plane. The mip: the pixel's footprint in object units (the texture coordinates'
+      // footprint over the triangle's coordinates per unit) times the repeats.
+      vec3 detailOffset=vec3(0);
+      vec2 detailStrength=vec2(0);
+      if((s.layers4.y>>16)!=0u) {
+        uint slot=(s.layers4.y>>16)-1u;
+        float k=uintBitsToFloat(s.layers4.z);
+        detailStrength=unpackHalf2x16(s.layers4.w);
+        vec3 po=(a*w.x+b*w.y+c*w.z)*k;
+        vec3 no=vertexNormal(s.vertices.v[s.indices.i[tri]])*w.x+vertexNormal(s.vertices.v[s.indices.i[tri+1]])*w.y+
+                vertexNormal(s.vertices.v[s.indices.i[tri+2]])*w.z;
+        if(dot(no,no)<1e-12)no=cross(b-a,c-a);
+        vec3 bw=pow(abs(no),vec3(4));bw/=max(dot(bw,vec3(1)),1e-12);
+        vec2 du=ub-ua,dv=uc-ua;
+        float uvPerUnit=sqrt(abs(du.x*dv.y-du.y*dv.x)/max(length(cross(b-a,c-a)),1e-12));
+        float g=max(length(uvGradX),length(uvGradY))/max(uvPerUnit,1e-8)*k;
+        vec2 gx=vec2(g,0),gy=vec2(0,g);
+        vec2 tx=bw.x>.01?slotTexel(slot,textureGrad(textures[nonuniformEXT(slot)],po.zy,gx,gy)).rg*2-1:vec2(0);
+        vec2 ty=bw.y>.01?slotTexel(slot,textureGrad(textures[nonuniformEXT(slot)],po.xz,gx,gy)).rg*2-1:vec2(0);
+        vec2 tz=bw.z>.01?slotTexel(slot,textureGrad(textures[nonuniformEXT(slot)],po.xy,gx,gy)).rg*2-1:vec2(0);
+        vec3 d=vec3(0,tx.y,tx.x)*bw.x+vec3(ty.x,0,ty.y)*bw.y+vec3(tz.x,tz.y,0)*bw.z;
+        if(dot(d,d)>1e-12) {
+          vec3 dw=mat3(model)*d;
+          detailOffset=normalize(dw)*length(d);
+        }
+        if(detailStrength.y>0) {
+          vec3 t=detailOffset-hit.n*dot(hit.n,detailOffset);
+          vec3 n=normalize(hit.n+t*detailStrength.y);
+          if(dot(n,hit.wo)>1e-4)hit.n=n;
+        }
+      }
       // A glass (a translucent material's layers): its coat and fuzz over the body; no darkening by the base.
       bool glass=(s.layers2.w&512u)!=0u;
       if(glass)l.coatDarkening=0;
@@ -833,6 +867,11 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
         if(dot(coatLocal,coatLocal)>1e-8) {
           vec3 n=normalize(uvBasis*vec3(coatLocal.xy,max(coatLocal.z,.001)));
           hit.coatN=dot(n,hit.wo)>1e-4?n:uvBasis[2];
+        }
+        if(detailStrength.x>0) {
+          vec3 t=detailOffset-hit.coatN*dot(hit.coatN,detailOffset);
+          vec3 n=normalize(hit.coatN+t*detailStrength.x);
+          if(dot(n,hit.wo)>1e-4)hit.coatN=n;
         }
         float coatNo=clamp(dot(hit.coatN,hit.wo),0.,1.);
         // (Schlick's curve reflects at a grazing angle whatever the index: a coat whose index nears one
