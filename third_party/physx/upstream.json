@@ -2,6 +2,6 @@
   "repository": "https://github.com/Veitaserum4/JaneX",
   "branch": "flow-pathtracing",
   "version": "PhysX 5.9.1, Flow 2.2.0-janex.1",
-  "revision": "c5e646e43d00b7a145da67aa011812cfa2dd91d4",
+  "revision": "d149c4cdfc3ffb3342f3fbbac2e36af359c0e0c8",
   "path": "third_party/physx/PhysX"
 }
