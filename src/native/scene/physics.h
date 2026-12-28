@@ -232,14 +232,6 @@ namespace remix::scene {
     bool asked() const { return m_asked; }
     remixapi_PhysicsStatisticsEXT statistics() const;
 
-    // The developer UI's test explosion: asked for here, placed in front of
-    // the camera by the runtime at its next Present (takeTestRequest).
-    struct TestRequest {
-      float energy = 1, distanceMeters = 6, radiusMeters = 2;
-    };
-    void requestTest(const TestRequest &request);
-    bool takeTestRequest(TestRequest &request);
-
   private:
     struct Entry {
       Explosion explosion;
@@ -263,8 +255,6 @@ namespace remix::scene {
     uint64_t m_frame = 0;
     uint32_t m_flags = 0, m_maxExplosions = 8;
     remixapi_PhysicsStatisticsEXT m_statistics{};
-    bool m_testRequested = false;
-    TestRequest m_test;
   };
 
   // The process's registry: the API, the UI and the runtime.

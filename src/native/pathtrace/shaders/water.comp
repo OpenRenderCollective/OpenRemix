@@ -76,7 +76,8 @@ uint impulseLevel(float radius) {
 // What is known of the shores, for the cells of window 2 (24 cm each, 61 m
 // around): the ground's height over the level surface (metres; below it: under
 // water), the nearest beach's cell, how far it is (metres, smoothed; less than
-// 0 on land), and up to which height the ground is wet (metres). Then, for windows 0 to 2, the shore's waves at each cell:
+// 0 on land), up to which height the ground is wet (metres), and the highest
+// ground on the way from the beach. Then, for windows 0 to 2, the shore's waves at each cell:
 // height, foam (window 0: how much its heights count) (surf).
 layout(buffer_reference,std430,buffer_reference_align=16) buffer ShoreWords { uint data[]; };
 const uint shoreLevel=2u,shoreSide=512u,noBeach=~0u;
@@ -88,7 +89,7 @@ uint shoreSlot(ivec2 cell,uint array) {
 }
 float shoreBed(ivec2 cell) { return uintBitsToFloat(shoreMap().data[shoreSlot(cell,0u)]); }
 ShoreWords surfWords(uint level) {
-  return ShoreWords(push.field+waterShoreAt+4194304ul+(level==0u?0ul:4194304ul+uint64_t(level-1u)*1048576ul));
+  return ShoreWords(push.field+waterShoreAt+5242880ul+(level==0u?0ul:4194304ul+uint64_t(level-1u)*1048576ul));
 }
 vec2 loadSurf(ivec2 cell,uint level) {
   uint side=waterSide(level);
@@ -251,18 +252,19 @@ bool struck(ivec2 corner,float cellUnits) {
        distance(middle,field.impulses[i].xy)<3*field.impulses[i].z+6*cellUnits)return true;
   return false;
 }
-// The shores' waves near a place: the ground (metres over the level surface)
-// and the way to the beach (shoreNone: there is none).
-vec2 shoreNear(vec2 place) {
+// The shore near a place: the ground (metres over the level surface), the way
+// to the beach (shoreNone: there is none) and the highest ground on that way.
+vec3 shoreNear(vec2 place) {
   vec2 at=place/field.cells[shoreLevel]-.5;
   ivec2 cell=ivec2(floor(at)),first=waterWindow(field.windows,shoreLevel);
-  if(any(lessThan(cell,first))||any(greaterThanEqual(cell+1,first+int(shoreSide))))return vec2(0,shoreNone);
-  vec2 part=at-vec2(cell),sum=vec2(0);
+  if(any(lessThan(cell,first))||any(greaterThanEqual(cell+1,first+int(shoreSide))))return vec3(0,shoreNone,0);
+  vec2 part=at-vec2(cell);
+  vec3 sum=vec3(0);
   ShoreWords map=shoreMap();
   for(int i=0;i<4;++i) {
     ivec2 c=cell+ivec2(i&1,i>>1);
-    vec2 v=vec2(uintBitsToFloat(map.data[shoreSlot(c,0u)]),uintBitsToFloat(map.data[shoreSlot(c,2u)]));
-    if(v.y>=shoreNone)return vec2(0,shoreNone);
+    vec3 v=vec3(uintBitsToFloat(map.data[shoreSlot(c,0u)]),uintBitsToFloat(map.data[shoreSlot(c,2u)]),uintBitsToFloat(map.data[shoreSlot(c,4u)]));
+    if(v.y>=shoreNone)return vec3(0,shoreNone,0);
     vec2 w=mix(1-part,part,vec2(i&1,i>>1));
     sum+=v*w.x*w.y;
   }
@@ -380,7 +382,16 @@ bool beachCell(ivec2 cell,ivec2 first) {
   for(int i=0;i<4;++i) {
     ivec2 c=cell+ivec2(i==0?1:i==1?-1:0,i==2?1:i==3?-1:0);
     float side=inWindow(c,first)?shoreBed(c):-1;
-    if(side>=0&&side<.35)return true;
+    if(side>=0&&side<.35) {
+      // Not a puddle, where ground that lies over the water dips below its
+      // level: waves come from deeper water, 4 m off.
+      for(int k=0;k<8;++k) {
+        float turn=k*.7853982;
+        ivec2 far=cell+ivec2(round(16*vec2(cos(turn),sin(turn))));
+        if(!inWindow(far,first)||shoreBed(far)<-.2)return true;
+      }
+      return false;
+    }
   }
   return false;
 }
@@ -429,6 +440,17 @@ void chart(ivec2 first) {
     }
   }
   map.data[nearSlot]=best;
+  // Water does not run through a ridge, nor under the ground behind one.
+  float sill=shoreBed(cell);
+  if(best!=noBeach&&sill>=0&&shortest<900) {
+    vec2 way=vec2(wayTo(cell,best));
+    int steps=min(int(ceil(max(abs(way.x),abs(way.y)))),24);
+    for(int i=1;i<steps;++i) {
+      ivec2 c=cell+ivec2(round(way*(float(i)/steps)));
+      if(inWindow(c,first))sill=max(sill,shoreBed(c));
+    }
+  }
+  map.data[shoreSlot(cell,4u)]=floatBitsToUint(sill);
   // The way there, the mean over a few cells: steps of whole cells would show
   // as notches in the waves.
   float sum=0,count=0;
@@ -468,7 +490,7 @@ float washLine; // how high up the beach the water stands (surf)
 // as a thin sheet that drains back.
 vec2 surf(vec2 place,float cellMeters,ivec2 first,ivec2 cell,float seconds) {
   washLine=-1;
-  vec2 here=shoreNear(place);
+  vec3 here=shoreNear(place);
   float bed=here.x,way=here.y,reachMeters=field.shore.w;
   if(way>=reachMeters||way<-8||bed>2)return vec2(0);
   vec2 metres=place*field.motion.w;
@@ -497,6 +519,10 @@ vec2 surf(vec2 place,float cellMeters,ivec2 first,ivec2 cell,float seconds) {
   float wash=fract(atShore),reaches=size*waveOf(floor(atShore),metres)*.95;
   float up=wash<.3?sin(wash*5.2359878):1-pow(smoothstep(0.,1.,(wash-.3)/.66),1.3);
   float line=reaches*up-.015; // how high up the sheet stands
+  // The sand brakes it: over ground that is nearly level it comes only so far,
+  // from the sea on, and what lies behind a ridge stays dry.
+  float inland=max(-way,0);
+  line-=.07*inland+.15*max(inland-3,0)+4*max(here.z-max(bed,0)-.02,0);
   washLine=line;
   // The sheet's surface: over the sand by a share of what it stands higher, on
   // into the sea, whose level it meets without a crease.

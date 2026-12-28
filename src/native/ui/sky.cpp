@@ -524,68 +524,26 @@ namespace remix::ui {
     ImGui::PopID();
   }
 
-  // Waves, foam and spray on the scene's water (docs/features/water-waves.md).
-  static void drawWater(TraceOptions &options) {
-    ui::Panel panel{"Water"};
+  // FreeFlow (docs/features/physics.md): fire, smoke and steam, waves on water,
+  // blood. A switch over all of it and how fine it is, the machine's to
+  // decide. Which of a game's effects it stands in for, and their look, is for
+  // the host's own panel to say.
+  static void drawFreeFlow(config::Settings &settings) {
+    ui::Panel panel{"FreeFlow"};
     if (!panel)
       return;
-    Checkbox("Water waves", &options.waterWaves);
+    ImGui::PushID("FreeFlow");
+    auto &physics = settings.physics;
+    const auto statistics = scene::physics().statistics();
+    Checkbox("Enable FreeFlow", &physics.flowEnabled);
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Waves on the water near the camera, from what moves in it, bullets and\n"
-                        "explosions. Seen in its reflections, refraction and caustics.");
-    ImGui::BeginDisabled(!options.waterWaves);
-    SliderFloat("Wave strength", &options.waterWaveStrength, 0.f, 4.f, "%.2f");
-    SliderFloat("Wave damping (1/s)", &options.waterWaveDamping, 0.f, 3.f, "%.2f");
-    SliderFloat("Foam", &options.waterFoam, 0.f, 2.f, "%.2f");
-    SliderFloat("Spray", &options.waterSpray, 0.f, 2.f, "%.2f");
-    SliderFloat("Waves on beaches", &options.waterShore, 0.f, 3.f, "%.2f");
-    SliderFloat("Wave cell size (m)", &options.waterWaveCell, .005f, .1f, "%.3f");
-    Checkbox("The player makes waves", &options.waterWavePlayer);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The camera stands for the player, whose body a first-person game does not draw:\n"
-                        "flying low over the water makes waves too.");
-    ImGui::EndDisabled();
-  }
-
-  static void drawBlood(TraceOptions &options) {
-    ui::Panel panel{"Blood"};
-    if (!panel)
-      return;
-    Checkbox("Blood splatter", &options.blood);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Blood flies from hits, splatters over walls and floors, runs and dries,\n"
-                        "in place of the game's own decals (where the host supports it).");
-    ImGui::BeginDisabled(!options.blood);
-    SliderFloat("Blood amount", &options.bloodAmount, 0.f, 4.f, "%.2f");
-    SliderFloat("Blood dries in (s)", &options.bloodDrySeconds, 1.f, 300.f, "%.0f");
-    Checkbox("Blood runs", &options.bloodRun);
-    ImGui::SameLine();
-    Checkbox("Drops fly", &options.bloodFly);
-    int bloodTiles = int(options.bloodTiles);
-    if (SliderInt("Blood tiles kept", &bloodTiles, 16, 1024))
-      options.bloodTiles = uint32_t(bloodTiles);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Each covers half a metre and takes about 1.3 MB of video memory. Past the\n"
-                        "limit the oldest blood fades out.");
-    ImGui::EndDisabled();
-  }
-
-  // Physics effects (remix_physics_ext.h): NVIDIA Flow's explosions.
-  static void drawPhysics(config::PhysicsSettings &physics) {
-    ui::Panel panel{"Physics"};
-    if (!panel)
-      return;
-    ImGui::PushID("Physics");
-    auto &registry = scene::physics();
-    const auto statistics = registry.statistics();
-    Checkbox("Simulate fire and smoke", &physics.flowEnabled);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Explosions, fires and steam that a game or a mod asks for, as NVIDIA Flow's.\n"
-                        "Which of a game's effects those are, and how they look, is the game's to say.");
+      ImGui::SetTooltip("Simulated fire, smoke, steam, water waves and blood, of the game and of mods.\n"
+                        "Off: none of it, whatever the game's own tab says.");
     if (physics.flowEnabled && !(statistics.flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT))
-      ImGui::TextWrapped("Flow is unavailable in this build or on this device (see the log).");
+      ImGui::TextWrapped("Fire and smoke are unavailable in this build or on this device (see the log).");
     else if (physics.flowEnabled && !(statistics.flags & REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT))
       ImGui::TextWrapped("The raster backend shows only the explosions' light.");
+    ImGui::BeginDisabled(!physics.flowEnabled);
     using Physics = config::PhysicsSettings;
     int quality = int(physics.quality);
     if (Combo("Quality", &quality, "Low\0Medium\0High\0Custom\0")) {
@@ -616,34 +574,23 @@ namespace remix::ui {
       int samples = int(physics.marchSteps);
       if (SliderInt("Samples a ray", &samples, 4, 256))
         physics.marchSteps = uint32_t(samples);
+      SliderFloat("Water cells", &settings.trace.waterWaveCell, .005f, .1f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The finest waves' cells. They reach 512 cells from the camera.");
+      int tiles = int(settings.trace.bloodTiles);
+      if (SliderInt("Blood tiles kept", &tiles, 16, 1024))
+        settings.trace.bloodTiles = uint32_t(tiles);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Each covers half a metre and takes about 2.3 MB of video memory. Past the\n"
+                          "limit the oldest blood fades out.");
     }
-    Checkbox("Collide with the scene", &physics.collision);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Keep the smoke out of the walls, floors and props near it.");
-    ImGui::SeparatorText("Test");
-    static scene::PhysicsRegistry::TestRequest test;
-    SliderFloat("Energy", &test.energy, .1f, 10.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-    SliderFloat("Radius", &test.radiusMeters, .25f, 10.f, "%.2f m");
-    SliderFloat("Distance", &test.distanceMeters, 1.f, 50.f, "%.1f m");
-    if (ImGui::Button("Explode"))
-      registry.requestTest(test);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("An explosion in front of the camera.");
-    ImGui::SeparatorText("Statistics");
-    ImGui::Text("Explosions: %u live, %u requested, %u dropped", statistics.explosions, statistics.requested,
-                statistics.dropped);
-    ImGui::Text("Blocks: %u, volume %.2f MB, latency %u frames", statistics.activeBlocks,
-                statistics.volumeBytes / 1048576.0, statistics.latencyFrames);
-    if (statistics.simulateMilliseconds > 0)
-      ImGui::Text("Simulate (CPU) %.2f ms", statistics.simulateMilliseconds);
+    ImGui::EndDisabled();
     ImGui::PopID();
   }
 
   void drawSkyTab(config::Settings &settings, const SkyStatus &status) {
     drawSky(settings, status);
     drawParticles(settings.particles);
-    drawPhysics(settings.physics);
-    drawWater(settings.trace);
-    drawBlood(settings.trace);
+    drawFreeFlow(settings);
   }
 } // namespace remix::ui

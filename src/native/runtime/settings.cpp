@@ -32,6 +32,12 @@ namespace remix::config {
     }
     return settings;
   }
+  TraceOptions appliedTrace(const Settings &settings) {
+    auto options = normalized(settings.trace);
+    options.waterWaves &= settings.physics.flowEnabled;
+    options.blood &= settings.physics.flowEnabled;
+    return options;
+  }
 
   namespace {
     struct Entry {

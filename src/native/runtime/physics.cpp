@@ -650,28 +650,6 @@ namespace remix {
     auto &registry = scene::physics();
     const bool traced = m_pathTracer && m_backend == config::Backend::PathTrace;
 
-    // The UI's test explosion: in front of the camera (the world camera's
-    // position and the direction its clip w grows along).
-    scene::PhysicsRegistry::TestRequest test;
-    if (registry.takeTestRequest(test) && m_raster.cameraValid()) {
-      const auto world = scene::inverse(m_raster.view(REMIXAPI_CAMERA_TYPE_WORLD));
-      const auto &clip = m_raster.camera(REMIXAPI_CAMERA_TYPE_WORLD);
-      float forward[3] = {clip[3], clip[7], clip[11]};
-      const float length = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]);
-      const float unitsPerMeter = 1.f / std::max(settings.trace.sceneScale, 1e-6f);
-      if (length > 1e-12f) {
-        remixapi_ExplosionInfoEXT info{};
-        info.sType = REMIXAPI_STRUCT_TYPE_EXPLOSION_INFO_EXT;
-        const float d = test.distanceMeters * unitsPerMeter / length;
-        info.position = {world[12] + forward[0] * d, world[13] + forward[1] * d, world[14] + forward[2] * d};
-        info.radius = test.radiusMeters * unitsPerMeter;
-        info.energy = std::clamp(test.energy, .1f, 10.f);
-        info.smoke = 1;
-        info.seed = registry.statistics().requested;
-        registry.create(info, nullptr);
-      }
-    }
-
     const uint32_t upAxis = settings.trace.volumetricUpAxis < 3 ? settings.trace.volumetricUpAxis : m_particleUpAxis;
     scene::PhysicsRegistry::PublishSettings publish;
     publish.enabled = p.flowEnabled && !state.failed;
@@ -1045,9 +1023,9 @@ namespace remix {
 #endif
     if (flags && traced)
       flags |= REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT;
-    if (traced && settings.trace.waterWaves)
+    if (traced && p.flowEnabled && settings.trace.waterWaves)
       flags |= REMIXAPI_PHYSICS_WATER_SPLASHES_EXT;
-    if (traced && settings.trace.blood)
+    if (traced && p.flowEnabled && settings.trace.blood)
       flags |= REMIXAPI_PHYSICS_SPLATTERS_EXT | REMIXAPI_PHYSICS_SPLATTER_CANVASES_EXT;
     registry.setCapabilities(flags, p.maxExplosions);
 

@@ -270,6 +270,8 @@ vec2 waterWet(vec3 p,vec3 n) {
 // Its colour, roughness and normal then (flat: its geometric normal, on the
 // same side).
 void waterWetten(vec2 wet,vec3 flat_,inout vec3 color,inout float rough,inout vec3 n) {
+  // (No film stands on plants.)
+  wet.y*=1-smoothstep(1.02,1.25,color.g/max(max(color.r,color.b),1e-4));
   color*=mix(vec3(1),vec3(.5,.47,.44),wet.x);
   rough=mix(rough,min(rough,.22),wet.y);
   n=normalize(mix(n,flat_,.75*wet.y));

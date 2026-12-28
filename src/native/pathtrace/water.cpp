@@ -30,12 +30,12 @@ namespace remix {
     // water_waves.glsl WaterSpray: its state, the throws, the drops.
     constexpr VkDeviceSize waterSprayAt = waterListsAt + 3 * waterLevels * 16 + 3 * waterTiles * 4;
     static_assert(waterSprayAt == 44503232);
-    // water.comp ShoreWords: the shores' map, four words a cell of window 2,
+    // water.comp ShoreWords: the shores' map, five words a cell of window 2,
     // then their waves, one a cell of windows 0 to 2.
     constexpr VkDeviceSize waterShoreAt = waterSprayAt + 16 + 1024 * 16 + scene::waterDrops * 32;
     static_assert(waterShoreAt == 44781776);
     constexpr VkDeviceSize waterBytes =
-        waterShoreAt + VkDeviceSize(4) * 512 * 512 * 4 + (1024 * 1024 + VkDeviceSize(2) * 512 * 512) * 4;
+        waterShoreAt + VkDeviceSize(5) * 512 * 512 * 4 + (1024 * 1024 + VkDeviceSize(2) * 512 * 512) * 4;
     // Waves on beaches: seconds between two, and how far out they rise (m).
     constexpr float shorePeriod = 4.5f, shoreReach = 22;
 

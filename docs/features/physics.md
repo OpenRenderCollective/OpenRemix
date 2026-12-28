@@ -1,4 +1,8 @@
-# Physics effects
+# FreeFlow: physics effects
+
+FreeFlow is this renderer's name for its simulated effects: fire, smoke and steam (this page),
+[water waves](water-waves.md) and [blood](blood.md). Its fluids are built on NVIDIA Flow, much changed;
+"Flow" below is that solver.
 
 Explosions and burning things: fire and smoke simulated by NVIDIA Flow 2.2 (JaneX, a fork of
 NVIDIA's PhysX repository for path tracers, `third_party/physx`), drawn by the path tracer as an emissive,
@@ -96,7 +100,7 @@ switches itself off and says why in the log; rendering goes on.
 
 | Setting | Default | |
 |---|---|---|
-| `enabled` | 1 | Simulate explosions. |
+| `enabled` | 1 | FreeFlow as a whole. 0: no fire, smoke or steam, of the host or of mods, no water waves and no blood, whatever their own settings say. |
 | `quality` | `medium` | `low`, `medium`, `high` set the three simulations' `cellSize` and `maxBlocks`, `stepsPerSecond` and `marchSteps`, whatever those say; `custom` takes them as they are. |
 | `maxExplosions` | 8 | Live explosions at most (1–64). |
 | `linger` | 8 | Seconds an explosion stays after its source stops. |
@@ -150,10 +154,10 @@ switches itself off and says why in the log; rendering goes on.
 | `push` | 1 | How firmly things push smoke and fire; 0: nothing does. |
 | `waterSteam` | 1 | Water throws plumes and puts out fire (see Water and fire). |
 
-The developer panel's Sky & effects tab has a **Physics** section with `enabled`, `quality` (and what it stands
-for, when `custom`), `collision`, the statistics and an **Explode** button (an explosion in front of the camera).
-The rest is for the host: which effects of its game it hands over, and their look, belong in its own panel
-(SourcePT's tab).
+The developer panel's Sky & effects tab has a **FreeFlow** section with `enabled` and `quality` (and what it stands
+for, when `custom`). The rest is for the host: which effects of its game it hands over, and their look, the water's
+and the blood's too, belong in its own panel (SourcePT's tab). A host that turns its effects off should stop
+handing them over and leave `enabled` alone, so that mods keep theirs.
 
 ## Steam and light smoke
 

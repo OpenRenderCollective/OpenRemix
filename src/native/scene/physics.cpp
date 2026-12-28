@@ -170,7 +170,6 @@ namespace remix::scene {
     m_frame = 0;
     m_flags = 0;
     m_statistics = {};
-    m_testRequested = false;
   }
 
   remixapi_ErrorCode PhysicsRegistry::emit(const remixapi_VolumeSourceEXT *sources, uint32_t count) {
@@ -511,21 +510,6 @@ namespace remix::scene {
     out.structSize = sizeof(out);
     out.flags = m_flags;
     return out;
-  }
-
-  void PhysicsRegistry::requestTest(const TestRequest &request) {
-    std::lock_guard lock(m_mutex);
-    m_test = request;
-    m_testRequested = true;
-  }
-
-  bool PhysicsRegistry::takeTestRequest(TestRequest &request) {
-    std::lock_guard lock(m_mutex);
-    if (!m_testRequested)
-      return false;
-    request = m_test;
-    m_testRequested = false;
-    return true;
   }
 
   PhysicsRegistry &physics() {

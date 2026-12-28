@@ -47,6 +47,7 @@ namespace remix::config {
   // (through rtx.native.pathtrace.sceneScale); its temperature and densities
   // are Flow's own units.
   struct PhysicsSettings {
+    // FreeFlow as a whole: these, and the tracer's waves and blood (appliedTrace).
     bool flowEnabled = true;
     // How fine and how often: sets the cells, blocks, steps and samples below
     // (withQuality) but for Custom, which takes them as they are. A profile
@@ -260,6 +261,9 @@ namespace remix::config {
     bool operator==(const Settings &) const = default;
   };
   using UnknownSettings = std::map<std::string, std::string>;
+  // The tracer's options as they apply: no waves nor blood while FreeFlow
+  // (PhysicsSettings::flowEnabled) is off.
+  TraceOptions appliedTrace(const Settings &settings);
   enum class SetResult { Success, Unknown, Invalid };
   SetResult set(Settings &settings, std::string_view key, std::string_view value);
   // A NUMOS setting key (rtx.atmosphere.*).

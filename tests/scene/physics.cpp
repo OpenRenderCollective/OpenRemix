@@ -144,15 +144,6 @@ int main() {
             "Capabilities were not clamped and kept");
   }
   {
-    // The UI's test request is taken once.
-    PhysicsRegistry registry;
-    PhysicsRegistry::TestRequest test;
-    require(!registry.takeTestRequest(test), "A test was taken before one was asked for");
-    registry.requestTest({3, 10, 1});
-    require(registry.takeTestRequest(test) && test.energy == 3 && test.distanceMeters == 10, "The test was lost");
-    require(!registry.takeTestRequest(test), "A test was taken twice");
-  }
-  {
     // The emission table: dark to the ignition, rising, the top at about scale.
     FlowEmission emission;
     const auto table = flowEmissionTable(emission);

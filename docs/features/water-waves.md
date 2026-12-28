@@ -29,7 +29,9 @@ never much higher than its water is deep.
 Where still ground rises gently out of a wide water, waves roll in from 22 m out,
 4.5 s apart: they rise as it gets shallow, break into foam and spray, run up the
 sand as a thin sheet and drain back. The sand they leave is dark, shines, and
-dries from the top down. They come in sets, and no crest is as high, or arrives
+dries from the top down. How far they run up falls with the way inland, so ground that lies nearly level just over
+the water is not flooded at once, and what a ridge parts from the water stays dry (a map's
+water often goes on below the ground). They come in sets, and no crest is as high, or arrives
 at once, all along the beach. Walls, docks and posts have none, nor has a water
 less than 12 m across; from 40 m on they are whole.
 
@@ -81,7 +83,7 @@ waterWet). Bounce rays see neither the foam nor the wet sand's shine.
   surface between it and the flat one (waterCrossed).
   The mesh lies level along the rim of what it covers, where the two meet.
 
-A body of water takes 55 MB of video memory, given back some seconds after it
+A body of water takes 56 MB of video memory, given back some seconds after it
 is out of reach. It needs hardware ray queries, and is off while accumulating.
 
 Before foam and spray, measured in gm_construct's lake on an RTX 5070 (960x540 to 1920x1080, the
@@ -103,7 +105,7 @@ The camera's underwater medium still begins at the flat surface.
 
 | Setting | Default | |
 |---|---|---|
-| `waterWaves` | 1 | Simulate waves. |
+| `waterWaves` | 1 | Simulate waves (while [FreeFlow](physics.md) is on). |
 | `waterWaveCell` | 0.015 | Metres a cell of the finest window (15 m wide; the others 31, 123 and 492 m). |
 | `waterWaveStrength` | 1 | How strongly things disturb the water. |
 | `waterWaveDamping` | 0.3 | How soon it calms, 1/s; ripples sooner, swell later. |
