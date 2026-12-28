@@ -449,6 +449,9 @@ namespace remix::physics {
     exported.glowContrast = std::max(settings.temperatureContrast, .01f);
     exported.glowScale = settings.temperatureScale;
     exported.glowMaximum = settings.emission.temperatureMax;
+    // The smoke's own shading is a twentieth of a second old at most (and new
+    // where the smoke changed): half of what the export costs.
+    exported.lightSteps = settings.stepsPerSecond > 45 ? 3 : 2;
     // The bricks stay on the GPU where the renderer has a buffer for them: room
     // for a third more than lately; the size holds until that is too few, or
     // three times too many.
