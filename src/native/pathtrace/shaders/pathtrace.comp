@@ -7033,8 +7033,30 @@ void main() {
   vec3 origin,direction;
   ray((vec2(at)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
   float far=mediumFar(at,origin,compositionDepth(at));
+  // Behind a mirror (or water) the PSR pass put the surface it shows: the media
+  // up to the mirror, then the fire and smoke on the way from there to that
+  // surface, straight on (what a mirror shows is one bounce away).
+  float reach=far;vec3 mirrored=vec3(0);
+  if(frame.target.w!=0&&frame.flowConfig.x!=0u) {
+    float kind=imageLoad(primaryNormal,at).w;
+    if(kind>=16&&kind<32)kind-=16;
+    vec4 shown=imageLoad(primaryPosition,at);
+    if(kind>0&&kind<2&&shown.w>=0&&shown.w<1) {
+      vec4 front=frame.inverseCameraRelative*vec4((vec2(at)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,shown.w,1);
+      vec3 surface=front.xyz/front.w+frame.eye.xyz,to=shown.xyz-surface;
+      float d=length(surface-origin),along=dot(shown.xyz-origin,direction);
+      // (Displaced surfaces lie a little off their raster depth, on the ray.)
+      if(length(shown.xyz-origin-direction*along)>.02*d||along<.95*d){reach=d;mirrored=to;}
+    }
+  }
   vec3 light;float transmittance;
-  cameraFogScatter(pixel,origin,direction,far,light,transmittance);
+  cameraFogScatter(pixel,origin,direction,reach,light,transmittance);
+  float away=length(mirrored);
+  if(away>0&&transmittance>1e-3) {
+    vec3 behind=vec3(0);float through=1;
+    flowMarch(direction*reach+origin,mirrored/away,away,pixel,cameraFogJitter(pixel,true),behind,through);
+    light+=transmittance*behind;transmittance*=through;
+  }
   light=min(light,vec3(65504));
   cameraFogResults().pixels[uint(pixel.x)+uint(pixel.y)*uint(size.x)]=
       CameraFogTransport(packHalf2x16(light.rg),packHalf2x16(vec2(light.b,transmittance)),far,0u);

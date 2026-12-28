@@ -17,7 +17,8 @@
 // raster fog's sun map where it runs, else one ray a box. The sky's and the
 // lamps' light at the smoke, shadowed by the scene, comes from the
 // volumetrics' cells (flowSceneLight), lit while there is smoke to see.
-// The cell at c of a box: (smoke, temperature) and (sun, sky) transmittance.
+// The cell at c of a box: (smoke, temperature) and (sun, sky) transmittance
+// (stored as its root).
 // near3, word: a brick of the box and its word in the map, read already.
 bool flowCell(FlowCells cells,uint first,uvec3 n,float contrast,ivec3 near3,uint word,ivec3 c,out vec2 st,out vec2 lit) {
   st=vec2(0);lit=vec2(1);
@@ -34,7 +35,7 @@ bool flowCell(FlowCells cells,uint first,uvec3 n,float contrast,ivec3 near3,uint
   float root=float(cell&1023u)/1023.,heat=float((cell>>10)&255u)/255.;
   st=vec2(root*root*uintBitsToFloat(cells.data[brick+2u]),
           heat>0?pow(heat,contrast)*uintBitsToFloat(cells.data[brick+3u]):0.);
-  lit=vec2((cell>>18)&127u,cell>>25)/127.;
+  lit=vec2((cell>>18)&127u,cell>>25)/127.;lit*=lit;
   return true;
 }
 vec3 flowEmission(float temperature) {

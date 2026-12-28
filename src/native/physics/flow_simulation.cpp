@@ -40,6 +40,7 @@ namespace remix::physics {
     // The frame's volume sources, by their place in the frame's list.
     constexpr uint64_t sourceLuid = 1ull << 56;
     constexpr uint64_t pushLuid = 1ull << 57;
+    constexpr uint64_t trailLuid = 1ull << 58;
   } // namespace
 
   // REMIX_FLOW_PROFILE=1: Flow's own GPU times by pass, which the renderer's
@@ -100,13 +101,16 @@ namespace remix::physics {
     NvFlowContextInterface contextInterface{};
     NvFlowGrid *flowGrid = nullptr;
     uint32_t maxLocations = 0;
-    uint64_t room = 0;           // bricks a target has room for
-    std::vector<uint64_t> held;  // the targets Flow has the memory of
-    std::vector<FlowPush> shots; // of frames without a step
-    int draining = 0;            // empty steps left, which let the memory of what is over go
+    uint64_t room = 0;          // bricks a target has room for
+    std::vector<uint64_t> held; // the targets Flow has the memory of
+    int draining = 0;           // empty steps left, which let the memory of what is over go
     double time = 0;
     double clock = 0;     // FlowSettings' at the last step
     double clearedAt = 0; // when the grid last was
+    // A grid begun anew in the middle of a fire (its cells changed size): so
+    // many steps to catch up, thrice as fast, while the fire of before is shown.
+    double catchUp = 0;
+    uint64_t shownFrom = 0; // the first of its readbacks that is
     uint64_t version = 0, flushed = 0, decoded = 0;
     bool idle = true;
     // The collision mesh in Flow's units, uploaded when its version changes.
@@ -352,14 +356,14 @@ namespace remix::physics {
     // apart from the others': a frame seldom has two of them to pay for.
     const double clock = settings.clock >= 0 ? settings.clock : s.clock + std::clamp(frame.seconds, 0.0, .1);
     const auto ticks = [&](double at) { return std::floor(at / stepSeconds + settings.phase + 1e-3); };
-    const double steps = std::max(ticks(clock) - ticks(std::clamp(s.clock, clock - .1, clock)), s.idle ? 1.0 : 0.0);
-    if (steps < 1) {
-      for (const auto &push : scene.pushes)
-        if (push.once && s.shots.size() < 256)
-          s.shots.push_back(push);
+    // (A shot opens the smoke in the frame it is met, whatever the pace.)
+    const bool shot = std::any_of(scene.pushes.begin(), scene.pushes.end(), [](const FlowPush &p) { return p.once; });
+    double steps = std::max(ticks(clock) - ticks(std::clamp(s.clock, clock - .1, clock)), s.idle || shot ? 1.0 : 0.0);
+    if (steps < 1)
       return newest();
-    }
     s.clock = clock;
+    if (s.catchUp > 0)
+      steps = std::max(steps, 3.0);
     const uint32_t maxLocations = std::clamp(settings.maxBlocks, 64u, 65536u);
     if (!s.flowGrid || maxLocations != s.maxLocations) {
       NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
@@ -390,7 +394,11 @@ namespace remix::physics {
     const bool clear = s.idle || s.cellSize != layer.densityCellSize;
     if (clear)
       s.clearedAt = s.time;
+    if (s.idle)
+      s.catchUp = 0, s.shownFrom = 0;
     if (s.cellSize != layer.densityCellSize) {
+      if (!s.idle && m_volume)
+        s.catchUp = 15, s.shownFrom = UINT64_MAX;
       // Readbacks do not tell their cells' size: those of the old one are dropped.
       s.cellSize = layer.densityCellSize;
       s.decoded = s.flushed;
@@ -616,6 +624,24 @@ namespace remix::physics {
         p.coupleRateVelocity = moving ? 20.f : 0.f;
         p.coupleRateTemperature = moving || kindling ? 40.f : 10.f;
         p.coupleRateFuel = moving || kindling ? 40.f : 10.f;
+        // Thrown, it goes several times its size in a step: it burns all along
+        // that way, not in a row of balls.
+        if (moving) {
+          const float way = speed * float(steps * stepSeconds);
+          // (Some for each of many: a blast's burning pieces are dozens.)
+          const int more = std::clamp(int(way / std::max(p.radius * 1.2f, 1e-6f)), 0,
+                                      std::clamp(int(96 / std::max(sources, 1u)), 1, 8));
+          const auto at = p; // (p is gone once the list grows)
+          for (int n = 1; n <= more; ++n) {
+            auto between = at;
+            const float back = float(n) / float(more + 1) * float(steps * stepSeconds);
+            between.luid = trailLuid + i * 16ull + n;
+            between.position = {at.position.x - at.velocity.x * back, at.position.y - at.velocity.y * back,
+                                at.position.z - at.velocity.z * back};
+            spheres.push_back(between);
+          }
+          continue;
+        }
       }
       if (src.flags & REMIXAPI_VOLUME_SOURCE_FIRE_EXT) {
         p.temperature = settings.spriteHeat * density;
@@ -624,8 +650,16 @@ namespace remix::physics {
         p.coupleRateFuel = 8;
       }
       if (src.flags & REMIXAPI_VOLUME_SOURCE_SMOKE_EXT) {
-        p.smoke = settings.spriteSmoke * density;
-        p.coupleRateSmoke = 5;
+        // Only the first of an explosion's smoke sprites: they hang on for
+        // seconds, and held a ball of smoke where the blast had been while the
+        // gas around it was long gone.
+        double age = 0;
+        for (const auto &g : frame.groups)
+          if (g.id == src.group && src.group)
+            age = g.age;
+        const float fresh = float(std::clamp((.7 - age) / .35, 0., 1.));
+        p.smoke = settings.spriteSmoke * density * fresh;
+        p.coupleRateSmoke = 5 * fresh;
       }
       if (src.flags & REMIXAPI_VOLUME_SOURCE_VAPOUR_EXT) {
         p.smoke = settings.vapourSmoke * density;
@@ -657,9 +691,6 @@ namespace remix::physics {
         p.coupleRateFuel = p.coupleRateSmoke;
       p.coupleRateVelocity = 60 * std::clamp(from.firm, 0.f, 1.f);
     };
-    for (const auto &shot : s.shots)
-      push(shot);
-    s.shots.clear();
     for (const auto &one : scene.pushes)
       push(one);
 
@@ -778,7 +809,8 @@ namespace remix::physics {
     const NvFlowGridRenderDataBrickReadback *newest = nullptr;
     const auto newer = [&](const NvFlowGridRenderDataBrickReadback *list, NvFlowUint64 count) {
       for (NvFlowUint64 i = 0; i < count; ++i)
-        if (list[i].globalFrameCompleted <= completed && list[i].globalFrameCompleted > s.decoded && list[i].data &&
+        if (list[i].globalFrameCompleted <= completed && list[i].globalFrameCompleted > s.decoded &&
+            list[i].globalFrameCompleted >= s.shownFrom && list[i].data &&
             (!newest || list[i].globalFrameCompleted > newest->globalFrameCompleted))
           newest = &list[i];
     };
@@ -831,6 +863,8 @@ namespace remix::physics {
     NvFlowUint64 flushed = 0;
     s.device->flush(s.queue, &flushed, nullptr, nullptr);
     s.flushed = flushed;
+    if (s.catchUp > 0 && (s.catchUp -= steps) <= 0)
+      s.shownFrom = flushed;
     if (profile && (s.version <= 3 || s.version % 60 == 0)) {
       using ms = std::chrono::duration<double, std::milli>;
       const auto end = std::chrono::steady_clock::now();

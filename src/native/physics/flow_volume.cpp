@@ -44,7 +44,10 @@ namespace remix::physics {
     float cells = finest;
     while (cells < needed && cells * step <= finest * most)
       cells *= step;
-    if (current >= finest && current >= cells && current < cells * step * step * .99f)
+    // Another size starts the grid anew, and every fire in it with it: kept
+    // while a size finer than wanted (a third of the blocks is what is aimed
+    // at), or a good deal coarser. Flickering flames went back and forth.
+    if (current >= finest && cells < current * step * 1.01f && current < cells * step * step * step * step * .99f)
       return current;
     return cells;
   }
