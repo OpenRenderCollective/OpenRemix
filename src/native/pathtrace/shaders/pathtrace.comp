@@ -5002,17 +5002,26 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
         Hit fogHit=missedHit(waterInDir,1e30);
         fogHit.t=totalDist;fogHit.p=waterP;fogHit.n=fogHit.ng=fogHit.horizon=waterNg;
         fogHit.wo=-waterInDir;fogHit.color=vec4(waterColor,1);fogHit.pbr=false;fogHit.rm=vec2(1,0);
-        vec3 fogRad=psrSecondaryOpaque(fogHit,false);
+        // Lit as a surface (psrShadeReflection): the radiance cache holds opaque
+        // surfaces alone, so has cells at the water's plane only where its bed is
+        // near. Between them the lean shading's sky, which is not shadowed, showed
+        // as glowing blocks under a roof.
+        uint64_t qAddr=psrShadeQueueAddress();
+        if(qAddr!=0) {
+          psrCoatCandidate(qAddr,pixel,fogHit,fogWeight,coat);
+        } else {
+          vec3 fogRad=psrSecondaryOpaque(fogHit,false);
 #ifdef SHARC_QUERY
-        if(dot(fogRad,luma)<1e-4&&(frame.sharcConfig.x&1u)!=0u&&hit.t<1e30) {
-          Hit probe=fogHit;probe.p=hit.p;
-          vec3 cached;
-          if(SharcGetCachedRadiance(cacheParameters(),cacheHit(probe),cached,false)&&
-             !any(isnan(cached))&&!any(isinf(cached)))
-            fogRad=cached;
-        }
+          if(dot(fogRad,luma)<1e-4&&(frame.sharcConfig.x&1u)!=0u&&hit.t<1e30) {
+            Hit probe=fogHit;probe.p=hit.p;
+            vec3 cached;
+            if(SharcGetCachedRadiance(cacheParameters(),cacheHit(probe),cached,false)&&
+               !any(isnan(cached))&&!any(isinf(cached)))
+              fogRad=cached;
+          }
 #endif
-        secondaryRadiance+=fogWeight*fogRad;
+          secondaryRadiance+=fogWeight*fogRad;
+        }
         secondaryDiffGuide+=fogWeight*waterColor;
         hasSecondary=true;
       }
