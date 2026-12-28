@@ -249,7 +249,7 @@ namespace remix {
             info.vertexBindingCount > kMaxBindings || info.attributeCount > kMaxAttributes ||
             (info.bufferCount && !info.buffers) || (info.samplerCount && !info.samplers) ||
             (info.vertexBindingCount && !info.vertexBindings) || (info.attributeCount && !info.attributes) ||
-            !info.indices || !info.indexCount || info.indexCount > (1u << 20) || info.topology > 1 ||
+            !info.indices || !info.indexCount || info.indexCount > (1u << 20) || info.topology > 2 ||
             info.pushConstantBytes > 128 || (info.pushConstantBytes && !info.pushConstants) ||
             info.srcColorBlend > 18 || info.dstColorBlend > 18 || info.srcAlphaBlend > 18 || info.dstAlphaBlend > 18 ||
             info.colorBlendOp > 4 || info.alphaBlendOp > 4)
@@ -273,7 +273,7 @@ namespace remix {
           if (a.binding >= info.vertexBindingCount || a.location > 31)
             return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
         for (const auto &s : pass.samplers)
-          if (s.addressU > 2 || s.addressV > 2 ||
+          if (s.addressU > 3 || s.addressV > 3 ||
               (s.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && s.target != REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT &&
                s.target != REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT &&
                s.target != REMIXAPI_HOST_TARGET_VIEW_TRANSMITTANCE_EXT &&
@@ -324,11 +324,30 @@ namespace remix {
 
   remixapi_ErrorCode HostPasses::updateTarget(remixapi_HostTargetHandleEXT target, uint32_t width, uint32_t height,
                                               uint32_t format, const void *pixels, uint64_t bytes, uint32_t depth) {
-    // Half floats: a host's signed or HDR lookup (film grain's noise, a colour LUT).
-    const uint64_t texel = format == formatRgba16f ? 8 : 4;
+    // 8-bit UNORM and 16/32-bit float textures (LUTs, noise, impulse-response tables).
+    uint64_t texel = 0;
+    switch (format) {
+      case formatRgba8:
+      case formatBgra8:
+      case VK_FORMAT_R32_SFLOAT:
+      case VK_FORMAT_R16G16_SFLOAT:
+        texel = 4;
+        break;
+      case VK_FORMAT_R16_SFLOAT:
+        texel = 2;
+        break;
+      case formatRgba16f:
+      case VK_FORMAT_R32G32_SFLOAT:
+        texel = 8;
+        break;
+      case VK_FORMAT_R32G32B32A32_SFLOAT:
+        texel = 16;
+        break;
+      default:
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
     if (!target || target >= REMIXAPI_HOST_TARGET_RESERVED_EXT || !width || !height || !depth || width > 16384 ||
-        height > 16384 || depth > 2048 || bytes != uint64_t(width) * height * depth * texel ||
-        (format != formatRgba8 && format != formatBgra8 && format != formatRgba16f))
+        height > 16384 || depth > 2048 || bytes != uint64_t(width) * height * depth * texel)
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     // Kept while the setting is off too: passes flagged
     // REMIXAPI_HOST_PASS_ALWAYS_EXT sample them (a host keeps its other work
@@ -756,7 +775,9 @@ namespace remix {
         .pVertexAttributeDescriptions = attributes};
     const VkPipelineInputAssemblyStateCreateInfo assembly{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = i.topology ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        .topology = i.topology == 2 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                    : i.topology    ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+                                    : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     const VkPipelineViewportStateCreateInfo viewport{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
     const VkPipelineRasterizationStateCreateInfo raster{.sType =
@@ -1028,6 +1049,7 @@ namespace remix {
         barrier(command, t.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, all, everything, everything);
         t.initialized = true;
       }
+      t.lastFrame = m_frame;
       return t;
     };
     for (const auto &pass : passes) {
@@ -1156,6 +1178,7 @@ namespace remix {
       }
       const VkDeviceSize indexOffset = stage(slot, pass.indices.data(), pass.indices.size() * 4, 4);
       bool complete = true;
+      bool scratchReady = false;
       uint32_t *incomplete = &m_stats.skippedBuffer;
       for (const auto &binding : l.bindings) {
         VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -1236,8 +1259,27 @@ namespace remix {
                 incomplete = &m_stats.skippedTarget;
                 break;
               }
-              sampled = viewOf(it->second);
               it->second.lastFrame = m_frame;
+              if (found->target == i.target) {
+                // Sampling a render target while drawing into the same target:
+                // copy to kScratch first to avoid a Vulkan read-write feedback hazard.
+                auto &scratch = target(kScratch, it->second.format, it->second.extent, it->second.channels);
+                if (!scratch.initialized) {
+                  barrier(command, scratch.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, all,
+                          everything, everything);
+                  scratch.initialized = true;
+                }
+                if (!scratchReady) {
+                  const int32_t whole[4] = {};
+                  blit(command, it->second.image, it->second.extent, whole, scratch.image, it->second.extent, whole,
+                       false);
+                  between();
+                  scratchReady = true;
+                }
+                sampled = viewOf(scratch);
+              } else {
+                sampled = viewOf(it->second);
+              }
             } else if (!frame) {
               complete = false; // painting: there is no frame yet
               incomplete = &m_stats.skippedTarget;
@@ -1250,20 +1292,24 @@ namespace remix {
                         everything);
                 scratch.initialized = true;
               }
-              const int32_t whole[4] = {};
-              blit(command, frame->image, extent, whole, scratch.image, extent, whole, false);
-              between();
+              if (!scratchReady) {
+                const int32_t whole[4] = {};
+                blit(command, frame->image, extent, whole, scratch.image, extent, whole, false);
+                between();
+                scratchReady = true;
+              }
               sampled = viewOf(scratch);
             }
           }
           const VkSamplerAddressMode modes[] = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                                                VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
+                                                VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+                                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER};
           const VkSamplerCreateInfo samplerInfo{.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
                                                 .magFilter = (found->linear & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
                                                 .minFilter = (found->linear & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
                                                 .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-                                                .addressModeU = modes[found->addressU],
-                                                .addressModeV = modes[found->addressV],
+                                                .addressModeU = modes[found->addressU < 4 ? found->addressU : 1],
+                                                .addressModeV = modes[found->addressV < 4 ? found->addressV : 1],
                                                 .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                                 .maxLod = VK_LOD_CLAMP_NONE,
                                                 .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK};
@@ -1481,9 +1527,12 @@ namespace remix {
       } else
         ++it;
     }
-    // Targets the host stopped using go after a while.
+    // Large render targets the host stopped using go after a while; keep small
+    // cached data/LUT targets (e.g. FIR tap tables) alive for the session.
     for (auto it = m_targets.begin(); it != m_targets.end();) {
-      if (it->first &&
+      const bool smallData = uint64_t(it->second.extent.width) * it->second.extent.height <= 65536u &&
+                             it->second.depth <= 1;
+      if (it->first && !smallData &&
           (it->first < REMIXAPI_HOST_TARGET_RESERVED_EXT || it->first == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT) &&
           it->second.lastFrame + 600 < m_frame) {
         destroyTarget(it->second);
