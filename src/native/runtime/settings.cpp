@@ -552,6 +552,7 @@ namespace remix::config {
         TRACE(waterFoam, 0, 2);
         TRACE(waterSpray, 0, 2);
         TRACE(waterShore, 0, 3);
+        TRACE(waterShoreTerrain, 0, 1);
         TRACE(blood, 0, 1);
         TRACE(bloodFly, 0, 1);
         TRACE(bloodRun, 0, 1);

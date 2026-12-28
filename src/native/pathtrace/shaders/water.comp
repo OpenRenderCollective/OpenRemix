@@ -98,7 +98,7 @@ vec2 loadSurf(ivec2 cell,uint level) {
 }
 // The nearest closed, opaque surface along a ray: its distance, whether it was
 // met from behind, whether it stands still.
-struct Met { float t; bool behind,still; };
+struct Met { float t; bool behind,still,terrain; };
 void meet(accelerationStructureEXT scene,vec3 origin,vec3 direction,inout Met met) {
   rayQueryEXT query;
   // Opaque instances, and the player's own body (tlas_policy.h).
@@ -114,9 +114,10 @@ void meet(accelerationStructureEXT scene,vec3 origin,vec3 direction,inout Met me
   met.t=rayQueryGetIntersectionTEXT(query,true);
   met.behind=!rayQueryGetIntersectionFrontFaceEXT(query,true);
   met.still=(s.state.w&16u)!=0u;
+  met.terrain=(s.state.w>>31)!=0u;
 }
 Met look(vec3 origin,vec3 direction,float maximum) {
-  Met met;met.t=maximum;met.behind=false;met.still=false;
+  Met met;met.t=maximum;met.behind=false;met.still=false;met.terrain=false;
   if((frame.target.z&1u)!=0u)meet(staticScene,origin,direction,met);
   if((frame.target.z&2u)!=0u)meet(dynamicScene,origin,direction,met);
   return met;
@@ -414,7 +415,9 @@ void chart(ivec2 first) {
     vec3 at=fromPlane((vec2(cell)+.5)*size,field.height),down=fromPlane(vec2(0),-1);
     const float highest=6/units,deepest=40/units;
     Met above=look(at,-down,highest);
-    if(above.behind&&above.still)map.data[bedSlot]=floatBitsToUint(max(above.t*units,1e-3));
+    // (Ground that may be no beach is a wall to the waves.)
+    if(above.behind&&above.still)
+      map.data[bedSlot]=floatBitsToUint(max(above.t*units,field.ground.x!=0u&&!above.terrain?.5:1e-3));
     else {
       Met below=look(at,down,deepest);
       if(below.behind&&below.still)map.data[bedSlot]=floatBitsToUint(6.); // inside something solid

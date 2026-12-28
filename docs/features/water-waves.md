@@ -112,4 +112,5 @@ The camera's underwater medium still begins at the flat surface.
 | `waterFoam` | 1 | How much foam; 0: none. |
 | `waterSpray` | 1 | How much spray; 0: none. |
 | `waterShore` | 1 | How high the waves on beaches are (1: 0.3 m offshore); 0: none. |
+| `waterShoreTerrain` | 0 | Waves on beaches only where the ground is what the host calls terrain (`REMIXAPI_INSTANCE_CATEGORY_BIT_TERRAIN`; SourcePT: displacements), not on a pool's steps or a street. |
 | `waterWavePlayer` | 1 | The camera makes waves as a player standing there. |

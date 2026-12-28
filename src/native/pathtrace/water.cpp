@@ -50,10 +50,12 @@ namespace remix {
       float impulses[8][4];
       float kernel[52];
       float shore[4];
+      uint32_t ground[4];
     };
     static_assert(offsetof(WaterHeader, windows) == 32 && offsetof(WaterHeader, body) == 96 &&
                   offsetof(WaterHeader, mesh) == 144 && offsetof(WaterHeader, impulses) == 208 &&
-                  offsetof(WaterHeader, kernel) == 336 && offsetof(WaterHeader, shore) == 544 && sizeof(WaterHeader) <= waterMaskBytes);
+                  offsetof(WaterHeader, kernel) == 336 && offsetof(WaterHeader, shore) == 544 &&
+                  offsetof(WaterHeader, ground) == 560 && sizeof(WaterHeader) <= waterMaskBytes);
 
     // |k|, the vertical derivative of deep water waves of wave number k (per
     // cell), as a symmetric convolution over 13 x 13 cells: this quadrant. A
@@ -245,6 +247,7 @@ namespace remix {
       header.shore[1] = w.shoreClock;
       header.shore[2] = shorePeriod;
       header.shore[3] = shoreReach;
+      header.ground[0] = options.waterShoreTerrain;
       b.shore = header.shore[0] > 0;
       b.charted = b.charted && b.shore && !fresh;
       if (!b.valid) {

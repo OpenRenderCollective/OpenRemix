@@ -1470,7 +1470,9 @@ namespace remix::trace {
                          // skip its back faces / its parts in clusters the camera cannot see.
                          uint32_t(surface.cameraCull & 3u) << 9 |
                          // remixapi_InstanceInfoBackdropEXT role (bits 27-28).
-                         uint32_t(draw.backdrop & 3u) << 27;
+                         uint32_t(draw.backdrop & 3u) << 27 |
+                         // Bit 31: the host's terrain (waves break on it: water.comp).
+                         uint32_t(draw.terrain) << 31;
 
         // remixapi_MaterialInfoViewEffectsEXT (state.w bit 29): half2(tint r, g),
         // half2(tint b, saturation), half2(contrast, chromatic aberration in

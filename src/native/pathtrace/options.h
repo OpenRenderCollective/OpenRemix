@@ -601,6 +601,9 @@ namespace remix {
     // Waves that roll in, break and run up where still ground rises gently out
     // of a wide water (0: none).
     float waterShore = 1;
+    // On what the host calls terrain (REMIXAPI_INSTANCE_CATEGORY_BIT_TERRAIN)
+    // alone: a tiled pool's steps are no beach.
+    bool waterShoreTerrain = false;
     // Blood from the host's hits (scene/blood.h): how much, whether its drops
     // are seen to fly and whether it runs, seconds until it is dry, millimetres
     // a texel, and tiles of half a metre (at 2 mm) kept at most.

@@ -25,6 +25,7 @@ layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterField {
   vec4 impulses[8]; // place, radius (world units), strength (m/s)
   float kernel[52]; // the waves' vertical derivative: a quadrant of 7 x 7
   vec4 shore; // waves on beaches: height offshore (metres; 0: none), clock (s), seconds between two, metres from the shore they rise in
+  uvec4 ground; // 1: beaches are on the host's terrain alone
 };
 layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterCells { uint data[]; };
 const uint waterLevels=4u,waterMaskBytes=1024u,waterHeaderBytes=4096u,waterMaskSide=128u;
