@@ -1122,6 +1122,8 @@ namespace remix {
         float cell = 0;
         int32_t windows[4][2] = {};
         uint32_t idle = 0; // frames unused
+        float fetch = 0;   // how much of the wind's waves its size allows
+        bool shore = false, charted = false; // beaches have waves; their map is made
       };
       VkPipelineLayout layout = VK_NULL_HANDLE;
       VkPipeline simulate = VK_NULL_HANDLE;
@@ -1130,6 +1132,7 @@ namespace remix {
       bool failed = false, running = false;
       uint32_t steps = 0;
       uint64_t frames = 0, lastBlast = 0;
+      float shoreClock = 0; // seconds (the waves on beaches)
       VkDeviceAddress field = 0; // the last simulated frame's Frame::waterField
       std::chrono::steady_clock::time_point time{};
     } water;

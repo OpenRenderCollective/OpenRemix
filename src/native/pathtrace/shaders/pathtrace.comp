@@ -1014,6 +1014,18 @@ Hit wavefrontPeeled(Hit hit);
 // rayOnly, its receiver query meets only the triangle keyed layerOnlyKey.
 float rayMinimum=0;
 bool rayOnly=false;
+// Ground that waves on a beach have left wet (water_waves.glsl waterWet). (Not
+// for bounces, as the foam.)
+void wetGround(inout Hit hit) {
+#if !defined(INDIRECT_PASS) && !defined(SHARC_UPDATE_PASS) && !defined(ORCA_SPARSE_PASS)
+  if(frame.waterField==0ul||hit.t>=1e30||hit.blended||hit.surface<0||waterSurface(surfaces[hit.surface]))return;
+  vec2 wet=waterWet(hit.p,hit.ng);
+  if(wet.x<=0)return;
+  // (What did not reflect does so as its film grows.)
+  if(!hit.pbr&&wet.y>0){hit.pbr=true;hit.rm=vec2(1,0);hit.metal=vec4(vec3(.04*wet.y),2);}
+  waterWetten(wet,hit.ng,hit.color.rgb,hit.rm.x,hit.n);
+#endif
+}
 Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   Hit hit;
   Intersection receiver,x;
@@ -1164,7 +1176,7 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
 #if WAVEFRONT_PASS==3 && !defined(WAVEFRONT_PLAIN)
     if(wavefrontPeelQueue)return paint?wavefrontPeeled(hit):hit;
 #endif
-    if(layers==0u)return hit;
+    if(layers==0u){wetGround(hit);return hit;}
     // Paint coats the surface right behind it. The gap is measured across the
     // paint, not along the ray: a grazing ray travels 1/cos further between the
     // paint and its receiver, and paint lifted an inch stopped being attached
@@ -1206,6 +1218,7 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   // A finish is a reflection even on a receiver without PBR (Lambert).
   if(finish.x>=0)hit.pbr=true;
   if(finishFilm.x>0)hit.film=vec4(finishFilm.xyz,0);
+  wetGround(hit);
   return hit;
 }
 Hit closest(vec3 origin,vec3 direction) { return closest(origin,direction,1e30,true); }
@@ -4935,7 +4948,10 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       traceMask=viewModelOnly?viewModelInstanceMask:(phase==1u||reflectedFirst)?bounceMask():cameraMask;
       cameraRay=false;
     }
+    // (Just into the water: paint on the ground is close below a thin sheet of it.)
+    passOriginPaint=!waterPending;
     Hit hit=closest(qOrigin,qDir);
+    passOriginPaint=true;
     traceMask=cameraMask;
     cameraRay=false;
     // Past the view model's last surface: the same ray, in the scene.

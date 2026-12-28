@@ -24,13 +24,15 @@ layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterField {
   vec4 uvAxes[2]; // texture coordinates: x a + y b + c; how much foam, how much spray
   vec4 impulses[8]; // place, radius (world units), strength (m/s)
   float kernel[52]; // the waves' vertical derivative: a quadrant of 7 x 7
+  vec4 shore; // waves on beaches: height offshore (metres; 0: none), clock (s), seconds between two, metres from the shore they rise in
 };
 layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterCells { uint data[]; };
 const uint waterLevels=4u,waterMaskBytes=1024u,waterHeaderBytes=4096u,waterMaskSide=128u;
 uint waterSide(uint level) { return level==0u?1024u:512u; }
 // A window's words: six a cell (slope, height and foam as the tracer reads them;
 // the simulation's height, speed, what is in the water twice), then one for
-// each 8 x 8 tile, how many frames it stays awake (0: level and still).
+// each 8 x 8 tile, how many frames it stays awake (low byte), and 256 while it
+// holds a shore's waves or foam (0: level and still).
 WaterCells waterCells(uint64_t field,uint level) {
   return WaterCells(field+waterHeaderBytes+(level==0u?0ul:25231360ul+uint64_t(level-1u)*6307840ul));
 }
@@ -51,7 +53,8 @@ layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterSpray {
   vec4 throws[waterThrows]; // place, how hard, spread (world units)
   WaterDrop drops[waterDrops];
 };
-WaterSpray waterSpray(uint64_t field) { return WaterSpray(field+44388480ul); }
+WaterSpray waterSpray(uint64_t field) { return WaterSpray(field+44503232ul); }
+const uint64_t waterShoreAt=44781776ul; // the shores (water.comp ShoreWords)
 #if defined(INDIRECT_PASS) || defined(SHARC_UPDATE_PASS) || defined(ORCA_SPARSE_PASS)
 // The surface at a place: its slope along the two axes, and its height, from
 // the windows `first` on. The bounce passes leave out the foam.
@@ -232,6 +235,44 @@ bool waterFoam(Surface s,vec3 p,float distance,float chance,out float white,out 
   white=mix(.6,.88,clamp((edge-lace)*2+amount*.4,0.,1.));
   tilt=(vec2(middle,fine)-.4)*.35;
   return true;
+}
+#endif
+#if !defined(INDIRECT_PASS) && !defined(SHARC_UPDATE_PASS) && !defined(ORCA_SPARSE_PASS)
+// How wet the waves on a beach have left the ground at p, whose normal is n:
+// how much darker it is, and how much of a film still shines on it (0 to 1).
+vec2 waterWet(vec3 p,vec3 n) {
+  WaterField field=WaterField(frame.waterField);
+  [[dont_unroll]] for(uint i=0u;i<4u&&uint64_t(field)!=0ul;++i) {
+    uint up=field.config.y;
+    float height=(p[up]-field.height)*field.motion.w;
+    if(field.shore.x>0&&height>-.3&&height<1.5&&abs(n[up])>.4) {
+      const uint side=512u; // window 2's
+      vec2 at=waterPlaneAxes(p,up)/field.cells[2]-.5;
+      ivec2 cell=ivec2(floor(at)),corner=waterWindow(field.windows,2u);
+      if(all(greaterThanEqual(cell,corner))&&all(lessThan(cell+1,corner+int(side)))) {
+        WaterCells lines=WaterCells(uint64_t(field)+waterShoreAt+3145728ul);
+        vec2 part=at-vec2(cell);
+        float line=0;
+        [[dont_unroll]] for(int j=0;j<4;++j) {
+          ivec2 step=ivec2(j&1,j>>1);
+          uvec2 c=uvec2(cell+step)&(side-1u);
+          vec2 w=mix(1-part,part,vec2(step));
+          line+=uintBitsToFloat(lines.data[c.y*side+c.x])*w.x*w.y;
+        }
+        float below=line-height;
+        if(below>0)return vec2(smoothstep(0.,.05,below),smoothstep(.04,.13,below))*smoothstep(-.3,-.02,height);
+      }
+    }
+    field=WaterField(field.next);
+  }
+  return vec2(0);
+}
+// Its colour, roughness and normal then (flat: its geometric normal, on the
+// same side).
+void waterWetten(vec2 wet,vec3 flat_,inout vec3 color,inout float rough,inout vec3 n) {
+  color*=mix(vec3(1),vec3(.5,.47,.44),wet.x);
+  rough=mix(rough,min(rough,.22),wet.y);
+  n=normalize(mix(n,flat_,.75*wet.y));
 }
 #endif
 // How the waves gather light passing at p onto what lies `depth` world units

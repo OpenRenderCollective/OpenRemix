@@ -1,6 +1,7 @@
 #include "pathtrace/gpu.h"
 #include "runtime/pipelines.h"
 
+#include <bit>
 #include <cstring>
 #include <utility>
 
@@ -20,16 +21,23 @@ namespace remix {
       return VkDeviceSize(side) * side * 24 + VkDeviceSize(side / 8) * (side / 8) * 4;
     }
     static_assert(waterLevelBytes(1024) == 25231360 && waterLevelBytes(512) == 6307840);
-    // water.comp WaterLists: eight indirect dispatches, then the tiles' lists.
+    // water.comp WaterLists: twelve indirect dispatches, then the tiles' lists.
     constexpr VkDeviceSize waterListsAt =
         waterHeaderBytes + waterLevelBytes(1024) + (waterLevels - 1) * waterLevelBytes(512);
     static_assert(waterListsAt == 44158976);
     constexpr uint32_t waterTiles = 128 * 128 + (waterLevels - 1) * 64 * 64;
     static_assert(waterTiles == 28672);
     // water_waves.glsl WaterSpray: its state, the throws, the drops.
-    constexpr VkDeviceSize waterSprayAt = waterListsAt + 2 * waterLevels * 16 + 2 * waterTiles * 4;
-    static_assert(waterSprayAt == 44388480);
-    constexpr VkDeviceSize waterBytes = waterSprayAt + 16 + 1024 * 16 + scene::waterDrops * 32;
+    constexpr VkDeviceSize waterSprayAt = waterListsAt + 3 * waterLevels * 16 + 3 * waterTiles * 4;
+    static_assert(waterSprayAt == 44503232);
+    // water.comp ShoreWords: the shores' map, four words a cell of window 2,
+    // then their waves, one a cell of windows 0 to 2.
+    constexpr VkDeviceSize waterShoreAt = waterSprayAt + 16 + 1024 * 16 + scene::waterDrops * 32;
+    static_assert(waterShoreAt == 44781776);
+    constexpr VkDeviceSize waterBytes =
+        waterShoreAt + VkDeviceSize(4) * 512 * 512 * 4 + (1024 * 1024 + VkDeviceSize(2) * 512 * 512) * 4;
+    // Waves on beaches: seconds between two, and how far out they rise (m).
+    constexpr float shorePeriod = 4.5f, shoreReach = 22;
 
     struct WaterHeader {
       uint64_t next;
@@ -41,10 +49,11 @@ namespace remix {
       float mesh[4], mask[4], uvAxes[2][4];
       float impulses[8][4];
       float kernel[52];
+      float shore[4];
     };
     static_assert(offsetof(WaterHeader, windows) == 32 && offsetof(WaterHeader, body) == 96 &&
                   offsetof(WaterHeader, mesh) == 144 && offsetof(WaterHeader, impulses) == 208 &&
-                  offsetof(WaterHeader, kernel) == 336 && sizeof(WaterHeader) <= waterMaskBytes);
+                  offsetof(WaterHeader, kernel) == 336 && offsetof(WaterHeader, shore) == 544 && sizeof(WaterHeader) <= waterMaskBytes);
 
     // |k|, the vertical derivative of deep water waves of wave number k (per
     // cell), as a symmetric convolution over 13 x 13 cells: this quadrant. A
@@ -144,6 +153,8 @@ namespace remix {
     const uint32_t up = w.wanted.up, axes[2] = {up == 0 ? 1u : 0u, up == 2 ? 1u : 2u};
     const float units = 1 / w.wanted.unitsPerMeter, cell = std::clamp(options.waterWaveCell, .005f, .5f) / units;
     w.steps = std::clamp(uint32_t(std::ceil(seconds * 60 - .05f)), 1u, 4u);
+    // (Starts anew after five hours: whole periods.)
+    w.shoreClock = std::fmod(w.shoreClock + seconds, shorePeriod * 4096);
     const auto &blasts = resources.flowRender().blasts;
     // Last frame's tracing, and this frame's mesh, have read the fields.
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -222,6 +233,21 @@ namespace remix {
       }
       std::copy(std::begin(verticalDerivative), std::end(verticalDerivative), header.kernel);
       if (!b.valid) {
+        // Wind needs open water to raise waves: none on a pool, all on a lake.
+        uint32_t covered = 0;
+        if (body.mask)
+          for (const uint32_t word : *body.mask)
+            covered += uint32_t(std::popcount(word));
+        const float across = std::sqrt(float(covered)) * body.maskCell * units;
+        b.fetch = std::clamp((across - 12) / 28, 0.f, 1.f);
+      }
+      header.shore[0] = std::max(options.waterShore, 0.f) * .32f * b.fetch;
+      header.shore[1] = w.shoreClock;
+      header.shore[2] = shorePeriod;
+      header.shore[3] = shoreReach;
+      b.shore = header.shore[0] > 0;
+      b.charted = b.charted && b.shore && !fresh;
+      if (!b.valid) {
         // Another body, or a new buffer: everything asleep, and its coverage.
         vkCmdFillBuffer(command, b.cells->handle, 0, VK_WHOLE_SIZE, 0);
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -230,7 +256,7 @@ namespace remix {
           vkCmdUpdateBuffer(command, b.cells->handle, waterMaskBytes, body.mask->size() * 4, body.mask->data());
       }
       vkCmdUpdateBuffer(command, b.cells->handle, 0, sizeof(header), &header);
-      uint32_t groups[2 * waterLevels][4];
+      uint32_t groups[3 * waterLevels][4];
       for (auto &g : groups)
         g[0] = 0, g[1] = g[2] = 1, g[3] = 0;
       vkCmdUpdateBuffer(command, b.cells->handle, waterListsAt, sizeof(groups), groups);
@@ -256,26 +282,51 @@ namespace remix {
     gpu::GpuScope scope(command, "Water waves");
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, w.simulate);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, w.layout, 0, 1, &set, 0, nullptr);
-    // Passes 5 and 6 go over every tile and list the ones the others run on.
-    const auto pass = [&](uint32_t which) {
-      for (const auto &b : w.bodies)
-        for (uint32_t level = 0; b.valid && level < (which >= 7 ? 1 : waterLevels); ++level) {
-          const struct {
-            VkDeviceAddress field;
-            uint32_t pass, level, steps, unused;
-          } push = {b.cells->address, which, level, w.steps, 0};
-          vkCmdPushConstants(command, w.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-          if (which >= 7) // the drops
-            vkCmdDispatch(command, which == 7 ? scene::waterDrops / 64 : 1, 1, 1);
-          else if (which >= 5)
-            vkCmdDispatch(command, waterSide[level] / 64, waterSide[level] / 64, 1);
-          else
-            vkCmdDispatchIndirect(command, b.cells->handle, waterListsAt + ((which ? waterLevels : 0) + level) * 16);
-        }
+    const auto dispatched = [&] {
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
     };
+    const auto bind = [&](const auto &b, uint32_t which, uint32_t level, uint32_t turn) {
+      const struct {
+        VkDeviceAddress field;
+        uint32_t pass, level, steps, turn;
+      } push = {b.cells->address, which, level, w.steps, turn};
+      vkCmdPushConstants(command, w.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    };
+    // Passes 5, 6 and 9 go over every tile and list the ones the others run on.
+    const auto pass = [&](uint32_t which) {
+      const bool drops = which == 7 || which == 8, lists = which == 5 || which == 6 || which == 9;
+      const uint32_t levels = drops ? 1 : which == 11 ? 3 : waterLevels;
+      for (const auto &b : w.bodies)
+        for (uint32_t level = 0; b.valid && level < levels; ++level) {
+          bind(b, which, level, 0);
+          if (drops)
+            vkCmdDispatch(command, which == 7 ? scene::waterDrops / 64 : 1, 1, 1);
+          else if (lists)
+            vkCmdDispatch(command, waterSide[level] / 64, waterSide[level] / 64, 1);
+          else
+            vkCmdDispatchIndirect(command, b.cells->handle,
+                                  waterListsAt +
+                                      ((which == 0 ? 0 : which == 4 || which == 11 ? 2 : 1) * waterLevels + level) * 16);
+        }
+      dispatched();
+    };
+    // The map of the shores: a quarter of it, or a new one in eight turns.
+    for (uint32_t turn = 1; turn <= 8; ++turn) {
+      bool any = false;
+      for (auto &b : w.bodies)
+        if (b.valid && b.shore && (!b.charted || turn == 1)) {
+          bind(b, 10, 2, b.charted ? 0 : turn);
+          vkCmdDispatch(command, waterSide[2] / 8, waterSide[2] / 8, 1);
+          any = true;
+        }
+      if (!any)
+        break;
+      dispatched();
+    }
+    for (auto &b : w.bodies)
+      b.charted = b.valid && b.shore;
     pass(5); // the tiles to look into
     pass(0); // what is in the water
     pass(6); // the tiles to simulate
@@ -284,6 +335,8 @@ namespace remix {
       pass(2);
       pass(3);
     }
+    pass(9); // the tiles the tracer reads
+    pass(11); // the waves on beaches
     pass(4); // slopes and foam, for the tracer
     pass(7); // the spray
     pass(8);

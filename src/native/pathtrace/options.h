@@ -598,6 +598,9 @@ namespace remix {
     float waterWaveCell = .015f, waterWaveStrength = 1, waterWaveDamping = .3f;
     // Foam where the water is churned or breaks, and the drops thrown up (0: none).
     float waterFoam = 1, waterSpray = 1;
+    // Waves that roll in, break and run up where still ground rises gently out
+    // of a wide water (0: none).
+    float waterShore = 1;
     // Blood from the host's hits (scene/blood.h): how much, whether its drops
     // are seen to fly and whether it runs, seconds until it is dry, millimetres
     // a texel, and tiles of half a metre (at 2 mm) kept at most.

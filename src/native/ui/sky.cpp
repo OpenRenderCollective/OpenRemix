@@ -538,6 +538,7 @@ namespace remix::ui {
     SliderFloat("Wave damping (1/s)", &options.waterWaveDamping, 0.f, 3.f, "%.2f");
     SliderFloat("Foam", &options.waterFoam, 0.f, 2.f, "%.2f");
     SliderFloat("Spray", &options.waterSpray, 0.f, 2.f, "%.2f");
+    SliderFloat("Waves on beaches", &options.waterShore, 0.f, 3.f, "%.2f");
     SliderFloat("Wave cell size (m)", &options.waterWaveCell, .005f, .1f, "%.3f");
     Checkbox("The player makes waves", &options.waterWavePlayer);
     if (ImGui::IsItemHovered())
