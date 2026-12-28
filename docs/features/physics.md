@@ -100,12 +100,12 @@ switches itself off and says why in the log; rendering goes on.
 | `maxExplosions` | 8 | Live explosions at most (1–64). |
 | `linger` | 8 | Seconds an explosion stays after its source stops. |
 | `cellSize` | 0.04 | Metres a simulation cell. |
-| `maxBlocks` | 2560 | Flow's sparse blocks (32×16×16 cells each, 0.41 MB of video memory) at most. A grid starts with a fifth of them, grows with the smoke, and gives the memory back once it is gone. One explosion fills 100–500, by its size. As they fill up, smoke fades sooner; past three quarters the faintest blocks go first, so a new explosion always has room. |
-| `warmStart` | 1 | Start the simulations in the background once a host asks for the capabilities, so the first explosion or fire doesn't wait for them. |
+| `maxBlocks` | 1536 | Flow's sparse blocks (32×16×16 cells each, 0.41 MB of video memory) at most. A grid starts with a third of them, grows to all at once when the smoke needs it, and gives the memory back once it is gone. One explosion fills 100–500, by its size. As they fill up, smoke fades sooner; past three quarters the faintest blocks go first, so a new explosion always has room. |
+| `warmStart` | 1 | Start the simulations in the background once a host asks for the capabilities, so the first explosion, fire or steam does not wait for them, or freeze the picture while they are made. |
 | `stepsPerSecond` | 60 | Simulation steps a second: the volume changes at most this often. |
 | `sharedMemory` | 1 | Flow writes its bricks into the renderer's memory; 0: they go through system memory. |
 | `computeQueue` | 0 | Run Flow on a compute queue (no faster where it was tried). |
-| `calmStepsPerSecond`, `calmDistance` | 30, 30 | The same while everything simulated is old smoke, out of view or farther away than this many metres, and whenever frames take more than 22 ms. Fires and explosions each decide for themselves. |
+| `calmStepsPerSecond`, `calmDistance` | 30, 30 | The same while everything simulated is old smoke, out of view or farther away than this many metres, whenever frames take more than 22 ms, and while all simulations together hold more than 900 blocks. Fires and explosions each decide for themselves. |
 | `smokeFade`, `coolingRate`, `buoyancy`, `vorticity` | 0.25, 20, 2, 5 | Flow's advection: smoke fade per second, cooling, lift per temperature, vorticity confinement. |
 | `turbulence` | 10 | Curl noise stirring the fire and the smoke, m/s²: a smooth ball at 0, billows higher up. |
 | `fuelDarkening` | 0.5 | How much less gas that has yet to burn glows (e^-x per unit of fuel): flames as sheets, not lumps. |

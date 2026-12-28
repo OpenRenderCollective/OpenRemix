@@ -34,7 +34,7 @@ namespace remix::physics {
     constexpr float unitsPerMeter = 100;
     // A grid starts with this part of its most blocks, and grows and shrinks
     // with the smoke; memory no step used lately is let go after a few steps.
-    constexpr uint32_t startShare = 5;
+    constexpr uint32_t startShare = 3;
     constexpr int keptSteps = 3;
     constexpr uint64_t emitterLuid = 1ull << 40;
     // The frame's volume sources, by their place in the frame's list.
@@ -104,8 +104,9 @@ namespace remix::physics {
     std::vector<uint64_t> held;  // the targets Flow has the memory of
     std::vector<FlowPush> shots; // of frames without a step
     int draining = 0;            // empty steps left, which let the memory of what is over go
-    double time = 0, owed = 0;   // owed: seconds since the last step
-    double clearedAt = 0;        // when the grid last was
+    double time = 0;
+    double clock = 0;     // FlowSettings' at the last step
+    double clearedAt = 0; // when the grid last was
     uint64_t version = 0, flushed = 0, decoded = 0;
     bool idle = true;
     // The collision mesh in Flow's units, uploaded when its version changes.
@@ -347,16 +348,18 @@ namespace remix::physics {
     // light and copy the same grid again. The volume before may be ready.
     // (Flow is handed whole steps, and what is left over waits here.)
     const double stepSeconds = 1.0 / std::clamp(settings.stepsPerSecond, 15.f, 240.f);
-    const double owed = s.owed + std::clamp(frame.seconds, 0.0, .1);
-    const double steps = std::max(std::floor(owed / stepSeconds + 1e-3), s.idle ? 1.0 : 0.0);
+    // Steps fall on the clock's own ticks, each simulation's a share of a step
+    // apart from the others': a frame seldom has two of them to pay for.
+    const double clock = settings.clock >= 0 ? settings.clock : s.clock + std::clamp(frame.seconds, 0.0, .1);
+    const auto ticks = [&](double at) { return std::floor(at / stepSeconds + settings.phase + 1e-3); };
+    const double steps = std::max(ticks(clock) - ticks(std::clamp(s.clock, clock - .1, clock)), s.idle ? 1.0 : 0.0);
     if (steps < 1) {
-      s.owed = owed;
       for (const auto &push : scene.pushes)
         if (push.once && s.shots.size() < 256)
           s.shots.push_back(push);
       return newest();
     }
-    s.owed = std::max(owed - steps * stepSeconds, 0.0);
+    s.clock = clock;
     const uint32_t maxLocations = std::clamp(settings.maxBlocks, 64u, 65536u);
     if (!s.flowGrid || maxLocations != s.maxLocations) {
       NvFlowGridDesc gridDesc = NvFlowGridDesc_default;

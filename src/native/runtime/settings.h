@@ -51,7 +51,7 @@ namespace remix::config {
     uint32_t maxExplosions = 8;
     float linger = 8;          // seconds an explosion stays after its source stops
     float cellSize = .04f;     // metres
-    uint32_t maxBlocks = 2560; // Flow's sparse blocks at most (0.41 MB of video memory each, taken as needed)
+    uint32_t maxBlocks = 1536; // Flow's sparse blocks at most (0.41 MB of video memory each, taken as needed)
     // Make the simulations ready when a host asks for physics effects, not at
     // the first explosion or fire (which would wait a third of a second).
     bool warmStart = true;

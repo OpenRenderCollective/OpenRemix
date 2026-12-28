@@ -18,6 +18,8 @@ namespace remix::physics {
     float cellSize = .04f;      // metres
     uint32_t maxBlocks = 2560;  // Flow's sparse locations
     float stepsPerSecond = 60;  // simulation steps a second (the volume changes at most this often)
+    double clock = -1;          // seconds, the same for every simulation; below 0: frames add up
+    float phase = 0;            // when within a step this one steps, 0..1
     float smokeFade = .25f;     // per second
     float coolingRate = 20.f;   // temperature, exponential per second
     float buoyancy = 2.f;       // lift per unit temperature

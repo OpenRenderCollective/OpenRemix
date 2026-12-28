@@ -182,6 +182,10 @@ namespace remix {
       }
     };
 
+    // A blast or two and a few fires have fewer: past this the simulations step
+    // half as often, all of them together about as dear as those.
+    constexpr uint32_t heavyBlocks = 900;
+
     // Flow's steps are recorded and submitted here, beside the frame: they are
     // on its own Vulkan device, and nobody waits for them but the next ones.
     class StepThread {
@@ -195,12 +199,13 @@ namespace remix {
         if (m_thread.joinable())
           m_thread.join();
       }
-      // Until what was given is done. What the steps use is the caller's again.
-      void wait() {
+      // Whether what was given is done, a moment later at most: then what the
+      // steps use is the caller's again.
+      bool done(std::chrono::microseconds within) {
         std::unique_lock guard(m_lock);
-        m_done.wait(guard, [&] { return !m_work; });
+        return m_done.wait_for(guard, within, [&] { return !m_work; });
       }
-      // After wait().
+      // After done().
       void run(std::function<void()> work) {
         {
           std::lock_guard guard(m_lock);
@@ -252,6 +257,9 @@ namespace remix {
     float fireCells = 0, vapourCells = 0; // metres (physics::flowCells); 0: nothing burns, no steam
     double pace = 0;                      // seconds a frame, smoothed
     bool slow = false;
+    double clock = 0;                         // seconds the simulations have been given
+    uint32_t blocks = 0;                      // theirs, at the last frame
+    bool heavy = false;                       // so many that each steps less often
     std::vector<scene::Splatter> splatters;   // the last hits
     std::vector<remixapi_LightHandle> lights; // runtime-owned, by slot
 #if REMIX_HAS_FLOW
@@ -608,6 +616,16 @@ namespace remix {
   }
 
   void RemixNativeRuntime::publishPhysics() {
+#if REMIX_HAS_FLOW
+    // A step not done yet (a grid that grows takes tens of milliseconds) holds
+    // no frame up: this one shows the smoke and the fires' light of the last.
+    if (m_physics && !m_physics->steps.done(std::chrono::milliseconds(1))) {
+      for (const auto light : m_physics->lights)
+        if (light)
+          m_raster.drawLight(light);
+      return;
+    }
+#endif
     const auto now = std::chrono::steady_clock::now();
     // At most 0.1 s a frame (as the simulation steps), and none while the
     // scene loads: a stall (a pipeline build, a level load) pauses the
@@ -619,9 +637,6 @@ namespace remix {
     if (!m_physics)
       m_physics.reset(new PhysicsRuntime);
     auto &state = *m_physics;
-#if REMIX_HAS_FLOW
-    state.steps.wait(); // the last frame's (long done, or the game is that fast)
-#endif
     const auto &settings = m_profiles.current();
     const auto &p = settings.physics;
     auto &registry = scene::physics();
@@ -776,8 +791,13 @@ namespace remix {
         start(state.fires, state.firesStarting, state.firesFailed, !flames.empty(), p.fire.maxBlocks, p.fire.cellSize,
               "fires");
       // (Nobody waits for this one: what comes before it is ready is not shown.)
+      // It starts ahead too, after the others: a blast's own dust is vapour, and
+      // while its device and pipelines were made the driver let no other thread
+      // record or submit. The first explosion froze the picture for 80 ms.
+      const bool ahead = p.warmStart && traced && registry.asked() && (state.simulation || state.failed) &&
+                         (state.fires || state.firesFailed || !p.fire.enabled);
       if (p.vapour.enabled && !state.vapour && !state.vapourFailed &&
-          (state.vapourStarting.valid() || !vapours.empty())) {
+          (state.vapourStarting.valid() || !vapours.empty() || ahead)) {
         if (!state.vapourStarting.valid())
           begin(state.vapourStarting, p.vapour.maxBlocks, p.vapour.cellSize);
         start(state.vapour, state.vapourStarting, state.vapourFailed, false, p.vapour.maxBlocks, p.vapour.cellSize,
@@ -818,8 +838,11 @@ namespace remix {
       if (seconds > 0)
         state.pace += (seconds - state.pace) * .1;
       state.slow = state.pace > (state.slow ? 1. / 55 : 1. / 45);
+      state.clock += seconds;
+      state.heavy = state.blocks > (state.heavy ? heavyBlocks * 3 / 4 : heavyBlocks);
+      flow.clock = state.clock;
       auto rate = [&](const scene::PhysicsFrame &of) {
-        return state.slow || physics::flowCalm(of, clip ? eye.data() : nullptr, clip, p.calmDistance)
+        return state.slow || state.heavy || physics::flowCalm(of, clip ? eye.data() : nullptr, clip, p.calmDistance)
                    ? std::min(p.stepsPerSecond, p.calmStepsPerSecond)
                    : p.stepsPerSecond;
       };
@@ -903,6 +926,7 @@ namespace remix {
       }
       if (state.fires) {
         auto fire = flow;
+        fire.phase = .5f; // (between the explosions')
         // A pyre burns in coarser cells than a campfire: the grid has to hold it.
         state.fireCells = flames.empty()
                               ? 0.f
@@ -943,6 +967,7 @@ namespace remix {
       }
       if (state.vapour) {
         auto steam = flow;
+        steam.phase = .25f;
         state.vapourCells = vapours.empty()
                                 ? 0.f
                                 : physics::flowCells(physics::flowRoom(vapours.sources, metersPerUnitFlow, frame.upAxis,
@@ -992,6 +1017,7 @@ namespace remix {
       }
       render.volumes = state.volumes;
       render.version = state.version;
+      state.blocks = report.activeBlocks;
       registry.report(report);
     }
     if (p.flowEnabled && !state.failed)
