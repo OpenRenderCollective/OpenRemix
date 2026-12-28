@@ -1573,7 +1573,8 @@ namespace remix {
                      forwardDrawOwner(m_forward.get()));
       breakdown.rasterPrepareMilliseconds = 1; // Replaced by the raster profile.
     }
-    if (m_pathTracer && !m_loading) {
+    const bool sceneEnabled = m_profiles.current().sceneEnabled;
+    if (m_pathTracer && !m_loading && sceneEnabled) {
       // A newly enabled tracer did not exist during CPU preparation.
       std::optional<scene::TraceFrame> prepared;
       if (!traceScene) {
@@ -1605,7 +1606,7 @@ namespace remix {
       m_pathTracer->setSurfacePaint(std::move(paint));
       m_pathTracer->prepare(buffer, raster, m_traceOptions, *traceScene);
     }
-    if (m_forward && !m_loading) {
+    if (m_forward && !m_loading && sceneEnabled) {
       gpu::GpuScope scope(buffer, "Forward+ lighting and shadows", m_swapchainExtent);
       m_forward->prepare(buffer, raster);
     }
@@ -1703,7 +1704,8 @@ namespace remix {
       // generation, after the frame it takes, as the UI).
       // Additive sprites blended in linear light (REMIXAPI_SPRITE_LINEAR_ADD_EXT)
       // follow their layer, around the passes that sum and add them.
-      const bool linearWorld = !m_loading && raster.linearAdds(1), linearViewModel = !m_loading && raster.linearAdds(2);
+      const bool linear = !m_loading && sceneEnabled;
+      const bool linearWorld = linear && raster.linearAdds(1), linearViewModel = linear && raster.linearAdds(2);
       const bool split = halos || masks || hudless || particles || rasterSky || xrResolve || linearWorld ||
                          linearViewModel;
       // The host's screen-space passes (remixapi_HostPassEXT) take the frame,
@@ -1799,7 +1801,7 @@ namespace remix {
         }
         gpu::GpuScope overlay(buffer, "Raster overlay (HUD, effects)", m_swapchainExtent);
         raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
-      } else if (!m_loading && m_forward) {
+      } else if (!m_loading && sceneEnabled && m_forward) {
         m_forward->setDisplayOutput(displayOutput());
         m_forward->background(buffer);
         raster.record(buffer, true);
@@ -1811,11 +1813,14 @@ namespace remix {
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
         raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
-      } else if (!m_loading) {
+      } else if (!m_loading && sceneEnabled) {
         raster.record(buffer, false, rasterSkyHides, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
         scope.close();
         if (rasterSky)
           compositeRasterSky(buffer, raster, pass);
+      } else if (!m_loading && !split && !hudless && !hudApart && !xrResolve) {
+        // Scene disabled (rtx.native.scene.enabled = 0): keep drawing the HUD / main menu layer.
+        drawUiLayer([&] { raster.record(buffer, false, true, nullptr, {}, 3, 3); });
       }
       scope.close();
       if (masks) {

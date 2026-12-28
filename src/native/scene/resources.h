@@ -455,6 +455,7 @@ namespace remix {
       return found == m_meshes.end() || found->second->surfaces.empty() ? nullptr
                                                                          : found->second->surfaces[0]->material;
     }
+    const std::unordered_map<uint64_t, std::shared_ptr<scene::Material>> &materials() const { return m_materials; }
     std::shared_ptr<const scene::Material> findMaterial(uint64_t hash) const {
       const auto found = m_materials.find(hash);
       return found == m_materials.end() ? nullptr : found->second;
