@@ -532,114 +532,48 @@ namespace remix::ui {
     ImGui::PushID("Physics");
     auto &registry = scene::physics();
     const auto statistics = registry.statistics();
-    Checkbox("Flow explosions", &physics.flowEnabled);
+    Checkbox("Simulate fire and smoke", &physics.flowEnabled);
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Simulate the API's explosions as NVIDIA Flow fire and smoke, traced by the path tracer.");
+      ImGui::SetTooltip("Explosions, fires and steam that a game or a mod asks for, as NVIDIA Flow's.\n"
+                        "Which of a game's effects those are, and how they look, is the game's to say.");
     if (physics.flowEnabled && !(statistics.flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT))
       ImGui::TextWrapped("Flow is unavailable in this build or on this device (see the log).");
     else if (physics.flowEnabled && !(statistics.flags & REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT))
       ImGui::TextWrapped("The raster backend shows only the explosions' light.");
-    int maxExplosions = int(physics.maxExplosions);
-    if (SliderInt("Explosions", &maxExplosions, 1, int(scene::maxExplosionsLimit)))
-      physics.maxExplosions = uint32_t(maxExplosions);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Live explosions at most; a new one past this ends the oldest.");
-    SliderFloat("Cell size", &physics.cellSize, .02f, .5f, "%.3f m", ImGuiSliderFlags_Logarithmic);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The simulation's cell: finer is sharper and costs more blocks.");
-    SliderFloat("Steps a second", &physics.stepsPerSecond, 15.f, 240.f, "%.0f");
+    using Physics = config::PhysicsSettings;
+    int quality = int(physics.quality);
+    if (Combo("Quality", &quality, "Low\0Medium\0High\0Custom\0")) {
+      if (quality == Physics::Custom) // from what was seen until now
+        physics = config::withQuality(physics);
+      physics.quality = uint32_t(quality);
+    }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip(
-          "Simulation steps a second: the smoke moves at most this often. Higher is smoother and costs more GPU time.");
-    SliderFloat("Smoke linger", &physics.linger, 0.f, 30.f, "%.1f s");
-    SliderFloat("Smoke fade", &physics.smokeFade, 0.f, 4.f, "%.2f");
+          "How fine the smoke and flames are, how often they move, and how much video memory they may take.");
+    if (physics.quality == Physics::Custom) {
+      const auto blocks = [](const char *label, uint32_t &value, int most) {
+        int count = int(value);
+        if (SliderInt(label, &count, 64, most))
+          value = uint32_t(count);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("At most, taken as needed: %.0f MB of video memory", count * .41);
+      };
+      SliderFloat("Explosion cells", &physics.cellSize, .02f, .5f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      SliderFloat("Fire cells", &physics.fire.cellSize, .01f, .1f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      SliderFloat("Steam cells", &physics.vapour.cellSize, .01f, .2f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      blocks("Explosion blocks", physics.maxBlocks, 8192);
+      blocks("Fire blocks", physics.fire.maxBlocks, 4096);
+      blocks("Steam blocks", physics.vapour.maxBlocks, 4096);
+      SliderFloat("Steps a second", &physics.stepsPerSecond, 15.f, 240.f, "%.0f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The smoke moves at most this often. Higher is smoother and costs more GPU time.");
+      int samples = int(physics.marchSteps);
+      if (SliderInt("Samples a ray", &samples, 4, 256))
+        physics.marchSteps = uint32_t(samples);
+    }
     Checkbox("Collide with the scene", &physics.collision);
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Keep the smoke out of the walls, floors and props near each explosion.");
-    ImGui::SeparatorText("Shape");
-    SliderFloat("Fire burn rate", &physics.burnRate, .1f, 10.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("How fast the fireball's fuel burns: higher is a shorter fire.");
-    SliderFloat("Cooling", &physics.coolingRate, 0.f, 20.f, "%.2f");
-    SliderFloat("Heat per burn", &physics.heatPerBurn, 0.f, 10.f, "%.2f");
-    SliderFloat("Buoyancy", &physics.buoyancy, 0.f, 10.f, "%.2f");
-    SliderFloat("Swirl", &physics.vorticity, 0.f, 10.f, "%.2f");
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Strengthens the smoke's own eddies (Flow's vorticity).");
-    SliderFloat("Turbulence", &physics.turbulence, 0.f, 40.f, "%.1f m/s2");
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Stirs the fire and the smoke: a smooth ball at 0, billows higher up.");
-    SliderFloat("Dust weight", &physics.dustWeight, 0.f, 3.f, "%.2f");
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("How much the dust sinks: it settles and spreads over the ground.");
-    SliderFloat("Ground spread", &physics.dustSpread, 0.f, 4.f, "%.2f");
-    SliderFloat("Column rise", &physics.columnRise, 0.f, 4.f, "%.2f");
-    SliderFloat("Expansion", &physics.expansion, 0.f, 20.f, "%.1f");
-    ImGui::SeparatorText("Game sprites");
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The game's own fire and smoke sprites, passed as volume sources.");
-    SliderFloat("Sprite size", &physics.spriteScale, .1f, 2.f, "%.2f");
-    SliderFloat("Sprite heat", &physics.spriteHeat, 0.f, 4.f, "%.2f");
-    SliderFloat("Sprite smoke", &physics.spriteSmoke, 0.f, 4.f, "%.2f");
-    ImGui::SeparatorText("Fires");
-    Checkbox("Flow fires", &physics.fire.enabled);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Simulate the game's steady fires too (burning props, env_fire). Off: the game's own sprites.");
-    if (physics.fire.enabled) {
-      ImGui::PushID("Fire");
-      SliderFloat("Cell size", &physics.fire.cellSize, .01f, .1f, "%.3f m", ImGuiSliderFlags_Logarithmic);
-      SliderFloat("Glow", &physics.fire.glow, 0.f, 2.f, "%.2f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("How hot the flames look: dim red to bright yellow.");
-      SliderFloat("Contrast", &physics.fire.contrast, .5f, 4.f, "%.2f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("How much the hottest licks stand out of the rest of the fire.");
-      SliderFloat("Soot", &physics.fire.soot, 0.f, 40.f, "%.0f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("How much the flames of a large fire hide those behind them.");
-      SliderFloat("Hollow", &physics.fire.fuelDarkening, 0.f, 4.f, "%.2f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("How much less gas that has yet to burn glows: flames as sheets, not lumps.");
-      SliderFloat("Source size", &physics.fire.sourceScale, .1f, 2.f, "%.2f");
-      SliderFloat("Flicker", &physics.fire.flicker, 0.f, 1.f, "%.2f");
-      SliderFloat("Heat", &physics.fire.heat, 0.f, 1.f, "%.2f");
-      SliderFloat("Fuel", &physics.fire.fuel, 0.f, 4.f, "%.2f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("More fuel burns longer as it rises: taller flames.");
-      SliderFloat("Burn rate", &physics.fire.burnRate, .1f, 10.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-      SliderFloat("Heat per burn", &physics.fire.heatPerBurn, 0.f, 10.f, "%.2f");
-      SliderFloat("Cooling", &physics.fire.coolingRate, 0.f, 20.f, "%.2f");
-      SliderFloat("Buoyancy", &physics.fire.buoyancy, 0.f, 20.f, "%.2f");
-      SliderFloat("Swirl", &physics.fire.vorticity, 0.f, 10.f, "%.2f");
-      SliderFloat("Turbulence", &physics.fire.turbulence, 0.f, 40.f, "%.1f m/s2");
-      SliderFloat("Smoke", &physics.fire.smokePerBurn, 0.f, 5.f, "%.2f");
-      SliderFloat("Smoke fade", &physics.fire.smokeFade, 0.f, 4.f, "%.2f");
-      ImGui::PopID();
-    }
-    ImGui::SeparatorText("Look");
-    Checkbox("Steam and light smoke", &physics.vapour.enabled);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The game's steam, chimneys and lasting smoke, simulated apart from the explosions");
-    if (physics.vapour.enabled) {
-      ImGui::PushID("vapour");
-      SliderFloat("Amount", &physics.vapour.smoke, 0.f, 5.f, "%.2f");
-      SliderFloat("Thickness", &physics.vapour.density, 0.f, 10.f, "%.2f /m");
-      SliderFloat("Fade", &physics.vapour.fade, 0.f, 4.f, "%.2f");
-      SliderFloat("Lift", &physics.vapour.buoyancy, 0.f, 20.f, "%.2f");
-      SliderFloat("Turbulence", &physics.vapour.turbulence, 0.f, 40.f, "%.1f m/s2");
-      ColorEdit3("Colour", physics.vapour.color, ImGuiColorEditFlags_Float);
-      Checkbox("Water throws steam", &physics.waterSteam);
-      ImGui::PopID();
-    }
-    SliderFloat("Things push smoke", &physics.push, 0.f, 4.f, "%.2f");
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Props, people, the player, explosions and shots move smoke and fire; 0: nothing does");
-    SliderFloat("Smoke density", &physics.smokeDensity, 0.f, 10.f, "%.2f /m");
-    ColorEdit3("Smoke colour", physics.smokeColor, ImGuiColorEditFlags_Float);
-    SliderFloat("Fire brightness", &physics.emissionScale, 0.f, 400.f, "%.1f", ImGuiSliderFlags_Logarithmic);
-    SliderFloat("Light", &physics.lightScale, 0.f, 4.f, "%.2f");
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The sphere light at each fire, over the power the fire's volume emits.");
+      ImGui::SetTooltip("Keep the smoke out of the walls, floors and props near it.");
     ImGui::SeparatorText("Test");
     static scene::PhysicsRegistry::TestRequest test;
     SliderFloat("Energy", &test.energy, .1f, 10.f, "%.2f", ImGuiSliderFlags_Logarithmic);

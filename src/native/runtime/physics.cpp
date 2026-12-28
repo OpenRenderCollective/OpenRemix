@@ -638,7 +638,7 @@ namespace remix {
       m_physics.reset(new PhysicsRuntime);
     auto &state = *m_physics;
     const auto &settings = m_profiles.current();
-    const auto &p = settings.physics;
+    const auto p = config::withQuality(settings.physics);
     auto &registry = scene::physics();
     const bool traced = m_pathTracer && m_backend == config::Backend::PathTrace;
 

@@ -12,6 +12,27 @@
 #endif
 
 namespace remix::config {
+  PhysicsSettings withQuality(PhysicsSettings settings) {
+    struct Level {
+      float cells[3]; // explosions, fires, steam: metres
+      uint32_t blocks[3];
+      float steps;
+      uint32_t marchSteps;
+    };
+    // (A blast in finer cells crosses several in a step, and its smoke is striped.)
+    static constexpr Level levels[] = {{{.06f, .03f, .075f}, {768, 512, 384}, 30, 64},
+                                       {{.04f, .02f, .05f}, {1536, 1024, 768}, 60, 128},
+                                       {{.04f, .016f, .04f}, {2560, 1536, 1024}, 60, 192}};
+    if (settings.quality < std::size(levels)) {
+      const auto &level = levels[settings.quality];
+      settings.cellSize = level.cells[0], settings.maxBlocks = level.blocks[0];
+      settings.fire.cellSize = level.cells[1], settings.fire.maxBlocks = level.blocks[1];
+      settings.vapour.cellSize = level.cells[2], settings.vapour.maxBlocks = level.blocks[2];
+      settings.stepsPerSecond = level.steps, settings.marchSteps = level.marchSteps;
+    }
+    return settings;
+  }
+
   namespace {
     struct Entry {
       std::string key;
@@ -759,6 +780,8 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.particles.followWeather", FIELD(particles.followWeather), 0, 1));
         result.push_back(scalar("rtx.native.particles.intensity", FIELD(particles.intensity), 0, 1));
         result.push_back(scalar("rtx.native.physics.flow.enabled", FIELD(physics.flowEnabled), 0, 1));
+        result.push_back(
+            choices("rtx.native.physics.flow.quality", FIELD(physics.quality), {"low", "medium", "high", "custom"}));
         result.push_back(scalar("rtx.native.physics.flow.maxExplosions", FIELD(physics.maxExplosions), 1, 64));
         result.push_back(scalar("rtx.native.physics.flow.linger", FIELD(physics.linger), 0, 60));
         result.push_back(scalar("rtx.native.physics.flow.cellSize", FIELD(physics.cellSize), 0.02, 2));

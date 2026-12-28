@@ -97,10 +97,11 @@ switches itself off and says why in the log; rendering goes on.
 | Setting | Default | |
 |---|---|---|
 | `enabled` | 1 | Simulate explosions. |
+| `quality` | `medium` | `low`, `medium`, `high` set the three simulations' `cellSize` and `maxBlocks`, `stepsPerSecond` and `marchSteps`, whatever those say; `custom` takes them as they are. |
 | `maxExplosions` | 8 | Live explosions at most (1–64). |
 | `linger` | 8 | Seconds an explosion stays after its source stops. |
 | `cellSize` | 0.04 | Metres a simulation cell. |
-| `maxBlocks` | 1536 | Flow's sparse blocks (32×16×16 cells each, 0.41 MB of video memory) at most. A grid starts with a third of them, grows to all at once when the smoke needs it, and gives the memory back once it is gone. One explosion fills 100–500, by its size. As they fill up, smoke fades sooner; past three quarters the faintest blocks go first, so a new explosion always has room. |
+| `maxBlocks` | 1536 | (With `quality` `custom`, as `cellSize`, `stepsPerSecond`, `marchSteps`.) Flow's sparse blocks (32×16×16 cells each, 0.41 MB of video memory) at most. A grid starts with a third of them, grows to all at once when the smoke needs it, and gives the memory back once it is gone. One explosion fills 100–500, by its size. As they fill up, smoke fades sooner; past three quarters the faintest blocks go first, so a new explosion always has room. |
 | `warmStart` | 1 | Start the simulations in the background once a host asks for the capabilities, so the first explosion, fire or steam does not wait for them, or freeze the picture while they are made. |
 | `stepsPerSecond` | 60 | Simulation steps a second: the volume changes at most this often. |
 | `sharedMemory` | 1 | Flow writes its bricks into the renderer's memory; 0: they go through system memory. |
@@ -149,8 +150,10 @@ switches itself off and says why in the log; rendering goes on.
 | `push` | 1 | How firmly things push smoke and fire; 0: nothing does. |
 | `waterSteam` | 1 | Water throws plumes and puts out fire (see Water and fire). |
 
-The developer panel's Sky & effects tab has a **Physics** section with these,
-the statistics and an **Explode** button (an explosion in front of the camera).
+The developer panel's Sky & effects tab has a **Physics** section with `enabled`, `quality` (and what it stands
+for, when `custom`), `collision`, the statistics and an **Explode** button (an explosion in front of the camera).
+The rest is for the host: which effects of its game it hands over, and their look, belong in its own panel
+(SourcePT's tab).
 
 ## Steam and light smoke
 

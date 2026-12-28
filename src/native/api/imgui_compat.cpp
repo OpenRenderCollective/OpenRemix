@@ -112,6 +112,19 @@ extern "C" RIMGUI_EXPORT int RIMGUI_CALL remixapi_imgui_OptionCheckbox(const cha
   return changed ? 1 : 0;
 }
 
+extern "C" RIMGUI_EXPORT int RIMGUI_CALL remixapi_imgui_OptionSliderFloat(const char *label, float *v, float v_min,
+                                                                          float v_max, const char *format) {
+  if (!ImGui::GetCurrentContext() || !v)
+    return 0;
+  return remix::ui::SliderFloat(label ? label : "", v, v_min, v_max, format ? format : "%.3f") ? 1 : 0;
+}
+
+extern "C" RIMGUI_EXPORT int RIMGUI_CALL remixapi_imgui_OptionColorEdit3(const char *label, float *rgb) {
+  if (!ImGui::GetCurrentContext() || !rgb)
+    return 0;
+  return remix::ui::ColorEdit3(label ? label : "", rgb, ImGuiColorEditFlags_Float) ? 1 : 0;
+}
+
 extern "C" RIMGUI_EXPORT void RIMGUI_CALL
 remixapi_imgui_RegisterOverlayCallback(PFN_remixapi_imgui_DrawCallback callback, void *userData) {
   s_overlayCallbackUserData.store(userData, std::memory_order_release);

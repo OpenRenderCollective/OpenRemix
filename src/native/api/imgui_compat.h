@@ -65,6 +65,10 @@ RIMGUI_EXPORT int RIMGUI_CALL remixapi_imgui_BeginPanel(const char *label, int d
 RIMGUI_EXPORT void RIMGUI_CALL remixapi_imgui_EndPanel(void);
 // A checkbox as the panel's settings have it: the box in the control column, the label after.
 RIMGUI_EXPORT int RIMGUI_CALL remixapi_imgui_OptionCheckbox(const char *label, int *v);
+// A slider and a colour likewise: the label before, the field in the control column.
+RIMGUI_EXPORT int RIMGUI_CALL remixapi_imgui_OptionSliderFloat(const char *label, float *v, float v_min, float v_max,
+                                                               const char *format);
+RIMGUI_EXPORT int RIMGUI_CALL remixapi_imgui_OptionColorEdit3(const char *label, float *rgb);
 
 RIMGUI_EXPORT void RIMGUI_CALL remixapi_imgui_RegisterOverlayCallback(PFN_remixapi_imgui_DrawCallback callback,
                                                                       void *userData);

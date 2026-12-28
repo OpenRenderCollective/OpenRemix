@@ -48,6 +48,11 @@ namespace remix::config {
   // are Flow's own units.
   struct PhysicsSettings {
     bool flowEnabled = true;
+    // How fine and how often: sets the cells, blocks, steps and samples below
+    // (withQuality) but for Custom, which takes them as they are. A profile
+    // holds every one of them, saved with whatever the defaults were then.
+    enum Quality : uint32_t { Low, Medium, High, Custom };
+    uint32_t quality = Medium;
     uint32_t maxExplosions = 8;
     float linger = 8;          // seconds an explosion stays after its source stops
     float cellSize = .04f;     // metres
@@ -55,7 +60,7 @@ namespace remix::config {
     // Make the simulations ready when a host asks for physics effects, not at
     // the first explosion or fire (which would wait a third of a second).
     bool warmStart = true;
-    bool sharedMemory = true; // Flow writes its smoke into the renderer's memory, not through the CPU
+    bool sharedMemory = true;  // Flow writes its smoke into the renderer's memory, not through the CPU
     bool computeQueue = false; // Flow on a queue of its own, beside the renderer's work
     // Simulation steps a second: the volume changes at most this often (a
     // game at 120 fps shows smoother smoke at 120, for twice Flow's GPU time).
@@ -124,6 +129,8 @@ namespace remix::config {
     bool waterSteam = true;
     bool operator==(const PhysicsSettings &) const = default;
   };
+  // The settings with what their quality stands for.
+  PhysicsSettings withQuality(PhysicsSettings settings);
   // OpenXR stereo (runtime/xr_session.h, scene/stereo.h). The world is traced
   // once as a center view covering both eyes; each eye is resolved from it by
   // depth-tested reprojection. `enable` applies at startup (the XR runtime
