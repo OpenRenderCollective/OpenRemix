@@ -40,5 +40,5 @@ Fog needs a body: `inputs:thin_walled` off and a measurement distance above zero
 film, and `fog:end` above zero and above `fog:start`. Scrolling needs a thin wall with a
 thickness and a measurement distance above zero.
 
-Not read from USD: normal scrolling (`MaterialNormalScrollEXT`) needs the packed Source
+Not read from USD: normal scrolling (`MaterialNormalScrollEXT`) and flow (`MaterialNormalFlowEXT`) need the packed Source
 water normal encoding, and the portal rim and SolidEnergy extensions are Portal 2's.

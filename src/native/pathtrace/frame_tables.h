@@ -46,9 +46,16 @@
 #include <vector>
 
 namespace remix::trace::detail {
+  // Its normal map flows (remixapi_MaterialNormalFlowEXT; flowFields).
+  inline bool flows(const scene::Material &material) {
+    return material.normalFlow && material.normalTexture && material.normalEncoding == 5 &&
+           material.subsurface.weight <= 0;
+  }
   inline bool hasScrollingNormals(const scene::Material &material) {
     if (!material.normalTexture || material.normalEncoding != 5)
       return false;
+    if (flows(material))
+      return material.normalFlow->rate != 0;
     const unsigned count = material.scrollLayers == 3 ? 6 : 2;
     return std::any_of(material.scroll, material.scroll + count, [](float rate) { return rate != 0; });
   }
@@ -171,7 +178,8 @@ namespace remix::trace::detail {
                                                                           << 16;
       // Two-channel maps (BC5) reconstruct Z here too (bit 0), as other encodings do:
       // without it Z read 0 and the water's normals lay flat along its surface.
-      normal = (material.scrollLayers == 3 ? 48 : 16) |
+      const uint32_t water = flows(material) ? 80 : material.scrollLayers == 3 ? 48 : 16;
+      normal = water |
                uint32_t(material.normalTexture && material.normalTexture->pixels.twoChannel);
       return;
     }
@@ -417,6 +425,17 @@ namespace remix::trace::detail {
       maps[3] = 2;
     }
     out[3] = s.weight;
+  }
+  // remixapi_MaterialNormalFlowEXT (normal decoding bit 64) in the subsurface
+  // fields, which water lacks (their weight stays 0): the flow map's u row and
+  // the strength, its v row and the distance; maps[2] half2(noise scale,
+  // rate). maps[0] and [1]: the flow and noise maps' slots + 1, set by assign.
+  inline void flowFields(const scene::NormalFlow &f, float color[4], float thin[4], uint32_t maps[4]) {
+    std::copy_n(f.transform[0], 3, color);
+    color[3] = f.strength;
+    std::copy_n(f.transform[1], 3, thin);
+    thin[3] = f.distance;
+    maps[2] = halfBits(f.noiseScale) | halfBits(f.rate) << 16;
   }
   // A surface's texture motion since the committed frame, for motion vectors
   // that follow a scrolling texture (remixapi_InstanceInfoTexcoordTransformEXT):
@@ -1001,6 +1020,8 @@ namespace remix::trace {
       detail::filmFields(material, entry.film, entry.filmMaps);
       detail::subsurfaceFields(material, entry.subsurface, entry.subsurfaceColor, entry.subsurfaceThin,
                                entry.subsurfaceMaps);
+      if (detail::flows(material))
+        detail::flowFields(*material.normalFlow, entry.subsurfaceColor, entry.subsurfaceThin, entry.subsurfaceMaps);
       const auto decode = scene::materialDecode(material);
       std::copy_n(material.emission, 3, entry.emission);
       entry.emission[3] = decode.selfIlluminationScale;
@@ -1049,6 +1070,8 @@ namespace remix::trace {
       // subsurface maps, then a displaced material's relief field.
       const auto &sss = material.subsurface;
       detail::reliefFields(material, value.relief);
+      const std::shared_ptr<scene::Texture> none;
+      const scene::NormalFlow *flow = detail::flows(material) ? material.normalFlow.get() : nullptr;
       const std::shared_ptr<scene::Texture> *textures[] = {&material.roughnessTexture,
                                                            &material.metallicTexture,
                                                            &material.normalTexture,
@@ -1068,19 +1091,21 @@ namespace remix::trace {
                                                            &material.openPbr.coatTangentTexture,
                                                            &material.openPbr.indexTexture,
                                                            &material.openPbr.transmissionTexture,
-                                                           &material.openPbr.scatterTexture};
-      uint32_t filmMap = 0, reliefMap = 0, layerMap = 0, tintMap = 0, layerMaps[9] = {};
+                                                           &material.openPbr.scatterTexture,
+                                                           flow ? &flow->flow : &none,
+                                                           flow ? &flow->noise : &none};
+      uint32_t filmMap = 0, reliefMap = 0, layerMap = 0, tintMap = 0, layerMaps[9] = {}, flowMaps[2] = {};
       uint32_t *slotsOut[] = {&value.pbrTextures[0],    &value.pbrTextures[1],    &value.pbrTextures[2],
                               &filmMap,                 &value.subsurfaceMaps[0], &value.subsurfaceMaps[1],
                               &value.subsurfaceMaps[2], &reliefMap,               &layerMap,
                               &tintMap,                 &layerMaps[0],            &layerMaps[1],
                               &layerMaps[2],            &layerMaps[3],            &layerMaps[4],
                               &layerMaps[5],            &layerMaps[6],            &layerMaps[7],
-                              &layerMaps[8]};
-      for (unsigned i = 0; i < 19; ++i) {
+                              &layerMaps[8],            &flowMaps[0],             &flowMaps[1]};
+      for (unsigned i = 0; i < 21; ++i) {
         const auto &map = *textures[i];
         if (!map || (i == 3 && value.film[0] <= 0) || (i > 3 && i < 7 && value.subsurface[3] <= 0) ||
-            (i == 7 && !value.relief[1] && !value.relief[2]) || (i >= 8 && !material.openPbr.enabled))
+            (i == 7 && !value.relief[1] && !value.relief[2]) || (i >= 8 && i < 19 && !material.openPbr.enabled))
           continue;
         const MapKey key{map.get(), material.filter, material.wrapU, material.wrapV};
         if (prefixMaps)
@@ -1099,6 +1124,10 @@ namespace remix::trace {
         *slotsOut[i] = index->second + 1;
       }
       value.filmMaps[3] |= filmMap;
+      if (flow) {
+        detail::flowFields(*flow, value.subsurfaceColor, value.subsurfaceThin, value.subsurfaceMaps);
+        std::copy_n(flowMaps, 2, value.subsurfaceMaps);
+      }
       // The slot + 1 fits 16 bits (textureLimit is far below); beyond, the
       // surface is not displaced.
       if (reliefMap && reliefMap < 0x10000u)

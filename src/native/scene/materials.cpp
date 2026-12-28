@@ -80,6 +80,29 @@ namespace remix {
       for (unsigned i = 0; i < 3; ++i)
         std::copy_n(rates[i], 2, material->scroll + 2 * i);
     }
+    if (const auto *flow = static_cast<const remixapi_MaterialNormalFlowEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_FLOW_EXT))) {
+      finite(flow->flowU, 3);
+      finite(flow->flowV, 3);
+      finite(&flow->noiseScale, 1);
+      finite(&flow->rate, 1);
+      finite(&flow->distance, 1);
+      finite(&flow->strength, 1);
+      if (material->normalEncoding != 5 || extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_SCROLL_EXT))
+        throw invalid;
+      auto flowing = std::make_shared<NormalFlow>();
+      flowing->flow = dataTexturePath(flow->flowTexture);
+      flowing->noise = dataTexturePath(flow->noiseTexture);
+      if (!flowing->flow || !flowing->noise)
+        throw invalid;
+      std::copy_n(flow->flowU, 3, flowing->transform[0]);
+      std::copy_n(flow->flowV, 3, flowing->transform[1]);
+      flowing->noiseScale = flow->noiseScale;
+      flowing->rate = flow->rate;
+      flowing->distance = flow->distance;
+      flowing->strength = flow->strength;
+      material->normalFlow = std::move(flowing);
+    }
     const auto *opaque = static_cast<const remixapi_MaterialInfoOpaqueEXT *>(
         extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT));
     const auto *translucent = static_cast<const remixapi_MaterialInfoTranslucentEXT *>(
@@ -701,7 +724,9 @@ namespace remix {
              a.displaceIn == b.displaceIn && a.displaceOut == b.displaceOut &&
              a.normalEncoding == b.normalEncoding && a.roughness == b.roughness && a.metallic == b.metallic &&
              a.remap[0] == b.remap[0] && a.remap[1] == b.remap[1] && a.scrollLayers == b.scrollLayers &&
-             std::equal(a.scroll, a.scroll + 6, b.scroll) && a.refractiveIndex == b.refractiveIndex &&
+             std::equal(a.scroll, a.scroll + 6, b.scroll) &&
+             (a.normalFlow == b.normalFlow || (a.normalFlow && b.normalFlow && *a.normalFlow == *b.normalFlow)) &&
+             a.refractiveIndex == b.refractiveIndex &&
              a.transmittanceDistance == b.transmittanceDistance && a.fogBody == b.fogBody &&
              std::equal(a.refractTint, a.refractTint + 3, b.refractTint) && a.fogStart == b.fogStart &&
              a.bakeSmoothBoundary == b.bakeSmoothBoundary &&

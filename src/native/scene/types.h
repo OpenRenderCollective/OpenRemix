@@ -279,6 +279,18 @@ namespace remix {
                scroll[0] == o.scroll[0] && scroll[1] == o.scroll[1];
       }
     };
+    // remixapi_MaterialNormalFlowEXT: the flow and noise maps, the mesh UV ->
+    // flow map UV rows, and the flow's parameters.
+    struct NormalFlow {
+      std::shared_ptr<Texture> flow, noise;
+      float transform[2][3] = {{1, 0, 0}, {0, 1, 0}};
+      float noiseScale = 1, rate = 0, distance = 0, strength = 1;
+      bool operator==(const NormalFlow &o) const {
+        return flow == o.flow && noise == o.noise &&
+               std::equal(&transform[0][0], &transform[0][0] + 6, &o.transform[0][0]) && noiseScale == o.noiseScale &&
+               rate == o.rate && distance == o.distance && strength == o.strength;
+      }
+    };
     // remixapi_InstanceInfoWoundCutEXT, validated. A description keeps the
     // texture's name (path); the draws built from it hold the texture and
     // its sampler material (bilinear, clipped: black outside 0..1).
@@ -354,6 +366,8 @@ namespace remix {
       // base, layer 1 and layer 2 rates.
       uint32_t scrollLayers = 1;
       float scroll[6] = {};
+      // remixapi_MaterialNormalFlowEXT (normal encoding 5; null: none).
+      std::shared_ptr<const NormalFlow> normalFlow;
       // Measured optical properties in scene units. Zero measurement distance
       // retains legacy tinted-sheet shading; positive thickness denotes a sheet.
       float refractiveIndex = 1.5f, transmittanceDistance = 0;
