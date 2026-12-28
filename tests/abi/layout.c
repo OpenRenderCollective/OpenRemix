@@ -57,6 +57,9 @@ _Static_assert(sizeof(remixapi_MaterialNormalEncodingEXT) == 24, "Normal encodin
 _Static_assert(sizeof(remixapi_MaterialPbrChannelEXT) == 24, "PBR channel ABI");
 _Static_assert(sizeof(remixapi_MaterialPbrRemapEXT) == 64, "PBR remap ABI");
 _Static_assert(sizeof(remixapi_MaterialNormalScrollEXT) == 48, "Normal scroll ABI");
+_Static_assert(sizeof(remixapi_MaterialNormalFlowEXT) == 72 && offsetof(remixapi_MaterialNormalFlowEXT, flowU) == 32 &&
+                   offsetof(remixapi_MaterialNormalFlowEXT, strength) == 68,
+               "Normal flow ABI");
 _Static_assert(sizeof(remixapi_MaterialIridescenceEXT) == 64, "Iridescence ABI");
 _Static_assert(sizeof(remixapi_MaterialSubsurfaceWeightEXT) == 24, "Subsurface weight ABI");
 _Static_assert(offsetof(remixapi_MaterialSubsurfaceWeightEXT, weight) == 16, "Subsurface weight");

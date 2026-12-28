@@ -503,6 +503,39 @@ namespace {
     encoding.encoding = 2;
     rejected([&] { r.createMaterial(info, handle); }); // scroll without encoding 5
 
+    // Water along a flow map, in place of the scroll.
+    remixapi_MaterialNormalFlowEXT flow{};
+    flow.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_FLOW_EXT;
+    flow.pNext = &encoding;
+    flow.flowTexture = flow.noiseTexture = texturePath.c_str();
+    flow.flowU[1] = 2;
+    flow.flowV[2] = .25f;
+    flow.noiseScale = .08f;
+    flow.rate = .875f;
+    flow.distance = .075f;
+    flow.strength = .4f;
+    opaque.pNext = &flow;
+    encoding.encoding = 5;
+    info.hash = 0x641;
+    r.createMaterial(info, handle);
+    const auto flowing = drawn(r, quad(r, 0x642, handle));
+    require(flowing->normalFlow && flowing->normalFlow->flow && flowing->normalFlow->noise &&
+                flowing->normalFlow->transform[0][1] == 2 && flowing->normalFlow->transform[1][2] == .25f &&
+                flowing->normalFlow->noiseScale == .08f && flowing->normalFlow->rate == .875f &&
+                flowing->normalFlow->distance == .075f && flowing->normalFlow->strength == .4f,
+            "Water flow fields");
+    flow.noiseTexture = nullptr;
+    rejected([&] { r.createMaterial(info, handle); }); // both maps are needed
+    flow.noiseTexture = texturePath.c_str();
+    flow.rate = std::numeric_limits<float>::infinity();
+    rejected([&] { r.createMaterial(info, handle); });
+    flow.rate = .875f;
+    flow.pNext = &scroll;
+    rejected([&] { r.createMaterial(info, handle); }); // a flow or a scroll
+    flow.pNext = &encoding;
+    encoding.encoding = 2;
+    rejected([&] { r.createMaterial(info, handle); }); // flow without encoding 5
+
     // A translucent body (no thin wall, a measurement distance): PBR, its
     // refractive index and distance kept; a thin wall stays a tinted sheet.
     remixapi_MaterialInfoTranslucentEXT body{};

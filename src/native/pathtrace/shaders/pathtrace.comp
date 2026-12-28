@@ -4840,7 +4840,11 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
   const vec3 luma=vec3(.2126,.7152,.0722);
   float kind=rawKind;
   if(kind>=16)kind-=16;
-  bool frontViewModel=kind>=8;
+  // A view model's glass: what is behind it is the view model itself first
+  // (its body under the glass), then, past all of it, the scene, as cameraHit
+  // has them. Its reflection, a ray of the view model's path, sees both.
+  bool frontViewModel=kind>=8,insideViewModel=frontViewModel;
+  if(frontViewModel)viewModelPath=true;
 
   vec3 qOrigin=origin,qDir=direction;
   vec3 throughput=vec3(1);
@@ -4889,16 +4893,19 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
         secAtten*=share;
       }
     }
+    const bool viewModelOnly=phase==0u&&insideViewModel&&!reflectedFirst;
     if(phase==0u&&primarySteps==0u) {
-      traceMask=frontViewModel?viewModelInstanceMask:cameraMask;
-      cameraRay=!frontViewModel&&frame.cameraCull.x!=0u;
+      traceMask=viewModelOnly?viewModelInstanceMask:cameraMask;
+      cameraRay=!viewModelOnly&&frame.cameraCull.x!=0u;
     } else {
-      traceMask=(phase==1u||reflectedFirst)?bounceMask():cameraMask;
+      traceMask=viewModelOnly?viewModelInstanceMask:(phase==1u||reflectedFirst)?bounceMask():cameraMask;
       cameraRay=false;
     }
     Hit hit=closest(qOrigin,qDir);
     traceMask=cameraMask;
     cameraRay=false;
+    // Past the view model's last surface: the same ray, in the scene.
+    if(viewModelOnly&&primarySteps!=0u&&hit.t>=1e30){insideViewModel=false;continue;}
 
     if(phase==1u) {
       // Phase 1: secondary reflection trace (PSRR, up to 4 layers).
@@ -5039,7 +5046,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       if(hit.t<1e30&&!hit.blended) {
         totalDist+=hit.t;
         hit.color.a=1;
-        storePrimary(pixel,hit,1);
+        storePrimary(pixel,hit,viewModelOnly?9:1);
         psrResult=planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
       } else {
         Hit skyHit;
@@ -5202,7 +5209,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       // Opaque frame/mullion texel on a translucent glass texture: resolve directly
       // as primary opaque so it gets full primary lighting and zero sheet passes.
       hit.color.a=1;
-      storePrimary(pixel,hit,1+(step==0u&&frontViewModel?8:0));
+      storePrimary(pixel,hit,viewModelOnly?9:1);
       psrResult=(step==0u&&!hasSecondary&&!tintFront)?uvec4(0):planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
       primaryStored=true;
       if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}

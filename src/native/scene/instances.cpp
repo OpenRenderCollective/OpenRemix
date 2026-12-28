@@ -623,6 +623,7 @@ namespace remix {
                 merged->normalEncoding = mod->normalEncoding;
                 merged->scrollLayers = mod->scrollLayers;
                 std::copy(std::begin(mod->scroll), std::end(mod->scroll), merged->scroll);
+                merged->normalFlow = mod->normalFlow;
               }
               if (p & ModParts::emission) {
                 std::copy(std::begin(mod->emission), std::end(mod->emission), merged->emission);

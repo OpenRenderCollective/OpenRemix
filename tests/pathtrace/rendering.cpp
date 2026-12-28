@@ -207,7 +207,18 @@ int main(int argc, char **argv) {
     encoding.encoding = 5; encoding.pNext = &scroll;
     opaque.pNext = &encoding;
     ok(api.CreateMaterial(&material, &mat));
-    for (const char *accumulate : {"1", "0", "1"}) {
+    // The same clock moves water along a flow map.
+    remixapi_MaterialNormalFlowEXT flow{};
+    flow.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_FLOW_EXT;
+    flow.flowTexture = flow.noiseTexture = path.c_str();
+    flow.flowU[0] = flow.flowV[1] = flow.noiseScale = flow.rate = flow.strength = 1;
+    flow.distance = .1f;
+    for (int step = 0; step < 6; ++step) {
+      if (step == 3) {
+        encoding.pNext = &flow;
+        ok(api.CreateMaterial(&material, &mat));
+      }
+      const char *accumulate = step % 3 == 1 ? "0" : "1";
       ok(api.SetConfigVariable("rtx.native.pathtrace.accumulate", accumulate));
       frame();
       frame();
@@ -228,6 +239,7 @@ int main(int argc, char **argv) {
         require(after.sceneGeneration > before.sceneGeneration && after.accumulationCount == 1,
                 "Live water stopped advancing its animation clock");
     }
+    encoding.pNext = &scroll;
     scroll.layer2[0] = 0;
     ok(api.CreateMaterial(&material, &mat));
     ok(api.SetConfigVariable("rtx.native.pathtrace.accumulate", "0"));
