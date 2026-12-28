@@ -23,6 +23,7 @@
 #include "runtime/flow_targets.h"
 #include "runtime/runtime.h"
 #include "forward/probes/cube_storage.h"
+#include "platform/frame_commands.h"
 #include "upscale/ngx.h"
 #include "upscale/xess.h"
 
@@ -591,6 +592,7 @@ namespace remix {
     upscale::xess::registerDevice(m_device, xessUnavailable);
     m_physicalDevice = selection.physicalDevice;
     vkGetPhysicalDeviceProperties(m_physicalDevice, &m_properties);
+    gpu::chooseFrameCommandUsage(m_properties.vendorID);
     m_queueFamily = selection.family;
     vkGetDeviceQueue(m_device, m_queueFamily, 0, &m_queue);
     if (m_lowLatencySupported) {

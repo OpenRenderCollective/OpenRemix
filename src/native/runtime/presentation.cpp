@@ -20,6 +20,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include "platform/frame_commands.h"
 #include "platform/timing.h"
 #include "runtime/frame_snapshot.h"
 #include "runtime/runtime.h"
@@ -1528,7 +1529,7 @@ namespace remix {
     }
     const VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        .flags = gpu::frameCommandUsage,
     };
     result = vkBeginCommandBuffer(buffer, &begin);
     if (result != VK_SUCCESS) {
@@ -1575,7 +1576,8 @@ namespace remix {
                      forwardDrawOwner(m_forward.get()));
       breakdown.rasterPrepareMilliseconds = 1; // Replaced by the raster profile.
     }
-    if (m_pathTracer && !m_loading) {
+    const bool sceneEnabled = m_profiles.current().sceneEnabled;
+    if (m_pathTracer && !m_loading && sceneEnabled) {
       // A newly enabled tracer did not exist during CPU preparation.
       std::optional<scene::TraceFrame> prepared;
       if (!traceScene) {
@@ -1607,7 +1609,7 @@ namespace remix {
       m_pathTracer->setSurfacePaint(std::move(paint));
       m_pathTracer->prepare(buffer, raster, m_traceOptions, *traceScene);
     }
-    if (m_forward && !m_loading) {
+    if (m_forward && !m_loading && sceneEnabled) {
       gpu::GpuScope scope(buffer, "Forward+ lighting and shadows", m_swapchainExtent);
       m_forward->prepare(buffer, raster);
     }
@@ -1794,7 +1796,7 @@ namespace remix {
         }
         gpu::GpuScope overlay(buffer, "Raster overlay (HUD, effects)", m_swapchainExtent);
         raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
-      } else if (!m_loading && m_forward) {
+      } else if (!m_loading && sceneEnabled && m_forward) {
         m_forward->setDisplayOutput(displayOutput());
         m_forward->background(buffer);
         raster.record(buffer, true);
@@ -1806,11 +1808,14 @@ namespace remix {
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
         raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
-      } else if (!m_loading) {
+      } else if (!m_loading && sceneEnabled) {
         raster.record(buffer, false, rasterSkyHides, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
         scope.close();
         if (rasterSky)
           compositeRasterSky(buffer, raster, pass);
+      } else if (!m_loading && !split && !hudless && !hudApart && !xrResolve) {
+        // Scene disabled (rtx.native.scene.enabled = 0): keep drawing the HUD / main menu layer.
+        drawUiLayer([&] { raster.record(buffer, false, true, nullptr, {}, 3, 3); });
       }
       scope.close();
       if (masks) {

@@ -348,42 +348,53 @@ namespace remix {
     if (!m_cameraValid[REMIXAPI_CAMERA_TYPE_WORLD] || !std::isfinite(ndcX) || !std::isfinite(ndcY))
       return {};
 
-    float eyePos[3] = {};
-    scene::Matrix invRel{};
-    try {
-      const auto eye = scene::inverse(m_views[REMIXAPI_CAMERA_TYPE_WORLD]);
-      std::copy_n(eye.data() + 12, 3, eyePos);
-      auto rot = eye;
-      rot[12] = rot[13] = rot[14] = 0.f;
-      invRel = scene::multiply(rot, scene::inverse(m_projections[REMIXAPI_CAMERA_TYPE_WORLD]));
-    } catch (...) {
+    auto buildRay = [&](uint32_t cam, float outOrigin[3], float outDir[3]) -> bool {
+      if (cam >= std::size(m_cameraValid) || !m_cameraValid[cam])
+        return false;
+      float eyePos[3] = {};
+      scene::Matrix invRel{};
       try {
-        invRel = scene::inverse(m_cameras[REMIXAPI_CAMERA_TYPE_WORLD]);
-        eyePos[0] = eyePos[1] = eyePos[2] = 0.f;
+        const auto eye = scene::inverse(m_views[cam]);
+        std::copy_n(eye.data() + 12, 3, eyePos);
+        auto rot = eye;
+        rot[12] = rot[13] = rot[14] = 0.f;
+        invRel = scene::multiply(rot, scene::inverse(m_projections[cam]));
       } catch (...) {
-        return {};
+        try {
+          invRel = scene::inverse(m_cameras[cam]);
+          eyePos[0] = eyePos[1] = eyePos[2] = 0.f;
+        } catch (...) {
+          return false;
+        }
       }
-    }
-
-    auto unproject = [&](float z) {
-      const float x = invRel[0] * ndcX + invRel[4] * ndcY + invRel[8] * z + invRel[12];
-      const float y = invRel[1] * ndcX + invRel[5] * ndcY + invRel[9] * z + invRel[13];
-      const float pz = invRel[2] * ndcX + invRel[6] * ndcY + invRel[10] * z + invRel[14];
-      const float w = invRel[3] * ndcX + invRel[7] * ndcY + invRel[11] * z + invRel[15];
-      const float invW = std::fabs(w) > 1e-12f ? 1.f / w : 1.f;
-      return std::array<float, 3>{eyePos[0] + x * invW, eyePos[1] + y * invW, eyePos[2] + pz * invW};
+      auto unproject = [&](float z) {
+        const float x = invRel[0] * ndcX + invRel[4] * ndcY + invRel[8] * z + invRel[12];
+        const float y = invRel[1] * ndcX + invRel[5] * ndcY + invRel[9] * z + invRel[13];
+        const float pz = invRel[2] * ndcX + invRel[6] * ndcY + invRel[10] * z + invRel[14];
+        const float w = invRel[3] * ndcX + invRel[7] * ndcY + invRel[11] * z + invRel[15];
+        const float invW = std::fabs(w) > 1e-12f ? 1.f / w : 1.f;
+        return std::array<float, 3>{eyePos[0] + x * invW, eyePos[1] + y * invW, eyePos[2] + pz * invW};
+      };
+      const auto nearPt = unproject(0.f);
+      const auto farPt = unproject(0.99999f);
+      float d[3] = {farPt[0] - nearPt[0], farPt[1] - nearPt[1], farPt[2] - nearPt[2]};
+      const float dirLen = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+      if (!(dirLen > 1e-8f) || !std::isfinite(dirLen))
+        return false;
+      outDir[0] = d[0] / dirLen;
+      outDir[1] = d[1] / dirLen;
+      outDir[2] = d[2] / dirLen;
+      outOrigin[0] = nearPt[0];
+      outOrigin[1] = nearPt[1];
+      outOrigin[2] = nearPt[2];
+      return true;
     };
 
-    const auto nearPt = unproject(0.f);
-    const auto farPt = unproject(0.99999f);
-    float rayDir[3] = {farPt[0] - nearPt[0], farPt[1] - nearPt[1], farPt[2] - nearPt[2]};
-    const float dirLen = std::sqrt(rayDir[0] * rayDir[0] + rayDir[1] * rayDir[1] + rayDir[2] * rayDir[2]);
-    if (!(dirLen > 1e-8f) || !std::isfinite(dirLen))
+    float worldOrigin[3] = {}, worldDir[3] = {};
+    if (!buildRay(REMIXAPI_CAMERA_TYPE_WORLD, worldOrigin, worldDir))
       return {};
-    rayDir[0] /= dirLen;
-    rayDir[1] /= dirLen;
-    rayDir[2] /= dirLen;
-    const float rayOrigin[3] = {nearPt[0], nearPt[1], nearPt[2]};
+    float vmOrigin[3] = {}, vmDir[3] = {};
+    const bool haveVmRay = buildRay(REMIXAPI_CAMERA_TYPE_VIEW_MODEL, vmOrigin, vmDir);
 
     std::unordered_map<uint64_t, scene::PickedSurface> bestByHash;
 
@@ -437,19 +448,30 @@ namespace remix {
     };
 
     auto testDraw = [&](const scene::Draw &draw) {
-      if (draw.ui || draw.viewModel || draw.reflectionOnly || draw.camera != REMIXAPI_CAMERA_TYPE_WORLD ||
+      const bool isViewModelCam = draw.camera == REMIXAPI_CAMERA_TYPE_VIEW_MODEL;
+      if (draw.ui || draw.reflectionOnly ||
+          (draw.camera != REMIXAPI_CAMERA_TYPE_WORLD && !isViewModelCam) ||
+          (isViewModelCam && !haveVmRay) ||
           draw.blend.mask == 0 || draw.backdrop == 3 || !draw.surface || !draw.material || isDrawHidden(draw))
         return;
+      const float *rayOrigin = isViewModelCam ? vmOrigin : worldOrigin;
+      const float *rayDir = isViewModelCam ? vmDir : worldDir;
       uint64_t texHash = 0;
       if (draw.material->texture && !isDefaultTexture(draw.material->texture.get()))
         texHash = draw.material->texture->getHash();
       if (!texHash)
         texHash = draw.material->sourceHash;
+      if (!texHash && draw.material->normalTexture && !isDefaultTexture(draw.material->normalTexture.get()))
+        texHash = draw.material->normalTexture->getHash();
+      if (!texHash)
+        texHash = draw.reflectionMaterial;
       if (!texHash)
         return;
 
       const auto &surf = *draw.surface;
-      if (surf.indices.size() < 3 || surf.vertices.empty())
+      const bool indexed = !surf.indices.empty();
+      const size_t triIndexCount = indexed ? surf.indices.size() : surf.vertices.size();
+      if (triIndexCount < 3 || surf.vertices.empty())
         return;
 
       auto existing = bestByHash.find(texHash);
@@ -478,28 +500,78 @@ namespace remix {
         }
       }
 
-      ensureBounds(surf);
-      if (!rayHitsBox(objO, objD, surf.boundsMin, surf.boundsMax, bestT))
+      const size_t vertCount = surf.vertices.size();
+      const bool skinned = surf.bonesPerVertex > 0 && draw.bones && !draw.bones->empty() &&
+                           surf.weights.size() >= vertCount * surf.bonesPerVertex &&
+                           surf.bones.size() >= vertCount * surf.bonesPerVertex;
+      thread_local std::vector<std::array<float, 3>> skinnedPos;
+      std::array<float, 3> boundsMin, boundsMax;
+      if (skinned) {
+        skinnedPos.resize(vertCount);
+        boundsMin = {1e30f, 1e30f, 1e30f};
+        boundsMax = {-1e30f, -1e30f, -1e30f};
+        const auto &bones = *draw.bones;
+        const size_t boneCount = bones.size();
+        for (size_t vi = 0; vi < vertCount; ++vi) {
+          const float *src = surf.vertices[vi].position;
+          float dst[3] = {0.f, 0.f, 0.f};
+          float totalW = 0.f;
+          const size_t base = vi * surf.bonesPerVertex;
+          for (uint32_t b = 0; b < surf.bonesPerVertex; ++b) {
+            const float w = surf.weights[base + b];
+            const uint32_t bi = surf.bones[base + b];
+            if (w <= 0.f || bi >= boneCount)
+              continue;
+            const auto &bm = bones[bi];
+            for (int c = 0; c < 3; ++c)
+              dst[c] += w * (bm[c] * src[0] + bm[4 + c] * src[1] + bm[8 + c] * src[2] + bm[12 + c]);
+            totalW += w;
+          }
+          if (totalW <= 1e-6f) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+          }
+          skinnedPos[vi] = {dst[0], dst[1], dst[2]};
+          for (int a = 0; a < 3; ++a) {
+            boundsMin[a] = std::min(boundsMin[a], dst[a]);
+            boundsMax[a] = std::max(boundsMax[a], dst[a]);
+          }
+        }
+        for (int a = 0; a < 3; ++a) {
+          boundsMin[a] -= 1e-2f;
+          boundsMax[a] += 1e-2f;
+        }
+      } else {
+        ensureBounds(surf);
+        boundsMin = surf.boundsMin;
+        boundsMax = surf.boundsMax;
+      }
+
+      if (!rayHitsBox(objO, objD, boundsMin, boundsMax, bestT))
         return;
 
-      const size_t vertCount = surf.vertices.size();
+      auto posAt = [&](uint32_t idx) -> const float * {
+        return skinned ? skinnedPos[idx].data() : surf.vertices[idx].position;
+      };
+
       bool hitAny = false;
       float hitLocalN[3] = {0.f, 0.f, 1.f};
-      for (size_t i = 0; i + 2 < surf.indices.size(); i += 3) {
-        const uint32_t i0 = surf.indices[i];
-        const uint32_t i1 = surf.indices[i + 1];
-        const uint32_t i2 = surf.indices[i + 2];
+      for (size_t i = 0; i + 2 < triIndexCount; i += 3) {
+        const uint32_t i0 = indexed ? surf.indices[i] : uint32_t(i);
+        const uint32_t i1 = indexed ? surf.indices[i + 1] : uint32_t(i + 1);
+        const uint32_t i2 = indexed ? surf.indices[i + 2] : uint32_t(i + 2);
         if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount)
           continue;
-        const float *p0 = surf.vertices[i0].position;
-        const float *p1 = surf.vertices[i1].position;
-        const float *p2 = surf.vertices[i2].position;
+        const float *p0 = posAt(i0);
+        const float *p1 = posAt(i1);
+        const float *p2 = posAt(i2);
         const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
         const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
         const float h[3] = {objD[1] * e2[2] - objD[2] * e2[1], objD[2] * e2[0] - objD[0] * e2[2],
                             objD[0] * e2[1] - objD[1] * e2[0]};
         const float det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
-        if (std::fabs(det) < 1e-10f)
+        if (std::fabs(det) < 1e-12f)
           continue;
         const float invDet = 1.f / det;
         const float s[3] = {objO[0] - p0[0], objO[1] - p0[1], objO[2] - p0[2]};
@@ -589,8 +661,13 @@ namespace remix {
         return;
       if (!draw.surface || !draw.material || draw.ui || draw.viewModel || !draw.rasterVisible || isDrawHidden(draw))
         return;
-      const uint64_t texHash = draw.material->texture ? draw.material->texture->getHash() : 0;
-      if (texHash != m_selectedTextureHalo && draw.material->sourceHash != m_selectedTextureHalo)
+      const uint64_t texHash =
+          draw.material->texture && !isDefaultTexture(draw.material->texture.get()) ? draw.material->texture->getHash() : 0;
+      const uint64_t normHash = draw.material->normalTexture && !isDefaultTexture(draw.material->normalTexture.get())
+                                    ? draw.material->normalTexture->getHash()
+                                    : 0;
+      if (texHash != m_selectedTextureHalo && draw.material->sourceHash != m_selectedTextureHalo &&
+          normHash != m_selectedTextureHalo && draw.reflectionMaterial != m_selectedTextureHalo)
         return;
       matching.push_back(draw);
     };
