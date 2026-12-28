@@ -21,7 +21,27 @@ normals (`remixapi_MaterialNormalEncodingEXT` 5), on level triangles.
   `REMIXAPI_VOLUME_SOURCE_SPLASH_EXT`, while the capabilities have
   `WATER_SPLASHES`): bullets, which are never in the scene.
 
-Static ground and walls return the waves; shallow water slows them.
+Static ground and walls return the waves; shallow water slows them. A wave is
+never much higher than its water is deep.
+
+## Waves on beaches
+
+Where still ground rises gently out of a wide water, waves roll in from 22 m out,
+4.5 s apart: they rise as it gets shallow, break into foam and spray, run up the
+sand as a thin sheet and drain back. The sand they leave is dark, shines, and
+dries from the top down. They come in sets, and no crest is as high, or arrives
+at once, all along the beach. Walls, docks and posts have none, nor has a water
+less than 12 m across; from 40 m on they are whole.
+
+A height field pulled level cannot do this, so these waves are their own layer in
+`water.comp`. For the 123 m around the camera a map holds the ground's height
+over the water (rays up and down), the nearest beach (jump flooding, spread over
+frames) and how far it is. From the distance, the depth and a clock, `surf` gives
+the height and the foam at every cell of the first three windows; each window
+holds what the next coarser one has not, and the sum joins the simulated waves
+where the tracer reads them. The mesh carries the sheet over the ground. The
+map also keeps up to which height the ground is wet (`water_waves.glsl`
+waterWet). Bounce rays see neither the foam nor the wet sand's shine.
 
 ## Foam and spray
 
@@ -61,7 +81,7 @@ Static ground and walls return the waves; shallow water slows them.
   surface between it and the flat one (waterCrossed).
   The mesh lies level along the rim of what it covers, where the two meet.
 
-A body of water takes 44 MB of video memory, given back some seconds after it
+A body of water takes 55 MB of video memory, given back some seconds after it
 is out of reach. It needs hardware ray queries, and is off while accumulating.
 
 Before foam and spray, measured in gm_construct's lake on an RTX 5070 (960x540 to 1920x1080, the
@@ -75,6 +95,8 @@ that took twice as long, with the waves off too, were the test machine's
 60 Hz virtual display cutting in on frames over 16.7 ms.)
 With all of the water out of view its meshes, which only the camera meets, are
 left out and every second frame simulates: 0.4 ms in place of 0.8.
+Waves on the beach add 0.8 ms (seen from the water) to 2.8 ms at 1920x1080 with
+the beach close by, 0.1 to 0.2 ms of it the simulation.
 The camera's underwater medium still begins at the flat surface.
 
 ## Settings (`rtx.native.pathtrace.`)
@@ -87,4 +109,5 @@ The camera's underwater medium still begins at the flat surface.
 | `waterWaveDamping` | 0.3 | How soon it calms, 1/s; ripples sooner, swell later. |
 | `waterFoam` | 1 | How much foam; 0: none. |
 | `waterSpray` | 1 | How much spray; 0: none. |
+| `waterShore` | 1 | How high the waves on beaches are (1: 0.3 m offshore); 0: none. |
 | `waterWavePlayer` | 1 | The camera makes waves as a player standing there. |

@@ -578,7 +578,9 @@ void main() {
   } else if(push.pass==3u) {
     float highest=min(cellMeters*3,.8);
     float height=(load(cell,heights)+load(cell,speeds)*field.motion.x)*damping;
-    if(unpackHalf2x16(cells.data[slotOf(cell,drafts)]).y<0)height=0;
+    // A wave higher than its water is deep breaks: none ends in a cliff on a beach.
+    float depth=unpackHalf2x16(cells.data[slotOf(cell,drafts)]).y;
+    highest=depth<0?0:min(highest,.7*depth+.01);
     store(cell,heights,clamp(height,-highest,highest));
   } else {
     if(gl_LocalInvocationIndex==0u)stirred=0u;
