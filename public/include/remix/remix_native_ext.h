@@ -1825,6 +1825,32 @@ typedef struct remixapi_MaterialNormalScrollEXT {
   float base[2], layer1[2], layer2[2];
 } remixapi_MaterialNormalScrollEXT;
 
+// Optional pNext on MaterialInfo, with normal encoding 5 and instead of
+// remixapi_MaterialNormalScrollEXT: the normal map flows along a flow map, as
+// Source's Water shader has it with a $flowmap. Two samples of the normal map,
+// half a cycle apart, each move along the flow for one cycle and then start
+// again elsewhere in the map, faded out where they jump. With uv the mesh's
+// texture coordinates (the normal map's), all wrapped as the material's:
+//   flow    = 2 x flowTexture.rg at (flowU . (uv, 1), flowV . (uv, 1)) - 1
+//   phase_i = rate x t + noiseTexture.g at (uv x noiseScale) + i / 2
+//   n_i.xy  = 2 x normalTexture.rg at (uv + flow x distance x fract(phase_i)
+//             + 0.311 x floor(phase_i) + i / 2) - 1
+//   n.xy    = mix(n_0, n_1, |2 fract(phase_0) - 1|) x strength x (|flow|^2 + 0.1)
+// t is the runtime's clock, at zero under progressive accumulation as the
+// scrolls are. rate 0: a still, mixed sample.
+#define REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_FLOW_EXT ((remixapi_StructType)0x7fff1037)
+typedef struct remixapi_MaterialNormalFlowEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Path flowTexture;
+  remixapi_Path noiseTexture;
+  float flowU[3], flowV[3];
+  float noiseScale;
+  float rate;     // cycles per second
+  float distance; // UV units a cycle moves at a flow of 1
+  float strength;
+} remixapi_MaterialNormalFlowEXT;
+
 // Optional MaterialInfo pNext for a measured finite dielectric sheet. Its
 // transmission tint samples uv + rate * animationSeconds. A host can use the
 // same rate as its normal texture, without encoding engine-specific semantics.

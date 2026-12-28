@@ -285,6 +285,22 @@ namespace remix {
       }
       if (!upscaler)
         return;
+    } else if (!primaryInitialized) {
+      // The render pass gives the attachments their layout; the view effects
+      // are no attachment, and the composite's set holds them from the first
+      // frame, written or not.
+      const VkImageMemoryBarrier transition{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                                            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                                            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                            .image = viewEffects->handle,
+                                            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+      vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
+                           0, nullptr, 1, &transition);
+      primaryInitialized = true;
     }
     // The G-buffer, the same at the geometry's size (TraceOptions::lightingScale),
     // then the stable depth, which leaves the display's depth buffer.
