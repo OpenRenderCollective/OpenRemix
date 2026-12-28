@@ -304,6 +304,11 @@ int main(int argc, char **argv) {
     ok(api.Shutdown());
     return 0;
   }
+  // This world is Y-up, which the first tracer detects after twelve frames: a
+  // changed scene, which restarts accumulation. With shaders already compiled
+  // that fell within the first reference. Its replacements keep the detection.
+  for (int i = 0; i < 16; ++i)
+    frame();
   for (const char *primary : {"raster", "ray"})
     for (int scene = 0; scene < 5; ++scene) {
       config("primaryVisibility", primary);

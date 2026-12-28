@@ -204,6 +204,7 @@ namespace remix {
     VkRenderPass pass = VK_NULL_HANDLE, skyPass = VK_NULL_HANDLE;
     VkExtent2D extent = {};
     bool encodeOutput = false;
+    VkFormat targetFormat = VK_FORMAT_UNDEFINED; // configureTarget's copyable
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -289,6 +290,8 @@ namespace remix {
       VkBuffer spriteBuffer = VK_NULL_HANDLE;
       VkDeviceSize spriteOffset = 0;
       float spriteParameters[4] = {};
+      // A LINEAR_ADD sprite (raster/linear_add.cpp): its pipeline for the light's pass.
+      VkPipeline linearPipeline = VK_NULL_HANDLE;
       // A gradient map or wound cut (raster/infected.cpp): its block of the
       // frame's parameters (-1: none) and, once finishInfected ran, set 1 of
       // infected.layout; the bind pose (the mesh's own vertices) as binding 1.
@@ -477,6 +480,30 @@ namespace remix {
     // The layout and shader modules; false when they cannot be created.
     bool prepareSprite();
     void destroySprite();
+    // Additive sprites blended in linear light (REMIXAPI_SPRITE_LINEAR_ADD_EXT,
+    // raster/linear_add.cpp).
+    struct LinearAdd {
+      // The light the sprites add, at target resolution, linear.
+      VkImage image = VK_NULL_HANDLE;
+      VkDeviceMemory memory = VK_NULL_HANDLE;
+      VkImageView view = VK_NULL_HANDLE;
+      VkRenderPass pass = VK_NULL_HANDLE; // the light, with the frame's depth attachment
+      VkFramebuffer framebuffer = VK_NULL_HANDLE;
+      std::unique_ptr<Image> frame; // copy of the target
+      VkSampler sampler = VK_NULL_HANDLE;
+      VkDescriptorSet lightSet = VK_NULL_HANDLE, frameSet = VK_NULL_HANDLE;
+      VkPipelineLayout layout = VK_NULL_HANDLE;
+      VkShaderModule vertex = VK_NULL_HANDLE, fragment = VK_NULL_HANDLE;
+      VkPipeline composite = VK_NULL_HANDLE;
+      bool failed = false;
+      bool ready = false;     // for the frame being prepared
+      Halo::Group groups[2];  // this frame's, of layers 1 and 2: counted and bounded
+    } linearAdd;
+    // Whether the draw is an additive sprite that asks for it and can have it.
+    bool linearAdditive(const scene::Draw &draw) const;
+    // Everything above; false while the composite compiles.
+    bool prepareLinearAdd();
+    void destroyLinearAdd();
     // remixapi_MaterialGradientMapEXT, remixapi_MaterialPortalRimEXT and
     // remixapi_InstanceInfoWoundCutEXT (raster/infected.cpp): the raster
     // stages with INFECTED, whose set 1 holds the gradient (or the rim's
@@ -559,6 +586,8 @@ namespace remix {
     // masked: the variant tested against a group's coverage (mask.layout).
     // sprite: the sprite overlay variant (sprite.layout), not for masked draws.
     // infected: the INFECTED variant (infected.layout), not for masked or sprite draws.
-    VkPipeline pipeline(const scene::Draw &draw, bool masked = false, bool sprite = false, bool infected = false);
+    // linear: for the LINEAR_ADD sprites' light (linearAdd.pass) instead of the target.
+    VkPipeline pipeline(const scene::Draw &draw, bool masked = false, bool sprite = false, bool infected = false,
+                        bool linear = false);
   };
 } // namespace remix

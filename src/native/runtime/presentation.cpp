@@ -1705,7 +1705,12 @@ namespace remix {
       const bool xrResolve = xrResolving();
       // Particles draw between the world and the view model (with frame
       // generation, after the frame it takes, as the UI).
-      const bool split = halos || masks || hudless || particles || rasterSky || xrResolve;
+      // Additive sprites blended in linear light (REMIXAPI_SPRITE_LINEAR_ADD_EXT)
+      // follow their layer, around the passes that sum and add them.
+      const bool linear = !m_loading && sceneEnabled;
+      const bool linearWorld = linear && raster.linearAdds(1), linearViewModel = linear && raster.linearAdds(2);
+      const bool split = halos || masks || hudless || particles || rasterSky || xrResolve || linearWorld ||
+                         linearViewModel;
       // The host's screen-space passes (remixapi_HostPassEXT) take the frame,
       // view model included, between render passes before its UI layer.
       const bool hostPasses = !m_loading && m_snapshotSupported && m_hostPasses.pending();
@@ -1713,6 +1718,15 @@ namespace remix {
       const bool hudApart = hostPasses || hdr;
       const int sceneLayers = split ? 1 : hudApart ? 2 : 3;
       const bool skipSky = m_pathTracer != nullptr || m_forward != nullptr || rasterSkyHides;
+      auto addLinear = [&](int layer) {
+        gpu::GpuScope linearTime(buffer, "Raster overlay (linear additive)", m_swapchainExtent);
+        // The scene's depth stays in the target's depth attachment.
+        vkCmdEndRenderPass(buffer);
+        raster.recordLinearLight(buffer, layer, target, layout);
+        pass.renderPass = m_resumePass;
+        vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+        raster.recordLinearComposite(buffer, layer);
+      };
       auto recordHostPasses = [&] {
         gpu::GpuScope hostTime(buffer, "Host passes", m_swapchainExtent);
         // The scene's depth stays in the target's depth attachment.
@@ -1795,7 +1809,7 @@ namespace remix {
           raster.setSpriteLighting(sprites);
         }
         gpu::GpuScope overlay(buffer, "Raster overlay (HUD, effects)", m_swapchainExtent);
-        raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
+        raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
       } else if (!m_loading && sceneEnabled && m_forward) {
         m_forward->setDisplayOutput(displayOutput());
         m_forward->background(buffer);
@@ -1807,9 +1821,9 @@ namespace remix {
           pass.renderPass = m_resumePass;
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
-        raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
+        raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
       } else if (!m_loading && sceneEnabled) {
-        raster.record(buffer, false, rasterSkyHides, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
+        raster.record(buffer, false, rasterSkyHides, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
         scope.close();
         if (rasterSky)
           compositeRasterSky(buffer, raster, pass);
@@ -1828,8 +1842,10 @@ namespace remix {
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
         gpu::GpuScope overlay(buffer, "Raster overlay (masked effects)", m_swapchainExtent);
-        raster.record(buffer, false, skipSky, nullptr, {}, 0, 1, 2);
+        raster.record(buffer, false, skipSky, nullptr, {}, 0, 1, 2, linearWorld);
       }
+      if (linearWorld)
+        addLinear(1);
       if (halos) {
         {
           gpu::GpuScope haloTime(buffer, "Halo outlines (mask, blur, composite)", m_swapchainExtent);
@@ -1845,14 +1861,16 @@ namespace remix {
       }
       if (particles && !hudless)
         drawParticles(buffer, pass);
-      if (split && !hudless && !hudApart && !xrResolve) {
+      if (split && !hudless && !hudApart && !xrResolve && !linearViewModel) {
         gpu::GpuScope overlay(buffer, "Raster overlay (view model, HUD)", m_swapchainExtent);
         raster.record(buffer, false, true, nullptr, {}, 2, 3);
       } else if (split) {
         {
           gpu::GpuScope overlay(buffer, "Raster overlay (view model)", m_swapchainExtent);
-          raster.record(buffer, false, true, nullptr, {}, 2, 2);
+          raster.record(buffer, false, true, nullptr, {}, 2, 2, 0, linearViewModel);
         }
+        if (linearViewModel)
+          addLinear(2);
         if (xrResolve) {
           // The scene's depth stays in the target's depth attachment.
           vkCmdEndRenderPass(buffer);
