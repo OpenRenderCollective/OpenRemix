@@ -86,7 +86,7 @@ namespace remix::config {
     // (linear RGB), and the most march steps along a camera ray through a box
     // (one a cell, up to these).
     float smokeDensity = 3.5f;
-    float smokeColor[3] = {.38f, .35f, .31f};
+    float smokeColor[3] = {.0588f, .0588f, .0588f};
     uint32_t marchSteps = 128;
     // Emission: Flow temperature to blackbody (see scene::FlowEmission).
     float temperatureMax = 2, ignition = .1f, kelvinMin = 1000, kelvinMax = 2600, emissionScale = 40;

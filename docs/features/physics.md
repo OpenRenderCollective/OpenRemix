@@ -119,7 +119,7 @@ switches itself off and says why in the log; rendering goes on.
 | `maxSources` | 1024 | Volume sources a frame (1–1024). |
 | `spriteScale`, `spriteHeat`, `spriteSmoke` | 0.39, 4, 4 | A source's sphere per sprite half size, its heat and smoke at density 1. |
 | `smokeDensity` | 3.5 | Extinction per metre at smoke density 1. |
-| `smokeColor.r`, `.g`, `.b` | 0.38, 0.35, 0.31 | The smoke's albedo: near 0 its own shading, and with it its shape, is lost. |
+| `smokeColor.r`, `.g`, `.b` | 0.0588 each | The smoke's albedo (#0F0F0F as the panels show it): near 0 its own shading, and with it its shape, is lost. |
 | `marchSteps` | 128 | Samples at most along a camera ray through a box; one a cell up to that. |
 | `temperatureMax`, `ignition` | 2, 0.1 | Flow's temperatures mapped to the emission table. |
 | `kelvinMin`, `kelvinMax` | 1000, 2600 | The fire's colour from ignition to `temperatureMax`. |

@@ -524,6 +524,51 @@ namespace remix::ui {
     ImGui::PopID();
   }
 
+  // Waves, foam and spray on the scene's water (docs/features/water-waves.md).
+  static void drawWater(TraceOptions &options) {
+    ui::Panel panel{"Water"};
+    if (!panel)
+      return;
+    Checkbox("Water waves", &options.waterWaves);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Waves on the water near the camera, from what moves in it, bullets and\n"
+                        "explosions. Seen in its reflections, refraction and caustics.");
+    ImGui::BeginDisabled(!options.waterWaves);
+    SliderFloat("Wave strength", &options.waterWaveStrength, 0.f, 4.f, "%.2f");
+    SliderFloat("Wave damping (1/s)", &options.waterWaveDamping, 0.f, 3.f, "%.2f");
+    SliderFloat("Foam", &options.waterFoam, 0.f, 2.f, "%.2f");
+    SliderFloat("Spray", &options.waterSpray, 0.f, 2.f, "%.2f");
+    SliderFloat("Wave cell size (m)", &options.waterWaveCell, .005f, .1f, "%.3f");
+    Checkbox("The player makes waves", &options.waterWavePlayer);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("The camera stands for the player, whose body a first-person game does not draw:\n"
+                        "flying low over the water makes waves too.");
+    ImGui::EndDisabled();
+  }
+
+  static void drawBlood(TraceOptions &options) {
+    ui::Panel panel{"Blood"};
+    if (!panel)
+      return;
+    Checkbox("Blood splatter", &options.blood);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Blood flies from hits, splatters over walls and floors, runs and dries,\n"
+                        "in place of the game's own decals (where the host supports it).");
+    ImGui::BeginDisabled(!options.blood);
+    SliderFloat("Blood amount", &options.bloodAmount, 0.f, 4.f, "%.2f");
+    SliderFloat("Blood dries in (s)", &options.bloodDrySeconds, 1.f, 300.f, "%.0f");
+    Checkbox("Blood runs", &options.bloodRun);
+    ImGui::SameLine();
+    Checkbox("Drops fly", &options.bloodFly);
+    int bloodTiles = int(options.bloodTiles);
+    if (SliderInt("Blood tiles kept", &bloodTiles, 16, 1024))
+      options.bloodTiles = uint32_t(bloodTiles);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Each covers half a metre and takes about 1.3 MB of video memory. Past the\n"
+                        "limit the oldest blood fades out.");
+    ImGui::EndDisabled();
+  }
+
   // Physics effects (remix_physics_ext.h): NVIDIA Flow's explosions.
   static void drawPhysics(config::PhysicsSettings &physics) {
     ui::Panel panel{"Physics"};
@@ -597,5 +642,7 @@ namespace remix::ui {
     drawSky(settings, status);
     drawParticles(settings.particles);
     drawPhysics(settings.physics);
+    drawWater(settings.trace);
+    drawBlood(settings.trace);
   }
 } // namespace remix::ui

@@ -1725,38 +1725,6 @@ namespace remix {
       ImGui::EndDisabled();
     }
     if (ui::Panel panel{"Iridescence and caustics", ImGuiTreeNodeFlags_DefaultOpen}) {
-      ui::Checkbox("Water waves", &options.waterWaves);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Waves on the water near the camera, from what moves in it, bullets and\n"
-                          "explosions. Seen in its reflections, refraction and caustics.");
-      ImGui::BeginDisabled(!options.waterWaves);
-      ui::SliderFloat("Wave strength", &options.waterWaveStrength, 0.f, 4.f, "%.2f");
-      ui::SliderFloat("Wave damping (1/s)", &options.waterWaveDamping, 0.f, 3.f, "%.2f");
-      ui::SliderFloat("Foam", &options.waterFoam, 0.f, 2.f, "%.2f");
-      ui::SliderFloat("Spray", &options.waterSpray, 0.f, 2.f, "%.2f");
-      ui::SliderFloat("Wave cell size (m)", &options.waterWaveCell, .005f, .1f, "%.3f");
-      ui::Checkbox("The player makes waves", &options.waterWavePlayer);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("The camera stands for the player, whose body a first-person game does not draw:\n"
-                          "flying low over the water makes waves too.");
-      ImGui::EndDisabled();
-      ui::Checkbox("Blood splatter", &options.blood);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Blood flies from hits, splatters over walls and floors, runs and dries,\n"
-                          "in place of the game's own decals (where the host supports it).");
-      ImGui::BeginDisabled(!options.blood);
-      ui::SliderFloat("Blood amount", &options.bloodAmount, 0.f, 4.f, "%.2f");
-      ui::SliderFloat("Blood dries in (s)", &options.bloodDrySeconds, 1.f, 300.f, "%.0f");
-      ui::Checkbox("Blood runs", &options.bloodRun);
-      ImGui::SameLine();
-      ui::Checkbox("Drops fly", &options.bloodFly);
-      int bloodTiles = int(options.bloodTiles);
-      if (ui::SliderInt("Blood tiles kept", &bloodTiles, 16, 1024))
-        options.bloodTiles = uint32_t(bloodTiles);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Each covers half a metre and takes about 1.3 MB of video memory. Past the\n"
-                          "limit the oldest blood fades out.");
-      ImGui::EndDisabled();
       ui::Checkbox("Iridescence", &options.iridescence);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Thin-film interference colours on materials that have a film (soap bubbles,\n"

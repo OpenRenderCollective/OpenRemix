@@ -519,12 +519,12 @@ namespace remix {
       for (auto &e : frame.explosions)
         if (e.started && tracer.waterOver(e.position, std::max(e.radius * 1.5f, 3 * units), height)) {
           const float depth = (height - e.position[up]) / std::max(e.radius, 1e-6f);
-          plume(e.position, height, e.radius * .45f, e.energy * std::max(1 - depth * .5f, .2f));
+          plume(e.position, height, e.radius * .22f, e.energy * std::max(1 - depth * .5f, .2f));
         }
       // (A ring as wide as a person is no bullet's.)
       for (const auto &splash : frame.splashes)
         if (splash.radius * metersPerUnit > .7f)
-          plume(splash.position, splash.position[up], splash.radius * 1.3f, std::min(splash.density, 1.5f));
+          plume(splash.position, splash.position[up], splash.radius * .6f, std::min(splash.density, 1.5f));
       std::function<void(const float (&)[3], float, uint64_t)> belongs;
       state.steamSince += frame.seconds;
       const auto emit = [&](const float (&at)[3], float radius, float density, float rise, uint64_t group) {
@@ -552,22 +552,30 @@ namespace remix {
         }
       };
       for (auto &p : state.plumes) {
-        const float t = float(p.age / .7);
+        const float t = float(p.age / .45);
         if (t < 1) {
-          // A column that climbs, and a skirt around its foot.
-          const float speed = (8 + 6 * std::sqrt(p.energy)) * units * (1 - .7f * t);
+          // The spray the water throws is drawn as drops (pathtrace, water waves);
+          // this is the mist it drags along: a jet no wider than the blast
+          // broke the surface, thin at its top, and a low skirt around its foot.
+          const float speed = (9 + 5 * std::sqrt(p.energy)) * units * (1 - .6f * t);
           float at[3] = {p.position[0], p.position[1], p.position[2]};
-          for (int i = 0; i < 3; ++i) {
-            at[up] = p.position[up] + p.radius * (.3f + .9f * float(i) * (.4f + t));
-            emit(at, p.radius * (2.6f - .4f * float(i)), 1.5f * (1 - t * .7f), speed, p.group);
+          for (int i = 0; i < 7; ++i) {
+            const float along = float(i) / 6;
+            // (Off the axis, by turns: a wisp, not a row of balls.)
+            const float turn = 2.4f * float(i) + 9 * t + float(p.group % 7),
+                        aside = p.radius * .45f * (1 - .5f * along);
+            at[up] = p.position[up] + p.radius * (.2f + (1.5f + 3 * t) * along);
+            at[up == 0 ? 1 : 0] = p.position[up == 0 ? 1 : 0] + std::cos(turn) * aside;
+            at[up == 2 ? 1 : 2] = p.position[up == 2 ? 1 : 2] + std::sin(turn) * aside;
+            emit(at, p.radius * (.95f - .45f * along), .22f * (1 - t) * (1 - .6f * along), speed, p.group);
           }
           for (int i = 0; i < 6; ++i) {
             const float angle = float(i) * 1.0472f + float(p.group % 7);
             float ring[3] = {p.position[0], p.position[1], p.position[2]};
-            ring[up == 0 ? 1 : 0] += std::cos(angle) * p.radius * (1 + t);
-            ring[up == 2 ? 1 : 2] += std::sin(angle) * p.radius * (1 + t);
-            ring[up] += p.radius * .2f;
-            emit(ring, p.radius * 1.5f, .9f * (1 - t), speed * .25f, p.group);
+            ring[up == 0 ? 1 : 0] += std::cos(angle) * p.radius * (1.2f + t);
+            ring[up == 2 ? 1 : 2] += std::sin(angle) * p.radius * (1.2f + t);
+            ring[up] += p.radius * .15f;
+            emit(ring, p.radius * .8f, .14f * (1 - t), speed * .2f, p.group);
           }
         }
         belongs(p.position, p.radius * 2, p.group); // (its scene, while its mist is about)
@@ -804,9 +812,11 @@ namespace remix {
               "vapour");
       }
     }
-    if (!p.fire.enabled)
-      state.fires.reset(); // its memory with it
-    if (!p.vapour.enabled)
+    if (!p.flowEnabled)
+      state.simulation.reset(); // its memory with it
+    if (!p.flowEnabled || !p.fire.enabled)
+      state.fires.reset();
+    if (!p.flowEnabled || !p.vapour.enabled)
       state.vapour.reset();
     if (state.simulation || state.fires || state.vapour) {
       // Flow writes its smoke where the tracer reads it.
@@ -928,8 +938,11 @@ namespace remix {
         auto fire = flow;
         fire.phase = .5f; // (between the explosions')
         // A pyre burns in coarser cells than a campfire: the grid has to hold it.
-        state.fireCells = flames.empty()
-                              ? 0.f
+        // (What is left of it keeps them: another size is another grid, and the
+        // last flames and mist went out at once.)
+        state.fireCells = flames.empty() ? 0.f
+                          : flames.sources.empty()
+                              ? state.fireCells
                               : physics::flowCells(physics::flowRoom(flames.sources, metersPerUnitFlow, frame.upAxis,
                                                                      p.fire.sourceScale, .35f, 3),
                                                    p.fire.cellSize, p.fire.maxBlocks, state.fireCells);
@@ -968,8 +981,9 @@ namespace remix {
       if (state.vapour) {
         auto steam = flow;
         steam.phase = .25f;
-        state.vapourCells = vapours.empty()
-                                ? 0.f
+        state.vapourCells = vapours.empty() ? 0.f
+                            : vapours.sources.empty()
+                                ? state.vapourCells
                                 : physics::flowCells(physics::flowRoom(vapours.sources, metersPerUnitFlow, frame.upAxis,
                                                                        p.spriteScale, .4f, .5f),
                                                      p.vapour.cellSize, p.vapour.maxBlocks, state.vapourCells);
