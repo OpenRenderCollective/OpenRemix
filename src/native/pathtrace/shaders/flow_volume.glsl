@@ -185,7 +185,12 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
       if(segment>1e-4) {
         if((taken&7u)==0u) {
           if(sunMap)sunVisible=rasterSunLit(sunFirst,frame.volumeFrame.y,p,sunVisible<0?1:sunVisible);
-          else if(sunVisible<0)sunVisible=volumeShaftBlocked(p,toSun,1e4)?0:1;
+          else if(sunVisible<0) {
+            // Somewhere in the smoke's first metre and a half, and the sun a little
+            // aside: a wall's shadow through a cloud has no edge.
+            vec3 aside=(offsets.zxy-.5)*.08,within=p+direction*min(offsets.x*1.5/metersPerUnit,max(t1-t,0.));
+            sunVisible=volumeShaftBlocked(within,normalize(toSun+aside),1e4)?0:1;
+          }
           if(!flowSceneLight(p,sunVisible,sky,lamps)) {
             if(skyVisible<0)skyVisible=volumeShaftBlocked(p,up,1e4)?0:1;
             sky=openSky*skyVisible;
@@ -193,7 +198,15 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
         }
         ++taken;
         // (The lamps' light dimmed by the smoke as the sky's is: from outside it.)
-        scattered=sun*(sunVisible*lit.x)+(sky+lamps)*(lit.y*.0795775);
+        // Light scattered again and again reaches deeper than light scattered
+        // once, and from every side: each further turn as if the smoke was half
+        // as thick (Wrenninge's octaves). One turn alone drew every fold with a
+        // shadow as sharp and black as a solid's.
+        // (Its darkest is stored as none at all, and is e^-5.)
+        lit=max(lit,vec2(.0067));
+        vec2 deep=sqrt(lit),deeper=sqrt(deep);
+        vec2 through=marked?lit:.4*lit+.35*deep+.25*deeper;
+        scattered=sun*(sunVisible*through.x)+(sky+lamps)*(through.y*.0795775);
         if(burning) {
           // The fire's power from its middle, by the inverse square no nearer
           // than its spread, through the box's mean smoke.

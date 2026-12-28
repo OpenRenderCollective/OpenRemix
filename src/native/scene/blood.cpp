@@ -467,8 +467,10 @@ namespace remix::scene {
       if (site.fly && !s.settled) {
         // Big drops are thrown slower than the fine ones.
         const float distance = path * at * site.units;
-        const float speed = random.uniform(3.5f, 6.5f) / (1 + d.radius * .03f), begin = random.uniform(0, .07f);
-        const float seconds = std::clamp(distance / speed, .02f, 1.5f);
+        // (All of them fast: a stain that comes later than a few frames after
+        // the shot looks slow, however true a drop's flight is.)
+        const float speed = random.uniform(35, 70) / (1 + d.radius * .03f), begin = random.uniform(0, .008f);
+        const float seconds = std::clamp(distance / speed, .004f, .03f);
         landed.seconds = begin + seconds;
         if (d.radius > 2.2f && counted++ % every == 0) {
           BloodFlier flier;
@@ -936,8 +938,10 @@ namespace remix::scene {
           std::async(std::launch::async, [site = std::move(site)]() mutable { return fly(std::move(site)); }));
     }
     const size_t limit = std::clamp(settings.tiles, 16u, maxBloodTiles);
+    // A new hit shows in the same frame if its flight is found quickly.
+    const auto patience = std::chrono::steady_clock::now() + std::chrono::microseconds(1500);
     for (auto it = m_flights.begin(); it != m_flights.end();) {
-      if (it->wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      if (it->wait_until(patience) != std::future_status::ready) {
         ++it;
         continue;
       }

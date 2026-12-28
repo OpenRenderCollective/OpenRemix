@@ -27,6 +27,23 @@ bool flowClip(uint box,vec3 origin,vec3 direction,float far,out float t0,out flo
   t1=min(min(far3.x,far3.y),min(far3.z,far));
   return t1>t0;
 }
+// Whether there is smoke or fire at p. A scene's walls hold it back: where it
+// is lies on this side of them.
+bool flowAt(vec3 p) {
+  if(frame.flowCells==0)return false;
+  for(uint b=0u;b<min(frame.flowConfig.x,8u);++b) {
+    vec3 lo=frame.flowBoxes[b*5u].xyz,hi=frame.flowBoxes[b*5u+1u].xyz;
+    if(any(lessThan(p,lo))||any(greaterThanEqual(p,hi)))continue;
+    uvec3 n=flowDims(b);
+    uint first=floatBitsToUint(frame.flowBoxes[b*5u+2u].y);
+    ivec3 c=clamp(ivec3((p-lo)*float(n.x*8u)/(hi.x-lo.x)),ivec3(0),ivec3(n*8u)-1);
+    uint brick=flowBrick(first,n,c>>3);
+    if(brick<2u)continue;
+    uvec3 l=uvec3(c&7);
+    if((flowBricks(first).data[flowBrickBase(brick)+4u+((l.z<<6)|(l.y<<3)|l.x)]&0x3ffffu)!=0u)return true;
+  }
+  return false;
+}
 // The smoke's transmittance from p along direction: its shadow of the sun and
 // the sky on the scene. Coarser than the camera's march (an integral hides
 // what a picture shows), from a random start each pixel and frame.
