@@ -747,6 +747,16 @@ typedef struct remixapi_MeshInfoSpriteVerticesEXT {
 //                        effect (the colour as given) while the scene is not
 //                        path traced or the cells are not ready, and on SKY
 //                        and VIEW_MODEL instances.
+//   LINEAR_ADD           for additive blending (destination factor ONE, source
+//                        factor ONE, SRC_ALPHA or its complement): the sprite
+//                        is added to the frame in linear light, as hosts that
+//                        blend with sRGB writes enabled do, not to its display
+//                        values, where faint layers over a dark surface are
+//                        all but lost. The flagged sprites of a layer (the
+//                        world's, the view model's) are drawn together after
+//                        its other draws. Ignored with any other blending, on
+//                        SKY instances, and (the sprite blended as without the
+//                        flag) where the frame cannot be read back or on Metal.
 // softDistance must be positive with SOFT_DEPTH. The frame and sequence flags
 // need a mesh with sprite vertices and are ignored without.
 #define REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_SPRITE_EXT ((remixapi_StructType)0x7fff1015)
@@ -761,6 +771,7 @@ typedef struct remixapi_MeshInfoSpriteVerticesEXT {
 #define REMIXAPI_SPRITE_MODULATE_EXT 0x80u
 #define REMIXAPI_SPRITE_MODULATE_FADE_EXT 0x100u
 #define REMIXAPI_SPRITE_LIT_EXT 0x200u
+#define REMIXAPI_SPRITE_LINEAR_ADD_EXT 0x400u
 typedef struct remixapi_InstanceInfoSpriteEXT {
   remixapi_StructType sType;
   const void *pNext;
@@ -1643,6 +1654,10 @@ remixapi_GetBackendCapabilitiesEXT(remixapi_BackendCapabilitiesEXT *capabilities
 // flag as an invalid argument): returns SUCCESS.
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SpriteLitSupportedEXT)(void);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SpriteLitSupportedEXT(void);
+// REMIXAPI_SPRITE_LINEAR_ADD_EXT is implemented (a runtime without it refuses
+// the flag as an invalid argument): returns SUCCESS.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SpriteLinearAddSupportedEXT)(void);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SpriteLinearAddSupportedEXT(void);
 // remixapi_MaterialColorModulationEXT is implemented (a runtime without it
 // ignores the structure: the material shows its first texture alone):
 // returns SUCCESS.

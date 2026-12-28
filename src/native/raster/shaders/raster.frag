@@ -171,5 +171,10 @@ void main() {
   // The UNORM target takes display values (gamma 2.2, state.w bit 1); its
   // fixed-function blending operates on them, as the game's did.
   if ((draw.state.w & 2) != 0) result.rgb = displayColor(result.rgb);
+#ifdef SPRITE
+  // LINEAR_ADD: into a float target of linear light (raster/linear_add.cpp),
+  // each layer limited as the UNORM target limits it.
+  if ((draw.state.w & 0x8000u) != 0) result = clamp(result, 0.0, 1.0);
+#endif
 #endif
 }

@@ -43,6 +43,7 @@ namespace remix {
     destroyMask();
     destroyHalo();
     destroySprite();
+    destroyLinearAdd();
     destroyInfected();
     destroySkyComposite();
     depth.reset();
@@ -168,13 +169,15 @@ namespace remix {
     m_profile = std::exchange(other.m_profile, {});
   }
 
-  void RasterRenderer::configureTarget(VkRenderPass pass, VkExtent2D extent, bool encodeOutput) {
+  void RasterRenderer::configureTarget(VkRenderPass pass, VkExtent2D extent, bool encodeOutput,
+                                       VkFormat copyable) {
     auto &g = *m_gpu;
     g.destroyTarget();
     g.pass = pass;
     g.skyPass = VK_NULL_HANDLE;
     g.extent = extent;
     g.encodeOutput = encodeOutput;
+    g.targetFormat = copyable;
     g.depth = g.image(extent.width, extent.height, 1, g.depthFormat, true);
   }
 

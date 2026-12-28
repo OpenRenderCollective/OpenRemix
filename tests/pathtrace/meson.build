@@ -61,6 +61,10 @@ if get_option('gpu_tests')
       env : reconstruction == 'off' ? [] : ['REMIX_TEST_SOFT_RECONSTRUCTION=' + reconstruction],
       timeout : 300, is_parallel : false)
   endforeach
+  linear_add_test = executable('remix-linear-add-test', 'linear_add.cpp',
+    include_directories : test_includes, dependencies : [filesystem_dep] + [runtime_test_dep])
+  test('Additive sprite overlays in linear light', linear_add_test,
+    args : [meson.current_build_dir() / 'linear-add'], timeout : 300, is_parallel : false)
   wound_cut_test = executable('remix-wound-cut-test', 'wound_cut.cpp',
     include_directories : test_includes, dependencies : [filesystem_dep] + [runtime_test_dep])
   test('Wound cuts and gradient maps traced', wound_cut_test,

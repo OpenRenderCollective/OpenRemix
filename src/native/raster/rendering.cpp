@@ -348,6 +348,15 @@ namespace remix {
         slot = -1;
         out.pipeline = g.pipeline(*state, false);
       }
+      if (sprite && g.linearAdd.ready && g.linearAdditive(draw)) {
+        // Added in linear light, once this variant has compiled.
+        try {
+          out.linearPipeline = g.pipeline(*state, false, true, false, true);
+        } catch (VkResult result) {
+          if (result != VK_NOT_READY)
+            throw;
+        }
+      }
       const size_t meshesBefore = g.meshes.size(), materialsBefore = g.materials.size();
       auto &mesh = g.mesh(draw.surface, command);
       out.set = g.material(draw.material, command);
@@ -463,10 +472,11 @@ namespace remix {
       }
       if (!silhouette) {
         g.commands.push_back(out);
-        return;
+        if (!out.linearPipeline)
+          return;
       }
-      auto *bounds = silhouette->group;
-      // Screen bounds of the silhouette, from the vertices' bounding box.
+      auto *bounds = silhouette ? silhouette->group : &g.linearAdd.groups[out.layer - 1];
+      // Screen bounds of the silhouette (or of the light LINEAR_ADD sprites add), from the vertices' bounding box.
       float low[3], high[3];
       const auto extend = [&](const Vertex *vertices, size_t count, float *lo, float *hi) {
         std::fill_n(lo, 3, std::numeric_limits<float>::max());
@@ -520,7 +530,8 @@ namespace remix {
           bounds->low[c] = std::min(bounds->low[c], area[c]);
           bounds->high[c] = std::max(bounds->high[c], area[2 + c]);
         }
-      silhouette->commands->push_back(out);
+      if (silhouette)
+        silhouette->commands->push_back(out);
       ++bounds->count;
     };
     // Mask sources (raster/mask.cpp): a coverage target per group and a pass
@@ -655,8 +666,15 @@ namespace remix {
       }
     }
     phase = Clock::now();
+    for (auto &group : g.linearAdd.groups)
+      group = {};
     for (const auto &entry : ordered)
       build(*entry.draw, nullptr);
+    for (auto &group : g.linearAdd.groups) {
+      const float margin[2] = {1, 1};
+      if (group.count && !g.coverageArea(group, margin))
+        group.area = {}; // reaches no pixel
+    }
     m_profile.buildMilliseconds = since(phase);
     // The coverage passes run before the first masked world draw, or after
     // the world layer.
@@ -738,7 +756,13 @@ namespace remix {
   }
 
   void RasterRenderer::record(VkCommandBuffer command, bool skyOnly, bool skipSky, const float *skyJitter,
-                              VkExtent2D skyExtent, int firstLayer, int lastLayer, int part) {
+                              VkExtent2D skyExtent, int firstLayer, int lastLayer, int part, bool linearApart) {
+    recordCommands(command, skyOnly, skipSky, skyJitter, skyExtent, firstLayer, lastLayer, part,
+                   linearApart ? Sprites::NotLinear : Sprites::All);
+  }
+
+  void RasterRenderer::recordCommands(VkCommandBuffer command, bool skyOnly, bool skipSky, const float *skyJitter,
+                                      VkExtent2D skyExtent, int firstLayer, int lastLayer, int part, Sprites sprites) {
     auto &g = *m_gpu;
     const auto extent = skyOnly && skyExtent.width ? skyExtent : g.extent;
     const VkViewport viewport = {0, 0, float(extent.width), float(extent.height), 0, 1};
@@ -746,6 +770,14 @@ namespace remix {
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
     int previousLayer = -1;
+    const bool linear = sprites == Sprites::Linear;
+    // The light's pass (of one layer) covers the sprites' area alone. The
+    // layer's other draws have cleared the depth, if it has any.
+    const VkRect2D clearArea = linear ? g.linearAdd.groups[firstLayer - 1].area : scissor;
+    if (linear && std::any_of(g.commands.begin(), g.commands.end(), [&](const Gpu::Command &c) {
+          return c.layer == firstLayer && !c.linearPipeline;
+        }))
+      previousLayer = firstLayer;
     const size_t split = std::min(g.mask.split, g.commands.size());
     const size_t begin = part == 2 ? split : 0, end = part == 1 ? split : g.commands.size();
     auto confined = scissor;
@@ -769,13 +801,13 @@ namespace remix {
     for (size_t index = begin; index < end; ++index) {
       const auto &draw = g.commands[index];
       if ((skyOnly && draw.layer != 0) || (skipSky && draw.layer == 0) || draw.layer < firstLayer ||
-          draw.layer > lastLayer)
+          draw.layer > lastLayer || (sprites != Sprites::All && (draw.linearPipeline != VK_NULL_HANDLE) != linear))
         continue;
       if (draw.layer != previousLayer && draw.layer >= 2) {
         VkClearAttachment clear = {};
         clear.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
         clear.clearValue.depthStencil.depth = 1;
-        const VkClearRect rect = {scissor, 0, 1};
+        const VkClearRect rect = {clearArea, 0, 1};
         vkCmdClearAttachments(command, 1, &clear, 1, &rect);
       }
       previousLayer = draw.layer;
@@ -790,9 +822,10 @@ namespace remix {
         vkCmdSetScissor(command, 0, 1, &wanted);
         confined = wanted;
       }
-      if (draw.pipeline != bound.pipeline) {
-        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
-        bound.pipeline = draw.pipeline;
+      const auto pipeline = linear ? draw.linearPipeline : draw.pipeline;
+      if (pipeline != bound.pipeline) {
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        bound.pipeline = pipeline;
       }
       // A sprite overlay: the scene's depth as set 1 (its own texture stands in
       // while there is none), its sprite vertices as binding 1.
@@ -856,6 +889,9 @@ namespace remix {
         std::copy_n(draw.spriteParameters, 4, push.factor);
         if (!soft)
           push.state[3] &= ~(REMIXAPI_SPRITE_SOFT_DEPTH_EXT << 5);
+        // Linear values, limited as a UNORM target's are.
+        if (linear)
+          push.state[3] = (push.state[3] & ~2u) | REMIXAPI_SPRITE_LINEAR_ADD_EXT << 5;
       }
       if (skyJitter && draw.layer == 0) {
         // Match the primary ray sample; raster overlays keep their center sample.

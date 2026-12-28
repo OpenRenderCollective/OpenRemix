@@ -319,7 +319,8 @@ namespace remix {
       return fail();
     // The UNORM swapchain (or HDR10's float back buffer) takes display values:
     // the draws encode gamma 2.2.
-    renderer().configureTarget(m_renderPass, m_swapchainExtent, true);
+    renderer().configureTarget(m_renderPass, m_swapchainExtent, true,
+                               m_screenshotSupported ? attachments[0].format : VK_FORMAT_UNDEFINED);
     const uint32_t count = static_cast<uint32_t>(m_swapchainImages.size());
     m_imageViews.resize(count);
     m_framebuffers.resize(count);
