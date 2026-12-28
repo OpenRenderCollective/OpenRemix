@@ -1,6 +1,7 @@
 #pragma once
 #include "platform/gpu_frames.h"
 #include "platform/gpu_timings.h"
+#include <string>
 #include <vulkan/vulkan.h>
 
 // GPU pass timers ("rtx.native.gpuPassTimers", default off): timestamp ranges
@@ -175,6 +176,35 @@ namespace remix::gpu {
           break;
       }
     }
+    // How far the GPU came in a slot's submitted frame whose fence does not
+    // signal: "not begun" (what it waits for never came), or the passes begun
+    // and not finished, outermost first. Empty when the frame is not timed.
+    std::string stalled(uint32_t slot) const {
+      if (slot >= gpuFrameCount || !m_slots[slot].pool || !m_slots[slot].pending)
+        return {};
+      const auto &s = m_slots[slot];
+      std::vector<uint64_t> values(size_t(s.queries) * 2);
+      if (vkGetQueryPoolResults(m_device, s.pool, 0, s.queries, values.size() * sizeof(uint64_t), values.data(),
+                                2 * sizeof(uint64_t),
+                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) < 0)
+        return {};
+      // The slot's queries are reset by the frame itself: until it begins they
+      // hold the frame before.
+      if (values[1] && values[0] == s.previousStart)
+        return "not begun";
+      std::string text;
+      uint32_t finished = 0;
+      const char *last = "none";
+      for (const auto &range : s.ranges) {
+        const bool begun = values[2 * range.begin + 1] != 0, ended = values[2 * range.end + 1] != 0;
+        if (ended)
+          ++finished, last = range.name;
+        else if (begun)
+          text += std::string(text.empty() ? "in " : " > ") + range.name;
+      }
+      return (text.empty() ? "between passes" : text) + " (" + std::to_string(finished) + " of " +
+             std::to_string(s.ranges.size()) + " passes finished, last: " + last + ")";
+    }
     // The newest completed frame (two frames old with two frame slots).
     const FrameTimings &latest() const { return m_latest; }
 
@@ -183,6 +213,7 @@ namespace remix::gpu {
       VkQueryPool pool = VK_NULL_HANDLE;
       std::vector<PassRange> ranges;
       uint32_t queries = 0, end = 0, truncated = 0;
+      uint64_t previousStart = 0; // the last read frame's first timestamp
       uint64_t frame = 0;
       VkExtent2D render{}, output{};
       bool pending = false;
@@ -198,6 +229,7 @@ namespace remix::gpu {
                                 2 * sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
       if (result != VK_SUCCESS)
         return;
+      s.previousStart = values[0];
       std::vector<uint64_t> stamps(s.queries);
       for (uint32_t i = 0; i < s.queries; ++i) {
         if (!values[2 * i + 1])

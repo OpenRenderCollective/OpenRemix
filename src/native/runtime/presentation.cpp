@@ -370,6 +370,21 @@ namespace remix {
     stop = false;
   }
 
+  // A frame's fence that does not signal within its bounded wait: where the
+  // GPU is in it, once a stall (rtx.native.gpuPassTimers).
+  void RemixNativeRuntime::logStall() {
+    if (m_stalled)
+      return;
+    m_stalled = true;
+    for (uint32_t i = 0; i < m_frameCount; ++i) {
+      const auto &frame = m_frames[(m_frameIndex + i) % m_frameCount];
+      const auto where = m_gpuTimers.stalled((m_frameIndex + i) % m_frameCount);
+      SDL_Log("OpenRemix GPU stall: frame slot %u, fence %s: %s", (m_frameIndex + i) % m_frameCount,
+              vkGetFenceStatus(m_device, frame.fence) == VK_SUCCESS ? "signaled" : "pending",
+              where.empty() ? "no pass timers" : where.c_str());
+    }
+  }
+
   void RemixNativeRuntime::latencySleep() {
     const uint64_t next = m_latencyFrame + 1;
     m_latencyRecorder.mark(next, latency::SleepStart, latency::hostNanoseconds());
@@ -726,12 +741,15 @@ namespace remix {
       VkResult result = measured(p.fenceMilliseconds, [&] {
         return vkWaitForFences(m_device, 1, &m_frames[m_frameIndex].fence, VK_TRUE, 1000000000);
       });
-      if (result == VK_TIMEOUT)
+      if (result == VK_TIMEOUT) {
+        logStall();
         return;
+      }
       if (result != VK_SUCCESS) {
         fail(result);
         return;
       }
+      m_stalled = false;
       setupTime.start();
       m_frames[m_frameIndex].snapshot.reset();
       frame.selectFrame(m_frameIndex);
@@ -979,11 +997,13 @@ namespace remix {
         return vkWaitForFences(m_device, 1, &m_frames[m_frameIndex].fence, VK_TRUE, 1000000000);
       });
       if (result == VK_TIMEOUT) {
+        logStall();
         return m_headless ? fail(result) : REMIXAPI_ERROR_CODE_SUCCESS;
       }
       if (result != VK_SUCCESS) {
         return fail(result);
       }
+      m_stalled = false;
       setupTime.start();
       m_frames[m_frameIndex].snapshot.reset();
       m_raster.selectFrame(m_frameIndex);
