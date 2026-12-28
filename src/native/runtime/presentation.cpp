@@ -20,6 +20,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include "platform/frame_commands.h"
 #include "platform/timing.h"
 #include "runtime/frame_snapshot.h"
 #include "runtime/runtime.h"
@@ -1525,7 +1526,7 @@ namespace remix {
     }
     const VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        .flags = gpu::frameCommandUsage,
     };
     result = vkBeginCommandBuffer(buffer, &begin);
     if (result != VK_SUCCESS) {
