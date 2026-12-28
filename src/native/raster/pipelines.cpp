@@ -129,6 +129,20 @@ namespace remix {
     };
     overlays(m_overlay);
     overlays(m_uiDraws);
+    // LINEAR_ADD sprites: likewise never waited for; blended as any others
+    // until the machinery and their pipelines (prepare()) are ready.
+    m_gpu->linearAdd.ready = false;
+    if (std::any_of(m_draws.begin(), m_draws.end(),
+                    [&](const scene::Draw &draw) { return draw.rasterVisible && m_gpu->linearAdditive(draw); })) {
+      try {
+        m_gpu->linearAdd.ready = m_gpu->prepareLinearAdd();
+      } catch (VkResult result) {
+        if (result == VK_ERROR_DEVICE_LOST)
+          throw;
+        m_gpu->destroyLinearAdd();
+        m_gpu->linearAdd.failed = true;
+      }
+    }
     // Halo outlines: compiled on first use. A frame never waits for them; it
     // is drawn without halos until they are ready (prepare()).
     if (!m_replica)
@@ -154,10 +168,11 @@ namespace remix {
     return ready;
   }
 
-  VkPipeline RasterRenderer::Gpu::pipeline(const Draw &draw, bool masked, bool spriteStages, bool infectedStages) {
+  VkPipeline RasterRenderer::Gpu::pipeline(const Draw &draw, bool masked, bool spriteStages, bool infectedStages,
+                                            bool linear) {
     const bool sky = skyPass && draw.camera == REMIXAPI_CAMERA_TYPE_SKY;
     const uint64_t key = pipelineKey(draw) | uint64_t(sky) << 34 | uint64_t(masked) << 35 |
-                         uint64_t(spriteStages) << 36 | uint64_t(infectedStages) << 37;
+                         uint64_t(spriteStages) << 36 | uint64_t(infectedStages) << 37 | uint64_t(linear) << 38;
     if (auto it = pipelines.find(key); it != pipelines.end()) {
       return it->second;
     }
@@ -289,7 +304,7 @@ namespace remix {
                                                          : spriteStages   ? sprite.layout
                                                          : infectedStages ? infected.layout
                                                                           : layout,
-                                               .renderPass = sky ? skyPass : pass};
+                                               .renderPass = sky ? skyPass : linear ? linearAdd.pass : pass};
     VkPipeline result = VK_NULL_HANDLE;
     const auto status = pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &result);
     if (status != VK_SUCCESS) {
