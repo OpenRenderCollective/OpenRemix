@@ -458,6 +458,7 @@ namespace remix {
         emitter.holdDistance = falloff->holdDistance;
       if (range && type == REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT)
         emitter.range = range->range;
+      emitter.carried = info.ignoreFirstPersonPlayerShadow != 0 && type == REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT;
     }
     m_lights[info.hash] = std::move(definition);
     handle = reinterpret_cast<remixapi_LightHandle>(uintptr_t(info.hash));

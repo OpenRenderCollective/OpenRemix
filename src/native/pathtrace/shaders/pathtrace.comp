@@ -3642,7 +3642,8 @@ void wavefrontShadow() {
   uvec4 c=items.v[2u*frame.wavefrontStride+id];
   vec3 local=vec3(unpackHalf2x16(c.z),unpackHalf2x16(c.w).x);
   if(any(greaterThan(local,vec3(0)))) {
-    vec3 visibility=localVisibility(origin,origin+decodeGeometricNormal(unpackSnorm2x16(c.x))*uintBitsToFloat(c.y));
+    float reach=uintBitsToFloat(c.y); // negative: to a light the player carries
+    vec3 visibility=localVisibility(origin,origin+decodeGeometricNormal(unpackSnorm2x16(c.x))*abs(reach),reach<0);
     light+=local*visibility;
     // The sample's light guide observation, now that its visibility is known.
     if((c.w&(1u<<30))!=0u) {
@@ -3783,7 +3784,7 @@ void wavefrontLocalKernel() {
   vec3 delta=wavefrontLocalEndpoint-origin;
   float length_=length(delta);
   bool lit=any(greaterThan(local,vec3(0)))&&length_>0;
-  items.v[2u*stride+id]=uvec4(lit?packSnorm2x16(encodeGeometricNormal(delta/length_)):0u,floatBitsToUint(length_),
+  items.v[2u*stride+id]=uvec4(lit?packSnorm2x16(encodeGeometricNormal(delta/length_)):0u,floatBitsToUint(wavefrontLocalCarried?-length_:length_),
                               lit?packHalves(local.r,local.g):0u,(lit?packHalves(local.b,0):0u)|wavefrontTrainStore(index,lit));
   // The motion weight with the local light (pathSteps).
   const vec3 luma=vec3(.2126,.7152,.0722);
@@ -4105,7 +4106,7 @@ void wavefrontShadowEnqueue(uint index,bool add) {
   // (The last word's bit 31: the local sample waits for the local kernel, which writes the ray.)
   items.v[2u*frame.wavefrontStride+at]=wavefrontLocalPending?uvec4(0u,0u,0u,0x80000000u):
     uvec4(local?packSnorm2x16(encodeGeometricNormal(delta/distance)):0u,
-    floatBitsToUint(distance),local?packHalves(wavefrontLocal.r,wavefrontLocal.g):0u,
+    floatBitsToUint(wavefrontLocalCarried?-distance:distance),local?packHalves(wavefrontLocal.r,wavefrontLocal.g):0u,
     (local?packHalves(wavefrontLocal.b,0):0u)|wavefrontTrainStore(index,local));
 }
 #endif
@@ -4189,7 +4190,7 @@ float movedLightVisibility(LightEmitter light,Hit hit) {
   if(reach<=max(light.positionRadius.w,1e-4))return 1;
   vec3 endpoint=origin+delta*(max(reach-light.positionRadius.w,0)/reach);
   endpoint=clearedEndpoint(light,origin,endpoint);
-  return localLuminance(localVisibility(origin,endpoint));
+  return localLuminance(localVisibility(origin,endpoint,carriedLight(light)));
 }
 float localHistoryConfidence(Hit hit,vec3 signal) {
   uint count=frame.visibilityConfig.y;
@@ -4801,7 +4802,7 @@ vec3 psrSpecularGlints(vec3 hitP,vec3 n,vec3 ng,vec3 inDir,vec3 refl,vec3 reflWe
         vec3 targetPt=hitP+L*max(dist-radius,0.);
         vec3 endpoint=clearedEndpoint(light,hitP,targetPt);
         // (Through the sheets between: a pane's painted layer is in front of it.)
-        glintSum+=glint*localVisibility(offsetRay(hitP,ng),endpoint);
+        glintSum+=glint*localVisibility(offsetRay(hitP,ng),endpoint,carriedLight(light));
       }
     }
   }

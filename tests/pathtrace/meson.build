@@ -65,6 +65,10 @@ if get_option('gpu_tests')
     include_directories : test_includes, dependencies : [filesystem_dep] + [runtime_test_dep])
   test('Additive sprite overlays in linear light', linear_add_test,
     args : [meson.current_build_dir() / 'linear-add'], timeout : 300, is_parallel : false)
+  carried_light_test = executable('remix-carried-light-test', 'carried_light.cpp',
+    include_directories : test_includes, dependencies : [filesystem_dep] + [runtime_test_dep])
+  test('Player body shadows and the light it carries', carried_light_test,
+    args : [meson.current_build_dir() / 'carried-light'], timeout : 300, is_parallel : false)
   wound_cut_test = executable('remix-wound-cut-test', 'wound_cut.cpp',
     include_directories : test_includes, dependencies : [filesystem_dep] + [runtime_test_dep])
   test('Wound cuts and gradient maps traced', wound_cut_test,

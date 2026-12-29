@@ -247,9 +247,10 @@ namespace remix {
     // light-visibility rays include it (dxvk-remix's
     // rtx.playerModel.enablePrimaryShadows). The camera still does not see it,
     // nor do the rays of a view model's path (the hand is inside the body). A
-    // light the player carries is inside it too: the host gives that light a
-    // shadow clearance (remixapi_LightInfoShadowClearanceEXT).
-    bool playerModelShadows = false;
+    // light the player carries is inside it too: the host marks that light
+    // (remixapi_LightInfo::ignoreFirstPersonPlayerShadow), and the body does
+    // not shadow it.
+    bool playerModelShadows = true;
     float localDirectClamp = 0, indirectClamp = 0;
     // The two clamps in multiples of middle grey at the current exposure
     // (the radiance that displays as 0.18): one setting works across games'
