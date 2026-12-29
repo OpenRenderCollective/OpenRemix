@@ -988,6 +988,7 @@ namespace remix {
     // look for it first; see cameraHit). Bit 9: thin films are off (scene.glsl filmed).
     frame.pathConfig[3] = (options.skipBlendedSecondaryRays ? 0xffu & ~uint32_t(trace::blendedInstanceMask) : 0xffu) &
                           ~uint32_t(trace::viewModelInstanceMask) & ~uint32_t(trace::reflectionOnlyInstanceMask) &
+                          ~uint32_t(trace::reflectionOnlyBlendedInstanceMask) &
                           ~uint32_t(trace::cameraOnlyInstanceMask);
     if (prepared.viewModel)
       frame.pathConfig[3] |= 0x100u;
@@ -1999,6 +2000,31 @@ namespace remix {
           }
         };
         wavefrontRound(0);
+      } else if (indirectPass.fastActive && indirectPass.fastPipeline && indirectPass.fallback &&
+                 frame.target[3] != 0 && options.samples == 1 && options.bounces > 0 && !orca.active) {
+        constexpr auto compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        constexpr auto indirectStage = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+        constexpr auto computeAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        const VkPipeline fastPipe =
+            rayProfile.path ? selectLightingPipeline(indirectPass.fastPipeline) : indirectPass.fastPipeline;
+        const uint32_t fastFeatures =
+            (decalMaterialsActive ? featureDecals : 0u) | (!hasBlendedGeometry ? (1u << 17) : 0u);
+        barrier(command, compute | indirectStage, computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdFillBuffer(command, indirectPass.fallback->handle, 0, 16, 0);
+        barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, compute, computeAccess);
+        {
+          gpu::GpuScope scope(command, "Trace indirect (SHARC fast path)", extent);
+          bindTrace(command, fastPipe, temporalLayout, fastFeatures);
+          vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+        }
+        barrier(command, compute, VK_ACCESS_SHADER_WRITE_BIT, compute | indirectStage,
+                computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+        {
+          gpu::GpuScope scope(command, "Trace indirect (fallback, SHARC query)", extent);
+          bindTrace(command, indirectPipeline, indirectLayout, indirectFeatures | (1u << 16));
+          vkCmdDispatchIndirect(command, indirectPass.fallback->handle, 0);
+        }
       } else {
         gpu::GpuScope scope(
             command, querySharc ? "Trace indirect (separate pass, SHARC query)" : "Trace indirect (separate pass)",
@@ -2299,6 +2325,10 @@ namespace remix {
       for (auto &[source, entry] : lightingPipelines)
         if (entry.variants)
           prewarmLightingVariants(entry);
+    }
+    if (prewarmConfigurationsPending && denoiser) {
+      prewarmConfigurationsPending = false;
+      prewarmTemporalConfigurations(indirectPlanned(options));
     }
     if (timestamps) {
       vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, timestamps, 3);

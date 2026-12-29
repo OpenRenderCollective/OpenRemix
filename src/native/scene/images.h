@@ -21,8 +21,20 @@ namespace remix::scene {
   // An IEEE half's value (infinities and NaNs read as 0).
   float halfToFloat(uint16_t bits);
   // Validates BC data like decodeTexture and keeps the blocks for GPU upload.
-  // Only mip-0 alpha coverage bits and a <=64x64 preview are decoded.
+  // Only mip-0 alpha coverage/block ranges, cutout classification, and a
+  // <=64x64 preview are decoded eagerly; per-texel alphaLevels (4 B/block) are
+  // populated on demand from upload blocks only when needed for micromaps.
   Pixels compressTexture(const remixapi_TextureInfo &info);
+  // Populates CompressedPixels::alphaLevels from mip-0 blocks while
+  // CompressedPixels::upload is still present.
+  void populateCompressedAlphaLevels(CompressedPixels &c, uint32_t width, uint32_t height);
+  // Mutex synchronizing render-thread uncompressed pixel release with
+  // game-thread dataTexturePath reads.
+  std::mutex &uncompressedPixelsMutex();
+  // Releases full CPU mips/hdrMips of a static uncompressed texture after GPU
+  // upload, keeping a <=64x64 preview, cached fingerprint/cutout/zeroRgb, and
+  // (only if non-opaque) a 1-byte/texel mip-0 alpha plane.
+  void releaseUncompressedPixels(Texture &texture);
   // decodeTexture's result for a compressed texture whose upload payload is
   // still present (used when the device cannot sample BC formats).
   Pixels decodeCompressed(const Pixels &pixels);

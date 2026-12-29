@@ -62,19 +62,23 @@ namespace {
     // the static comparison.
     require(instanceMask(false, false) == allInstancesMask && instanceMask(false, true) == allInstancesMask &&
                 !(allInstancesMask & reflectionOnlyInstanceMask) &&
+                !(allInstancesMask & reflectionOnlyBlendedInstanceMask) &&
                 !(viewModelInstanceMask & reflectionOnlyInstanceMask) &&
+                !(viewModelInstanceMask & reflectionOnlyBlendedInstanceMask) &&
+                !(reflectionOnlyInstanceMask & reflectionOnlyBlendedInstanceMask) &&
+                !(blendedInstanceMask & reflectionOnlyBlendedInstanceMask) &&
                 !(allInstancesMask & viewModelInstanceMask) && (allInstancesMask & skyOccluderInstanceMask) &&
-                instanceMask(true, false) == (staticInstanceMask | skyOccluderInstanceMask) &&
-                instanceMask(true, true) == (dynamicInstanceMask | skyOccluderInstanceMask) &&
-                (staticInstanceMask & dynamicInstanceMask) == 0 &&
-                !((viewModelInstanceMask | reflectionOnlyInstanceMask | blendedInstanceMask | decalInstanceMask) &
+                instanceMask(true, false) == (opaqueInstanceMask | skyOccluderInstanceMask) &&
+                instanceMask(true, true) == (opaqueInstanceMask | skyOccluderInstanceMask) &&
+                !((viewModelInstanceMask | reflectionOnlyInstanceMask | reflectionOnlyBlendedInstanceMask |
+                   blendedInstanceMask | decalInstanceMask) &
                   skyOccluderInstanceMask),
             "Instance masks");
     // Ray portal openings: a bit of their own, in camera rays' mask (every bit
     // but view models' and reflection-only bodies') and in no other part's.
     require((allInstancesMask & cameraOnlyInstanceMask) &&
-                !((viewModelInstanceMask | reflectionOnlyInstanceMask | blendedInstanceMask | decalInstanceMask |
-                   skyOccluderInstanceMask | staticInstanceMask | dynamicInstanceMask) &
+                !((viewModelInstanceMask | reflectionOnlyInstanceMask | reflectionOnlyBlendedInstanceMask |
+                   blendedInstanceMask | decalInstanceMask | skyOccluderInstanceMask | opaqueInstanceMask) &
                   cameraOnlyInstanceMask),
             "Ray portal openings' instance mask");
     using Combined = CombinedTlasPolicy;

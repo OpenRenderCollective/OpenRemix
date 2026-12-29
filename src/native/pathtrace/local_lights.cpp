@@ -30,7 +30,7 @@ namespace remix {
                           lightBvh.nodes().size() <= 7;
     const bool guided = localGuidingActive && source.supportsGuiding;
     const bool resampling = localResamplingActive && source.supportsGuiding;
-    const bool split = splitLightingActive && source.supportsGuiding && !combinedDirect;
+    const bool split = splitLightingActive && source.supportsSplit && !combinedDirect;
     const bool angular = localIlluminationActive && localAngularActive && source.supportsGuiding;
     const bool firstHit = localFirstHitActive && source.supportsGuiding && source.preferFirstHit;
     const bool roulette = rouletteActive && source.supportsRoulette;
@@ -52,28 +52,44 @@ namespace remix {
     // A split primary launch or a queue variant has no stand-in: the caller
     // keeps what it had.
     const bool roleOnly = sparse || primaryRole || queues || (separateIndirect && !source.baseSeparateIndirect);
+    const uint32_t baseKey =
+        (source.baseEarlyOut ? variantEarlyOut : 0u) | (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) |
+        (source.baseNoSubsurface ? variantNoSubsurface : 0u) | (source.baseNoDisplacement ? variantNoDisplacement : 0u);
     selectedLightingKey = key;
-    // A scene without paint or subsurface scattering takes the role's lean
-    // variant once it has compiled, and the full one until then.
+    // A scene without paint, subsurface scattering or displacement takes the
+    // role's lean variant (or the base pipeline itself when it already matches).
     if (leanLighting) {
-      auto &[variant, attempted] = source.specialized[key | leanLighting];
-      if (!attempted && sequence >= source.retryAt[key | leanLighting]) {
+      const uint32_t leanKey = key | leanLighting;
+      if (leanKey == baseKey) {
+        selectedLightingKey = baseKey;
+        return pipeline;
+      }
+      auto &[variant, attempted] = source.specialized[leanKey];
+      if (!attempted && sequence >= source.retryAt[leanKey]) {
         attempted = true;
-        const auto result = requestLightingVariant(source, key | leanLighting, &variant, false);
+        const auto result = requestLightingVariant(source, leanKey, &variant, false);
         if (result == VK_NOT_READY) {
           attempted = false;
-          source.retryAt[key | leanLighting] = sequence + LightingPipeline::retryFrames;
+          source.retryAt[leanKey] = sequence + LightingPipeline::retryFrames;
         } else if (result == VK_ERROR_DEVICE_LOST)
           throw result;
       }
       if (variant) {
-        selectedLightingKey = key | leanLighting;
+        selectedLightingKey = leanKey;
         return variant;
       }
+      // While the lean variant is compiling, reuse an existing full variant or
+      // the base pipeline without also launching a throwaway full compile.
+      if (!attempted) {
+        if (key == baseKey)
+          return pipeline;
+        if (const auto full = source.specialized.find(key); full != source.specialized.end() && full->second.first)
+          return full->second.first;
+        return roleOnly ? VK_NULL_HANDLE : pipeline;
+      }
     }
-    // The source itself: its own early-out and indirect role.
-    if (key ==
-        ((source.baseEarlyOut ? variantEarlyOut : 0u) | (source.baseSeparateIndirect ? variantSeparateIndirect : 0u)))
+    // The source itself: its own early-out, indirect and feature specializations.
+    if (key == baseKey)
       return pipeline;
     auto &[variant, attempted] = source.specialized[key];
     if (!attempted && sequence >= source.retryAt[key]) {
@@ -114,7 +130,9 @@ namespace remix {
                                 (key >> variantSparseShift) & 3u,
                                 !bit(variantNoPaint),
                                 !bit(variantNoSubsurface),
-                                bit(variantPrimaryProducer) ? 1u : bit(variantPrimaryConsumer) ? 2u : 0u,
+                                bit(variantPrimaryProducer)   ? 1u
+                                : bit(variantPrimaryConsumer) ? 2u
+                                                              : 0u,
                                 bit(variantLocalQueue),
                                 bit(variantPeelQueue),
                                 !bit(variantNoDisplacement)};
@@ -148,38 +166,43 @@ namespace remix {
 
   void PathTracer::Gpu::prewarmLightingVariants(LightingPipeline &source, bool everyRole) {
     const auto &o = lightingOptions;
-    const uint32_t base =
-        (source.baseEarlyOut ? variantEarlyOut : 0u) | (source.baseSeparateIndirect ? variantSeparateIndirect : 0u);
+    const uint32_t baseFeatures =
+        (source.baseNoSubsurface ? variantNoSubsurface : 0u) | (source.baseNoDisplacement ? variantNoDisplacement : 0u);
+    const uint32_t base = (source.baseEarlyOut ? variantEarlyOut : 0u) |
+                          (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) | baseFeatures;
     const uint32_t earlyOut =
         (o.shadowEarlyOut ? variantEarlyOut : 0u) | (source.baseSeparateIndirect ? variantSeparateIndirect : 0u);
     // The split direct pass runs split, or combined in mode 3; the opaque
     // passes split when the scene has emissive lights. Another configuration's
-    // pipelines take every role: these options are the current configuration's
-    // effective ones, and ray reconstruction clears modes 1 and 3.
+    // pipelines take every role only when split lighting can be reached.
     std::vector<uint32_t> roles{0u};
-    if (everyRole && source.supportsGuiding)
+    if (everyRole && source.supportsSplit)
       roles = source.splitDirect ? std::vector<uint32_t>{variantSplit, variantCombinedDirect}
                                  : std::vector<uint32_t>{0u, variantSplit};
-    else if (source.supportsGuiding && o.separateLocalLighting != 0)
+    else if (source.supportsSplit && o.separateLocalLighting != 0 && (o.emissiveLights || o.restir))
       roles = source.splitDirect
                   ? std::vector<uint32_t>{o.separateLocalLighting == 3 ? variantCombinedDirect : variantSplit}
                   : std::vector<uint32_t>{0u, variantSplit};
-    // Each role's full variant (what a scene with paint or subsurface
-    // scattering takes) and the current scene's lean one.
-    std::vector<uint32_t> leans{0u};
-    if (leanLighting)
-      leans.push_back(leanLighting);
+    // Prewarm the current scene's lean feature mask (or the base pipeline's
+    // feature mask before a scene has been seen).
+    const uint32_t featureMask = leanLighting ? leanLighting : baseFeatures;
+    auto schedule = [&](uint32_t key) {
+      if (key == base)
+        return;
+      auto &[variant, attempted] = source.specialized[key];
+      if (variant || attempted)
+        return;
+      VkPipeline none{};
+      requestLightingVariant(source, key, &none, true);
+    };
     for (const uint32_t role : roles)
-      for (const uint32_t lean : leans) {
-        const uint32_t key = earlyOut | role | lean;
-        if (key == base)
-          continue;
-        auto &[variant, attempted] = source.specialized[key];
-        if (variant || attempted)
-          continue;
-        VkPipeline none{};
-        requestLightingVariant(source, key, &none, true);
-      }
+      schedule(earlyOut | role | featureMask);
+    // Prefetch the active configuration's splitPrimary producer/consumer on
+    // idle workers during preparation so Frame 1 hits them immediately.
+    if (!everyRole && !prewarmingLighting && o.splitPrimary && source.supportsSplitPrimary && !software) {
+      schedule(earlyOut | variantPrimaryProducer | featureMask);
+      schedule(earlyOut | variantPrimaryConsumer | featureMask);
+    }
   }
 
   void PathTracer::Gpu::bindTrace(VkCommandBuffer command, VkPipeline pipeline, VkPipelineLayout pipelineLayout,

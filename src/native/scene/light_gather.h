@@ -90,7 +90,12 @@ namespace remix::scene {
     // A sphere light has a place among the input's first lights, found by its
     // identity, and the input names it by that place (its SphereLight::id is
     // the place's): one that leaves stays there unlit, one that returns lights
-    // up there, and one that is new takes the place longest unlit. A light
+    // up there, and one that is new takes the unlit place nearest to it: the
+    // tree groups its lights by where they were when it was built, and a light
+    // in a place from across the map is hardly ever sampled. (A light its host
+    // names anew as it moves, a train's lamps, so gets back the place it just
+    // left. It took the one longest unlit before, another each frame, and
+    // flickered with each one's odds, 0.6 % to 70 %.) A light
     // joining or leaving was otherwise another count or another identity in
     // the input, and the light tree matched, ordered and uploaded all of its
     // lights again: a 35 to 40 ms frame with a map's 278,000 emissive

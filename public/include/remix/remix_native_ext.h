@@ -399,8 +399,10 @@ typedef struct remixapi_InstanceInfoBackdropEXT {
 //   such a view too.
 // Saturation and contrast apply to the displayed (SDR-encoded) colour, as a
 // game's shader sees its camera's image; with an HDR output, to the exposed
-// linear colour. Tint applies in the view's lighting, saturation, contrast and
-// the aberration to the final image (after upscaling).
+// linear colour. Saturation, contrast and the aberration apply to the final
+// image (after upscaling). So does the tint of a view with a saturation or
+// contrast, after them, as MonitorScreen's $tint (saturation 0: a picture in
+// shades of the tint); alone, it applies in the view's lighting.
 #define REMIXAPI_STRUCT_TYPE_MATERIAL_VIEW_EFFECTS_EXT ((remixapi_StructType)0x7fff107A)
 typedef struct remixapi_MaterialInfoViewEffectsEXT {
   remixapi_StructType sType;
@@ -745,6 +747,16 @@ typedef struct remixapi_MeshInfoSpriteVerticesEXT {
 //                        effect (the colour as given) while the scene is not
 //                        path traced or the cells are not ready, and on SKY
 //                        and VIEW_MODEL instances.
+//   LINEAR_ADD           for additive blending (destination factor ONE, source
+//                        factor ONE, SRC_ALPHA or its complement): the sprite
+//                        is added to the frame in linear light, as hosts that
+//                        blend with sRGB writes enabled do, not to its display
+//                        values, where faint layers over a dark surface are
+//                        all but lost. The flagged sprites of a layer (the
+//                        world's, the view model's) are drawn together after
+//                        its other draws. Ignored with any other blending, on
+//                        SKY instances, and (the sprite blended as without the
+//                        flag) where the frame cannot be read back or on Metal.
 // softDistance must be positive with SOFT_DEPTH. The frame and sequence flags
 // need a mesh with sprite vertices and are ignored without.
 #define REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_SPRITE_EXT ((remixapi_StructType)0x7fff1015)
@@ -759,6 +771,7 @@ typedef struct remixapi_MeshInfoSpriteVerticesEXT {
 #define REMIXAPI_SPRITE_MODULATE_EXT 0x80u
 #define REMIXAPI_SPRITE_MODULATE_FADE_EXT 0x100u
 #define REMIXAPI_SPRITE_LIT_EXT 0x200u
+#define REMIXAPI_SPRITE_LINEAR_ADD_EXT 0x400u
 typedef struct remixapi_InstanceInfoSpriteEXT {
   remixapi_StructType sType;
   const void *pNext;
@@ -1641,6 +1654,10 @@ remixapi_GetBackendCapabilitiesEXT(remixapi_BackendCapabilitiesEXT *capabilities
 // flag as an invalid argument): returns SUCCESS.
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SpriteLitSupportedEXT)(void);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SpriteLitSupportedEXT(void);
+// REMIXAPI_SPRITE_LINEAR_ADD_EXT is implemented (a runtime without it refuses
+// the flag as an invalid argument): returns SUCCESS.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SpriteLinearAddSupportedEXT)(void);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SpriteLinearAddSupportedEXT(void);
 // remixapi_MaterialColorModulationEXT is implemented (a runtime without it
 // ignores the structure: the material shows its first texture alone):
 // returns SUCCESS.
@@ -1822,6 +1839,32 @@ typedef struct remixapi_MaterialNormalScrollEXT {
   uint32_t layers; // 1 or 3
   float base[2], layer1[2], layer2[2];
 } remixapi_MaterialNormalScrollEXT;
+
+// Optional pNext on MaterialInfo, with normal encoding 5 and instead of
+// remixapi_MaterialNormalScrollEXT: the normal map flows along a flow map, as
+// Source's Water shader has it with a $flowmap. Two samples of the normal map,
+// half a cycle apart, each move along the flow for one cycle and then start
+// again elsewhere in the map, faded out where they jump. With uv the mesh's
+// texture coordinates (the normal map's), all wrapped as the material's:
+//   flow    = 2 x flowTexture.rg at (flowU . (uv, 1), flowV . (uv, 1)) - 1
+//   phase_i = rate x t + noiseTexture.g at (uv x noiseScale) + i / 2
+//   n_i.xy  = 2 x normalTexture.rg at (uv + flow x distance x fract(phase_i)
+//             + 0.311 x floor(phase_i) + i / 2) - 1
+//   n.xy    = mix(n_0, n_1, |2 fract(phase_0) - 1|) x strength x (|flow|^2 + 0.1)
+// t is the runtime's clock, at zero under progressive accumulation as the
+// scrolls are. rate 0: a still, mixed sample.
+#define REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_FLOW_EXT ((remixapi_StructType)0x7fff1037)
+typedef struct remixapi_MaterialNormalFlowEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Path flowTexture;
+  remixapi_Path noiseTexture;
+  float flowU[3], flowV[3];
+  float noiseScale;
+  float rate;     // cycles per second
+  float distance; // UV units a cycle moves at a flow of 1
+  float strength;
+} remixapi_MaterialNormalFlowEXT;
 
 // Optional MaterialInfo pNext for a measured finite dielectric sheet. Its
 // transmission tint samples uv + rate * animationSeconds. A host can use the
@@ -2111,6 +2154,10 @@ typedef struct remixapi_MaterialBlendModulationEXT {
 // at the mesh's coordinates). With blend modulation the scroll must be 0 and
 // the mask's transform is kept as half floats too (each value at most 65504).
 // The light a material casts is estimated without it (as if white).
+// On a screen (remixapi_MaterialInfoScreenCameraEXT) it multiplies the
+// camera's picture instead, in the final image as the view's tint does
+// (remixapi_MaterialInfoViewEffectsEXT): a security monitor's noise or scan
+// lines stay sharp at any rate.
 // Not with a gradient map, a portal rim, SolidEnergy, a thin film or a
 // portal; the texture is named as material textures are and required; every
 // value finite and at most 65504 in magnitude (kept as half floats). Path

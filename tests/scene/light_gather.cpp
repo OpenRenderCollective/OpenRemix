@@ -221,6 +221,48 @@ int main() {
     require(size == 1100, "A few absent dynamic runs were dropped");
     std::printf("Light gather: a level's absent dynamic runs were dropped, a few kept\n");
   }
+  // Lamps that ride along and are other lights to the host every frame, among
+  // unlit places all over the map: each stays in one place, the nearest.
+  {
+    LightGather ride;
+    LightBvh::InputChanges rideChanges;
+    EmissionHistory none;
+    const TraceFrame empty;
+    const auto gatherRide = [&](const std::vector<SphereLight> &lights) {
+      none.begin(1, 0, 1);
+      auto result = ride.gather(lights, empty, nullptr, none, {true, false}, rideChanges);
+      none.end();
+      return result;
+    };
+    const auto lamp = [](uint64_t id, float x) {
+      SphereLight light;
+      light.id = id;
+      light.radius = 2;
+      light.radiance[0] = 1;
+      light.position[0] = x;
+      return light;
+    };
+    std::vector<SphereLight> map;
+    for (uint64_t i = 0; i < 12; ++i)
+      map.push_back(lamp(1 + i, 5000 + 1000 * float(i)));
+    gatherRide(map); // their places are unlit from here on
+    std::vector<uint64_t> places(4, 0);
+    for (int frame = 0; frame < 200; ++frame) {
+      std::vector<SphereLight> lamps;
+      for (uint64_t i = 0; i < 4; ++i)
+        lamps.push_back(lamp(1000 + 4 * uint64_t(frame) + i, 124 * float(i) + 2 * float(frame)));
+      const auto lights = gatherRide(lamps);
+      for (size_t i = 0; i < 4; ++i) {
+        const auto found = std::find_if(lights.begin(), lights.end(), [&](const SphereLight &light) {
+          return light.radiance[0] > 0 && light.position[0] == lamps[i].position[0];
+        });
+        require(found != lights.end(), "A riding lamp is missing");
+        require(!frame || places[i] == found->id, "A riding lamp changed its place");
+        places[i] = found->id;
+      }
+    }
+    std::printf("Light gather: lamps named anew as they ride kept their places\n");
+  }
   std::printf("Light gather: %zu of %zu sphere changes kept the layout\n", sphereLayouts, sphereChanges);
   std::printf("Light gather: %llu of 600 frames kept their layout and named their changes\n",
               (unsigned long long)hinted);

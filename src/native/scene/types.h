@@ -34,10 +34,14 @@ namespace remix {
       bool bc1Alpha = false; // BC1 RGBA semantics; BC1 RGB samples alpha as one
       uint32_t levels = 0;   // supplied mip levels
       uint64_t hash = 0;     // content hash of every supplied block
+      bool hasAlpha = false; // mip 0 contains at least one texel with alpha < 255
+      bool alphaLevelsBuilt = false; // alphaLevels populated from upload on demand
+      // Cutout classification (0: unknown, 1: no, 2: yes), computed once in compressTexture.
+      uint8_t cutoutAlpha = 0;
       // Supplied blocks, kept only until the one-time GPU upload releases them.
       std::vector<uint8_t> upload;
       // One bit per mip-0 texel (row-major) whose decoded alpha is not 255.
-      // Empty when every texel is opaque. Opacity partitions read only this.
+      // Populated lazily from `upload` when needed by OpacityCache or cutout textures.
       std::vector<uint64_t> transparent;
       bool transparentTexel(uint32_t x, uint32_t y, uint32_t width) const {
         if (transparent.empty())
@@ -63,6 +67,11 @@ namespace remix {
       uint32_t previewWidth = 0, previewHeight = 0;
       std::vector<uint8_t> preview;
       std::vector<float> hdrPreview;
+      uint64_t cpuBytes() const {
+        return upload.size() + transparent.size() * sizeof(uint64_t) +
+               alphaBlocks.size() * sizeof(std::array<uint8_t, 2>) + alphaLevels.size() * sizeof(uint32_t) +
+               preview.size() + hdrPreview.size() * sizeof(float);
+      }
     };
     struct Pixels {
       uint32_t width = 0, height = 0;
@@ -71,7 +80,37 @@ namespace remix {
       std::vector<std::vector<float>> hdrMips;      // Linear RGBA32F, retained through upload.
       bool twoChannel = false;                      // BC5 stores normal X/Y; reconstruct Z when used as a normal map.
       std::shared_ptr<CompressedPixels> compressed; // Set only for GPU-compressed textures.
-      uint32_t levels() const { return compressed ? compressed->levels : uint32_t(mips.size()); }
+      // Retained metadata for static uncompressed textures after GPU upload releases mips/hdrMips.
+      uint32_t mipLevels = 0;
+      bool hdr = false;
+      bool released = false;
+      bool hasAlpha = false;
+      uint32_t previewWidth = 0, previewHeight = 0;
+      std::vector<uint8_t> preview;
+      std::vector<float> hdrPreview;
+      // Exact mip-0 1-byte alpha plane retained when a non-opaque uncompressed
+      // texture releases its RGBA mips (empty when every texel has alpha == 255).
+      std::vector<uint8_t> alphaTexels;
+      uint32_t levels() const {
+        if (compressed)
+          return compressed->levels;
+        return !mips.empty() ? uint32_t(mips.size()) : mipLevels;
+      }
+      bool isHdr() const {
+        if (compressed)
+          return compressed->block == 6 || compressed->block == 16;
+        return !hdrMips.empty() || hdr;
+      }
+      uint64_t cpuBytes() const {
+        if (compressed)
+          return compressed->cpuBytes();
+        uint64_t bytes = preview.size() + hdrPreview.size() * sizeof(float) + alphaTexels.size();
+        for (const auto &mip : mips)
+          bytes += mip.size();
+        for (const auto &mip : hdrMips)
+          bytes += mip.size() * sizeof(float);
+        return bytes;
+      }
     };
     // In-place region updates of a texture (UI textures:
     // remixapi_UpdateUITextureRegionEXT). `revision` counts them; `dirty`
@@ -111,6 +150,14 @@ namespace remix {
             std::memory_order_relaxed);
       }
     };
+    template <typename T> struct CopyableAtomic : std::atomic<T> {
+      using std::atomic<T>::atomic;
+      CopyableAtomic(const CopyableAtomic &other) noexcept : std::atomic<T>(other.load(std::memory_order_relaxed)) {}
+      CopyableAtomic &operator=(const CopyableAtomic &other) noexcept {
+        this->store(other.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        return *this;
+      }
+    };
     struct Texture {
       Pixels pixels;
       std::shared_ptr<TextureUpdates> updates; // Set for updatable textures only.
@@ -119,6 +166,8 @@ namespace remix {
       // its lock guards the texels. Its fingerprint is its identity, not its
       // contents; CPU consumers of the texels follow the rules in the header.
       bool dynamic = false;
+      // Keep CPU mips/hdrMips after GPU upload (height maps read asynchronously by relief_maps).
+      CopyableAtomic<bool> pinCpuPixels{false};
       mutable std::weak_ptr<Texture> linear;
       std::shared_ptr<Texture> encodedSource; // Keep a file-backed data view's weak path cache alive.
       uint64_t hash = 0;
@@ -130,6 +179,10 @@ namespace remix {
       // CPU consumers keep (NativeResources::buildDraws, blendedCutouts).
       // 0: not yet found, 1: no, 2: yes.
       mutable uint8_t cutoutAlpha = 0;
+      // Cached textureHasZeroRgb result (0: unknown, 1: non-zero, 2: zero).
+      mutable uint8_t zeroRgbCache = 0;
+      // Lock-free snapshot of CPU texel/metadata bytes for diagnostics.
+      mutable CopyableAtomic<uint64_t> cpuBytesCached{0};
       bool cutout() const;
       uint64_t getHash() const {
         if (hash)
@@ -226,6 +279,18 @@ namespace remix {
                scroll[0] == o.scroll[0] && scroll[1] == o.scroll[1];
       }
     };
+    // remixapi_MaterialNormalFlowEXT: the flow and noise maps, the mesh UV ->
+    // flow map UV rows, and the flow's parameters.
+    struct NormalFlow {
+      std::shared_ptr<Texture> flow, noise;
+      float transform[2][3] = {{1, 0, 0}, {0, 1, 0}};
+      float noiseScale = 1, rate = 0, distance = 0, strength = 1;
+      bool operator==(const NormalFlow &o) const {
+        return flow == o.flow && noise == o.noise &&
+               std::equal(&transform[0][0], &transform[0][0] + 6, &o.transform[0][0]) && noiseScale == o.noiseScale &&
+               rate == o.rate && distance == o.distance && strength == o.strength;
+      }
+    };
     // remixapi_InstanceInfoWoundCutEXT, validated. A description keeps the
     // texture's name (path); the draws built from it hold the texture and
     // its sampler material (bilinear, clipped: black outside 0..1).
@@ -301,6 +366,8 @@ namespace remix {
       // base, layer 1 and layer 2 rates.
       uint32_t scrollLayers = 1;
       float scroll[6] = {};
+      // remixapi_MaterialNormalFlowEXT (normal encoding 5; null: none).
+      std::shared_ptr<const NormalFlow> normalFlow;
       // Measured optical properties in scene units. Zero measurement distance
       // retains legacy tinted-sheet shading; positive thickness denotes a sheet.
       float refractiveIndex = 1.5f, transmittanceDistance = 0;
@@ -424,6 +491,9 @@ namespace remix {
       // Set once the handle stops resolving to this object (replaced or
       // destroyed), so retained instances know to resolve the handle again.
       bool retired = false;
+      // Referenced by at least one retained instance: retiring it invalidates
+      // retained freshRetire checks. Transient objects skip that walk.
+      bool retained = false;
     };
     // Whether the path tracer displaces surfaces of the material (SCCR): a
     // relief field and a depth, on an opaque material whose look has no
@@ -508,6 +578,7 @@ namespace remix {
       bool motionCorrespondence = false;
       std::vector<std::shared_ptr<Surface>> surfaces;
       bool retired = false; // See Material::retired.
+      bool retained = false; // See Material::retained.
       struct Release {
         // Release: the mesh expired first, for a reader on another thread.
         ~Release() { meshReleases.fetch_add(1, std::memory_order_release); }

@@ -80,6 +80,29 @@ namespace remix {
       for (unsigned i = 0; i < 3; ++i)
         std::copy_n(rates[i], 2, material->scroll + 2 * i);
     }
+    if (const auto *flow = static_cast<const remixapi_MaterialNormalFlowEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_FLOW_EXT))) {
+      finite(flow->flowU, 3);
+      finite(flow->flowV, 3);
+      finite(&flow->noiseScale, 1);
+      finite(&flow->rate, 1);
+      finite(&flow->distance, 1);
+      finite(&flow->strength, 1);
+      if (material->normalEncoding != 5 || extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_SCROLL_EXT))
+        throw invalid;
+      auto flowing = std::make_shared<NormalFlow>();
+      flowing->flow = dataTexturePath(flow->flowTexture);
+      flowing->noise = dataTexturePath(flow->noiseTexture);
+      if (!flowing->flow || !flowing->noise)
+        throw invalid;
+      std::copy_n(flow->flowU, 3, flowing->transform[0]);
+      std::copy_n(flow->flowV, 3, flowing->transform[1]);
+      flowing->noiseScale = flow->noiseScale;
+      flowing->rate = flow->rate;
+      flowing->distance = flow->distance;
+      flowing->strength = flow->strength;
+      material->normalFlow = std::move(flowing);
+    }
     const auto *opaque = static_cast<const remixapi_MaterialInfoOpaqueEXT *>(
         extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT));
     const auto *translucent = static_cast<const remixapi_MaterialInfoTranslucentEXT *>(
@@ -112,8 +135,14 @@ namespace remix {
       auto depth = [](float v) { return std::isfinite(v) ? std::min(std::fabs(v), 65504.f) : 0.f; };
       material->displaceIn = depth(opaque->displaceIn);
       material->displaceOut = depth(opaque->displaceOut);
-      if (material->displaceIn + material->displaceOut > 0)
+      if (material->displaceIn + material->displaceOut > 0) {
         material->heightTexture = dataTexturePath(opaque->heightTexture);
+        if (material->heightTexture) {
+          material->heightTexture->pinCpuPixels.store(true, std::memory_order_relaxed);
+          if (material->heightTexture->encodedSource)
+            material->heightTexture->encodedSource->pinCpuPixels.store(true, std::memory_order_relaxed);
+        }
+      }
       // What the backends sample: a derived height + cone field, or nothing
       // while displacement is off (scene/relief_maps.h).
       const auto field = m_relief.field(material->heightTexture);
@@ -695,7 +724,9 @@ namespace remix {
              a.displaceIn == b.displaceIn && a.displaceOut == b.displaceOut &&
              a.normalEncoding == b.normalEncoding && a.roughness == b.roughness && a.metallic == b.metallic &&
              a.remap[0] == b.remap[0] && a.remap[1] == b.remap[1] && a.scrollLayers == b.scrollLayers &&
-             std::equal(a.scroll, a.scroll + 6, b.scroll) && a.refractiveIndex == b.refractiveIndex &&
+             std::equal(a.scroll, a.scroll + 6, b.scroll) &&
+             (a.normalFlow == b.normalFlow || (a.normalFlow && b.normalFlow && *a.normalFlow == *b.normalFlow)) &&
+             a.refractiveIndex == b.refractiveIndex &&
              a.transmittanceDistance == b.transmittanceDistance && a.fogBody == b.fogBody &&
              std::equal(a.refractTint, a.refractTint + 3, b.refractTint) && a.fogStart == b.fogStart &&
              a.bakeSmoothBoundary == b.bakeSmoothBoundary &&
@@ -726,7 +757,8 @@ namespace remix {
     if (previous == m_materials.end() || !equal(*previous->second, *material)) {
       if (previous != m_materials.end()) {
         previous->second->retired = true;
-        ++m_retireGeneration;
+        if (previous->second->retained)
+          ++m_retireGeneration;
       }
       m_materials[info.hash] = std::move(material);
       ++m_resourceGeneration;
@@ -738,6 +770,7 @@ namespace remix {
 
   void NativeResources::refreshRelief() {
     std::unordered_map<const Material *, std::shared_ptr<Material>> replaced;
+    bool retiredRetained = false;
     for (auto &[hash, material] : m_materials) {
       if (!material->heightTexture)
         continue;
@@ -745,11 +778,13 @@ namespace remix {
       if (field.texture == material->reliefField && field.cones == material->reliefCones)
         continue;
       auto fresh = std::make_shared<Material>(*material);
+      fresh->retained = false;
       fresh->reliefField = field.texture;
       fresh->reliefCones = field.cones;
       if (m_concurrentConsumer)
         fresh->emissionCache.clear();
       material->retired = true;
+      retiredRetained |= material->retained;
       replaced[material.get()] = fresh;
       material = std::move(fresh);
     }
@@ -758,7 +793,8 @@ namespace remix {
     for (auto &[hash, material] : m_modMaterials)
       if (auto it = replaced.find(material.get()); it != replaced.end())
         material = it->second;
-    ++m_retireGeneration;
+    if (retiredRetained)
+      ++m_retireGeneration;
     ++m_resourceGeneration;
     ++m_modGeneration;
   }
@@ -767,7 +803,8 @@ namespace remix {
     setMaterialReflection(key(handle), {});
     if (auto it = m_materials.find(key(handle)); it != m_materials.end()) {
       it->second->retired = true;
-      ++m_retireGeneration;
+      if (it->second->retained)
+        ++m_retireGeneration;
       m_materials.erase(it);
       textureCounters.materialsDestroyed.fetch_add(1, std::memory_order_relaxed);
     }

@@ -27,10 +27,19 @@ namespace remix::test {
   // Image/history tests count frames of the activated configuration. Keep
   // submitting and processing input while its replacement is being prepared.
   // Runtime responsiveness tests deliberately use unwrapped frame submission.
+  // (The first preparation after a shader or driver change compiles for up to
+  // ten minutes.)
   template <class F> auto preparedFrame(F submit) {
+#ifdef _WIN32
+    // A failed check exits with the runtime running: shut down before the
+    // destructors of its static objects, as the runtime itself does elsewhere
+    // (remixapi_Startup), or the exit crashes over the check's own result.
+    static const int atExit = std::atexit([] { remixapi_Shutdown(); });
+    (void)atExit;
+#endif
     return [submit](auto &&...args) mutable {
       bool waited = false;
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(600);
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1200);
       for (;;) {
         submit(args...);
         const auto status = api::g_runtime.preparationStatus();
@@ -69,8 +78,12 @@ inline remixapi_ErrorCode waitForScreenshot(remixapi_Interface &api, const char 
 template <class F>
 remixapi_ErrorCode requestScreenshot(remixapi_Interface &api, const char *path,
                                      F &&frame, std::filesystem::file_time_type *previous = nullptr) {
+  // Without `previous` the image is written when this returns; with it the
+  // caller submits what it needs to first, then waits for it itself.
+  const bool wait = !previous;
+  std::filesystem::file_time_type before;
+  if (wait) previous = &before;
   auto notePreviousWrite = [&] {
-    if (!previous) return;
     std::error_code error;
     *previous = std::filesystem::last_write_time(path, error);
   };
@@ -84,7 +97,7 @@ remixapi_ErrorCode requestScreenshot(remixapi_Interface &api, const char *path,
   if (lastFrameWaited) {
     // The writer can still be encoding the preparation frame. Drain it so
     // its file timestamp cannot be mistaken for the recapture's timestamp.
-    if (previous) {
+    {
       const auto ready = waitForScreenshot(api, path, *previous);
       if (ready) return ready;
     }
@@ -93,6 +106,7 @@ remixapi_ErrorCode requestScreenshot(remixapi_Interface &api, const char *path,
     if (!result)
       frame();
   }
+  if (!result && wait) return waitForScreenshot(api, path, *previous);
   return result;
 }
 

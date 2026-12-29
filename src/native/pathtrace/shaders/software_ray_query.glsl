@@ -131,10 +131,15 @@ uint softwareTriangle(inout SoftwareRayQuery q,uint word) {
   const float v=f*dot(q.d,c);
   if(!(u>=0.&&v>=0.&&u+v<=1.))return 0u;
   const float t=f*dot(e2.xyz,c);
-  if(!(t>q.tMin&&t<q.tMax))return 0u;
-  // Front faces wind clockwise seen from the origin, in object space;
-  // counterclockwise with the instance's flag (2).
-  const bool front=(a<0.)!=((q.instanceFlags&2u)!=0u);
+  // A hit as far as the committed one still counts (the extension leaves
+  // that to the implementation; the shaders expect it, visibility.glsl): a
+  // surface and a sheet drawn over it on the same triangles are both met,
+  // whichever the traversal reaches first.
+  if(!(t>q.tMin&&t<=q.tMax))return 0u;
+  // The front face, as the extension has it: the one whose vertices appear
+  // clockwise from the ray in a left-handed space, which in these coordinates
+  // is e1 x e2 towards the origin (a>0). The instance's flag (2) reverses it.
+  const bool front=(a>0.)!=((q.instanceFlags&2u)!=0u);
   if((q.instanceFlags&1u)==0u&&(q.flags&(front?32u:16u))!=0u)return 0u;
   const uint source=floatBitsToUint(e1.w);
   // Geometry flag, then the instance's force (no) opaque, then the ray's.

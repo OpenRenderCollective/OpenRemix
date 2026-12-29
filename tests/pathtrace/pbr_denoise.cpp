@@ -16,6 +16,7 @@
 namespace {
   void require(bool value, const char *why) {
     if (!value) {
+      std::fflush(stdout);
       std::fprintf(stderr, "%s\n", why);
       std::exit(1);
     }
@@ -47,6 +48,7 @@ int main(int argc, char **argv) {
   // These fixtures measure the unexposed lighting/display contract.
   ok(api.SetConfigVariable("rtx.native.pathtrace.autoExposure", "0"));
   ok(api.SetConfigVariable("rtx.native.pathtrace.bloom", "0"));
+  ok(api.SetConfigVariable("rtx.native.pathtrace.prism", "0"));
   ok(api.SetConfigVariable("rtx.native.pathtrace.upscaler", "off"));
   remixapi_BackendCapabilitiesEXT caps{};
   caps.structSize = sizeof(caps);

@@ -2,6 +2,7 @@
 #include "scene/light_bvh.h"
 #include "scene/particles.h"
 #if REMIX_HAS_USD
+#include "scene/packages.h"
 #include "usd/capture.h"
 #include "usd/mods.h"
 #endif
@@ -67,6 +68,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_Shutdown() {
     std::lock_guard lock(g_apiMutex);
 #if REMIX_HAS_USD
     remix::usd::stopMods(g_runtime.raster());
+    remix::scene::setTextureReader(nullptr);
 #endif
     remixapi_ErrorCode status = g_runtime.shutdown();
     if (status == REMIXAPI_ERROR_CODE_SUCCESS) {
@@ -274,11 +276,7 @@ namespace {
               for (const auto &[id, texture] : *sets[ui]) {
                 if (!texture)
                   continue;
-                uint64_t bytes = 0;
-                for (const auto &mip : texture->pixels.mips)
-                  bytes += mip.size();
-                for (const auto &mip : texture->pixels.hdrMips)
-                  bytes += mip.size() * sizeof(float);
+                const uint64_t bytes = texture->cpuBytesCached.load(std::memory_order_relaxed);
                 all[ui] += bytes;
                 ++counts[ui];
                 if (bytes < (8u << 20))

@@ -276,11 +276,23 @@ namespace remix::scene {
       place.seen = m_serial;
     }
     for (const uint32_t i : m_sphereNew) {
-      // The place longest unlit (one never used first).
+      // The unlit place nearest to it (of equally near ones, the longest unlit).
       uint32_t free = ~0u;
-      for (uint32_t k = 0; k < m_spherePlaces.size(); ++k)
-        if (m_spherePlaces[k].seen != m_serial && (free == ~0u || m_spherePlaces[k].seen < m_spherePlaces[free].seen))
+      double nearest = 0;
+      for (uint32_t k = 0; k < m_spherePlaces.size(); ++k) {
+        const auto &place = m_spherePlaces[k];
+        if (place.seen == m_serial)
+          continue;
+        double distance = 0;
+        for (unsigned c = 0; c < 3; ++c) {
+          const double d = double(place.light.position[c]) - spheres[i].position[c];
+          distance += d * d;
+        }
+        if (free == ~0u || distance < nearest || (distance == nearest && place.seen < m_spherePlaces[free].seen)) {
           free = k;
+          nearest = distance;
+        }
+      }
       if (free == ~0u) {
         free = uint32_t(m_spherePlaces.size());
         m_spherePlaces.resize(m_spherePlaces.size() + kSpherePlaces, SpherePlace{0, 0, spheres[i]});

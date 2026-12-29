@@ -552,7 +552,7 @@ namespace {
     pixel(soft(.8f, 2, 3, true), 32, 32, 255, 128, 128, "Soft sprite: scene half way through the fade range");
     pixel(soft(.4f, 0, 0, false), 32, 32, 255, 255, 255, "Soft sprite without a captured depth: hard");
     rejected([&] { drawSprite(r, white, REMIXAPI_SPRITE_SOFT_DEPTH_EXT, srcAlpha, invSrcAlpha); });
-    rejected([&] { drawSprite(r, white, 0x200, srcAlpha, invSrcAlpha); });
+    rejected([&] { drawSprite(r, white, 0x800, srcAlpha, invSrcAlpha); });
     camera(r);
     // Modulate: grey (display 64/255, alpha 1 or 0) on a mid-grey surface.
     const uint8_t dark[] = {64, 64, 64, 255, 64, 64, 64, 0};

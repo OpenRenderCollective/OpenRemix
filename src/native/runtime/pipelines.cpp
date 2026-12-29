@@ -242,7 +242,7 @@ namespace remix::pipeline {
     std::map<uint64_t, ModuleKey> moduleKeys; // by handle
     std::mutex releaseMutex;
     static inline thread_local bool enqueuing = false; // this thread is inside enqueue's locked part
-    std::vector<uint64_t> released; // holds dropped while the mutex was taken (releaseMutex)
+    std::vector<uint64_t> released;                    // holds dropped while the mutex was taken (releaseMutex)
     static ModuleKey moduleKey(const VkShaderModuleCreateInfo &info) {
       const auto mix = [](uint64_t h) {
         h ^= h >> 33;
@@ -345,6 +345,7 @@ namespace remix::pipeline {
     // Cache writes are coalesced: a save covers every compile finished before it.
     std::mutex saveMutex;
     std::atomic<uint64_t> saveRequests{0};
+    std::atomic<bool> saveQueued{false};
     uint64_t savedRequest = 0; // guarded by saveMutex
     bool staleRemoved = false; // guarded by saveMutex
     PreparationQueue queue;
@@ -354,7 +355,7 @@ namespace remix::pipeline {
     static unsigned compilerThreads() {
       if (const char *value = std::getenv("REMIX_PIPELINE_THREADS"); value && *value)
         return std::clamp(unsigned(std::strtoul(value, nullptr, 10)), 1u, 64u);
-      return std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+      return std::clamp(std::thread::hardware_concurrency() / 2, 1u, 16u);
     }
     std::string definition(uint32_t type, uint64_t handle) {
       // Caller holds mutex. An object used after its release is the caller's
@@ -391,7 +392,8 @@ namespace remix::pipeline {
           name.append(reinterpret_cast<const char *>(&type), sizeof(type));
         }
         definitions.emplace(std::make_pair(type, uint64_t(value)), std::move(name));
-        objects.emplace(std::move(key.bytes), Object{uint64_t(value), [=, this] { destroy(device, value, nullptr); }, type});
+        objects.emplace(std::move(key.bytes),
+                        Object{uint64_t(value), [=, this] { destroy(device, value, nullptr); }, type});
       } catch (...) {
         definitions.erase({type, uint64_t(value)});
         destroy(device, value, nullptr);
@@ -521,15 +523,21 @@ namespace remix::pipeline {
       *out = result->handle;
       return VK_SUCCESS;
     }
-    // Its own job, so a pipeline's waiter never waits for the file; one save
-    // covers every compile finished before a worker takes it.
+    // Its own background job, so a pipeline's waiter never waits for the file
+    // and active compiles never lose a worker to cache serialization.
     void scheduleSave() {
       if (!cache)
         return;
       const uint64_t request = ++saveRequests;
+      if (saveQueued.exchange(true))
+        return;
       queue.request(
-          "pipeline cache save " + std::to_string(request), [this, request] { save(request); },
-          PreparationQueue::Kind::Parallel);
+          "pipeline cache save " + std::to_string(request),
+          [this, request] {
+            saveQueued.store(false);
+            save(request);
+          },
+          PreparationQueue::Kind::Background);
     }
     void save() noexcept {
       if (cache)

@@ -337,6 +337,10 @@ namespace remix::trace::detail {
     // hold the uint64 device address of PsrShadeQueue (0: none).
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
+    // Compacted fallback pixel list written by sharcIndirectFastTemporal and
+    // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
+    uint64_t indirectFallback = 0;
+    uint32_t indirectFallbackPad[2] = {};
     // The sun's caustic maps (caustics.cpp, caustics.glsl CausticMap; 0: none).
     uint64_t causticMap = 0;
     uint32_t causticSuns = 0, causticLenses = 0; // its bodies with a sun map, those that bend lamps' light (bits)
@@ -344,8 +348,9 @@ namespace remix::trace::detail {
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
                 offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
-                offsetof(Frame, causticMap) == 3456 + volumeShaftSlots * 80 + 144 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160);
+                offsetof(Frame, indirectFallback) == 3456 + volumeShaftSlots * 80 + 144 &&
+                offsetof(Frame, causticMap) == 3456 + volumeShaftSlots * 80 + 160 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 176);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -529,9 +534,15 @@ namespace remix {
       VkPipeline wavefront[wavefrontKernels] = {};
       std::unique_ptr<Buffer> paths;
       bool wavefrontActive = false, wavefrontFailed = false;
+      // Lean bounce-1 SHARC fast-path kernel + compacted fallback pixel list
+      // (16-byte VkDispatchIndirectCommand+count header + 4 bytes/pixel).
+      VkPipeline fastPipeline = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> fallback;
+      bool fastActive = false, fastFailed = false;
     } indirectPass;
     void configureIndirect(Frame &frame, const TraceOptions &options, bool querySharc);
     void configureWavefront(Frame &frame, const TraceOptions &options);
+    void configureIndirectFast(Frame &frame, const TraceOptions &options, bool querySharc);
     // Whether the separate indirect pass is built for these options.
     bool indirectPlanned(const TraceOptions &options) const {
       return indirectPass.mode != 0 && !indirectPass.failed && options.bounces != 0 && !options.sparseRendering;
@@ -556,8 +567,12 @@ namespace remix {
       bool supportsRoulette = true;
       bool preferFirstHit = true;
       bool splitDirect = false;          // the split direct pass: combined-mode variants
+      bool supportsSplit = false;        // stage actually uses enableSplitLighting (opaque / splitDirect)
+      bool supportsSplitPrimary = false; // stage uses primaryRole=1/2 when splitPrimary is enabled
       bool baseEarlyOut = false;         // the source's shadowEarlyOut specialization
       bool baseSeparateIndirect = false; // the source consumes the separate indirect pass
+      bool baseNoSubsurface = false;     // the source's subsurfaceCapable=false specialization
+      bool baseNoDisplacement = false;   // the source's displacementCapable=false specialization
       bool variants = true;              // selected through selectLightingPipeline: variants prewarmed
     };
     std::unordered_map<VkPipeline, LightingPipeline> lightingPipelines;
@@ -589,7 +604,8 @@ namespace remix {
     // The options the lighting pipelines were last configured with
     // (beginFrame): the settings the scene variants are prewarmed for.
     TraceOptions lightingOptions{};
-    bool prewarmPending = false; // a variant setting changed: prewarm after the frame's requests
+    bool prewarmPending = false;               // a variant setting changed: prewarm after the frame's requests
+    bool prewarmConfigurationsPending = false; // defer cross-configuration prewarm until after first frame
     // On a SHARC-capable device the cache-querying stages are the only
     // lighting family (lightingStage): the query is gated per frame, the
     // registers are the same (168 measured) and the compiles halve.
@@ -766,9 +782,9 @@ namespace remix {
     // stable depth, emission, PBR, SCCR relief record (primaryRelief).
     std::unique_ptr<Image> primary[8];
     // Render resolution, written by the primary surface replacement pass: the
-    // effects of the view a screen or portal shows at each pixel (chromatic
-    // aberration in pixels of a 1920-wide output, saturation, contrast; w 1),
-    // 0 elsewhere. The final composite applies them
+    // effects of the view a screen or portal shows at each pixel (saturation,
+    // contrast, tint and chromatic aberration; packed as upscale.frag reads
+    // them), 0 elsewhere. The final composite applies them
     // (remixapi_MaterialInfoViewEffectsEXT).
     std::unique_ptr<Image> viewEffects;
     bool viewEffectsValid = false;
@@ -1479,9 +1495,11 @@ namespace remix {
       VkPipeline *out = nullptr;
       bool supportsGuiding = true, supportsRoulette = true;
       bool splitDirect = false;
-      bool variants = true;          // selected through selectLightingPipeline: prewarm its variants
-      bool separateIndirect = false; // an opaque pass built as the separate indirect pass's consumer
-      bool background = false;       // compiled off the awaited batch; requested again when needed
+      bool variants = true;              // selected through selectLightingPipeline: prewarm its variants
+      bool separateIndirect = false;     // an opaque pass built as the separate indirect pass's consumer
+      bool background = false;           // compiled off the awaited batch; requested again when needed
+      bool supportsSplit = false;        // stage uses enableSplitLighting (opaque / splitDirect)
+      bool supportsSplitPrimary = false; // stage uses primaryRole=1/2 when splitPrimary is enabled
     };
     // Decompresses and compiles the requests whose pipeline does not exist yet
     // as one batch, concurrently on the compiler workers, and registers each as a lighting

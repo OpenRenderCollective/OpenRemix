@@ -895,6 +895,8 @@ namespace remix {
     // GPU pass timers: render-owned recorder; the setting is copied at Present
     // setup (applySettings) for the render thread.
     gpu::GpuTimers m_gpuTimers;
+    void logStall();
+    bool m_stalled = false; // the frame fence timed out, reported
     // Frame latency statistics (Diagnostics' Latency panel, timings.txt): host
     // times at the low latency markers' points (latencyMarker, latencySleep)
     // and the GPU's start and end of each frame (m_frameStamps, recordFrame).

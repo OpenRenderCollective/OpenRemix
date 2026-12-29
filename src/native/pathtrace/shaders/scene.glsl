@@ -166,6 +166,9 @@ layout(set=0,binding=3,std140) uniform Frame {
   // indirect shadow footprint; the shell's hand-off distance.
   uvec4 reliefConfig;
   vec4 reliefDepth, reliefParams, reliefShell;
+  // Compacted fallback pixel list written by INDIRECT_FAST_PASS and
+  // indirect-dispatched by INDIRECT_PASS (0: single-launch indirect pass).
+  uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
   uint64_t causticMap; // glass bodies' caustics (caustics.glsl; 0: none)
   uint causticSuns,causticLenses; // its bodies with a sun map, those that bend lamps' light (bits)
 } frame;
@@ -174,23 +177,28 @@ const uint viewModelInstanceMask=64u;
 // Instance mask bit of reflection-only instances (the player's own body):
 // bounce rays see them, camera rays do not, shadow and light-visibility rays
 // only with rtx.native.pathtrace.playerModelShadows (pathConfig.w bit 16).
+// Blended reflection-only instances carry their own bit so
+// skipBlendedSecondaryRays excludes them from bounce and shadow rays too.
 const uint reflectionOnlyInstanceMask=16u;
+const uint reflectionOnlyBlendedInstanceMask=2u;
+const uint blendedInstanceMask=4u;
 // Set when the camera's primary surface is a view model: the rays of its path
 // see view models too (they shadow themselves); every other ray passes them.
 bool viewModelPath=false;
 // The instance mask of shadow, light-visibility and bounce rays.
 uint secondaryMask(){return (frame.pathConfig.w&0xffu)|(viewModelPath?viewModelInstanceMask:0u);}
+uint reflectionOnlySecondaryMask(){return reflectionOnlyInstanceMask|((frame.pathConfig.w&blendedInstanceMask)>>1);}
 // Bounce (reflection and indirect) rays: the secondary mask plus reflection-only instances,
 // except on a view model's path: the player's own body, drawn around the camera, flickered in
 // the weapon's reflections and bounced light onto it.
-uint bounceMask(){return secondaryMask()|(viewModelPath?0u:reflectionOnlyInstanceMask);}
+uint bounceMask(){return secondaryMask()|(viewModelPath?0u:reflectionOnlySecondaryMask());}
 // Shadow and light-visibility rays pass paint (each query skips decal
 // surfaces): instances of decals alone are left out of their traversal, so a
 // ray leaving a painted wall does not visit every quad of paint above it.
 const uint decalInstanceMask=32u;
 // With playerModelShadows the player's own body shadows the scene, not the
 // view model it holds (the hand is inside that body).
-uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath?reflectionOnlyInstanceMask:0u);}
+uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath?reflectionOnlySecondaryMask():0u);}
 layout(set=0,binding=6) uniform sampler2D textures[4096];
 // remixapi_InstanceInfoMaskEXT CUT: the camera does not see a surface where
 // its mask group's coverage is set (state.w bits 16-21: the group). Coverage
@@ -499,12 +507,31 @@ mat3 materialBasis(vec3 n,vec3 e1,vec3 e2,vec2 u1,vec2 u2) {
   if(abs(det)>1e-10&&dot(b,(e2*u1.x-e1*u2.x)/det)<0)b=-b;
   return mat3(t,b,n);
 }
+// Source's water along a flow map (remixapi_MaterialNormalFlowEXT;
+// frame_tables.h flowFields): two samples of the normal map half a cycle
+// apart, moved along the flow and faded out where they start again.
+vec3 flowLocalNormal(Surface s,vec2 uv) {
+  const vec2 at=uv*s.uv.xy+s.uv.zw,gx=uvGradX*s.uv.xy,gy=uvGradY*s.uv.xy;
+  const vec3 rowU=s.subsurfaceColor.xyz,rowV=s.subsurfaceThin.xyz;
+  const vec2 rates=unpackHalf2x16(s.subsurfaceMaps.z); // noise scale, cycles a second
+  const vec2 flow=textureGrad(textures[nonuniformEXT(s.subsurfaceMaps.x-1)],vec2(dot(rowU,vec3(at,1)),dot(rowV,vec3(at,1))),
+                              vec2(dot(rowU.xy,gx),dot(rowV.xy,gx)),vec2(dot(rowU.xy,gy),dot(rowV.xy,gy))).xy*2-1;
+  const float noise=textureGrad(textures[nonuniformEXT(s.subsurfaceMaps.y-1)],at*rates.x,gx*rates.x,gy*rates.x).g;
+  const float phase0=frame.animationTime*rates.y+noise,phase1=phase0+.5;
+  const vec2 moved=flow*s.subsurfaceThin.w;
+  const uint map=s.pbrTextures.z-1;
+  const vec2 n0=textureGrad(textures[nonuniformEXT(map)],at+moved*fract(phase0)+floor(phase0)*.311,gx,gy).xy;
+  const vec2 n1=textureGrad(textures[nonuniformEXT(map)],at+moved*fract(phase1)+floor(phase1)*.311+.5,gx,gy).xy;
+  const vec2 n=(mix(n0,n1,abs(2*fract(phase0)-1))*2-1)*s.subsurfaceColor.w*(dot(flow,flow)+.1);
+  return vec3(n,sqrt(max(0,1-dot(n,n))));
+}
 // A material's normal map at uv in tangent space, before normalizing (z at
 // least .001); zero without a map or where it holds no direction.
 vec3 materialLocalNormal(Surface s,vec2 uv) {
   if(s.pbrTextures.z==0)return vec3(0);
   vec3 local;
-  if((s.pbrTextures.w&16)!=0) {
+  if((s.pbrTextures.w&64)!=0)local=flowLocalNormal(s,uv);
+  else if((s.pbrTextures.w&16)!=0) {
     // Source's water (normal encoding 5; frame_tables.h materialFields): the
     // map at the UVs its $bumptransform scrolls to, and with multi-texture
     // layers the Water shader's two more samples, averaged.

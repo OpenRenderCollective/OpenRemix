@@ -148,7 +148,6 @@ namespace remix {
     out.scene = accel ? accel->handle : VK_NULL_HANDLE;
     return out;
   }
-  postfx::Renderer &PathTracer::postProcessing() const { return *m_gpu->postProcessing; }
   void PathTracer::setPostProcessing(postfx::Renderer *renderer, bool retainExposure) {
     m_gpu->postProcessing = renderer ? renderer : m_gpu->postFallback.get();
     m_gpu->retainPostExposure = retainExposure;
@@ -696,7 +695,7 @@ namespace remix {
     // One batch: the raw lighting passes compile concurrently. The camera fog
     // pass with them: the composition stages compose no media without it.
     std::vector<LightingRequest> requests = {
-        {lightingStage(trace::Stage::comp), layout, &compute, true, true, false, true, separateIndirect},
+        {lightingStage(trace::Stage::comp), layout, &compute, true, true, false, true, separateIndirect, false, true},
         {lightingStage(trace::Stage::transparency), layout, &transparencyCompute, false},
         {lightingStage(trace::Stage::singleTransparency), layout, &singleTransparencyCompute, false},
         {lightingStage(trace::Stage::sheetLighting), layout, &sheetCompute, false},

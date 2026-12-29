@@ -492,8 +492,10 @@ namespace remix::scene::relief {
     Entry entry;
     entry.source = height;
     entry.field.texture = height;
-    const auto &p = height->pixels;
-    if (!m_settings.cones || height->dynamic || !p.width || !p.height || p.width > m_settings.maxResolution ||
+    const auto &srcHeight =
+        (height->encodedSource && !height->pixels.compressed && height->pixels.mips.empty()) ? height->encodedSource : height;
+    const auto &p = srcHeight->pixels;
+    if (!m_settings.cones || srcHeight->dynamic || !p.width || !p.height || p.width > m_settings.maxResolution ||
         p.height > m_settings.maxResolution)
       return entry;
     const auto params = generationParams(p.width, p.height, m_settings.nearRadius, m_settings.raySteps);
@@ -511,7 +513,7 @@ namespace remix::scene::relief {
         job->payload = p;
         job->payload.compressed = std::make_shared<CompressedPixels>(*p.compressed);
       } else {
-        job->texture = height;
+        job->texture = srcHeight;
       }
       job->prepare = true;
       job->coarseOnly = m_settings.coarseOnly;

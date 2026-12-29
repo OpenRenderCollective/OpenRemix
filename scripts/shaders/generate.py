@@ -27,9 +27,11 @@ OUTPUT = ROOT / '_work/shaders/src/native'
 # Every file a glslang compile read (--depfile).
 DEPENDENCIES = set()
 _dependencies_lock = threading.Lock()
-# Backends whose SPIR-V is optimized with spirv-opt -O (fully inlined) and stored
-# XZ-compressed in embedded.bin. Inlined modules are ~10x larger, but NVIDIA's
-# driver compiles them about twice as fast; the runtime decompresses on use.
+# Backends whose SPIR-V is optimized with spirv-opt (per-function, without
+# exhaustive inlining) and stored XZ-compressed in embedded.bin. Leaving
+# function boundaries intact keeps SPIR-V 5-10x smaller so Vulkan specialization
+# constants prune dead branches before the driver's own inliner runs, cutting
+# cold compile times ~1.6x and GPU local-memory spills 2-9x.
 OPTIMIZED = {'pathtrace'}
 # Offline transport benefits from inlining too, but retains its word-array ABI.
 INLINED = {'bake'}
@@ -58,6 +60,10 @@ O_PASSES = ['--wrap-opkill', '--eliminate-dead-branches', '--merge-return', '--i
             '--eliminate-dead-branches', '--simplify-instructions', '--if-conversion', '--copy-propagate-arrays',
             '--reduce-load-size', '--eliminate-dead-code-aggressive', '--merge-blocks', '--redundancy-elimination',
             '--eliminate-dead-branches', '--merge-blocks', '--simplify-instructions']
+# Per-function performance passes for pathtrace (same as spirv-opt -O without
+# --inline-entry-points-exhaustive and premature --loop-unroll, so specialization
+# constants eliminate dead paths before the driver inlines).
+PATHTRACE_O_PASSES = [p for p in O_PASSES if p not in ('--inline-entry-points-exhaustive', '--loop-unroll')]
 # Split at the two redundancy eliminations, the peaks (10 and 6 GB against 3 GB for the rest).
 O_SEGMENTS = [O_PASSES[:21], O_PASSES[21:22], O_PASSES[22:40], O_PASSES[40:41], O_PASSES[41:]]
 # Whether the tools' spirv-opt is the revision O_PASSES was read from (main()).
@@ -65,11 +71,6 @@ SEGMENTED = False
 INLINED_STAGES = {('forward', 'prepassedFrag'), ('forward', 'prepassedSsrFrag'), ('forward', 'inlinePrepassedFrag'), ('forward', 'inlinePrepassedFragCube')}
 # Convolution bloom's passes, in CONV_PASS order (postfx/shaders/convolution.comp).
 CONVOLUTION_STAGES = ('convRows', 'convColumns', 'convNormalize', 'convRowsInverse', 'convMask', 'convPrefilter')
-# Lens flares' compute passes, in FLARE_PASS order (postfx/shaders/lens_flare.comp).
-FLARE_STAGES = ('flareTiles', 'flarePeaks', 'flareSelect', 'flareTrace', 'flareDensity', 'flareSort')
-FLARE_DRAWS = {'flareVert': 'lens_flare.vert', 'flareFrag': 'lens_flare.frag', 'flareLargeVert': 'lens_flare_large.vert',
-               'flareLargeFrag': 'lens_flare_large.frag', 'flareOverVert': 'lens_flare_over.vert',
-               'flareOverFrag': 'lens_flare_over.frag'}
 BACKENDS = {
     'styled_lighting': ('forward::styled_lighting', 'vulkan1.1', ('compose',)),
     'probe_batch_test': ('forward::test::probe_batch_input', 'vulkan1.1', ('query',)),
@@ -94,10 +95,10 @@ BACKENDS = {
     # Shared with the raster fallback, which supports Vulkan 1.1 devices.
     'postfx': ('postfx', 'vulkan1.1', ('meter', 'resolve', 'down', 'up',
                                        'blurInfo', 'blurTile', 'blurNeighbour', 'blurGather', 'blurGatherWide',
-                                       *CONVOLUTION_STAGES, *FLARE_STAGES, *FLARE_DRAWS)),
+                                       *CONVOLUTION_STAGES)),
     'upscale': ('upscale', 'vulkan1.2', ('comp', 'vert', 'frag', 'hdr10', 'hdrUi', 'hostEdgeMask', 'hostEdge', 'xrEye', 'lighting')),
-    'raster': ('raster', 'vulkan1.1', ('vert', 'frag', 'haloMask', 'haloVert', 'haloBlur', 'haloComposite', 'maskWithin', 'maskOverlay', 'spriteVert', 'spriteFrag', 'skyComposite', 'infectedVert', 'infectedFrag')),
-    'pathtrace': ('trace', 'vulkan1.2', ('vert', 'frag', 'comp', 'temporal', 'transparency', 'temporalTransparency', 'frontGuides', 'psr', 'sharcPsr', 'psrShade', 'sharcPsrShade', 'regirPresample', 'causticTrace', 'causticResolve', 'volumeUpdate', 'orcaSparse', 'sharcOrcaSparse', 'singleTransparency', 'singleTemporalTransparency', 'sharcSingleTransparency', 'sharcSingleTemporalTransparency', 'confidence', 'gbufferVert', 'gbufferFrag', 'depthFrag', 'portalFrag', 'solidFrag', 'prepassFrag', 'testedFrag', 'sharcUpdate', 'sharcResolve', 'sharcQuery', 'sharcTransparency', 'sharcTemporal', 'sharcTemporalTransparency', 'sharcConfidence', 'sigmaTemporal', 'sharcSigmaTemporal', 'localTemporal', 'localSigmaTemporal', 'sharcLocalTemporal', 'sharcLocalSigmaTemporal', 'splitLocalTemporal', 'splitLocalSigmaTemporal', 'sharcSplitLocalTemporal', 'sharcSplitLocalSigmaTemporal', 'splitLocalDirect', 'splitRestirInitial', 'splitRestirSpatial', 'indirectTemporal', 'sharcIndirectTemporal', 'vertexAssemble', 'vertexSkin', 'vertexWound', 'sparseCompact', 'sparseArgs', 'sheetTiles', 'plainComposition', 'plainCompositionTemporal', 'indirect', 'sharcIndirect', 'sheetLighting', 'sheetLightingTemporal', 'sharcSheetLighting', 'sharcSheetLightingTemporal', 'wavefrontStartTemporal', 'wavefrontTraceTemporal', 'wavefrontShadeTemporal', 'wavefrontFinishTemporal', 'sharcWavefrontStartTemporal', 'sharcWavefrontTraceTemporal', 'sharcWavefrontShadeTemporal', 'sharcWavefrontFinishTemporal', 'wavefrontTailTemporal', 'sharcWavefrontTailTemporal', 'wavefrontArgs', 'wavefrontShadowTemporal', 'sharcWavefrontShadowTemporal', 'wavefrontShadeDeferTemporal', 'sharcWavefrontShadeDeferTemporal', 'wavefrontSkyTemporal', 'sharcWavefrontSkyTemporal', 'wavefrontShadePlainTemporal', 'sharcWavefrontShadePlainTemporal', 'wavefrontShadeDeferPlainTemporal', 'sharcWavefrontShadeDeferPlainTemporal', 'wavefrontLightsTemporal', 'wavefrontPeelTemporal', 'cameraFog', 'frontComposition', 'frontCompositionTemporal', 'sharcXrEye')),
+    'raster': ('raster', 'vulkan1.1', ('vert', 'frag', 'haloMask', 'haloVert', 'haloBlur', 'haloComposite', 'maskWithin', 'maskOverlay', 'spriteVert', 'spriteFrag', 'skyComposite', 'infectedVert', 'infectedFrag', 'linearAdd')),
+    'pathtrace': ('trace', 'vulkan1.2', ('vert', 'frag', 'comp', 'temporal', 'transparency', 'temporalTransparency', 'frontGuides', 'psr', 'sharcPsr', 'psrShade', 'sharcPsrShade', 'regirPresample', 'causticTrace', 'causticResolve', 'volumeUpdate', 'orcaSparse', 'sharcOrcaSparse', 'singleTransparency', 'singleTemporalTransparency', 'sharcSingleTransparency', 'sharcSingleTemporalTransparency', 'confidence', 'gbufferVert', 'gbufferFrag', 'depthFrag', 'portalFrag', 'solidFrag', 'prepassFrag', 'testedFrag', 'sharcUpdate', 'sharcResolve', 'sharcQuery', 'sharcTransparency', 'sharcTemporal', 'sharcTemporalTransparency', 'sharcConfidence', 'sigmaTemporal', 'sharcSigmaTemporal', 'localTemporal', 'localSigmaTemporal', 'sharcLocalTemporal', 'sharcLocalSigmaTemporal', 'splitLocalTemporal', 'splitLocalSigmaTemporal', 'sharcSplitLocalTemporal', 'sharcSplitLocalSigmaTemporal', 'splitLocalDirect', 'splitRestirInitial', 'splitRestirSpatial', 'indirectTemporal', 'sharcIndirectTemporal', 'sharcIndirectFastTemporal', 'vertexAssemble', 'vertexSkin', 'vertexWound', 'sparseCompact', 'sparseArgs', 'sheetTiles', 'plainComposition', 'plainCompositionTemporal', 'indirect', 'sharcIndirect', 'sheetLighting', 'sheetLightingTemporal', 'sharcSheetLighting', 'sharcSheetLightingTemporal', 'wavefrontStartTemporal', 'wavefrontTraceTemporal', 'wavefrontShadeTemporal', 'wavefrontFinishTemporal', 'sharcWavefrontStartTemporal', 'sharcWavefrontTraceTemporal', 'sharcWavefrontShadeTemporal', 'sharcWavefrontFinishTemporal', 'wavefrontTailTemporal', 'sharcWavefrontTailTemporal', 'wavefrontArgs', 'wavefrontShadowTemporal', 'sharcWavefrontShadowTemporal', 'wavefrontShadeDeferTemporal', 'sharcWavefrontShadeDeferTemporal', 'wavefrontSkyTemporal', 'sharcWavefrontSkyTemporal', 'wavefrontShadePlainTemporal', 'sharcWavefrontShadePlainTemporal', 'wavefrontShadeDeferPlainTemporal', 'sharcWavefrontShadeDeferPlainTemporal', 'wavefrontLightsTemporal', 'wavefrontPeelTemporal', 'cameraFog', 'frontComposition', 'frontCompositionTemporal', 'sharcXrEye')),
     'denoise': ('denoise', 'vulkan1.2', ('comp', 'sigma', 'local', 'localSigma', 'splitLocal', 'splitLocalSigma')),
     'particles': ('particles', 'vulkan1.1', ('simulate', 'spawn', 'args', 'vert', 'frag', 'light', 'spawnTraced')),
 }
@@ -194,6 +195,7 @@ def defines_for(backend, stage, stages):
     if stage in ('sigma', 'sigmaTemporal', 'sharcSigmaTemporal'): defines += ['-DSIGMA_PASS=1']
     if stage in ('sigmaTemporal', 'sharcSigmaTemporal'): defines += ['-DTEMPORAL=1']
     if stage in ('indirectTemporal', 'sharcIndirectTemporal'): defines += ['-DTEMPORAL=1', '-DINDIRECT_PASS=1']
+    if stage == 'sharcIndirectFastTemporal': defines += ['-DTEMPORAL=1', '-DINDIRECT_PASS=1', '-DINDIRECT_FAST_PASS=1']
     if stage in ('indirect', 'sharcIndirect'): defines += ['-DINDIRECT_PASS=1']
     # The wavefront indirect pass's kernels (pathtrace.comp WAVEFRONT_PASS).
     for kernel, name in enumerate(('Start', 'Trace', 'Shade', 'Finish'), 1):
@@ -358,12 +360,6 @@ def defines_for(backend, stage, stages):
         # Convolution bloom (postfx/convolution.cpp): one source, a pass per stage.
         source = directory / 'convolution.comp'
         defines += ['-DCONV_PASS=' + str(CONVOLUTION_STAGES.index(stage))]
-    elif backend == 'postfx' and stage in FLARE_STAGES:
-        # Lens flares (postfx/lens_flare.cpp): one compute source, a pass per stage.
-        source = directory / 'lens_flare.comp'
-        defines += ['-DFLARE_PASS=' + str(FLARE_STAGES.index(stage))]
-    elif backend == 'postfx' and stage in FLARE_DRAWS:
-        source = directory / FLARE_DRAWS[stage]
     elif backend == 'postfx':
         source = directory / 'postfx.comp'
         defines += ['-DPOST_PASS=' + str(stages.index(stage))]
@@ -392,6 +388,10 @@ def defines_for(backend, stage, stages):
         # with sprite vertices, frame and sequence blending and soft depth.
         defines = ['-DSPRITE=1']
         source = directory / ('raster.vert' if stage == 'spriteVert' else 'raster.frag')
+    if backend == 'raster' and stage == 'linearAdd':
+        # REMIXAPI_SPRITE_LINEAR_ADD_EXT (raster/linear_add.cpp), with the
+        # halos' fullscreen triangle.
+        source = directory / 'linear_add.frag'
     if backend == 'raster' and stage.startswith('infected'):
         # remixapi_MaterialGradientMapEXT / remixapi_InstanceInfoWoundCutEXT
         # (raster/infected.cpp): the raster stages with the gradient
@@ -441,6 +441,17 @@ def _software_stages():
 
 
 _software_stages()
+
+# What spirv-opt does to a software twin: -O's passes within each function,
+# none that inlines. -O itself runs out of IDs and memory with the traversal
+# inlined at every query site, and the driver, which inlines them all, takes
+# twice as long over glslang's own output (docs/features/software-ray-query.md).
+SOFTWARE_PASSES = ['--eliminate-dead-functions', '--private-to-local', '--eliminate-local-single-block',
+                   '--eliminate-local-single-store', '--eliminate-dead-code-aggressive', '--scalar-replacement=100',
+                   '--convert-local-access-chains', '--eliminate-local-single-block', '--eliminate-local-single-store',
+                   '--ssa-rewrite', '--ccp', '--eliminate-dead-code-aggressive', '--eliminate-dead-branches',
+                   '--merge-blocks', '--simplify-instructions', '--redundancy-elimination', '--vector-dce',
+                   '--eliminate-dead-inserts', '--eliminate-dead-code-aggressive', '--compact-ids']
 
 
 def depfile_inputs(text):
@@ -530,18 +541,19 @@ def compile_stage(backend, stage, temporary, cache, identity, statistics, pool):
     peak = glslang(['--target-env', environment, *defines, '-I' + str(ROOT/'third_party/nrd/Shaders'),
                     '-I' + str(ROOT/'third_party/sharc/include'), str(source)], binary)
     optimization = None
-    # The software twins are not optimized: with the traversal inlined at each
-    # of the megakernel's query sites, spirv-opt -O runs out of IDs and memory.
+    # The software twins are optimized within their functions only: with the
+    # traversal inlined at each of the megakernel's query sites, spirv-opt -O
+    # runs out of IDs and memory.
     software = backend == 'pathtrace' and stage in SOFTWARE_STAGES
+    if OPTIMIZE and software:
+        optimization = SOFTWARE_PASSES
     if OPTIMIZE and not software and (backend in OPTIMIZED or backend in INLINED or (backend, stage) in INLINED_STAGES):
-        optimization = ['-O']
         if backend == 'pathtrace':
-            # Inlining combined material paths can exhaust temporary IDs even
-            # when dead-code removal leaves a small final module. Compact the
-            # result before validating it against the normal SPIR-V limits.
-            # The bound only has to hold -O's largest intermediate (its SSA
-            # rewrite takes about twenty IDs for each instruction it leaves).
-            optimization = ['--max-id-bound=268435456', '-O', '--compact-ids']
+            # Optimize per-function without exhaustive inlining so specialization
+            # constants prune dead code before driver inlining and codegen.
+            optimization = ['--max-id-bound=268435456', *PATHTRACE_O_PASSES, '--compact-ids']
+        else:
+            optimization = ['-O']
     recipe = f'{environment} {optimization} {"xz" if backend in OPTIMIZED else "words"}'
     name = stage_cache.key(identity, recipe, binary.read_bytes())
     cached = cache.get(name)
@@ -554,7 +566,7 @@ def compile_stage(backend, stage, temporary, cache, identity, statistics, pool):
         runs = optimization_runs(backend, optimization)
         for i, flags in enumerate(runs):
             optimized = binary.with_suffix(f'.opt{i}.spv')
-            used = pool.run(estimate_segment(backend, stage, statistics, i, len(runs)),
+            used = pool.run(2**30 if software else estimate_segment(backend, stage, statistics, i, len(runs)),
                             ['spirv-opt', *flags, '--target-env=' + environment, str(binary), '-o', str(optimized)])
             segments.append(used)
             binary = optimized
@@ -595,8 +607,7 @@ def estimate_segment(backend, stage, statistics, index, count):
     if largest:
         return margin(largest[index])
     if backend in OPTIMIZED:
-        # The largest stage's (temporal): its segments' peaks, or 11 GB in one run.
-        return (4, 11, 1, 7, 1)[index] * 2**30 if count == len(O_SEGMENTS) else 12 * 2**30
+        return 512 * 2**20
     return 3 * 2**30
 
 

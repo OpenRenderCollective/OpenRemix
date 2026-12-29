@@ -1,4 +1,5 @@
 #include "runtime/prepared.h"
+#include "runtime/window_size.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,6 +17,7 @@
 namespace {
   void require(bool value, const char *message) {
     if (!value) {
+      std::fflush(stdout);
       std::fprintf(stderr, "%s\n", message);
       std::exit(1);
     }
@@ -36,14 +38,12 @@ int main(int argc, char **argv) {
   ok(remixapi_InitializeLibrary(&initialize, &api));
   remixapi_StartupInfo startup{};
   startup.sType = REMIXAPI_STRUCT_TYPE_STARTUP_INFO;
-#ifndef _WIN32
-  startup.windowWidth = benchmark ? 960 : 256;
-  startup.windowHeight = benchmark ? 540 : 128;
-#endif
+  remix::test::windowSize(startup, benchmark ? 960 : 256, benchmark ? 540 : 128);
   ok(api.Startup(&startup));
   // These fixtures measure the unexposed lighting/display contract.
   ok(api.SetConfigVariable("rtx.native.pathtrace.autoExposure", "0"));
   ok(api.SetConfigVariable("rtx.native.pathtrace.bloom", "0"));
+  ok(api.SetConfigVariable("rtx.native.pathtrace.prism", "0"));
   remixapi_BackendCapabilitiesEXT caps{};
   caps.structSize = sizeof(caps);
   ok(remixapi_GetBackendCapabilitiesEXT(&caps));

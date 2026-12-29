@@ -44,7 +44,7 @@ if notice.exists():
     for line in notice.read_text(encoding='utf-8').splitlines():
         assert line.strip() in notices, 'ThirdPartyLicenses.txt lacks NUMOS NOTICE line: ' + line
 required_exports = (root / 'tests/abi/exports.txt').read_text().splitlines()
-required_exports += ['remixapi_GetReconstructionDiagnosticsEXT', 'remixapi_InstanceBackdropSupportedEXT', 'remixapi_SpriteLitSupportedEXT', 'remixapi_MaterialColorModulationSupportedEXT', 'remixapi_GetBackendCapabilitiesEXT', 'remixapi_GetTracingStatisticsEXT', 'remixapi_GetFramePerformanceEXT', 'remixapi_GetFrameBreakdownEXT', 'remixapi_GetGpuPassTimingsEXT',
+required_exports += ['remixapi_GetReconstructionDiagnosticsEXT', 'remixapi_InstanceBackdropSupportedEXT', 'remixapi_SpriteLitSupportedEXT', 'remixapi_SpriteLinearAddSupportedEXT', 'remixapi_MaterialColorModulationSupportedEXT', 'remixapi_GetBackendCapabilitiesEXT', 'remixapi_GetTracingStatisticsEXT', 'remixapi_GetFramePerformanceEXT', 'remixapi_GetFrameBreakdownEXT', 'remixapi_GetGpuPassTimingsEXT',
              'remixapi_GetLocalLightGuidingStatisticsEXT', 'remixapi_GetLocalLightStatisticsEXT',
              'remixapi_GetLocalLightSetStatisticsEXT', 'remixapi_GetCameraCullingStatisticsEXT',
              'remixapi_GetShadowStatisticsEXT', 'remixapi_GetSharcStatisticsEXT',
@@ -56,7 +56,7 @@ required_exports += ['remixapi_AddSceneInstancesEXT', 'remixapi_SetSceneInstance
              'remixapi_RemoveSceneInstancesEXT', 'remixapi_DrawSceneInstancesEXT']
 required_exports += ['remixapi_UpdateTextureEXT', 'remixapi_GetTextureStatisticsEXT', 'remixapi_UpdateMeshVerticesEXT',
              'remixapi_ReadPresentedImageEXT', 'remixapi_DrawVolumeShaftsEXT']
-required_exports += ['remixapi_GetRayPortalCapabilities']
+required_exports += ['remixapi_GetRayPortalCapabilities', 'remixapi_SetTextureReaderEXT']
 required_exports += ['remixapi_XrIsActiveEXT', 'remixapi_XrGetHandlesEXT', 'remixapi_XrClaimSessionEXT', 'remixapi_XrBeginFrameEXT',
              'remixapi_XrSetUnitsPerMeterEXT', 'remixapi_XrRecenterEXT', 'remixapi_XrSetUiLayerEXT']
 required_exports += ['remixapi_CreateParticleEmitterEXT', 'remixapi_UpdateParticleEmitterEXT',

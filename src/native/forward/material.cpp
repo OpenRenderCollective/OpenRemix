@@ -83,7 +83,7 @@ namespace remix::forward {
     data.maps[0] = uint32_t(bool(m.roughnessTexture)) | uint32_t(bool(m.metallicTexture)) << 1 |
                    uint32_t(bool(m.normalTexture)) << 2 | uint32_t(bool(m.emissionTexture)) << 3;
     const auto encoded = [](const std::shared_ptr<scene::Texture> &texture) {
-      return texture && texture->pixels.srgb && texture->pixels.hdrMips.empty();
+      return texture && texture->pixels.srgb && !texture->pixels.isHdr();
     };
     data.maps[0] |= uint32_t(encoded(m.texture)) << 5 | uint32_t(encoded(m.emissionTexture)) << 6 |
                     uint32_t(!m.pbr || m.suppressDirectSpecular) << 7;

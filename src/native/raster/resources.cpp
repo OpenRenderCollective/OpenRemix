@@ -284,7 +284,27 @@ namespace remix {
           .first->second;
     if (source->pixels.compressed)
       return compressedTexture(source, command);
-    return textures.emplace(source.get(), uploadPixels(source, source->pixels, command, 0)).first->second;
+    // A linear data map of an sRGB uncompressed texture (dataTexturePath) shares
+    // the source's image with srgb=false: no second CPU or GPU copy.
+    if (const auto &base = source->encodedSource; base && !base->pixels.compressed && !source->dynamic) {
+      auto &baseGpu = texture(base, command);
+      if (!source->updates && !scene::retainCompressedUploads.load(std::memory_order_relaxed))
+        scene::releaseUncompressedPixels(*source);
+      TextureGpu alias{source, nullptr, baseGpu.view};
+      alias.srgb = false;
+      return textures.emplace(source.get(), std::move(alias)).first->second;
+    }
+    if (source->pixels.mips.empty() && !source->pixels.preview.empty()) {
+      Pixels preview = {source->pixels.previewWidth, source->pixels.previewHeight, source->pixels.srgb,
+                        {source->pixels.preview}};
+      if (!source->pixels.hdrPreview.empty())
+        preview.hdrMips = {source->pixels.hdrPreview};
+      return textures.emplace(source.get(), uploadPixels(source, preview, command, 0)).first->second;
+    }
+    auto uploaded = uploadPixels(source, source->pixels, command, 0);
+    if (!source->dynamic && !source->updates && !scene::retainCompressedUploads.load(std::memory_order_relaxed))
+      scene::releaseUncompressedPixels(*source);
+    return textures.emplace(source.get(), std::move(uploaded)).first->second;
   }
 
   uint32_t RasterRenderer::Gpu::textureMipSkip(uint32_t width, uint32_t height, uint32_t levels) const {
@@ -399,8 +419,11 @@ namespace remix {
     const VkImageCreateFlags flags = 0;
     // Kept for USD captures while scene::retainCompressedUploads is set.
     auto release = [&] {
+      if (c.hasAlpha && c.cutoutAlpha == 2 && !c.alphaLevelsBuilt)
+        populateCompressedAlphaLevels(c, p.width, p.height);
       if (!scene::retainCompressedUploads.load(std::memory_order_relaxed))
         std::vector<uint8_t>().swap(c.upload);
+      source->cpuBytesCached.store(source->pixels.cpuBytes(), std::memory_order_relaxed);
     };
     const VkFormat format = textureCompression ? blockFormat(c.format) : VK_FORMAT_UNDEFINED;
     if (c.upload.empty() || format == VK_FORMAT_UNDEFINED) {

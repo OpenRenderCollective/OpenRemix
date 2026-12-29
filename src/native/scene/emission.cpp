@@ -487,15 +487,20 @@ namespace remix::scene {
         Map map;
         if (!texture)
           return map;
+        if (texture->encodedSource && !texture->pixels.compressed && texture->pixels.mips.empty() &&
+            texture->pixels.preview.empty())
+          texture = texture->encodedSource.get();
         const auto &p = texture->pixels;
         const auto *compressed = p.compressed.get();
-        map.width = compressed ? compressed->previewWidth : p.width;
-        map.height = compressed ? compressed->previewHeight : p.height;
-        map.texels = compressed       ? (compressed->preview.empty() ? nullptr : compressed->preview.data())
-                     : p.mips.empty() ? nullptr
-                                      : p.mips[0].data();
+        const bool usePreview = !compressed && p.mips.empty();
+        map.width = compressed ? compressed->previewWidth : usePreview ? p.previewWidth : p.width;
+        map.height = compressed ? compressed->previewHeight : usePreview ? p.previewHeight : p.height;
+        map.texels = compressed ? (compressed->preview.empty() ? nullptr : compressed->preview.data())
+                     : usePreview ? (p.preview.empty() ? nullptr : p.preview.data())
+                                  : p.mips[0].data();
         map.hdrTexels = compressed ? (compressed->hdrPreview.empty() ? nullptr : compressed->hdrPreview.data())
-                                   : (p.hdrMips.empty() ? nullptr : p.hdrMips[0].data());
+                        : usePreview ? (p.hdrPreview.empty() ? nullptr : p.hdrPreview.data())
+                                     : (p.hdrMips.empty() ? nullptr : p.hdrMips[0].data());
         map.channels = &linearChannels[p.srgb];
         return map;
       };
@@ -715,13 +720,16 @@ namespace remix::scene {
       return mean;
     const auto &p = texture.pixels;
     const auto *compressed = p.compressed.get();
+    const bool usePreview = !compressed && p.mips.empty();
     const size_t texels =
-        size_t(compressed ? compressed->previewWidth : p.width) * (compressed ? compressed->previewHeight : p.height);
-    const uint8_t *bytes = compressed       ? (compressed->preview.empty() ? nullptr : compressed->preview.data())
-                           : p.mips.empty() ? nullptr
-                                            : p.mips[0].data();
+        size_t(compressed ? compressed->previewWidth : usePreview ? p.previewWidth : p.width) *
+        (compressed ? compressed->previewHeight : usePreview ? p.previewHeight : p.height);
+    const uint8_t *bytes = compressed ? (compressed->preview.empty() ? nullptr : compressed->preview.data())
+                           : usePreview ? (p.preview.empty() ? nullptr : p.preview.data())
+                                        : p.mips[0].data();
     const float *floats = compressed ? (compressed->hdrPreview.empty() ? nullptr : compressed->hdrPreview.data())
-                                     : (p.hdrMips.empty() ? nullptr : p.hdrMips[0].data());
+                          : usePreview ? (p.hdrPreview.empty() ? nullptr : p.hdrPreview.data())
+                                       : (p.hdrMips.empty() ? nullptr : p.hdrMips[0].data());
     if (!texels || (!bytes && !floats))
       return mean;
     const auto &linear = linearChannels[p.srgb];

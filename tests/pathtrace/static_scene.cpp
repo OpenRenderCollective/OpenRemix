@@ -1143,7 +1143,94 @@ void shellTables() {
   require(first && marked == 12 && ready == 6, "Shell test: scenario coverage");
 }
 
+// Caller-identified static retained instances (InstanceIdentityEXT + STATIC_EXT,
+// as SourcePT submits a map's BSP groups and static props) join the persistent
+// static set and stay output-identical through transforms, identity changes,
+// visibility, duplicate caller IDs, and transient mesh churn.
+void callerIdentities() {
+  NativeResources r;
+  const auto matA = material(r, 0x810, 1, 0, 0);
+  const auto matB = material(r, 0x811, 0, 1, 0);
+  const auto meshA = twoSurfaces(r, 0x820, matA, matB);
+  const auto meshB = quad(r, 0x821, matB, 2);
+  auto makeInfo = [](remixapi_MeshHandle mesh, remixapi_InstanceIdentityEXT &id, float x) {
+    auto info = placed(mesh, x);
+    info.pNext = &id;
+    return info;
+  };
+  remixapi_InstanceIdentityEXT id1{};
+  id1.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+  id1.instanceId = 0x1001;
+  id1.classification = REMIXAPI_INSTANCE_STATIC_EXT;
+  id1.rasterVisible = 1;
+  const uint64_t h1 = r.createRetained(makeInfo(meshA, id1, 0));
+
+  remixapi_InstanceIdentityEXT id2 = id1;
+  id2.instanceId = 0x1002;
+  const uint64_t h2 = r.createRetained(makeInfo(meshB, id2, 4));
+
+  // A second retained entry sharing id2 (dropped as duplicate while visible).
+  remixapi_InstanceIdentityEXT idDup = id2;
+  r.createRetained(makeInfo(meshB, idDup, 8));
+
+  // A caller-identified dynamic retained entry stays out of the static set.
+  remixapi_InstanceIdentityEXT idDyn = id1;
+  idDyn.instanceId = 0x1003;
+  idDyn.classification = REMIXAPI_INSTANCE_DYNAMIC_EXT;
+  r.createRetained(makeInfo(meshB, idDyn, 12));
+
+  r.setPersistentStatic(true);
+  Pipeline kept, rebuilt;
+  kept.persistent = true;
+  uint64_t reused = 0, unitFrames = 0;
+  for (int frame = 0; frame < 10; ++frame) {
+    // Transient mesh churn every frame must not perturb retained state.
+    const auto temp = quad(r, 0x9000 + uint64_t(frame), matA, float(frame));
+    r.drawInstance(placed(temp, float(frame) + 20));
+    r.destroyMesh(temp);
+    if (frame == 3) {
+      // Transform update on a caller-identified static retained instance.
+      remixapi_SceneInstanceChangeEXT change{};
+      change.instance = h1;
+      change.fields = REMIXAPI_SCENE_INSTANCE_TRANSFORM_EXT;
+      change.transform.matrix[0][0] = change.transform.matrix[1][1] = change.transform.matrix[2][2] = 1;
+      change.transform.matrix[0][3] = 3;
+      r.updateRetained(&change, 1);
+    } else if (frame == 5) {
+      // Identity change on an existing handle via re-description.
+      remixapi_InstanceIdentityEXT id{};
+      id.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+      id.instanceId = 0x2001;
+      id.classification = REMIXAPI_INSTANCE_STATIC_EXT;
+      id.rasterVisible = 1;
+      auto info = placed(meshA, 3);
+      info.pNext = &id;
+      r.updateRetained(h1, info);
+    } else if (frame == 7) {
+      // Hide h2 so hDup (same caller ID) becomes the active static member.
+      remixapi_SceneInstanceChangeEXT change{};
+      change.instance = h2;
+      change.fields = REMIXAPI_SCENE_INSTANCE_VISIBLE_EXT;
+      change.visible = 0;
+      r.updateRetained(&change, 1);
+    }
+    r.drawRetained(nullptr);
+    kept.prepare(r);
+    r.expandStatic();
+    rebuilt.prepare(r);
+    compare(kept, rebuilt, 2000 + frame);
+    require(kept.frame.staticUnits, "Caller-identity static set was not active");
+    unitFrames += kept.frame.staticUnits;
+    reused += kept.tables.statistics().staticReused;
+    kept.commit();
+    rebuilt.commit();
+    r.finishFrame();
+  }
+  require(unitFrames == 10 && reused > 0, "Caller-identity static set did not reuse surfaces");
+}
+
 int main() {
+  callerIdentities();
   shellTables();
   normalAnimation();
   textureMotion();

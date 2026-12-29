@@ -85,7 +85,11 @@ namespace remix {
     // The target is UNORM: fixed-function blending operates on what is
     // written. encodeOutput: draws write display values (gamma 2.2, the
     // swapchain's); otherwise linear ones.
-    void configureTarget(VkRenderPass pass, VkExtent2D extent, bool encodeOutput = false);
+    // copyable: the target's format when its image can be a transfer source,
+    // which LINEAR_ADD sprites need (linearAdds); UNDEFINED: they are blended
+    // as any others.
+    void configureTarget(VkRenderPass pass, VkExtent2D extent, bool encodeOutput = false,
+                         VkFormat copyable = VK_FORMAT_UNDEFINED);
     void setSkyTarget(VkRenderPass pass);
     void destroyTarget(); // Caller has completed all submitted work.
     void shutdownGpu();
@@ -102,10 +106,21 @@ namespace remix {
     // masked overlays, the commands before (1) or from (2) the coverage passes.
     void record(VkCommandBuffer command, bool skyOnly = false, bool skipSky = false, const float *skyJitter = nullptr,
                 VkExtent2D skyExtent = {}, int firstLayer = 0, int lastLayer = 3,
-                int part = 0); // Inside render pass, before ImGui.
+                int part = 0, // Inside render pass, before ImGui.
+                bool linearApart = false);
 
-    // Whether the last prepare() made draws of these layers.
-    bool hasDraws(int firstLayer, int lastLayer) const;
+    // Additive sprites blended in linear light (REMIXAPI_SPRITE_LINEAR_ADD_EXT)
+    // over a target of display values. linearAdds: the last prepare() has some
+    // in the layer (1 or 2) ready to be drawn so. Such a frame passes
+    // linearApart to record() for that layer, which leaves them out; after
+    // the layer it leaves the target pass (its colour and depth stored), calls
+    // recordLinearLight (its own pass and a copy of the target, which is in
+    // `layout` before and after), re-enters a pass that loads both and calls
+    // recordLinearComposite. record() without linearApart (another eye's
+    // frame) blends them as any others.
+    bool linearAdds(int layer) const;
+    void recordLinearLight(VkCommandBuffer command, int layer, VkImage target, VkImageLayout layout);
+    void recordLinearComposite(VkCommandBuffer command, int layer);
 
     // Masked overlays (remixapi_InstanceInfoMaskEXT, masked UI commands).
     // maskRuns: coverage passes the last prepare() made; zero when the frame
@@ -193,6 +208,9 @@ namespace remix {
 
   private:
     bool m_clipCorrected = false;
+    enum class Sprites { All, NotLinear, Linear }; // of the LINEAR_ADD ones
+    void recordCommands(VkCommandBuffer command, bool skyOnly, bool skipSky, const float *skyJitter,
+                        VkExtent2D skyExtent, int firstLayer, int lastLayer, int part, Sprites sprites);
     struct Gpu;
     std::unique_ptr<Gpu> m_gpu;
     Profile m_profile, m_completedProfile, m_worstProfile;

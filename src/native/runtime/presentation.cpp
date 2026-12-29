@@ -20,6 +20,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include "platform/frame_commands.h"
 #include "platform/timing.h"
 #include "runtime/frame_snapshot.h"
 #include "runtime/runtime.h"
@@ -368,6 +369,21 @@ namespace remix {
     if (thread.joinable())
       thread.join();
     stop = false;
+  }
+
+  // A frame's fence that does not signal within its bounded wait: where the
+  // GPU is in it, once a stall (rtx.native.gpuPassTimers).
+  void RemixNativeRuntime::logStall() {
+    if (m_stalled)
+      return;
+    m_stalled = true;
+    for (uint32_t i = 0; i < m_frameCount; ++i) {
+      const auto &frame = m_frames[(m_frameIndex + i) % m_frameCount];
+      const auto where = m_gpuTimers.stalled((m_frameIndex + i) % m_frameCount);
+      SDL_Log("OpenRemix GPU stall: frame slot %u, fence %s: %s", (m_frameIndex + i) % m_frameCount,
+              vkGetFenceStatus(m_device, frame.fence) == VK_SUCCESS ? "signaled" : "pending",
+              where.empty() ? "no pass timers" : where.c_str());
+    }
   }
 
   void RemixNativeRuntime::latencySleep() {
@@ -726,12 +742,15 @@ namespace remix {
       VkResult result = measured(p.fenceMilliseconds, [&] {
         return vkWaitForFences(m_device, 1, &m_frames[m_frameIndex].fence, VK_TRUE, 1000000000);
       });
-      if (result == VK_TIMEOUT)
+      if (result == VK_TIMEOUT) {
+        logStall();
         return;
+      }
       if (result != VK_SUCCESS) {
         fail(result);
         return;
       }
+      m_stalled = false;
       setupTime.start();
       m_frames[m_frameIndex].snapshot.reset();
       frame.selectFrame(m_frameIndex);
@@ -979,11 +998,13 @@ namespace remix {
         return vkWaitForFences(m_device, 1, &m_frames[m_frameIndex].fence, VK_TRUE, 1000000000);
       });
       if (result == VK_TIMEOUT) {
+        logStall();
         return m_headless ? fail(result) : REMIXAPI_ERROR_CODE_SUCCESS;
       }
       if (result != VK_SUCCESS) {
         return fail(result);
       }
+      m_stalled = false;
       setupTime.start();
       m_frames[m_frameIndex].snapshot.reset();
       m_raster.selectFrame(m_frameIndex);
@@ -1505,7 +1526,7 @@ namespace remix {
     }
     const VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        .flags = gpu::frameCommandUsage,
     };
     result = vkBeginCommandBuffer(buffer, &begin);
     if (result != VK_SUCCESS) {
@@ -1552,7 +1573,8 @@ namespace remix {
                      forwardDrawOwner(m_forward.get()));
       breakdown.rasterPrepareMilliseconds = 1; // Replaced by the raster profile.
     }
-    if (m_pathTracer && !m_loading) {
+    const bool sceneEnabled = m_profiles.current().sceneEnabled;
+    if (m_pathTracer && !m_loading && sceneEnabled) {
       // A newly enabled tracer did not exist during CPU preparation.
       std::optional<scene::TraceFrame> prepared;
       if (!traceScene) {
@@ -1584,7 +1606,7 @@ namespace remix {
       m_pathTracer->setSurfacePaint(std::move(paint));
       m_pathTracer->prepare(buffer, raster, m_traceOptions, *traceScene);
     }
-    if (m_forward && !m_loading) {
+    if (m_forward && !m_loading && sceneEnabled) {
       gpu::GpuScope scope(buffer, "Forward+ lighting and shadows", m_swapchainExtent);
       m_forward->prepare(buffer, raster);
     }
@@ -1680,13 +1702,12 @@ namespace remix {
       const bool xrResolve = xrResolving();
       // Particles draw between the world and the view model (with frame
       // generation, after the frame it takes, as the UI).
-      // Lens flares are the camera's: over whatever is drawn onto the traced
-      // image, under the HUD. The composite leaves them out of such a frame
-      // (and of neural uplift's, which may keep its image for later frames).
-      const bool lensFlare = !m_loading && m_pathTracer && m_snapshotSupported &&
-                             (halos || particles || m_traceOptions.neuralUplift || raster.hasDraws(1, 2)) &&
-                             m_pathTracer->postProcessing().deferLensFlare(m_renderPass, targetFormat);
-      const bool split = halos || masks || hudless || particles || rasterSky || xrResolve || lensFlare;
+      // Additive sprites blended in linear light (REMIXAPI_SPRITE_LINEAR_ADD_EXT)
+      // follow their layer, around the passes that sum and add them.
+      const bool linear = !m_loading && sceneEnabled;
+      const bool linearWorld = linear && raster.linearAdds(1), linearViewModel = linear && raster.linearAdds(2);
+      const bool split = halos || masks || hudless || particles || rasterSky || xrResolve || linearWorld ||
+                         linearViewModel;
       // The host's screen-space passes (remixapi_HostPassEXT) take the frame,
       // view model included, between render passes before its UI layer.
       const bool hostPasses = !m_loading && m_snapshotSupported && m_hostPasses.pending();
@@ -1694,6 +1715,15 @@ namespace remix {
       const bool hudApart = hostPasses || hdr;
       const int sceneLayers = split ? 1 : hudApart ? 2 : 3;
       const bool skipSky = m_pathTracer != nullptr || m_forward != nullptr || rasterSkyHides;
+      auto addLinear = [&](int layer) {
+        gpu::GpuScope linearTime(buffer, "Raster overlay (linear additive)", m_swapchainExtent);
+        // The scene's depth stays in the target's depth attachment.
+        vkCmdEndRenderPass(buffer);
+        raster.recordLinearLight(buffer, layer, target, layout);
+        pass.renderPass = m_resumePass;
+        vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+        raster.recordLinearComposite(buffer, layer);
+      };
       auto recordHostPasses = [&] {
         gpu::GpuScope hostTime(buffer, "Host passes", m_swapchainExtent);
         // The scene's depth stays in the target's depth attachment.
@@ -1770,8 +1800,8 @@ namespace remix {
           raster.setSpriteLighting(sprites);
         }
         gpu::GpuScope overlay(buffer, "Raster overlay (HUD, effects)", m_swapchainExtent);
-        raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
-      } else if (!m_loading && m_forward) {
+        raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
+      } else if (!m_loading && sceneEnabled && m_forward) {
         m_forward->setDisplayOutput(displayOutput());
         m_forward->background(buffer);
         raster.record(buffer, true);
@@ -1782,12 +1812,15 @@ namespace remix {
           pass.renderPass = m_resumePass;
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
-        raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
-      } else if (!m_loading) {
-        raster.record(buffer, false, rasterSkyHides, nullptr, {}, 0, sceneLayers, masks ? 1 : 0);
+        raster.record(buffer, false, true, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
+      } else if (!m_loading && sceneEnabled) {
+        raster.record(buffer, false, rasterSkyHides, nullptr, {}, 0, sceneLayers, masks ? 1 : 0, linearWorld);
         scope.close();
         if (rasterSky)
           compositeRasterSky(buffer, raster, pass);
+      } else if (!m_loading && !split && !hudless && !hudApart && !xrResolve) {
+        // Scene disabled (rtx.native.scene.enabled = 0): keep drawing the HUD / main menu layer.
+        drawUiLayer([&] { raster.record(buffer, false, true, nullptr, {}, 3, 3); });
       }
       scope.close();
       if (masks) {
@@ -1800,8 +1833,10 @@ namespace remix {
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
         gpu::GpuScope overlay(buffer, "Raster overlay (masked effects)", m_swapchainExtent);
-        raster.record(buffer, false, skipSky, nullptr, {}, 0, 1, 2);
+        raster.record(buffer, false, skipSky, nullptr, {}, 0, 1, 2, linearWorld);
       }
+      if (linearWorld)
+        addLinear(1);
       if (halos) {
         {
           gpu::GpuScope haloTime(buffer, "Halo outlines (mask, blur, composite)", m_swapchainExtent);
@@ -1817,23 +1852,16 @@ namespace remix {
       }
       if (particles && !hudless)
         drawParticles(buffer, pass);
-      if (split && !hudless && !hudApart && !xrResolve && !lensFlare) {
+      if (split && !hudless && !hudApart && !xrResolve && !linearViewModel) {
         gpu::GpuScope overlay(buffer, "Raster overlay (view model, HUD)", m_swapchainExtent);
         raster.record(buffer, false, true, nullptr, {}, 2, 3);
       } else if (split) {
         {
           gpu::GpuScope overlay(buffer, "Raster overlay (view model)", m_swapchainExtent);
-          raster.record(buffer, false, true, nullptr, {}, 2, 2);
+          raster.record(buffer, false, true, nullptr, {}, 2, 2, 0, linearViewModel);
         }
-        if (lensFlare) {
-          gpu::GpuScope flareTime(buffer, "Lens flare over raster", m_swapchainExtent);
-          // The scene's depth stays in the target's depth attachment.
-          vkCmdEndRenderPass(buffer);
-          m_pathTracer->postProcessing().captureLensFlareTarget(buffer, target, layout);
-          pass.renderPass = m_resumePass;
-          vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
-          m_pathTracer->postProcessing().drawLensFlare(buffer, displayOutput());
-        }
+        if (linearViewModel)
+          addLinear(2);
         if (xrResolve) {
           // The scene's depth stays in the target's depth attachment.
           vkCmdEndRenderPass(buffer);

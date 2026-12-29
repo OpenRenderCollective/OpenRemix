@@ -163,6 +163,7 @@ namespace remix::scene {
       uint32_t level = 0;
       std::string packed;
       std::array<uint64_t, 4> counts{};
+      uint64_t bakedFrame = 0;
     };
     // A blended layer's baked triangles (Draw::blendedCoverage) by texture
     // coordinates and vertex alpha, for one texture, cache key and level.
@@ -177,6 +178,12 @@ namespace remix::scene {
       // whether it did.
       std::chrono::steady_clock::time_point deadline{};
       bool cut = false;
+      // Scrolling-UV transient meshes change vertex UVs every frame, so their
+      // triangles never repeat across frames. Once misses span several frames
+      // with almost no reuse, stop baking this layer synchronously.
+      uint64_t hits = 0, misses = 0, lastMissFrame = 0;
+      uint32_t missFrames = 0;
+      bool scrolling = false;
     };
     // The frame's time for baking layers (layerBudgetMs a frame, from
     // collectMicromaps()). A triangle of a layer takes milliseconds at the
@@ -186,6 +193,7 @@ namespace remix::scene {
     // time it is drawn.
     static constexpr double layerBudgetMs = 1.5;
     double layerBudgetLeft = layerBudgetMs;
+    uint64_t layerFrame = 0;
     // By texture as well: the key holds a texture's size, not which it is, and
     // decals of several textures of one size each emptied the others' memo,
     // every one of them baked anew each time it was drawn.
@@ -196,7 +204,7 @@ namespace remix::scene {
                                                                const Draw &draw, const std::array<float, 4> &uv,
                                                                const OpacityPartition &partition,
                                                                const TextureEntries *texture, bool usesTexture,
-                                                               LayerMemo *memo = nullptr);
+                                                               LayerMemo *memo = nullptr, uint64_t frameIndex = 0);
     struct Baker;
     std::shared_ptr<Baker> baker; // setAsyncMicromaps
     // Returns the epoch the bake was queued in (Entry::bakeEpoch).

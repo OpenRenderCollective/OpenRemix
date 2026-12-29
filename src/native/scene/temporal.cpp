@@ -99,6 +99,16 @@ namespace remix::scene {
     }
     add(m.scrollLayers);
     add(m.scroll);
+    if (m.normalFlow) {
+      const auto &f = *m.normalFlow;
+      add(f.transform);
+      add(f.noiseScale);
+      add(f.rate);
+      add(f.distance);
+      add(f.strength);
+      add(f.flow->fingerprint());
+      add(f.noise->fingerprint());
+    }
     add(m.refractiveIndex);
     add(m.transmittanceDistance);
     add(m.fogBody);

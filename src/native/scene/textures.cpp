@@ -36,10 +36,24 @@ namespace remix {
       bool known = false;
       if (dynamic || !texels) {
       } else if (const auto &c = pixels.compressed) {
-        if (c->transparent.empty()) {
+        if (c->cutoutAlpha && !cutoutTrace()) {
+          cutoutAlpha = c->cutoutAlpha;
+          return cutoutAlpha == 2;
+        }
+        if (!c->hasAlpha) {
           // Every texel is opaque.
           known = true;
           covering = texels;
+        } else if (c->cutoutAlpha && !c->alphaLevelsBuilt) {
+          // Already classified in compressTexture without retaining alphaBlocks/alphaLevels.
+          cutoutAlpha = c->cutoutAlpha;
+          if (auto *trace = cutoutTrace()) {
+            std::fprintf(trace, "texture %016llx %ux%u compressed: %s (precomputed)\n",
+                         static_cast<unsigned long long>(getHash()), pixels.width, pixels.height,
+                         cutoutAlpha == 2 ? "cutout" : "not a cutout");
+            std::fflush(trace);
+          }
+          return cutoutAlpha == 2;
         } else if (c->alphaBlocks.size() == size_t(wide) * tall && c->alphaLevels.size() == c->alphaBlocks.size()) {
           known = true;
           for (size_t block = 0; block < c->alphaBlocks.size(); ++block) {
@@ -165,6 +179,8 @@ namespace remix {
     texture->pixels = loadTexture(normalized);
     generateMips(texture->pixels);
     texture->hash = texture->fingerprint();
+    (void)texture->cutout();
+    texture->cpuBytesCached.store(texture->pixels.cpuBytes(), std::memory_order_relaxed);
     m_paths[normalized] = texture;
     return texture;
   }
@@ -178,10 +194,35 @@ namespace remix {
     if (auto linear = source->linear.lock())
       return linear;
     auto linear = std::make_shared<Texture>();
-    linear->pixels = source->pixels;
+    {
+      std::lock_guard lock(uncompressedPixelsMutex());
+      if (source->pixels.compressed || !source->pixels.released) {
+        linear->pixels = source->pixels;
+      } else {
+        // Source already released its CPU mips after GPU upload: share the
+        // GPU image through encodedSource without deep-copying empty mips.
+        linear->pixels.width = source->pixels.width;
+        linear->pixels.height = source->pixels.height;
+        linear->pixels.twoChannel = source->pixels.twoChannel;
+        linear->pixels.mipLevels = source->pixels.levels();
+        linear->pixels.hdr = source->pixels.isHdr();
+        linear->pixels.released = true;
+        linear->pixels.hasAlpha = source->pixels.hasAlpha;
+        linear->pixels.previewWidth = source->pixels.previewWidth;
+        linear->pixels.previewHeight = source->pixels.previewHeight;
+        linear->pixels.preview = source->pixels.preview;
+        linear->pixels.hdrPreview = source->pixels.hdrPreview;
+        linear->pixels.alphaTexels = source->pixels.alphaTexels;
+      }
+    }
     linear->pixels.srgb = false; // Data maps store values, not sRGB colors.
     linear->encodedSource = source;
     linear->hash = source->hash;
+    if (linear->pixels.released)
+      linear->contentHash = hashBytes(&linear->pixels.srgb, sizeof(bool), source->fingerprint()) | 1;
+    linear->cutoutAlpha = source->cutoutAlpha;
+    linear->zeroRgbCache = source->zeroRgbCache;
+    linear->cpuBytesCached.store(linear->pixels.cpuBytes(), std::memory_order_relaxed);
     source->linear = linear;
     return linear;
   }
@@ -249,6 +290,7 @@ namespace remix {
       const uint64_t identity[] = {0x64796e616d696374ull, serial.fetch_add(1) + 1};
       texture->contentHash = hashBytes(identity, sizeof(identity)) | 1;
       texture->hash = info.hash;
+      texture->cpuBytesCached.store(texture->pixels.cpuBytes(), std::memory_order_relaxed);
       m_textures[info.hash] = std::move(texture);
       textureCounters.texturesCreated.fetch_add(1, std::memory_order_relaxed);
       handle = reinterpret_cast<remixapi_TextureHandle>(uintptr_t(info.hash));
@@ -280,6 +322,11 @@ namespace remix {
     auto texture = std::make_shared<Texture>();
     texture->pixels = std::move(pixels);
     texture->hash = hash;
+    // Precompute immutable fingerprint & cutout before publishing so later
+    // resubmissions never touch mips that the render thread may have released.
+    const uint64_t fp = texture->fingerprint();
+    (void)texture->cutout();
+    texture->cpuBytesCached.store(texture->pixels.cpuBytes(), std::memory_order_relaxed);
     // Identical compressed resubmissions keep their uploaded image. The block
     // hash stands in for the released payload.
     auto sameCompressed = [](const Pixels &a, const Pixels &b) {
@@ -295,8 +342,9 @@ namespace remix {
         previous->second->pixels.height != texture->pixels.height ||
         previous->second->pixels.srgb != texture->pixels.srgb ||
         previous->second->pixels.twoChannel != texture->pixels.twoChannel ||
-        previous->second->pixels.mips != texture->pixels.mips ||
-        previous->second->pixels.hdrMips != texture->pixels.hdrMips ||
+        previous->second->pixels.levels() != texture->pixels.levels() ||
+        previous->second->pixels.isHdr() != texture->pixels.isHdr() ||
+        previous->second->fingerprint() != fp ||
         !sameCompressed(previous->second->pixels, texture->pixels)) {
       m_textures[hash] = std::move(texture);
       textureCounters.texturesCreated.fetch_add(1, std::memory_order_relaxed);
