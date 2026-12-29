@@ -4701,6 +4701,14 @@ void psrCoatFinish(uint64_t qAddr,PsrCoat coat) {
   uint bm=q.items[coat.slot].weightMetal.y;
   q.items[coat.slot].weightMetal.y=(bm&0xffff0000u)|(packHalf2x16(vec2(weight.b,0))&0xffffu);
 }
+// A sheet as the ray sees it, for the queue: the side it arrives at.
+Hit psrFacing(Hit hit,vec3 direction) {
+  if(dot(hit.n,direction)>=0)hit.n=-hit.n;
+  if(dot(hit.ng,direction)>=0)hit.ng=-hit.ng;
+  hit.wo=-direction;
+  if(dot(hit.horizon,hit.ng)<=0)hit.horizon=hit.ng;
+  return hit;
+}
 // A sheet whose own paint is lit: a window that is an alpha-blended texture
 // (Portal's), rough or not PBR at all, or thin coloured glass. (Neither its
 // identity nor its history tells it from smoke: a host may submit both anew
@@ -4927,7 +4935,15 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
           qOrigin=offsetRay(hit.p,-hit.ng);
         } else {
           float a=glassCover(hit);
-          secondaryRadiance+=secAtten*a*psrSecondaryOpaque(hit,true);hasSecondary=true;
+          uint64_t qAddr=psrShadeQueueAddress();
+          if(qAddr!=0) {
+            // Lit as a surface, as the front glass's coat below.
+            secondaryRadiance+=secAtten*a*hit.emission;
+            psrCoatCandidate(qAddr,pixel,psrFacing(hit,qDir),secAtten*a,coat);
+          } else {
+            secondaryRadiance+=secAtten*a*psrSecondaryOpaque(hit,true);
+          }
+          hasSecondary=true;
           secAtten*=transmissionColor(glassColor(hit),hit.tinted)*(1-a)*glassUnder(hit);
           qOrigin=offsetRay(hit.p,-hit.ng);
         }
@@ -5224,16 +5240,20 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       // Its paint is seen as sharply as any surface: lit as one, both lobes
       // (psrShadeReflection), not from the radiance cache's cells.
       if(dot(throughput,luma)*cover>.001) {
-        Hit lit=hit;lit.n=n;lit.ng=ng;lit.wo=-qDir;
-        if(dot(lit.horizon,ng)<=0)lit.horizon=ng;
-        psrCoatCandidate(psrShadeQueueAddress(),pixel,lit,throughput*cover,coat);
+        psrCoatCandidate(psrShadeQueueAddress(),pixel,psrFacing(hit,qDir),throughput*cover,coat);
         secondaryDiffGuide+=throughput*cover*(hit.color.rgb+hit.self)*(hit.pbr?1-hit.rm.y:1);
         if(hit.pbr)secondarySpecGuide+=dot(throughput*cover*f,luma);
         hasSecondary=true;
       }
     } else if(dot(diffWeight,luma)>.001) {
       Hit diffHit=hit;diffHit.emission=vec3(0);diffHit.pbr=false;diffHit.rm=vec2(1,0);
-      secondaryRadiance+=diffWeight*psrSecondaryOpaque(diffHit,false);
+      // Lit as a surface too: the radiance cache has cells at a pane only where
+      // an opaque surface is near, and they come and go. Between them the lean
+      // shading's sky is not shadowed: the pane showed flickering squares.
+      if(psrShadeQueueAddress()!=0)
+        psrCoatCandidate(psrShadeQueueAddress(),pixel,psrFacing(diffHit,qDir),diffWeight,coat);
+      else
+        secondaryRadiance+=diffWeight*psrSecondaryOpaque(diffHit,false);
       secondaryDiffGuide+=diffWeight*(hit.color.rgb+hit.self);
       hasSecondary=true;
     }
