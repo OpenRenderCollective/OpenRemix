@@ -251,6 +251,7 @@ namespace remix {
       std::string error;
     };
     std::future<Started> starting, firesStarting, vapourStarting; // those being made ready
+    std::chrono::steady_clock::time_point startedAt; // the last of them
 #endif
     bool failed = false, firesFailed = false, vapourFailed = false;
     bool computeQueue = false;            // the simulations' (PhysicsSettings::computeQueue)
@@ -722,7 +723,10 @@ namespace remix {
     // A simulation takes a third of a second to start (its device, memory and
     // pipelines): on a thread of its own as soon as a host asks for physics
     // effects, so that the first explosion does not wait. One that comes
-    // sooner does.
+    // sooner does, but not for long: without the driver's shader cache (a first
+    // start, a new driver, a full cache) the pipelines take minutes. The
+    // capabilities leave out what is still starting, so the host keeps its own
+    // sprites that long.
     using Started = PhysicsRuntime::Started;
     auto begin = [&](std::future<Started> &starting, uint32_t maxBlocks, float cellSize) {
       std::array<uint8_t, 16> uuid{};
@@ -735,6 +739,7 @@ namespace remix {
       physics::FlowSettings warm;
       warm.maxBlocks = maxBlocks;
       warm.cellSize = cellSize;
+      state.startedAt = std::chrono::steady_clock::now();
       starting = std::async(std::launch::async, [uuid, warm, queue = p.computeQueue] {
         uint8_t id[16];
         std::copy(uuid.begin(), uuid.end(), id);
@@ -754,7 +759,9 @@ namespace remix {
           return;
         begin(starting, maxBlocks, cellSize);
       }
-      if (!needed && starting.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+      constexpr auto kLongestWait = std::chrono::milliseconds(500);
+      if (starting.wait_until(needed ? state.startedAt + kLongestWait : std::chrono::steady_clock::time_point()) !=
+          std::future_status::ready)
         return;
       Started started = starting.get();
       simulation = std::move(started.simulation);
@@ -1012,11 +1019,17 @@ namespace remix {
       state.blocks = report.activeBlocks;
       registry.report(report);
     }
-    if (p.flowEnabled && !state.failed)
+    const auto offered = [&](const auto &simulation, const auto &starting, bool failed) {
+      const bool ahead = p.warmStart && traced && registry.asked();
+      return !failed && (simulation || (!ahead && !starting.valid()));
+    };
+    if (p.flowEnabled && offered(state.simulation, state.starting, state.failed))
       flags |= REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT;
-    if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.fire.enabled && !state.firesFailed)
+    if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.fire.enabled &&
+        offered(state.fires, state.firesStarting, state.firesFailed))
       flags |= REMIXAPI_PHYSICS_FLAME_SOURCES_EXT;
-    if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.vapour.enabled && !state.vapourFailed)
+    if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.vapour.enabled &&
+        offered(state.vapour, state.vapourStarting, state.vapourFailed))
       flags |= REMIXAPI_PHYSICS_VAPOUR_SOURCES_EXT;
     if ((flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT) && p.push > 0)
       flags |= REMIXAPI_PHYSICS_PUSH_SOURCES_EXT;

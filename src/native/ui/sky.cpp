@@ -540,7 +540,8 @@ namespace remix::ui {
       ImGui::SetTooltip("Simulated fire, smoke, steam, water waves and blood, of the game and of mods.\n"
                         "Off: none of it, whatever the game's own tab says.");
     if (physics.flowEnabled && !(statistics.flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT))
-      ImGui::TextWrapped("Fire and smoke are unavailable in this build or on this device (see the log).");
+      ImGui::TextWrapped("Fire and smoke are still starting (minutes, the first time), or unavailable in this build or on this "
+                         "device (see the log).");
     else if (physics.flowEnabled && !(statistics.flags & REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT))
       ImGui::TextWrapped("The raster backend shows only the explosions' light.");
     ImGui::BeginDisabled(!physics.flowEnabled);
