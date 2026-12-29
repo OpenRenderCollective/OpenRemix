@@ -192,6 +192,7 @@ namespace remix::scene {
       // which then lit every light with the first profile and cookie.)
       if (!light.triangle) {
         e.corners[1][0] = light.range; // remixapi_LightInfoRangeEXT (light_bvh.glsl rangeWindow)
+        e.corners[1][2] = light.carried ? 1.f : 0.f; // light_bvh.glsl carriedLight
         e.corners[2][0] = float(light.ies);
         e.corners[2][1] = float(light.cookie);
         e.corners[2][2] = light.shadowClearance; // light_bvh.glsl clearedEndpoint
@@ -211,7 +212,7 @@ namespace remix::scene {
     bool sameGeometry(const SphereLight &a, const SphereLight &b) {
       bool same = a.coneCos == b.coneCos && a.softness == b.softness && a.focus == b.focus && a.ies == b.ies &&
                   a.cookie == b.cookie && a.cookieTan == b.cookieTan && a.shadowClearance == b.shadowClearance &&
-                  a.holdDistance == b.holdDistance && a.range == b.range &&
+                  a.holdDistance == b.holdDistance && a.range == b.range && a.carried == b.carried &&
                   std::equal(a.cookieUp, a.cookieUp + 3, b.cookieUp) &&
                   std::equal(a.direction, a.direction + 3, b.direction) && a.radius == b.radius &&
                   std::equal(a.position, a.position + 3, b.position);
