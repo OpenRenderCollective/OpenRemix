@@ -52,6 +52,12 @@ namespace remix::physics {
     return cells;
   }
 
+  float flowKeptCells(float wanted, float current, uint32_t blocks, uint32_t maxBlocks, double seconds,
+                      double &crowded) {
+    crowded = double(blocks) > double(maxBlocks) * .9 ? crowded + seconds : 0;
+    return current > 0 && wanted > current && crowded < 2 ? current : wanted;
+  }
+
   bool flowCalm(const scene::PhysicsFrame &frame, const float *eye, const float *clip, float distance) {
     const float metres = std::max(frame.metersPerUnit, 1e-6f);
     // A sphere the camera sees, and near it.

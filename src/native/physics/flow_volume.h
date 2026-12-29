@@ -25,6 +25,12 @@ namespace remix::physics {
   // it within a third of `maxBlocks`, in steps of a quarter, up to 4 times. Those
   // in use (`current`, 0: none) stay until they are too fine, or two steps too coarse.
   float flowCells(float room, float finest, uint32_t maxBlocks, float current);
+  // The cells to go on with. Coarser ones start the grid anew, every fire in it
+  // with it, so what only passes (a burning thing in flight, a jet of flames)
+  // does not bring them: the grid has to have been full for two seconds, which
+  // `crowded` counts.
+  float flowKeptCells(float wanted, float current, uint32_t blocks, uint32_t maxBlocks, double seconds,
+                      double &crowded);
 
   struct FlowVolumeLimits {
     uint32_t maxBoxes = scene::flowVolumeSlots;

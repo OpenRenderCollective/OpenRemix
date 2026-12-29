@@ -212,6 +212,12 @@ int main() {
     require(flowCells(pyre * .8f, .02f, 1024, cells) == cells &&
                 flowCells(pyre * 1.05f, .02f, 1024, cells * 1.25f) == cells * 1.25f,
             "The cells changed with a flicker");
+    double crowded = 0;
+    require(flowKeptCells(.04f, .02f, 300, 1024, 1, crowded) == .02f && crowded == 0, "A fireball started the fires anew");
+    require(flowKeptCells(.04f, .02f, 1000, 1024, 1, crowded) == .02f, "Coarser cells came at once");
+    require(flowKeptCells(.04f, .02f, 1000, 1024, 1, crowded) == .04f, "A full grid kept its cells");
+    require(flowKeptCells(.02f, .04f, 10, 1024, 1, crowded) == .02f && flowKeptCells(.04f, 0, 0, 1024, 1, crowded) == .04f,
+            "Cells were not free to change");
     require(flowCells(one, .02f, 1024, cells) == .02f && flowCells(1e9f, .02f, 1024, 0) <= .0801f,
             "The cells stayed coarse");
   }

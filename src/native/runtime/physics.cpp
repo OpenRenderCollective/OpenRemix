@@ -266,6 +266,7 @@ namespace remix {
     bool failed = false, firesFailed = false, vapourFailed = false;
     bool computeQueue = false;            // the simulations' (PhysicsSettings::computeQueue)
     float fireCells = 0, vapourCells = 0; // metres (physics::flowCells); 0: nothing burns, no steam
+    double firesCrowded = 0, vapourCrowded = 0; // seconds their grids have been full
     double pace = 0;                      // seconds a frame, smoothed
     bool slow = false;
     double clock = 0;                         // seconds the simulations have been given
@@ -936,12 +937,14 @@ namespace remix {
         // A pyre burns in coarser cells than a campfire: the grid has to hold it.
         // (What is left of it keeps them: another size is another grid, and the
         // last flames and mist went out at once.)
-        state.fireCells = flames.empty() ? 0.f
-                          : flames.sources.empty()
-                              ? state.fireCells
-                              : physics::flowCells(physics::flowRoom(flames.sources, metersPerUnitFlow, frame.upAxis,
-                                                                     p.fire.sourceScale, .35f, 3),
-                                                   p.fire.cellSize, p.fire.maxBlocks, state.fireCells);
+        if (flames.empty())
+          state.fireCells = 0, state.firesCrowded = 0;
+        else if (!flames.sources.empty())
+          state.fireCells = physics::flowKeptCells(
+              physics::flowCells(physics::flowRoom(flames.sources, metersPerUnitFlow, frame.upAxis, p.fire.sourceScale,
+                                                   .35f, 3),
+                                 p.fire.cellSize, p.fire.maxBlocks, state.fireCells),
+              state.fireCells, state.fires->report().activeBlocks, p.fire.maxBlocks, seconds, state.firesCrowded);
         fire.cellSize = state.fireCells > 0 ? state.fireCells : p.fire.cellSize;
         fire.stepsPerSecond = rate(flames);
         fire.maxBlocks = p.fire.maxBlocks;
@@ -977,12 +980,14 @@ namespace remix {
       if (state.vapour) {
         auto steam = flow;
         steam.phase = .25f;
-        state.vapourCells = vapours.empty() ? 0.f
-                            : vapours.sources.empty()
-                                ? state.vapourCells
-                                : physics::flowCells(physics::flowRoom(vapours.sources, metersPerUnitFlow, frame.upAxis,
-                                                                       p.spriteScale, .4f, .5f),
-                                                     p.vapour.cellSize, p.vapour.maxBlocks, state.vapourCells);
+        if (vapours.empty())
+          state.vapourCells = 0, state.vapourCrowded = 0;
+        else if (!vapours.sources.empty())
+          state.vapourCells = physics::flowKeptCells(
+              physics::flowCells(physics::flowRoom(vapours.sources, metersPerUnitFlow, frame.upAxis, p.spriteScale, .4f,
+                                                   .5f),
+                                 p.vapour.cellSize, p.vapour.maxBlocks, state.vapourCells),
+              state.vapourCells, state.vapour->report().activeBlocks, p.vapour.maxBlocks, seconds, state.vapourCrowded);
         steam.cellSize = state.vapourCells > 0 ? state.vapourCells : p.vapour.cellSize;
         steam.maxBlocks = p.vapour.maxBlocks;
         // (Soft and slow: fewer steps show only where something stirs it.)
