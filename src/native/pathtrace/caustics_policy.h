@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <span>
 #include <vector>
 
 // The sun's caustic maps (caustics.cpp): which glass bodies get one of the
@@ -11,20 +12,24 @@
 namespace remix::trace {
   // What a quality setting spends (rtx.native.pathtrace.causticsQuality): bodies
   // that get a tile, tiles traced a frame, rays a side of a settled and of a
-  // changing one (whole groups of 64).
+  // changing one (whole groups of 64), tiles of all directions.
   struct CausticBudget {
-    uint32_t bodies = 16, updates = 4, grid = 64, denseGrid = 256;
+    uint32_t bodies = 16, updates = 4, grid = 64, denseGrid = 256, mirrors = 4;
   };
   inline CausticBudget causticBudget(uint32_t quality) {
-    return quality == 0 ? CausticBudget{4, 2, 48, 160} : quality == 1 ? CausticBudget{} : CausticBudget{16, 4, 96, 384};
+    return quality == 0 ? CausticBudget{4, 2, 48, 160, 2} : quality == 1 ? CausticBudget{} : CausticBudget{16, 4, 96, 384, 8};
   }
   struct CausticTile {
     static constexpr uint32_t limit = 16, updates = 4, size = 192;
+    // After the glass bodies' tiles come those of all directions from a body
+    // (caustics.glsl causticOctahedron): metal ones', and glass ones' whose
+    // light goes past their first tile.
+    static constexpr uint32_t mirrorLimit = 8, mirrorSize = 512, total = limit + mirrorLimit;
     // Frames a settled tile averages, and at most what one that changed keeps.
     static constexpr uint32_t history = 64, changedHistory = 3;
     // The tile's half side over the body's: focused light lands beside it too.
     static constexpr float reach = 2;
-    bool used = false;
+    bool used = false, metal = false;
     uint64_t id = 0, boundsRevision = 0, look = 0;
     uint32_t sub = 0, first = 0, count = 0, samples = 0;
     scene::Matrix model = scene::identity();
@@ -64,8 +69,8 @@ namespace remix::trace {
   // a tile keeps it against one that looks up to a quarter larger, and keeps
   // the same tile, so its history stays its own. Lengths in world units.
   inline void selectCausticTiles(std::vector<CausticCandidate> &candidates, const float eye[3], float largest,
-                                 float farthest, std::array<CausticTile, CausticTile::limit> &tiles,
-                                 size_t limit = CausticTile::limit) {
+                                 float farthest, std::span<CausticTile> tiles, size_t limit = CausticTile::limit) {
+    limit = std::min(limit, tiles.size());
     const auto holder = [&](const CausticCandidate &c) {
       return std::find_if(tiles.begin(), tiles.end(),
                           [&](const CausticTile &t) { return t.used && t.id == c.input->id && t.sub == c.input->sub; });
@@ -88,7 +93,7 @@ namespace remix::trace {
       std::partial_sort(candidates.begin(), candidates.begin() + std::ptrdiff_t(limit), candidates.end(), before);
       candidates.resize(limit);
     }
-    std::array<bool, CausticTile::limit> kept{};
+    std::vector<bool> kept(tiles.size());
     std::vector<const CausticCandidate *> added;
     const auto place = [](CausticTile &t, const CausticCandidate &c) {
       const auto &in = *c.input;
@@ -98,6 +103,7 @@ namespace remix::trace {
       else if (t.model != in.model || t.boundsRevision != in.boundsRevision)
         t.samples = std::min(t.samples, CausticTile::changedHistory);
       t.used = true;
+      t.metal = in.causticMirror;
       t.id = in.id;
       t.sub = in.sub;
       t.boundsRevision = in.boundsRevision;
@@ -130,7 +136,7 @@ namespace remix::trace {
 
   // The tiles traced this frame: those with the least history first, and of
   // the settled ones only the one longest untouched (what they light may move).
-  inline std::vector<uint32_t> causticUpdates(const std::array<CausticTile, CausticTile::limit> &tiles,
+  inline std::vector<uint32_t> causticUpdates(std::span<const CausticTile> tiles,
                                               const CausticBudget &budget = {}) {
     std::vector<uint32_t> order;
     for (uint32_t i = 0; i < tiles.size(); ++i)
@@ -152,7 +158,7 @@ namespace remix::trace {
   // history, as while its body moves, has few frames to average: too few rays
   // would show as waves. So it traces a settled tile's whole history in four
   // frames, and fewer as its history grows; tiles changing together share that.
-  inline uint32_t causticGrid(const std::array<CausticTile, CausticTile::limit> &tiles,
+  inline uint32_t causticGrid(std::span<const CausticTile> tiles,
                               const std::vector<uint32_t> &work, const CausticBudget &budget = {}) {
     uint32_t samples = CausticTile::history;
     for (const uint32_t i : work)

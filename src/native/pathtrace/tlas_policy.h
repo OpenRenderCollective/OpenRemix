@@ -36,6 +36,7 @@ namespace remix::trace {
     uint32_t causticSurfaces = 0;
     std::array<float, 6> causticBounds{};
     float causticRadius = 0, causticRound = 0;
+    bool causticMirror = false; // of metal instead, whose reflections of the sun it holds
     bool operator==(const InstanceInput &) const = default;
   };
   // VkGeometryInstanceFlagBitsKHR values (static_assert-ed in tlas.cpp):

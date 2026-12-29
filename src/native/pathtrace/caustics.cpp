@@ -11,7 +11,7 @@ namespace remix {
     // the gain's three channels and the depth it lands at).
     struct MapTile {
       float center[4];   // w: the tile's half side
-      float u[4], v[4];  // across the light; w: the body's radius, how round it is
+      float u[4], v[4];  // across the light; w: the body's radius, how round it is (-1, -2: caustics.glsl)
       uint32_t range[4]; // first surface, surfaces, history and updates (16 bits each), radius (float bits)
     };
     struct MapHeader {
@@ -20,19 +20,21 @@ namespace remix {
       uint64_t sums = 0;
       float dispersion = 0, reserved = 0;
       int32_t shifts[Tile::updates][2]; // the traced tiles' (caustic_trace.glsl), cleared here
-      MapTile tiles[Tile::limit];
+      MapTile tiles[Tile::total];
     };
     // Then the update each tile's history last began at, which the passes keep.
-    constexpr VkDeviceSize startBytes = 4 * Tile::limit;
-    static_assert(sizeof(MapTile) == 64 && sizeof(MapHeader) == 80 + 64 * Tile::limit && Tile::updates == 4 &&
-                  startBytes % 16 == 0);
+    constexpr VkDeviceSize startBytes = 4 * Tile::total;
+    static_assert(sizeof(MapTile) == 64 && sizeof(MapHeader) == 80 + 64 * Tile::total && Tile::updates == 4 &&
+                  startBytes % 16 == 0 && Tile::limit == 16 && Tile::total == 24 && Tile::mirrorSize == 512);
     constexpr VkDeviceSize tileTexels = VkDeviceSize(Tile::size) * Tile::size;
-    constexpr VkDeviceSize sumBytes = tileTexels * 16;
+    constexpr VkDeviceSize mirrorTexels = VkDeviceSize(Tile::mirrorSize) * Tile::mirrorSize;
+    constexpr VkDeviceSize sumBytes = mirrorTexels * 16; // (a glass body's tile is smaller)
   } // namespace
 
   // The sun's light through glass bodies (caustics.glsl): each of the bodies
   // that look largest has a tile across the sun's direction, holding the light
-  // the body refracts onto what is behind it.
+  // the body refracts onto what is behind it. Others are of all directions from
+  // a body: the light metal reflects, and what glass bends past its first tile.
   void PathTracer::Gpu::configureCaustics(Frame &frame, const TraceOptions &options) {
     auto &c = caustics;
     frame.causticMap = 0;
@@ -62,12 +64,19 @@ namespace remix {
     }
     auto &candidates = c.candidates;
     candidates.clear();
+    c.mirrors.clear();
+    const auto add = [&](const trace::InstanceInput &input) {
+      if (!input.causticMirror)
+        candidates.push_back(trace::causticCandidate(input));
+      else if (sunlit && options.causticsMirrors)
+        c.mirrors.push_back(trace::causticCandidate(input));
+    };
     for (const auto &input : c.statics)
-      candidates.push_back(trace::causticCandidate(input));
+      add(input);
     for (const auto &input : tables.dynamicInputs())
       if (input.causticSurfaces)
-        candidates.push_back(trace::causticCandidate(input));
-    if (candidates.empty())
+        add(input);
+    if (candidates.empty() && c.mirrors.empty())
       return idle();
     if (sunlit && (!c.trace || !c.resolve) && !c.pipelineFailed) {
       try {
@@ -90,7 +99,8 @@ namespace remix {
     if (!c.map || !c.sums) {
       try {
         const auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        c.map = buffer(sizeof(MapHeader) + startBytes + tileTexels * Tile::limit * 8, usage);
+        const auto texels = tileTexels * Tile::limit + mirrorTexels * Tile::mirrorLimit;
+        c.map = buffer(sizeof(MapHeader) + startBytes + texels * 8, usage);
         c.sums = buffer(sumBytes * Tile::updates, usage);
       } catch (VkResult error) {
         if (error == VK_ERROR_DEVICE_LOST)
@@ -102,8 +112,20 @@ namespace remix {
     }
     // Largest body and distance, in metres: a tile's texels are a hundredth
     // of its body, and farther ones are a few pixels.
-    trace::selectCausticTiles(candidates, frame.eye, 4.f / options.sceneScale, 60.f / options.sceneScale, c.tiles,
-                              budget.bodies);
+    trace::selectCausticTiles(candidates, frame.eye, 4.f / options.sceneScale, 60.f / options.sceneScale,
+                              std::span(c.tiles).first(Tile::limit), budget.bodies);
+    // A round body's light stays behind it; a block or prism throws some past
+    // its tile. Without one its light is that of an ordinary sheet.
+    if (sunlit)
+      for (const auto &body : candidates)
+        if (body.round < .3f && std::any_of(c.tiles.begin(), c.tiles.begin() + Tile::limit, [&](const auto &tile) {
+              return tile.used && tile.id == body.input->id && tile.sub == body.input->sub;
+            }))
+          c.mirrors.push_back(body);
+    if (!sunlit)
+      c.mirrors.clear();
+    trace::selectCausticTiles(c.mirrors, frame.eye, 4.f / options.sceneScale, 60.f / options.sceneScale,
+                              std::span(c.tiles).subspan(Tile::limit), budget.mirrors);
     // (Without a sun its tiles lie anyhow: only the bodies count, for the lamps.)
     const float sun[3] = {sunlit ? d[0] / length : 0, sunlit ? d[1] / length : 0, sunlit ? d[2] / length : 1};
     // The sun has moved a twentieth of a degree since the tiles' history began.
@@ -130,7 +152,7 @@ namespace remix {
     if (std::none_of(c.tiles.begin(), c.tiles.end(), [](const auto &tile) { return tile.used; }))
       return;
     MapHeader header = {};
-    header.counts[0] = Tile::limit;
+    header.counts[0] = Tile::total;
     header.counts[1] = uint32_t(c.work.size());
     header.counts[2] = c.grid = trace::causticGrid(c.tiles, c.work, budget);
     header.counts[3] = Tile::size;
@@ -152,14 +174,14 @@ namespace remix {
         continue;
       if (tile.samples || traced)
         frame.causticSuns |= 1u << i;
-      if (lamps)
+      if (lamps && i < Tile::limit)
         frame.causticLenses |= 1u << i;
       auto &out = header.tiles[i];
       std::copy_n(tile.center.data(), 3, out.center);
       std::copy_n(u, 3, out.u);
       std::copy_n(v, 3, out.v);
       out.u[3] = tile.radius;
-      out.v[3] = tile.round;
+      out.v[3] = i < Tile::limit ? tile.round : tile.metal ? -1 : -2;
       out.center[3] = tile.radius * Tile::reach;
       out.range[0] = tile.first;
       out.range[1] = tile.count;
@@ -186,7 +208,7 @@ namespace remix {
     auto &c = caustics;
     if (c.header.empty())
       return;
-    gpu::GpuScope scope(command, "Caustics: the sun through glass");
+    gpu::GpuScope scope(command, "Caustics: the sun through glass and off metal");
     // Last frame's lighting has read the map before it is written.
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -204,7 +226,7 @@ namespace remix {
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     bindTrace(command, c.resolve, layout, defaultFeatures);
-    vkCmdDispatch(command, uint32_t(c.work.size() * tileTexels / 64), 1, 1);
+    vkCmdDispatch(command, uint32_t(c.work.size() * mirrorTexels / 64), 1, 1);
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
   }

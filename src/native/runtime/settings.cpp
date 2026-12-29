@@ -520,6 +520,7 @@ namespace remix::config {
         TRACE(causticsQuality, 0, 2);
         TRACE(causticsLamps, 0, 1);
         TRACE(causticsDispersion, 0, 1);
+        TRACE(causticsMirrors, 0, 1);
         TRACE(iridescence, 0, 1);
         TRACE(subsurface, 0, 1);
         result.push_back(

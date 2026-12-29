@@ -125,6 +125,15 @@ int main() try {
   select();
   require(find(17) == last && find(16) < 0 && tiles[last].samples == 0, "A much nearer body got no fresh tile");
   require(tiles[first].samples == 0, "A body that jumped kept its history");
+  for (auto &in : inputs)
+    in.causticMirror = true;
+  std::array<CausticTile, CausticTile::mirrorLimit> mirrors;
+  std::vector<trace::CausticCandidate> metal;
+  for (const auto &in : inputs)
+    metal.push_back(trace::causticCandidate(in));
+  trace::selectCausticTiles(metal, eye, 10, 1000, mirrors, 4);
+  require(std::count_if(mirrors.begin(), mirrors.end(), [](const auto &t) { return t.used && t.metal; }) == 4,
+          "Metal bodies take more tiles than their budget");
   inputs.clear();
   select();
   require(trace::causticUpdates(tiles).empty(), "Tiles without bodies are traced");

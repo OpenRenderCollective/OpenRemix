@@ -597,6 +597,8 @@ namespace remix {
     uint32_t causticsQuality = 1;
     bool causticsLamps = true;
     float causticsDispersion = 0;
+    // Smooth metal bodies reflect the sun onto what is around them.
+    bool causticsMirrors = true;
     // Thin-film iridescence of materials that have it (remixapi_MaterialIridescenceEXT).
     bool iridescence = true;
     // Subsurface scattering of materials that have it (remixapi_MaterialSubsurfaceEXT).

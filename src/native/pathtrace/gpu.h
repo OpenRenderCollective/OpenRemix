@@ -343,7 +343,8 @@ namespace remix::trace::detail {
     uint32_t indirectFallbackPad[2] = {};
     // The sun's caustic maps (caustics.cpp, caustics.glsl CausticMap; 0: none).
     uint64_t causticMap = 0;
-    uint32_t causticSuns = 0, causticLenses = 0; // its bodies with a sun map, those that bend lamps' light (bits)
+    // Its tiles with a sun map (metal bodies from bit 16 on), the glass that bends lamps' light (bits).
+    uint32_t causticSuns = 0, causticLenses = 0;
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
@@ -994,9 +995,9 @@ namespace remix {
     struct Caustics {
       VkPipeline trace = VK_NULL_HANDLE, resolve = VK_NULL_HANDLE;
       std::unique_ptr<Buffer> map, sums;
-      std::array<trace::CausticTile, trace::CausticTile::limit> tiles;
+      std::array<trace::CausticTile, trace::CausticTile::total> tiles; // glass bodies', then metal ones'
       std::vector<trace::InstanceInput> statics; // the static set's bodies
-      std::vector<trace::CausticCandidate> candidates;
+      std::vector<trace::CausticCandidate> candidates, mirrors;
       std::vector<uint32_t> work; // the tiles traced this frame
       uint32_t grid = 0;          // and their rays a side
       std::vector<uint8_t> header;

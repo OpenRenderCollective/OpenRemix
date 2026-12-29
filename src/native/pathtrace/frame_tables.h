@@ -985,6 +985,18 @@ namespace remix::trace {
              draw.blend.enabled && !draw.decal && !draw.wound && (!draw.bones || draw.bones->empty()) && draw.surface &&
              scene::causticBody(*draw.surface).solid;
     }
+    // A smooth metal surface, as far as its constants tell: what its maps hold
+    // is only known where it is hit (caustics.glsl causticMetal).
+    static bool reflects(const scene::Draw &draw) {
+      const auto &m = *draw.material;
+      const auto reach = [](float value, bool mapped, float scale, float bias, float map) {
+        return std::clamp((mapped ? map : value) * scale + bias, 0.f, 1.f);
+      };
+      return m.pbr && !m.transmission && m.causticBody && !m.rayPortal && !draw.blend.enabled && !draw.decal &&
+             !draw.wound && draw.surface &&
+             reach(m.metallic, bool(m.metallicTexture), m.metallicScale, m.metallicBias, 1) > .3f &&
+             reach(m.roughness, bool(m.roughnessTexture), m.roughnessScale, m.roughnessBias, 0) < .55f;
+    }
     // Whether shadow rays left without wholly blended instances
     // (skipBlendedSecondaryRays, InstanceInput::blended) still meet a blended
     // layer of this instance: one beside an opaque surface or drawing caustics.
@@ -1330,6 +1342,14 @@ namespace remix::trace {
                                                : scene::CausticBody{true, .5f * geometry.diagonal, 0};
         input.causticRadius = body.radius;
         input.causticRound = body.round;
+      } else if (!geometry.deform && !draw.viewModel && !draw.reflectionOnly &&
+                 std::any_of(instance.begin(), instance.end(),
+                             [](const auto &surface) { return reflects(surface.draw); })) {
+        input.causticSurfaces = uint32_t(groupCount(instance, view));
+        std::copy_n(geometry.buildLow.begin(), 3, input.causticBounds.begin());
+        std::copy_n(geometry.buildHigh.begin(), 3, input.causticBounds.begin() + 3);
+        input.causticRadius = .5f * geometry.diagonal;
+        input.causticMirror = true;
       }
       input.viewModel = draw.viewModel;
       input.reflectionOnly = draw.reflectionOnly;

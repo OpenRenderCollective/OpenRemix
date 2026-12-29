@@ -529,7 +529,7 @@ namespace remix {
                     "Translucent layer count\0Shadow terminator offset\0Displacement cone ratio\0"
                     "Displacement cone error\0Displacement depth scale\0Relief silhouette edges\0"
                     "Relief silhouette steps\0Relief silhouette triangles crossed\0Relief silhouette result\0"
-                    "Relief silhouette shadow steps\0Glass caustics\0"))
+                    "Relief silhouette shadow steps\0Object caustics\0"))
         options.debugView = uint32_t(view);
       static const char *help[] = {
           "Start with Triangle IDs and Shading normals at the problem angle, then compare Raw local "
@@ -595,8 +595,8 @@ namespace remix {
           "Relief silhouettes: the sun's shadow march per pixel, green (little work) to red (the whole budget), "
           "darker where the relief shadows it. Blue: the sun does not reach the texel; grey: no relief point "
           "found; black: not a relief silhouette pixel, or their shadows are off.",
-          "Glass that focuses light by its shape: each such object in a colour of its own, and the sunlight it "
-          "focuses on what lies behind it (white: four times the bare sun). Glass that stays black is flat, not "
+          "Objects that focus light by their shape: each in a colour of its own, and the sunlight glass "
+          "focuses and metal reflects onto what is around it (white: four times the bare sun). Glass that stays black is flat, not "
           "closed, too large, too far, or past the number the caustics quality allows."};
       ImGui::TextWrapped("%s", help[options.debugView]);
       if (options.debugView) {

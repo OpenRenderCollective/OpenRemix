@@ -188,7 +188,8 @@ base's diffuse roughness, specular fields and anisotropy are not read.
 - **Dispersion.** A body's index differs by colour (Cauchy's curve through
   the Abbe number, times the scale): a ray through its surface is bent by
   one colour's index and passes that colour alone. The camera's rays take
-  the colours in turn by pixel and frame; a bounce path (a dispersive body
+  the colours in turn by pixel and frame, each at a wavelength from the band it
+  responds to, so their mean is a continuous spectrum; a bounce path (a dispersive body
   seen in a mirror, or lighting a wall through it) takes one by chance and
   keeps it. Over three frames a pixel has all three, so the image needs
   temporal accumulation (TAA, DLSS) and shows colour noise where it has none

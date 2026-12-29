@@ -109,6 +109,12 @@ int main(int argc, char **argv) {
     return material(&glass);
   };
   const auto body = glassMaterial(false), sheet = glassMaterial(true);
+  opaque.albedoConstant = {1, 1, 1};
+  opaque.metallicConstant = 1;
+  opaque.roughnessConstant = .02f;
+  const auto metal = material(&opaque);
+  opaque.roughnessConstant = .8f;
+  const auto roughMetal = material(&opaque);
   auto mesh = [&](std::vector<remixapi_HardcodedVertex> vertices, std::vector<uint32_t> indices,
                   remixapi_MaterialHandle mat) {
     remixapi_MeshInfoSurfaceTriangles surface{};
@@ -167,6 +173,48 @@ int main(int argc, char **argv) {
              patch = quad(-.65f, .05f, -.7f, .7f);
   const auto solidBall = ball(body), thinBall = ball(sheet), coarseBall = ball(body, 10);
 
+  // A solid of flat faces: each a fan of corners, whose normal looks out from the middle.
+  using Corner = std::array<float, 3>;
+  auto solid = [&](const std::vector<std::vector<Corner>> &faces, remixapi_MaterialHandle mat) {
+    std::vector<remixapi_HardcodedVertex> v;
+    std::vector<uint32_t> indices;
+    for (const auto &face : faces) {
+      float a[3], b[3], n[3];
+      for (int c = 0; c < 3; ++c)
+        a[c] = face[1][c] - face[0][c], b[c] = face[2][c] - face[0][c];
+      for (int c = 0; c < 3; ++c)
+        n[c] = a[(c + 1) % 3] * b[(c + 2) % 3] - a[(c + 2) % 3] * b[(c + 1) % 3];
+      const float side = n[0] * face[0][0] + n[1] * face[0][1] + n[2] * face[0][2];
+      const float length = std::copysign(std::hypot(n[0], n[1], n[2]), side);
+      const uint32_t first = uint32_t(v.size());
+      for (const auto &corner : face) {
+        remixapi_HardcodedVertex vertex{};
+        for (int c = 0; c < 3; ++c)
+          vertex.position[c] = corner[c], vertex.normal[c] = n[c] / length;
+        vertex.color = 0xffffffff;
+        v.push_back(vertex);
+      }
+      for (uint32_t i = 2; i < face.size(); ++i)
+        indices.insert(indices.end(), {first, first + i - 1, first + i});
+    }
+    return mesh(v, indices, mat);
+  };
+  auto prism = [&](const std::vector<std::array<float, 2>> &outline, float half, remixapi_MaterialHandle mat) {
+    std::vector<std::vector<Corner>> faces(2);
+    for (size_t i = 0; i < outline.size(); ++i) {
+      const auto &p = outline[i], &q = outline[(i + 1) % outline.size()];
+      faces[0].push_back({p[0], -half, p[1]});
+      faces[1].push_back({p[0], half, p[1]});
+      faces.push_back({{p[0], -half, p[1]}, {q[0], -half, q[1]}, {q[0], half, q[1]}, {p[0], half, p[1]}});
+    }
+    return solid(faces, mat);
+  };
+  const std::vector<std::array<float, 2>> plate = {{-.01f, -.15f}, {.01f, -.15f}, {.01f, .15f}, {-.01f, .15f}};
+  const auto mirror = prism(plate, .2f, metal), roughPlate = prism(plate, .2f, roughMetal);
+  // Its corner to -x: light along z leaves it bent towards +x. (45 degrees: at
+  // 60 the strongest dispersion keeps blue in, by total reflection.)
+  const auto glassPrism = prism({{-.2f, 0}, {.1f, -.124f}, {.1f, .124f}}, .2f, body);
+
   remixapi_CameraEnvironmentEXT cameraEnvironment{};
   cameraEnvironment.sType = REMIXAPI_STRUCT_TYPE_CAMERA_ENVIRONMENT_EXT;
   cameraEnvironment.enabled = 1;
@@ -193,7 +241,7 @@ int main(int argc, char **argv) {
     ok(api.CreateLight(&light, &handle));
     return handle;
   };
-  const auto above = makeSun({0, 0, 1}), slanted = makeSun({.6f, 0, .8f});
+  const auto above = makeSun({0, 0, 1}), slanted = makeSun({.6f, 0, .8f}), leaning = makeSun({-.6f, 0, .8f});
 
   remixapi_LightInfoSphereEXT bulb{};
   bulb.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT;
@@ -457,6 +505,64 @@ int main(int argc, char **argv) {
   require(std::abs(all[2] / all[0] - 1) < .04f && std::abs(all[1] / through - 1) < .04f,
           "Dispersion makes or loses light");
   trace("causticsDispersion", "0");
+
+  // A prism throws its colours far past what is behind it, as one spectrum:
+  // each runs into the next (yellow between red and green, cyan between green
+  // and blue), and red has some of the violet end.
+  trace("causticsDispersion", "1");
+  scene = {{floor, 0, .8f, false}, {glassPrism, -1.3f, -.6f, true}};
+  image = capture("prism", 150);
+  std::array<std::array<float, 3>, width> row{};
+  float peak[3] = {};
+  int top[3] = {};
+  for (int x = 0; x < width; ++x)
+    for (int c = 0; c < 3; ++c) {
+      const float u = float(x) / width * 2 - 1;
+      row[size_t(x)][size_t(c)] = mean(image, u, u + 2.f / width, -.1f, .1f, c) / lit - 1;
+      if (row[size_t(x)][size_t(c)] > peak[c])
+        peak[c] = row[size_t(x)][size_t(c)], top[c] = x;
+    }
+  for (int x = 0; x < width; x += 8)
+    std::printf("%4d %6.2f %6.2f %6.2f\n", x, row[size_t(x)][0], row[size_t(x)][1], row[size_t(x)][2]);
+  std::printf("prism: peaks %.2f %.2f %.2f at %d %d %d\n", peak[0], peak[1], peak[2], top[0], top[1], top[2]);
+  require(std::min({peak[0], peak[1], peak[2]}) > .15f, "The prism's light does not reach the floor beside it");
+  require(top[0] + 6 < top[1] && top[1] + 6 < top[2], "The prism does not part the colours in order");
+  auto between = [&](int a, int b) { // the least of the brighter of two colours from one's peak to the other's
+    float least = 1;
+    for (int x = top[a]; x <= top[b]; ++x)
+      least = std::min(least, std::max(row[size_t(x)][size_t(a)] / peak[a], row[size_t(x)][size_t(b)] / peak[b]));
+    return least;
+  };
+  require(between(0, 1) > .35f && between(1, 2) > .35f, "The spectrum has gaps between its colours");
+  trace("causticsDispersion", "0");
+
+  // A metal plate on edge, the sun falling on it from the side: the floor has
+  // the sun twice where its reflection lands, 0.75 along x for each along z.
+  sun = leaning;
+  scene = {{floor, 0, floorDepth, false}};
+  const auto bareLeaning = capture("leaning-bare", 60);
+  auto reflected = [&](float x0, float x1, float y) {
+    return mean(image, x0, x1, -y, y) / mean(bareLeaning, x0, x1, -y, y);
+  };
+  scene.push_back({mirror, -1.3f, -.5f, true});
+  image = capture("mirror", 120);
+  const float spot = -1.29f + .75f * (floorDepth + .5f), patchLight = reflected(spot - .06f, spot + .06f, .1f),
+              beside = reflected(spot + .25f, .9f, .5f);
+  std::printf("mirror: patch %.3f, beside it %.3f\n", patchLight, beside);
+  require(patchLight > 1.8f && patchLight < 2.1f, "The mirror's patch of sun is not as bright as the sun");
+  require(std::abs(beside - 1) < .04f, "The floor beside the mirror's patch changed");
+  scene.back().mesh = roughPlate;
+  image = capture("mirror-rough", 120);
+  const float dull = reflected(spot - .06f, spot + .06f, .1f);
+  std::printf("rough metal: patch %.3f\n", dull);
+  require(dull < 1.1f, "Rough metal throws a sharp patch");
+  scene.back().mesh = mirror;
+  trace("causticsMirrors", "0");
+  image = capture("mirror-off", 120);
+  const float noPatch = reflected(spot - .06f, spot + .06f, .1f);
+  std::printf("reflected sunlight off: patch %.3f\n", noPatch);
+  require(noPatch < 1.05f, "Metal reflects the sun while that is off");
+  trace("causticsMirrors", "1");
 
   // A lamp, without a sun.
   sun = lamp;

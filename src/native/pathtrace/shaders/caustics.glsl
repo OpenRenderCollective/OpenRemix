@@ -5,12 +5,18 @@
 // the body focuses), with the depth along the sun it was found at.
 struct CausticTile {
   vec4 center; // the body's; w: the tile's half side
-  vec4 u,v;    // across the light; w: the body's radius, how round it is (1: a ball)
+  vec4 u,v;    // across the light; w: the body's radius, how round it is (1: a ball; -1: a metal body, -2: glass, see below)
   uvec4 range; // first surface, surfaces (0: no tile), history and updates (16 bits each), body radius (float bits)
 };
-const uint causticTiles=16u;
+// Glass bodies have the first tiles. The others' texels are not across the sun
+// but all directions from the body (causticOctahedron): a metal body's, as what
+// it reflects may land anywhere, and a glass one's that is not round, for the
+// light it bends past its tile across the sun (a prism's colours).
+const uint causticGlassTiles=16u,causticTiles=24u,causticMirrorSize=512u;
+uint causticGlass() { return frame.causticSuns&((1u<<causticGlassTiles)-1u); }
+uint causticMirrors() { return frame.causticSuns>>causticGlassTiles; }
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticMap {
-  uvec4 counts; // tiles, traced ones, rays a side, texels a side
+  uvec4 counts; // tiles, traced ones, rays a side, a glass body's texels a side
   uvec4 work;   // the traced ones
   uint64_t sums;
   float dispersion,reserved; // rtx.native.pathtrace.causticsDispersion
@@ -19,6 +25,11 @@ layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticMap {
   uint starts[causticTiles]; // the update each tile's history last began at
   uvec2 texels[]; // halves: the gain, the depth from the centre over the radius
 };
+uint causticSize(CausticMap map,uint tile) { return tile<causticGlassTiles?map.counts.w:causticMirrorSize; }
+uint causticFirstTexel(CausticMap map,uint tile) {
+  uint glass=map.counts.w*map.counts.w;
+  return tile<causticGlassTiles?tile*glass:causticGlassTiles*glass+(tile-causticGlassTiles)*causticMirrorSize*causticMirrorSize;
+}
 // Set around the shadow rays of a point that takes the maps' light as well
 // (causticGain): only those are blocked by the bodies the maps hold.
 bool causticShadows=false;
@@ -57,9 +68,9 @@ float causticBody(CausticMap map,uint i,vec3 origin,vec3 direction,float limit) 
 // How far a shadow ray toward the sun goes to a body the maps hold.
 float causticBlocker(vec3 origin,vec3 direction) {
   float nearestBody=1e30;
-  if(!causticShadows||frame.causticSuns==0u)return nearestBody;
+  if(!causticShadows||causticGlass()==0u)return nearestBody;
   CausticMap map=CausticMap(frame.causticMap);
-  for(uint left=frame.causticSuns;left!=0u;left&=left-1u)
+  for(uint left=causticGlass();left!=0u;left&=left-1u)
     nearestBody=min(nearestBody,causticBody(map,uint(findLSB(left)),origin,direction,nearestBody));
   return nearestBody;
 }
@@ -146,7 +157,7 @@ vec3 causticLens(Hit hit,vec3 lamp) {
     vec3 light;
     if(spread>0) {
       vec3 only;
-      for(uint c=0u;c<3u;++c)light[c]=causticBall(a,b,x,dispersedIndex(ior,spread,c,only));
+      for(uint c=0u;c<3u;++c)light[c]=causticBall(a,b,x,dispersedIndex(ior,spread,c,random(),only));
     } else light=vec3(causticBall(a,b,x,ior));
     // What is no ball shades by its outline, and focuses the less.
     light=mix(vec3(.85),light,tile.v.w);
@@ -159,11 +170,11 @@ vec3 causticLens(Hit hit,vec3 lamp) {
 }
 // The maps' light at a point with normal n.
 vec3 causticGain(vec3 p,vec3 n) {
-  if(frame.causticSuns==0u)return vec3(0);
+  if(causticGlass()==0u)return vec3(0);
   CausticMap map=CausticMap(frame.causticMap);
   vec3 sun=frame.lightDirection.xyz,gain=vec3(0);
   float cosine=clamp(abs(dot(n,sun)),.05,1.);
-  for(uint left=frame.causticSuns;left!=0u;left&=left-1u) {
+  for(uint left=causticGlass();left!=0u;left&=left-1u) {
     uint i=uint(findLSB(left));
     CausticTile tile=map.tiles[i];
     vec3 d=p-tile.center.xyz;
@@ -186,6 +197,72 @@ vec3 causticGain(vec3 p,vec3 n) {
   }
   return gain*causticStrength();
 }
+// Directions as places on a square, -1 to 1 each way: the octahedron |x|+|y|+|z|=1
+// unfolded. A texel of area a is seen under a solid angle of a over the cube of
+// that point's distance from the centre.
+vec2 causticOctahedron(vec3 d) {
+  d/=abs(d.x)+abs(d.y)+abs(d.z);
+  return d.z>=0?d.xy:(1-abs(d.yx))*vec2(d.x>=0?1:-1,d.y>=0?1:-1);
+}
+// A texel past the square's edge is one folded in from the same edge.
+ivec2 causticFold(ivec2 q,int size) {
+  if(q.x<0||q.x>=size)q=ivec2(q.x<0?-1-q.x:2*size-1-q.x,size-1-q.y);
+  if(q.y<0||q.y>=size)q=ivec2(size-1-q.x,q.y<0?-1-q.y:2*size-1-q.y);
+  return q;
+}
+// How much a material's reflection of the sun is the maps' to bring: a metal's,
+// up to a roughness past which it has no shape.
+float causticMetal(vec2 rm) { return smoothstep(.3,.7,rm.y)*(1-smoothstep(.35,.55,rm.x)); }
+// The light tile i's body reflects or bends to a point, over the bare sun's on a surface
+// facing it, for one facing the body: it comes from about the body's centre.
+vec3 causticMirrorGain(CausticMap map,uint i,vec3 p,vec3 n,out vec3 toBody) {
+  CausticTile tile=map.tiles[i];
+  float radius=uintBitsToFloat(tile.range.w);
+  vec3 d=(p-tile.center.xyz)/radius;
+  float far=length(d);
+  toBody=-d/max(far,1e-6);
+  float cosine=dot(n,toBody);
+  if(far<.02||far>62||cosine<=0)return vec3(0);
+  const int size=int(causticMirrorSize);
+  float slack=far*(.04+12/float(size)*min(sqrt(1-min(cosine*cosine,1.))/max(cosine,.05),8.));
+  vec2 texel=(causticOctahedron(d)*.5+.5)*float(size)-.5,base=floor(texel),part=texel-base;
+  uint first=causticFirstTexel(map,i);
+  vec3 gain=vec3(0);
+  for(int k=0;k<4;++k) {
+    ivec2 q=causticFold(ivec2(base)+ivec2(k&1,k>>1),size);
+    uvec2 stored=map.texels[first+uint(q.y*size+q.x)];
+    if(stored.x==0u&&(stored.y&0xffffu)==0u)continue;
+    vec2 rg=unpackHalf2x16(stored.x),bd=unpackHalf2x16(stored.y);
+    float w=((k&1)!=0?part.x:1-part.x)*((k>>1)!=0?part.y:1-part.y);
+    gain+=w*(1-smoothstep(slack,2*slack,abs(bd.y-far)))*vec3(rg,bd.x);
+  }
+  return gain/(far*far)*causticStrength();
+}
+// The light of all such tiles on a surface, as its diffuse part sends it on.
+vec3 causticMirrorLight(Hit hit) {
+  CausticMap map=CausticMap(frame.causticMap);
+  vec3 light=vec3(0);
+  for(uint left=causticMirrors();left!=0u;left&=left-1u) {
+    uint i=uint(findLSB(left))+causticGlassTiles;
+    vec3 toBody,gain=causticMirrorGain(map,i,hit.p,hit.ng,toBody);
+    float cosine=dot(hit.n,toBody);
+    if(cosine<=0||all(equal(gain,vec3(0))))continue;
+    vec3 diffuse,specular;materialLobes(hit,toBody,diffuse,specular);
+    light+=diffuse*cosine*gain*cloudShadow(map.tiles[i].center.xyz);
+  }
+  return light*frame.lightRadiance.rgb;
+}
+// Set where a path that left a surface diffusely is lit.
+bool causticDiffusePath=false;
+// The share of a surface's reflection of the sun that its body's map brings.
+float causticMirrorShare(Hit hit) {
+  if(!hit.pbr||hit.surface<0)return 0;
+  for(uint left=causticMirrors();left!=0u;left&=left-1u) {
+    uvec4 range=CausticMap(frame.causticMap).tiles[uint(findLSB(left))+causticGlassTiles].range;
+    if(uint(hit.surface)-range.x<range.y)return causticMetal(hit.rm);
+  }
+  return 0;
+}
 // Debug view 24: the bodies that have a tile, each its colour, and on what they
 // light the sun they focus there over the bare sun's (white: four times).
 vec3 causticDebug(Hit hit) {
@@ -195,5 +272,10 @@ vec3 causticDebug(Hit hit) {
     uint i=uint(findLSB(left));
     if(uint(hit.surface)-map.tiles[i].range.x<map.tiles[i].range.y)return debugPalette(float(i+1u));
   }
-  return causticGain(hit.p,hit.ng)*.25;
+  vec3 gain=causticGain(hit.p,hit.ng);
+  for(uint left=causticMirrors();left!=0u;left&=left-1u) {
+    vec3 toBody,reflected=causticMirrorGain(map,uint(findLSB(left))+causticGlassTiles,hit.p,hit.ng,toBody);
+    gain+=reflected*max(dot(hit.ng,toBody),0);
+  }
+  return gain*.25;
 }

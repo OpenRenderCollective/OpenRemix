@@ -317,13 +317,29 @@ vec3 glassUnder(Hit hit) { return glassLayers(hit)?hit.under:vec3(1); }
 // alone, threefold (only): a camera ray's by its pixel and the frame in turn
 // (dispersedColour), the frames' mean the three colours each bent its way; a
 // path's by chance, the same at each body it passes.
+// Each colour is a band of the spectrum, not one wavelength: band (0 to 1)
+// picks one from what the colour responds to, evenly by its response, so that
+// the rays' mean is a continuous spectrum.
 uint dispersedColour(ivec2 pixel) { return uint(pixel.x+2*pixel.y+int(frame.config.z&0xffffu))%3u; }
-float dispersedIndex(float ior,float spread,uint colour,out vec3 only) {
+// The band of a pixel's rays: the same for each surface they pass in a frame,
+// evenly spread over the neighbours (interleaved gradient noise) and the
+// frames that take the same colour.
+float dispersedBand(ivec2 pixel) {
+  return fract(52.9829189*fract(dot(vec2(pixel),vec2(.06711056,.00583715)))+float((frame.config.z&0xffffu)/3u)*.6180339887);
+}
+// Cauchy's curve through the d, F and C lines, where a ninth each of red's,
+// green's and blue's response lies between: the CIE 1931 observer in linear
+// sRGB, without its negative parts. (Red has a little violet of its own.)
+const float dispersionBands[27]=float[27](
+  1.511,.072,.001,-.048,-.091,-.133,-.177,-.234,-.388,
+  .801,.518,.414,.340,.275,.212,.147,.072,-.069,
+  1.745,1.345,1.233,1.143,1.058,.976,.891,.784,.522);
+float dispersedIndex(float ior,float spread,uint colour,float band,out vec3 only) {
   only=vec3(1);
   if(spread<=0)return ior;
   only=vec3(0);only[colour]=3;
-  // (Cauchy's curve through the d, F and C lines, at 610, 550 and 465 nm.)
-  return max(ior+spread*vec3(-.109,.215,.905)[colour],1.0001);
+  float at=clamp(band,0.,.9999)*8;uint i=colour*9u+uint(at);
+  return max(ior+spread*mix(dispersionBands[i],dispersionBands[i+1u],fract(at)),1.0001);
 }
 // Every query rejects back faces of one-sided surfaces ((state.w&4)==0 below).
 // With hardware face culling (target.z bit 2) one-sided instances enable
@@ -1745,7 +1761,7 @@ bool loadSheetBody(ivec2 pixel,out vec2 body,out int surface,out float behind) {
 // remixapi_CameraMediumEXT); total internal reflection keeps it as it was.
 vec3 bodyDirection(Hit hit,vec3 direction,float ior,int surface,ivec2 pixel) {
   vec3 only;
-  ior=dispersedIndex(ior,hit.optic.x,dispersedColour(pixel),only);
+  ior=dispersedIndex(ior,hit.optic.x,dispersedColour(pixel),dispersedBand(pixel),only);
   vec3 n=dot(hit.n,direction)<0?hit.n:-hit.n;
   vec3 r=refract(direction,n,frame.cameraMedium.w>0?ior:1/ior);
   return dot(r,r)>0?normalize(r):direction;
@@ -2204,6 +2220,8 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
 #endif
     }
   }
+  // The sun that metal bodies reflect here, from wherever they are.
+  if(causticMirrors()!=0u&&!hit.blended)local+=causticMirrorLight(hit);
   // The sun (0) and the sky (1) share one shadow() call site: each inlined
   // copy is a set of visibility queries.
   for(uint source=0;source<2;++source) {
@@ -2219,8 +2237,11 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
     }
     float relief=reliefShellShadow(hit,direction,reliefCoarse);
     weight*=relief;lobeSpecular*=relief;
+    // A smooth metal's reflection of the sun that a diffuse bounce meets: its
+    // map brings that light instead (causticMirrorLight below).
+    if(source==0&&causticDiffusePath){vec3 mapped=lobeSpecular*causticMirrorShare(hit);weight-=mapped;lobeSpecular-=mapped;}
     // The sun a glass body bends here (caustics.glsl), from around the sun: the diffuse part alone.
-    if(source==0&&frame.causticSuns!=0u&&!hit.blended)
+    if(source==0&&causticGlass()!=0u&&!hit.blended)
       local+=max(weight-lobeSpecular,vec3(0))*causticGain(hit.p,hit.ng)*cloudShadow(hit.p);
 #ifdef WAVEFRONT_DEFER_SHADOWS
     if(source==0)wavefrontSun=weight*cloudShadow(hit.p);
@@ -2661,7 +2682,7 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
       if(hit.optic.x>0&&hit.thick.x>=1&&hit.thick.y>0) {
         uint colour=!s.dispersed?min(uint(random()*3),2u):
                     s.throughput.g>=max(s.throughput.r,s.throughput.b)?1u:s.throughput.r>=s.throughput.b?0u:2u;
-        vec3 only;float index=dispersedIndex(hit.thick.x,hit.optic.x,colour,only);
+        vec3 only;float index=dispersedIndex(hit.thick.x,hit.optic.x,colour,dispersedBand(shadingPixel),only);
         if(!s.dispersed){s.dispersed=true;s.throughput*=only;s.emissiveWeight*=only;}
         vec3 inward=dot(hit.n,s.direction)<0?hit.n:-hit.n;
         vec3 bent=refract(s.direction,inward,1/index);
@@ -2724,7 +2745,9 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
     const bool savedFromPaths=emissiveSpecularFromPaths;
     emissiveSpecularFromPaths=s.atPrimary?maxBounces>0:s.bounce+1<maxBounces&&!shortEnds;
     pathDebugVertex=!s.atPrimary;
+    causticDiffusePath=!s.atPrimary&&s.diffuseMotion>=.5;
     vec3 vertexLight=direct(hit,s.atPrimary,vertexSpecular,vertexDistance);
+    causticDiffusePath=false;
     pathDebugVertex=false;
     emissiveSpecularFromPaths=savedFromPaths;
     if(s.atPrimary) {
@@ -5150,7 +5173,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       float f0=(body.x-1)/(body.x+1);f0*=f0;
       vec3 fresnel=hit.film.x>0?sheetFilm(hit,body.x):vec3(f0+(1-f0)*pow(1-cosTheta,5));
       vec3 only;
-      float ior=dispersedIndex(body.x,hit.optic.x,dispersedColour(pixel),only);
+      float ior=dispersedIndex(body.x,hit.optic.x,dispersedColour(pixel),dispersedBand(pixel),only);
       bool leaving=inBody;
       float eta=leaving?ior:1/ior;
       vec3 bent=refract(qDir,n,eta);
@@ -5431,7 +5454,7 @@ bool thickSheet(Hit hit,inout vec3 direction,inout float alpha,inout vec3 throug
   vec3 fresnel=hit.film.x>0?sheetFilm(hit,body.x):vec3(f0+(1-f0)*pow(1-clamp(abs(dot(hit.n,hit.wo)),0,1),5));
   vec3 n=dot(hit.n,direction)<0?hit.n:-hit.n;
   vec3 only;
-  float index=dispersedIndex(known?1+(body.x-1)*hit.optic.y:body.x,hit.optic.x,dispersedColour(bodyPixel),only);
+  float index=dispersedIndex(known?1+(body.x-1)*hit.optic.y:body.x,hit.optic.x,dispersedColour(bodyPixel),dispersedBand(bodyPixel),only);
   vec3 bent=refract(direction,n,inside?index:1/index);
   if(dot(bent,bent)==0){fresnel=vec3(1);bent=direction;}
   else bent=normalize(bent);
@@ -7163,9 +7186,10 @@ void main() {
                        max(0,dot(lit.n,-frame.lightDirection.xyz))*frame.lightRadiance.rgb;
       // The sun glass bodies bend here (caustics.glsl): smooth already, and
       // past the sun's own light, it stays out of the shadow filter.
-      if(frame.causticSuns!=0u)
+      if(causticGlass()!=0u)
         causticDirect=sssTint*diffuse*max(0,dot(lit.n,-frame.lightDirection.xyz))*frame.lightRadiance.rgb*
                       causticGain(lit.p,lit.ng)*cloudShadow(lit.p);
+      if(causticMirrors()!=0u)causticDirect+=sssTint*causticMirrorLight(lit);
       // The shadow filter holds at most one: what a water surface's waves
       // focus past it (causticTint) is the unshadowed light's.
       float focused=max(1.,max(sunTransmittance.r,max(sunTransmittance.g,sunTransmittance.b)));

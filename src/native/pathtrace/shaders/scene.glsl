@@ -170,7 +170,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   // indirect-dispatched by INDIRECT_PASS (0: single-launch indirect pass).
   uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
   uint64_t causticMap; // glass bodies' caustics (caustics.glsl; 0: none)
-  uint causticSuns,causticLenses; // its bodies with a sun map, those that bend lamps' light (bits)
+  uint causticSuns,causticLenses; // its bodies with a sun map (metal ones from bit 16 on), those that bend lamps' light (bits)
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;
