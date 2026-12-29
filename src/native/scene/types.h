@@ -554,7 +554,7 @@ namespace remix {
       mutable bool boundsValid = false;
       mutable std::array<float, 3> boundsMin = {};
       mutable std::array<float, 3> boundsMax = {};
-      // scene/caustic_body.h: 0 not worked out, 1 no solid body, 2 one.
+      // scene/caustic_body.h: 0 not worked out, else 1, 2 for a solid, 4 for a pane.
       struct CausticBodyCache {
         std::atomic<uint8_t> state{0};
         std::atomic<float> radius{0}, round{0};

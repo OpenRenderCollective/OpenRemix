@@ -24,6 +24,12 @@ namespace {
       std::exit(1);
     }
   }
+  // Reports a wrong measurement and goes on: the run fails at its end.
+  bool failed = false;
+  void check(bool value, const char *message) {
+    if (!value)
+      std::printf("FAILED: %s\n", message), failed = true;
+  }
   void ok(remixapi_ErrorCode result) { require(!result, "Caustics test API failure"); }
   void environment(const char *name, const char *value) {
 #ifdef _WIN32
@@ -172,6 +178,38 @@ int main(int argc, char **argv) {
   const auto floor = quad(-4, 4, -4, 4), nearFloor = quad(-4, 4, -4, 4), farFloor = quad(-4, 4, -4, 4),
              patch = quad(-.65f, .05f, -.7f, .7f);
   const auto solidBall = ball(body), thinBall = ball(sheet), coarseBall = ball(body, 10);
+
+  const auto metalBall = ball(metal);
+  // The upper half of a ball, its inside too when the wall has a thickness.
+  auto dome = [&](remixapi_MaterialHandle mat, float wall, bool twin) {
+    constexpr int rings = 20, around = 80;
+    std::vector<remixapi_HardcodedVertex> v;
+    std::vector<uint32_t> indices;
+    for (int layer = 0; layer < (wall > 0 || twin ? 2 : 1); ++layer) {
+      const float r = radius - (layer ? wall : 0), side = layer ? -1.f : 1.f;
+      const uint32_t first = uint32_t(v.size());
+      for (int i = 0; i <= rings; ++i)
+        for (int j = 0; j <= around; ++j) {
+          const float a = .5f * pi * float(i) / rings, b = 2 * pi * float(j % around) / around;
+          const float n[3] = {std::sin(a) * std::cos(b), std::sin(a) * std::sin(b), -std::cos(a)};
+          remixapi_HardcodedVertex vertex{};
+          for (int c = 0; c < 3; ++c)
+            vertex.position[c] = n[c] * r, vertex.normal[c] = n[c] * side;
+          vertex.color = 0xffffffff;
+          v.push_back(vertex);
+        }
+      for (uint32_t i = 0; i < rings; ++i)
+        for (uint32_t j = 0; j < around; ++j) {
+          const uint32_t a = first + i * (around + 1) + j, b = a + around + 1;
+          if (layer)
+            indices.insert(indices.end(), {a, b, b + 1, a, b + 1, a + 1});
+          else
+            indices.insert(indices.end(), {a, b + 1, b, a, a + 1, b + 1});
+        }
+    }
+    return mesh(v, indices, mat);
+  };
+  const auto wallDome = dome(sheet, .02f, false), twinDome = dome(sheet, 0, true), sheetDome = dome(sheet, 0, false);
 
   // A solid of flat faces: each a fan of corners, whose normal looks out from the middle.
   using Corner = std::array<float, 3>;
@@ -342,6 +380,9 @@ int main(int argc, char **argv) {
         scene[1].x = .4f * std::sin(float(i) * .03f);
       };
       measure("one moving ball", swing);
+      scene[1].mesh = metalBall;
+      measure("one moving metal ball", swing);
+      scene[1].mesh = solidBall;
       trace("causticsDispersion", "1");
       measure("moving, dispersion", swing);
       trace("causticsDispersion", "0");
@@ -395,6 +436,10 @@ int main(int argc, char **argv) {
   };
   constexpr float floorDepth = .2f, ballDepth = -.41f;
 
+  // REMIX_TEST_CAUSTICS_ONLY: glass, metal, domes or lamps, without the rest.
+  const char *only = std::getenv("REMIX_TEST_CAUSTICS_ONLY");
+  const auto part = [&](const char *name) { return !only || !*only || !std::strcmp(only, name); };
+
   // The passes compile in the background: wait until the ball's light shows.
   scene = {{floor, 0, floorDepth, false}};
   const auto bare = capture("bare", 60);
@@ -420,174 +465,253 @@ int main(int argc, char **argv) {
   require(ring < .35f, "The ball casts no shadow around its focus");
   require(std::abs(outside - 1) < .03f, "The floor beside the ball changed");
 
-  // Close behind the ball its light is still wide enough for the pixels to
-  // sum: all that falls on it but the reflections at its two surfaces (83%).
-  scene.front() = {nearFloor, 0, .02f, false};
-  image = capture("near", 80);
-  const float through = mean(image, -.7f, .7f, -.7f, .7f) / lit, disc = pi * radius * radius / (1.4f * 1.4f);
-  const float passed = (through - (1 - disc)) / disc;
-  std::printf("near: passed %.3f\n", passed);
-  require(passed > .71f && passed < .95f, "The ball loses or makes light");
-  scene.front() = {floor, 0, floorDepth, false};
+  if (part("glass")) {
+    // Close behind the ball its light is still wide enough for the pixels to
+    // sum: all that falls on it but the reflections at its two surfaces (83%).
+    scene.front() = {nearFloor, 0, .02f, false};
+    image = capture("near", 80);
+    const float through = mean(image, -.7f, .7f, -.7f, .7f) / lit, disc = pi * radius * radius / (1.4f * 1.4f);
+    const float passed = (through - (1 - disc)) / disc;
+    std::printf("near: passed %.3f\n", passed);
+    require(passed > .71f && passed < .95f, "The ball loses or makes light");
+    scene.front() = {floor, 0, floorDepth, false};
 
-  scene.back().x = .5f;
-  image = capture("moved", 12);
-  const float left = mean(image, -.04f, .04f, -.04f, .04f) / lit, moved = mean(image, .46f, .54f, -.04f, .04f) / lit;
-  std::printf("moved: old place %.3f, new place %.3f\n", left, moved);
-  require(moved > 1.5f && std::abs(left - 1) < .05f, "The focus did not follow the ball");
+    scene.back().x = .5f;
+    image = capture("moved", 12);
+    const float left = mean(image, -.04f, .04f, -.04f, .04f) / lit, moved = mean(image, .46f, .54f, -.04f, .04f) / lit;
+    std::printf("moved: old place %.3f, new place %.3f\n", left, moved);
+    require(moved > 1.5f && std::abs(left - 1) < .05f, "The focus did not follow the ball");
 
-  // A moving body's light has no time to average: its rays must not show as
-  // waves. The mean difference from the light at rest, over the bare floor's.
-  scene.front() = {farFloor, 0, .5f, false};
-  // Nor may the colours of a dispersive one part into specks: the same of how
-  // far red and blue are apart.
-  for (int variant = 0; variant < 4; ++variant) {
-    const auto moving = variant & 1 ? coarseBall : solidBall;
-    const bool dispersive = variant >= 2;
-    const std::string name = std::string(dispersive ? "dispersive-" : "") + (variant & 1 ? "coarse" : "smooth");
-    trace("causticsDispersion", dispersive ? "1" : "0");
-    scene.back() = {moving, 0, ballDepth, true};
-    const auto still = capture((name + "-still").c_str(), 100);
-    for (int i = 40; i > 0; --i) {
-      scene.back().x = .01f * float(i);
-      frame();
+    // A moving body's light has no time to average: its rays must not show as
+    // waves. The mean difference from the light at rest, over the bare floor's.
+    scene.front() = {farFloor, 0, .5f, false};
+    // Nor may the colours of a dispersive one part into specks: the same of how
+    // far red and blue are apart.
+    for (int variant = 0; variant < 4; ++variant) {
+      const auto moving = variant & 1 ? coarseBall : solidBall;
+      const bool dispersive = variant >= 2;
+      const std::string name = std::string(dispersive ? "dispersive-" : "") + (variant & 1 ? "coarse" : "smooth");
+      trace("causticsDispersion", dispersive ? "1" : "0");
+      scene.back() = {moving, 0, ballDepth, true};
+      const auto still = capture((name + "-still").c_str(), 100);
+      for (int i = 40; i > 0; --i) {
+        scene.back().x = .01f * float(i);
+        frame();
+      }
+      scene.back().x = 0;
+      image = capture((name + "-moving").c_str(), 0);
+      double difference = 0, tint = 0;
+      int count = 0;
+      for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+          const float u = (float(x) + .5f) / width * 2 - 1, v = (float(y) + .5f) / height * 2 - 1;
+          if (u * u + v * v < .36f * .36f && u * u + v * v > .1f * .1f) {
+            const auto &a = image[size_t(y) * width + x], &b = still[size_t(y) * width + x];
+            difference += std::abs(a[1] - b[1]) / lit;
+            tint += std::abs((a[0] - a[2]) - (b[0] - b[2])) / lit;
+            ++count;
+          }
+        }
+      difference /= count;
+      tint /= count;
+      std::printf("%s ball moving: %.4f from its light at rest, %.4f in colour\n", name.c_str(), difference, tint);
+      require(difference < .03, "The rays of a moving body show");
+      require(tint < .03, "The colours of a moving body's rays show");
     }
-    scene.back().x = 0;
-    image = capture((name + "-moving").c_str(), 0);
-    double difference = 0, tint = 0;
-    int count = 0;
-    for (int y = 0; y < height; ++y)
-      for (int x = 0; x < width; ++x) {
-        const float u = (float(x) + .5f) / width * 2 - 1, v = (float(y) + .5f) / height * 2 - 1;
-        if (u * u + v * v < .36f * .36f && u * u + v * v > .1f * .1f) {
-          const auto &a = image[size_t(y) * width + x], &b = still[size_t(y) * width + x];
-          difference += std::abs(a[1] - b[1]) / lit;
-          tint += std::abs((a[0] - a[2]) - (b[0] - b[2])) / lit;
+    trace("causticsDispersion", "0");
+    scene.front() = {floor, 0, floorDepth, false};
+
+    scene.back() = {thinBall, 0, ballDepth, true};
+    image = capture("thin", 80);
+    const float thin = mean(image, -.04f, .04f, -.04f, .04f) / lit;
+    std::printf("thin-walled material: centre %.3f\n", thin);
+    require(thin > 1.5f, "A closed ball of a thin-walled glass does not focus the sun");
+
+    // A patch takes the light: none of it reaches the floor in its shadow.
+    sun = slanted;
+    scene = {{floor, 0, .8f, false}, {patch, 0, floorDepth, false}, {solidBall, -.76f, ballDepth, true}};
+    image = capture("patch", 80);
+    const float on = mean(image, -.36f, -.24f, -.05f, .05f) / lit, under = mean(image, .15f, .4f, -.2f, .2f) / lit;
+    std::printf("patch: on it %.3f, on the floor in its shadow %.3f\n", on, under);
+    require(on > 1.f && under < .02f, "The ball's light passes an opaque surface");
+
+    // Dispersion: blue bends more than red, and neither gains or loses light.
+    sun = above;
+    trace("causticsDispersion", "1");
+    scene = {{nearFloor, 0, .02f, false}, {solidBall, 0, ballDepth, true}};
+    image = capture("dispersion", 100);
+    float core[3], all[3];
+    for (int c = 0; c < 3; ++c) {
+      core[c] = mean(image, -.05f, .05f, -.05f, .05f, c) / lit;
+      all[c] = mean(image, -.7f, .7f, -.7f, .7f, c) / lit;
+    }
+    std::printf("dispersion: core %.2f %.2f %.2f, all %.3f %.3f %.3f\n", core[0], core[1], core[2], all[0], all[1],
+                all[2]);
+    require(core[2] > core[0] * 1.1f, "Dispersion does not part the colours");
+    require(std::abs(all[2] / all[0] - 1) < .04f && std::abs(all[1] / through - 1) < .04f,
+            "Dispersion makes or loses light");
+    trace("causticsDispersion", "0");
+
+    // A prism throws its colours far past what is behind it, as one spectrum:
+    // each runs into the next (yellow between red and green, cyan between green
+    // and blue), and red has some of the violet end.
+    trace("causticsDispersion", "1");
+    scene = {{floor, 0, .8f, false}, {glassPrism, -1.3f, -.6f, true}};
+    image = capture("prism", 150);
+    std::array<std::array<float, 3>, width> row{};
+    float peak[3] = {};
+    int top[3] = {};
+    for (int x = 0; x < width; ++x)
+      for (int c = 0; c < 3; ++c) {
+        const float u = float(x) / width * 2 - 1;
+        row[size_t(x)][size_t(c)] = mean(image, u, u + 2.f / width, -.1f, .1f, c) / lit - 1;
+        if (row[size_t(x)][size_t(c)] > peak[c])
+          peak[c] = row[size_t(x)][size_t(c)], top[c] = x;
+      }
+    for (int x = 0; x < width; x += 8)
+      std::printf("%4d %6.2f %6.2f %6.2f\n", x, row[size_t(x)][0], row[size_t(x)][1], row[size_t(x)][2]);
+    std::printf("prism: peaks %.2f %.2f %.2f at %d %d %d\n", peak[0], peak[1], peak[2], top[0], top[1], top[2]);
+    require(std::min({peak[0], peak[1], peak[2]}) > .15f, "The prism's light does not reach the floor beside it");
+    require(top[0] + 6 < top[1] && top[1] + 6 < top[2], "The prism does not part the colours in order");
+    auto between = [&](int a, int b) { // the least of the brighter of two colours from one's peak to the other's
+      float least = 1;
+      for (int x = top[a]; x <= top[b]; ++x)
+        least = std::min(least, std::max(row[size_t(x)][size_t(a)] / peak[a], row[size_t(x)][size_t(b)] / peak[b]));
+      return least;
+    };
+    require(between(0, 1) > .35f && between(1, 2) > .35f, "The spectrum has gaps between its colours");
+    trace("causticsDispersion", "0");
+  }
+
+  if (part("metal")) {
+    // A metal plate on edge, the sun falling on it from the side: the floor has
+    // the sun twice where its reflection lands, 0.75 along x for each along z.
+    sun = leaning;
+    scene = {{floor, 0, floorDepth, false}};
+    const auto bareLeaning = capture("leaning-bare", 60);
+    auto reflected = [&](float x0, float x1, float y) {
+      return mean(image, x0, x1, -y, y) / mean(bareLeaning, x0, x1, -y, y);
+    };
+    scene.push_back({mirror, -1.3f, -.5f, true});
+    image = capture("mirror", 120);
+    const float spot = -1.29f + .75f * (floorDepth + .5f), patchLight = reflected(spot - .06f, spot + .06f, .1f),
+                beside = reflected(spot + .25f, .9f, .5f);
+    std::printf("mirror: patch %.3f, beside it %.3f\n", patchLight, beside);
+    require(patchLight > 1.8f && patchLight < 2.1f, "The mirror's patch of sun is not as bright as the sun");
+    require(std::abs(beside - 1) < .04f, "The floor beside the mirror's patch changed");
+    scene.back().mesh = roughPlate;
+    image = capture("mirror-rough", 120);
+    const float dull = reflected(spot - .06f, spot + .06f, .1f);
+    std::printf("rough metal: patch %.3f\n", dull);
+    require(dull < 1.1f, "Rough metal throws a sharp patch");
+    scene.back().mesh = mirror;
+    trace("causticsMirrors", "0");
+    image = capture("mirror-off", 120);
+    const float noPatch = reflected(spot - .06f, spot + .06f, .1f);
+    std::printf("reflected sunlight off: patch %.3f\n", noPatch);
+    require(noPatch < 1.05f, "Metal reflects the sun while that is off");
+    trace("causticsMirrors", "1");
+
+    // Where a metal ball sends the sun is known: a ray that meets it at an angle
+    // t from its top leaves at 2t. So thin a light must not show the rays it is
+    // made of, at rest or while the ball moves.
+    auto ballLight = [&](float across) { // on the floor 1.4 below, over the sun's own
+      const auto lands = [&](float t) {
+        return radius * std::sin(t) + (1.4f + radius * std::cos(t)) * std::tan(pi - 2 * t);
+      };
+      float low = pi / 4 + .02f, high = pi / 2;
+      for (int i = 0; i < 40; ++i)
+        (lands(.5f * (low + high)) > across ? low : high) = .5f * (low + high);
+      const float slope = (lands(low + .001f) - lands(low - .001f)) / .002f;
+      return radius * radius * std::sin(low) * std::cos(low) / (across * std::abs(slope));
+    };
+    sun = above;
+    scene = {{floor, 0, .8f, false}, {metalBall, 0, -.6f, true}};
+    for (int variant = 0; variant < 2; ++variant) {
+      if (variant)
+        for (int i = 40; i > 0; --i) {
+          scene.back().x = .01f * float(i);
+          frame();
+        }
+      scene.back().x = 0;
+      image = capture(variant ? "metal-ball-moving" : "metal-ball", variant ? 0 : 200);
+      double off = 0, sum = 0, expected = 0;
+      int count = 0;
+      for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+          const float u = (float(x) + .5f) / width * 2 - 1, v = (float(y) + .5f) / height * 2 - 1;
+          const float across = std::hypot(u, v);
+          if (across < .55f || across > .95f)
+            continue;
+          const float light = ballLight(across);
+          const float got = image[size_t(y) * width + x][1] / lit - 1;
+          sum += got;
+          expected += light;
+          off += (got - light) * (got - light);
           ++count;
         }
-      }
-    difference /= count;
-    tint /= count;
-    std::printf("%s ball moving: %.4f from its light at rest, %.4f in colour\n", name.c_str(), difference, tint);
-    require(difference < .03, "The rays of a moving body show");
-    require(tint < .03, "The colours of a moving body's rays show");
-  }
-  trace("causticsDispersion", "0");
-  scene.front() = {floor, 0, floorDepth, false};
-
-  scene.back() = {thinBall, 0, ballDepth, true};
-  image = capture("thin", 80);
-  const float thin = mean(image, -.04f, .04f, -.04f, .04f) / lit;
-  std::printf("thin-walled material: centre %.3f\n", thin);
-  require(thin > 1.5f, "A closed ball of a thin-walled glass does not focus the sun");
-
-  // A patch takes the light: none of it reaches the floor in its shadow.
-  sun = slanted;
-  scene = {{floor, 0, .8f, false}, {patch, 0, floorDepth, false}, {solidBall, -.76f, ballDepth, true}};
-  image = capture("patch", 80);
-  const float on = mean(image, -.36f, -.24f, -.05f, .05f) / lit, under = mean(image, .15f, .4f, -.2f, .2f) / lit;
-  std::printf("patch: on it %.3f, on the floor in its shadow %.3f\n", on, under);
-  require(on > 1.f && under < .02f, "The ball's light passes an opaque surface");
-
-  // Dispersion: blue bends more than red, and neither gains or loses light.
-  sun = above;
-  trace("causticsDispersion", "1");
-  scene = {{nearFloor, 0, .02f, false}, {solidBall, 0, ballDepth, true}};
-  image = capture("dispersion", 100);
-  float core[3], all[3];
-  for (int c = 0; c < 3; ++c) {
-    core[c] = mean(image, -.05f, .05f, -.05f, .05f, c) / lit;
-    all[c] = mean(image, -.7f, .7f, -.7f, .7f, c) / lit;
-  }
-  std::printf("dispersion: core %.2f %.2f %.2f, all %.3f %.3f %.3f\n", core[0], core[1], core[2], all[0], all[1],
-              all[2]);
-  require(core[2] > core[0] * 1.1f, "Dispersion does not part the colours");
-  require(std::abs(all[2] / all[0] - 1) < .04f && std::abs(all[1] / through - 1) < .04f,
-          "Dispersion makes or loses light");
-  trace("causticsDispersion", "0");
-
-  // A prism throws its colours far past what is behind it, as one spectrum:
-  // each runs into the next (yellow between red and green, cyan between green
-  // and blue), and red has some of the violet end.
-  trace("causticsDispersion", "1");
-  scene = {{floor, 0, .8f, false}, {glassPrism, -1.3f, -.6f, true}};
-  image = capture("prism", 150);
-  std::array<std::array<float, 3>, width> row{};
-  float peak[3] = {};
-  int top[3] = {};
-  for (int x = 0; x < width; ++x)
-    for (int c = 0; c < 3; ++c) {
-      const float u = float(x) / width * 2 - 1;
-      row[size_t(x)][size_t(c)] = mean(image, u, u + 2.f / width, -.1f, .1f, c) / lit - 1;
-      if (row[size_t(x)][size_t(c)] > peak[c])
-        peak[c] = row[size_t(x)][size_t(c)], top[c] = x;
+      const double noise = std::sqrt(off / count) / (expected / count), share = sum / expected;
+      std::printf("metal ball%s: %.3f of the light it reflects, %.3f off it a pixel\n", variant ? " moving" : "", share,
+                  noise);
+      check(std::abs(share - 1) < .1, "A metal ball's reflected light is not what it should be");
+      check(noise < (variant ? .12 : .08), "The rays of the light a metal ball reflects show");
     }
-  for (int x = 0; x < width; x += 8)
-    std::printf("%4d %6.2f %6.2f %6.2f\n", x, row[size_t(x)][0], row[size_t(x)][1], row[size_t(x)][2]);
-  std::printf("prism: peaks %.2f %.2f %.2f at %d %d %d\n", peak[0], peak[1], peak[2], top[0], top[1], top[2]);
-  require(std::min({peak[0], peak[1], peak[2]}) > .15f, "The prism's light does not reach the floor beside it");
-  require(top[0] + 6 < top[1] && top[1] + 6 < top[2], "The prism does not part the colours in order");
-  auto between = [&](int a, int b) { // the least of the brighter of two colours from one's peak to the other's
-    float least = 1;
-    for (int x = top[a]; x <= top[b]; ++x)
-      least = std::min(least, std::max(row[size_t(x)][size_t(a)] / peak[a], row[size_t(x)][size_t(b)] / peak[b]));
-    return least;
-  };
-  require(between(0, 1) > .35f && between(1, 2) > .35f, "The spectrum has gaps between its colours");
-  trace("causticsDispersion", "0");
-
-  // A metal plate on edge, the sun falling on it from the side: the floor has
-  // the sun twice where its reflection lands, 0.75 along x for each along z.
-  sun = leaning;
-  scene = {{floor, 0, floorDepth, false}};
-  const auto bareLeaning = capture("leaning-bare", 60);
-  auto reflected = [&](float x0, float x1, float y) {
-    return mean(image, x0, x1, -y, y) / mean(bareLeaning, x0, x1, -y, y);
-  };
-  scene.push_back({mirror, -1.3f, -.5f, true});
-  image = capture("mirror", 120);
-  const float spot = -1.29f + .75f * (floorDepth + .5f), patchLight = reflected(spot - .06f, spot + .06f, .1f),
-              beside = reflected(spot + .25f, .9f, .5f);
-  std::printf("mirror: patch %.3f, beside it %.3f\n", patchLight, beside);
-  require(patchLight > 1.8f && patchLight < 2.1f, "The mirror's patch of sun is not as bright as the sun");
-  require(std::abs(beside - 1) < .04f, "The floor beside the mirror's patch changed");
-  scene.back().mesh = roughPlate;
-  image = capture("mirror-rough", 120);
-  const float dull = reflected(spot - .06f, spot + .06f, .1f);
-  std::printf("rough metal: patch %.3f\n", dull);
-  require(dull < 1.1f, "Rough metal throws a sharp patch");
-  scene.back().mesh = mirror;
-  trace("causticsMirrors", "0");
-  image = capture("mirror-off", 120);
-  const float noPatch = reflected(spot - .06f, spot + .06f, .1f);
-  std::printf("reflected sunlight off: patch %.3f\n", noPatch);
-  require(noPatch < 1.05f, "Metal reflects the sun while that is off");
-  trace("causticsMirrors", "1");
-
-  // A lamp, without a sun.
-  sun = lamp;
-  scene = {{floor, 0, floorDepth, false}};
-  const auto bareLamp = capture("lamp-bare", 80);
-  auto lampShare = [&](float x0, float x1, float y0, float y1) {
-    return mean(image, x0, x1, y0, y1) / mean(bareLamp, x0, x1, y0, y1);
-  };
-  scene.push_back({solidBall, 0, ballDepth, true});
-  image = capture("lamp-ball", 80);
-  const float lampCentre = lampShare(-.03f, .03f, -.03f, .03f), lampRing = lampShare(.3f, .38f, -.05f, .05f),
-              lampOutside = lampShare(.75f, .95f, -.5f, .5f);
-  std::printf("lamp: centre %.3f, ring %.3f, outside %.3f\n", lampCentre, lampRing, lampOutside);
-  require(lampCentre > 2.f, "The ball does not focus a lamp");
-  require(lampRing < .35f, "The ball casts no shadow from a lamp");
-  require(std::abs(lampOutside - 1) < .05f, "A lamp's light beside the ball changed");
-  trace("causticsLamps", "0");
-  float lampOff = 0;
-  for (int i = 0; i < 2; ++i) { // the denoiser's history of the spot fades
-    image = capture("lamp-off", 80);
-    lampOff = lampShare(-.03f, .03f, -.03f, .03f);
-    std::printf("lamps through glass off: centre %.3f\n", lampOff);
   }
-  require(std::abs(lampOff - 1) < .05f, "Lamps are focused while that is off");
-  trace("causticsLamps", "1");
+
+  if (part("domes")) {
+    // Hollow glass domes, open below: one with a wall whose rim is open, as a
+    // model's whose edge another part covers, and one of a single sheet, drawn
+    // from both sides. Neither is a lens: the sun goes through nearly as it was,
+    // less towards the rim, and some of it off the far side's inside.
+    sun = slanted;
+    scene = {{floor, 0, .02f, false}};
+    const auto bareSlanted = capture("slanted-bare", 60);
+    for (int variant = 0; variant < 3; ++variant) {
+      const char *names[] = {"dome-wall", "dome-twin", "dome-sheet"};
+      scene = {{floor, 0, .02f, false}, {variant == 0 ? wallDome : variant == 1 ? twinDome : sheetDome, 0, 0, true}};
+      image = capture(names[variant], 200);
+      trace("causticsMirrors", "0");
+      const auto plain = capture((std::string(names[variant]) + "-plain").c_str(), 200);
+      trace("causticsMirrors", "1");
+      const auto share = [&](const Image &of, float x0, float x1, float y) {
+        return mean(of, x0, x1, -y, y) / mean(bareSlanted, x0, x1, -y, y);
+      };
+      const float through = share(plain, -.1f, .1f, .1f),
+                  rim = std::min(share(plain, .42f, .46f, .05f), share(plain, .46f, .5f, .05f)),
+                  off = share(image, .3f, .4f, .1f) - share(plain, .3f, .4f, .1f);
+      std::printf("%s: through %.3f, by the rim %.3f, off its inside %.3f\n", names[variant], through, rim, off);
+      check(through > .75f && through < 1.02f, "A hollow dome bends the sun as a solid one");
+      check(rim < through - .1f, "A hollow dome casts no shade by its rim");
+      check(off > .02f, "A hollow dome reflects no sun inside");
+    }
+  }
+
+  if (part("lamps")) {
+    // A lamp, without a sun.
+    sun = lamp;
+    scene = {{floor, 0, floorDepth, false}};
+    const auto bareLamp = capture("lamp-bare", 80);
+    auto lampShare = [&](float x0, float x1, float y0, float y1) {
+      return mean(image, x0, x1, y0, y1) / mean(bareLamp, x0, x1, y0, y1);
+    };
+    scene.push_back({solidBall, 0, ballDepth, true});
+    image = capture("lamp-ball", 80);
+    const float lampCentre = lampShare(-.03f, .03f, -.03f, .03f), lampRing = lampShare(.3f, .38f, -.05f, .05f),
+                lampOutside = lampShare(.75f, .95f, -.5f, .5f);
+    std::printf("lamp: centre %.3f, ring %.3f, outside %.3f\n", lampCentre, lampRing, lampOutside);
+    require(lampCentre > 2.f, "The ball does not focus a lamp");
+    require(lampRing < .35f, "The ball casts no shadow from a lamp");
+    require(std::abs(lampOutside - 1) < .05f, "A lamp's light beside the ball changed");
+    trace("causticsLamps", "0");
+    float lampOff = 0;
+    for (int i = 0; i < 2; ++i) { // the denoiser's history of the spot fades
+      image = capture("lamp-off", 80);
+      lampOff = lampShare(-.03f, .03f, -.03f, .03f);
+      std::printf("lamps through glass off: centre %.3f\n", lampOff);
+    }
+    require(std::abs(lampOff - 1) < .05f, "Lamps are focused while that is off");
+    trace("causticsLamps", "1");
+  }
 
   sun = above;
   trace("caustics", "0");
@@ -597,6 +721,7 @@ int main(int argc, char **argv) {
   std::printf("caustics off: centre %.3f\n", off);
   require(off < 1.02f, "Caustics are drawn while off");
   ok(api.Shutdown());
+  require(!failed, "Glass caustics failed");
   std::puts("Glass caustics passed");
   return 0;
 }

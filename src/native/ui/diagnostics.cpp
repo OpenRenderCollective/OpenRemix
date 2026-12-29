@@ -596,8 +596,8 @@ namespace remix {
           "darker where the relief shadows it. Blue: the sun does not reach the texel; grey: no relief point "
           "found; black: not a relief silhouette pixel, or their shadows are off.",
           "Objects that focus light by their shape: each in a colour of its own, and the sunlight glass "
-          "focuses and metal reflects onto what is around it (white: four times the bare sun). Glass that stays black is flat, not "
-          "closed, too large, too far, or past the number the caustics quality allows."};
+          "focuses and glass and metal reflect onto what is around it (white: four times the bare sun). Glass that stays black "
+          "is too large, too far, or past the number the caustics quality allows."};
       ImGui::TextWrapped("%s", help[options.debugView]);
       if (options.debugView) {
         ImGui::TextWrapped(

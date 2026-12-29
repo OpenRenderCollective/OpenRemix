@@ -1752,12 +1752,12 @@ namespace remix {
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Glass splits the light into colours, as a prism does. 0: only materials with\n"
                           "dispersion of their own; about .1: real glass; 1: far more than any glass.");
-      ImGui::SeparatorText("Metal objects");
+      ImGui::SeparatorText("Metal and glass objects");
       ui::Checkbox("Reflected sunlight", &options.causticsMirrors);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Smooth metal objects throw the sun onto what is around them: patches from\n"
-                          "flat faces, bright curves from hollow ones. The caustics quality sets how\n"
-                          "many at once (2, 4, 8, shared with glass that is not round).");
+        ImGui::SetTooltip("Smooth metal, and faintly glass, throws the sun onto what is around it:\n"
+                          "patches from flat faces, bright curves from hollow ones. The caustics\n"
+                          "quality sets how many objects at once (4, 8, 8).");
       ImGui::SeparatorText("Water and bumpy glass");
       ui::SliderFloat("Caustics focus depth (m)", &options.causticsDepth, 0.f, 4.f, "%.2f");
       if (ImGui::IsItemHovered())

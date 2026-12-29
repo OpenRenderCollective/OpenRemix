@@ -978,12 +978,11 @@ namespace remix::trace {
       size_t surface = 0, primary = 0, bytes = 0, materials = 0; // materials: first entry in m_placementSlots
     };
 
-    // A surface that bends light together by its shape (scene/caustic_body.h).
-    static bool focuses(const scene::Draw &draw) {
+    // A glass surface whose shape says how light passes it (scene/caustic_body.h).
+    static bool glassBody(const scene::Draw &draw) {
       const auto &material = *draw.material;
       return material.transmission && material.causticBody && !material.fogBody && !material.rayPortal &&
-             draw.blend.enabled && !draw.decal && !draw.wound && (!draw.bones || draw.bones->empty()) && draw.surface &&
-             scene::causticBody(*draw.surface).solid;
+             draw.blend.enabled && !draw.decal && !draw.wound && (!draw.bones || draw.bones->empty()) && draw.surface;
     }
     // A smooth metal surface, as far as its constants tell: what its maps hold
     // is only known where it is hit (caustics.glsl causticMetal).
@@ -1333,23 +1332,33 @@ namespace remix::trace {
           std::all_of(instance.begin(), instance.end(), [](const auto &surface) {
             return surface.draw.blend.enabled && !surface.draw.decal && !surface.draw.material->caustics;
           })};
-      if (!geometry.deform && !draw.viewModel && !draw.reflectionOnly &&
-          std::any_of(instance.begin(), instance.end(), [](const auto &surface) { return focuses(surface.draw); })) {
-        input.causticSurfaces = uint32_t(groupCount(instance, view));
-        std::copy_n(geometry.buildLow.begin(), 3, input.causticBounds.begin());
-        std::copy_n(geometry.buildHigh.begin(), 3, input.causticBounds.begin() + 3);
-        const auto body = instance.size() == 1 ? scene::causticBody(*draw.surface)
-                                               : scene::CausticBody{true, .5f * geometry.diagonal, 0};
-        input.causticRadius = body.radius;
-        input.causticRound = body.round;
-      } else if (!geometry.deform && !draw.viewModel && !draw.reflectionOnly &&
-                 std::any_of(instance.begin(), instance.end(),
-                             [](const auto &surface) { return reflects(surface.draw); })) {
-        input.causticSurfaces = uint32_t(groupCount(instance, view));
-        std::copy_n(geometry.buildLow.begin(), 3, input.causticBounds.begin());
-        std::copy_n(geometry.buildHigh.begin(), 3, input.causticBounds.begin() + 3);
-        input.causticRadius = .5f * geometry.diagonal;
-        input.causticMirror = true;
+      if (!geometry.deform && !draw.viewModel && !draw.reflectionOnly) {
+        // A body of several surfaces is what the first of these is: glass with
+        // an inside, metal, a single sheet, a pane.
+        using Caustic = InstanceInput::Caustic;
+        scene::CausticBody body;
+        bool found = false, metal = false;
+        const auto rank = [](const scene::CausticBody &b) { return b.focuses() ? 2 : b.pane ? 0 : 1; };
+        for (const auto &surface : instance) {
+          metal |= reflects(surface.draw);
+          if (!glassBody(surface.draw))
+            continue;
+          const auto shape = scene::causticBody(*surface.draw.surface);
+          if (shape.radius > 0 && (!found || rank(shape) > rank(body)))
+            body = shape, found = true;
+        }
+        if (found || metal) {
+          input.caustic = found && body.focuses() ? Caustic::Refracts
+                          : metal                 ? Caustic::Metal
+                          : body.solid            ? Caustic::Pane
+                                                  : Caustic::Sheet;
+          const bool alone = instance.size() == 1 && !metal;
+          input.causticSurfaces = uint32_t(groupCount(instance, view));
+          std::copy_n(geometry.buildLow.begin(), 3, input.causticBounds.begin());
+          std::copy_n(geometry.buildHigh.begin(), 3, input.causticBounds.begin() + 3);
+          input.causticRadius = alone ? body.radius : .5f * geometry.diagonal;
+          input.causticRound = alone ? body.round : 0;
+        }
       }
       input.viewModel = draw.viewModel;
       input.reflectionOnly = draw.reflectionOnly;

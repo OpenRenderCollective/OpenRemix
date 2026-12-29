@@ -67,10 +67,32 @@ namespace {
 
 int main() try {
   const auto ball = sphere(12);
-  require(scene::causticBody(ball).solid && std::abs(scene::causticBody(ball).radius - 1) < 1e-3f, "A ball is a body");
-  require(!scene::causticBody(sphere(12, true)).solid, "A bowl without thickness is no body");
-  require(scene::causticBody(box(1, 1, 1)).solid, "A glass block is a body");
-  require(!scene::causticBody(box(1, 1, .02f)).solid, "A pane is no body");
+  require(scene::causticBody(ball).focuses() && std::abs(scene::causticBody(ball).radius - 1) < 1e-3f,
+          "A ball is a body");
+  for (int rings : {12, 60}) // (the finer, the fewer of its edges are open)
+    require(!scene::causticBody(sphere(rings, true)).solid && scene::causticBody(sphere(rings, true)).radius > 0,
+            "A bowl without thickness is not a sheet");
+  auto twin = sphere(12, true);
+  const auto once = twin.indices;
+  for (size_t i = 0; i < once.size(); i += 3)
+    twin.indices.insert(twin.indices.end(), {once[i], once[i + 2], once[i + 1]});
+  require(!scene::causticBody(twin).solid, "A sheet drawn from both sides is not a sheet");
+  auto shell = sphere(12, true);
+  const auto outer = shell;
+  for (const uint32_t i : outer.indices) {
+    auto v = outer.vertices[i];
+    for (float &x : v.position)
+      x *= .95f;
+    shell.indices.push_back(uint32_t(shell.vertices.size()));
+    shell.vertices.push_back(v);
+  }
+  require(scene::causticBody(shell).focuses(), "A bowl whose wall is open at its rim has no inside");
+  scene::Surface holed = sphere(12);
+  holed.indices.resize(holed.indices.size() - 9);
+  require(scene::causticBody(holed).focuses(), "A ball with a small hole is not solid");
+  require(scene::causticBody(box(1, 1, 1)).focuses(), "A glass block is a body");
+  require(scene::causticBody(box(1, 1, .02f)).pane && !scene::causticBody(box(1, 1, .02f)).focuses(),
+          "A pane bends light");
   require(scene::causticBody(ball).round > .97f && scene::causticBody(box(1, 1, 1)).round == 0,
           "A ball is round, a block is not");
   auto copy = ball;
@@ -126,13 +148,14 @@ int main() try {
   require(find(17) == last && find(16) < 0 && tiles[last].samples == 0, "A much nearer body got no fresh tile");
   require(tiles[first].samples == 0, "A body that jumped kept its history");
   for (auto &in : inputs)
-    in.causticMirror = true;
+    in.caustic = trace::InstanceInput::Caustic::Metal;
   std::array<CausticTile, CausticTile::mirrorLimit> mirrors;
   std::vector<trace::CausticCandidate> metal;
   for (const auto &in : inputs)
     metal.push_back(trace::causticCandidate(in));
   trace::selectCausticTiles(metal, eye, 10, 1000, mirrors, 4);
-  require(std::count_if(mirrors.begin(), mirrors.end(), [](const auto &t) { return t.used && t.metal; }) == 4,
+  require(std::count_if(mirrors.begin(), mirrors.end(),
+                        [](const auto &t) { return t.used && t.kind == trace::InstanceInput::Caustic::Metal; }) == 4,
           "Metal bodies take more tiles than their budget");
   inputs.clear();
   select();

@@ -1,9 +1,23 @@
 // The passes that fill the caustic maps (caustics.glsl).
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticSums { uvec4 data[]; }; // fixed point: gain, gain-weighted depth
+layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticCounts { uint data[]; }; // fixed point: rays, by the share of each a texel gets
+// The traced tiles' places in the sums' buffer (caustics.cpp): the sums, every
+// one's counts, and as much again as the sums for the filter.
+const uint causticSlotTexels=causticMirrorSize*causticMirrorSize,causticSlots=4u;
+CausticCounts causticCounts(CausticMap map) { return CausticCounts(map.sums+uint64_t(causticSlots*causticSlotTexels)*16ul); }
+CausticSums causticScratch(CausticMap map) { return CausticSums(map.sums+uint64_t(causticSlots*causticSlotTexels)*20ul); }
+// Where a tile of all directions is kept as traced: two entries a texel, the
+// second its rays an update (float bits).
+uint causticTraced(CausticMap map,uint tile) {
+  return causticGlassTiles*map.counts.w*map.counts.w+(causticTiles-causticGlassTiles)*causticSlotTexels+(tile-causticGlassTiles)*causticSlotTexels*2u;
+}
+const float causticRayUnit=256;
 const float causticUnit=4096,causticDepthBias=2,causticDepthLimit=60;
+// A traced tile's sums: every slot has room for the largest tile's.
+uint causticSum(uint slot,uint size,ivec2 q) { return slot*causticMirrorSize*causticMirrorSize+uint(q.y)*size+uint(q.x); }
 #ifdef CAUSTIC_TRACE_PASS
 bool causticSurface(CausticTile tile,uint surface) {
-  return surface-tile.range.x<tile.range.y&&(tile.v.w==-1||(surfaces[surface].state.w&8u)!=0u);
+  return surface-tile.range.x<tile.range.y&&(tile.v.w==causticMetalBody||(surfaces[surface].state.w&8u)!=0u);
 }
 // The body's own nearest surface from inside it: both faces of every
 // triangle, whatever culls or covers them for other rays.
@@ -34,8 +48,6 @@ vec3 causticNormal(Surface s,Intersection x,vec3 direction,out vec3 face) {
   if(s.pbrTextures.z==0)return n;
   return materialNormal(s,a.uv.xy*w.x+b.uv.xy*w.y+c.uv.xy*w.z,materialBasis(n,e1,e2,b.uv.xy-a.uv.xy,c.uv.xy-a.uv.xy),-direction);
 }
-// A traced tile's sums: every slot has room for the largest tile's.
-uint causticSum(uint slot,uint size,ivec2 q) { return slot*causticMirrorSize*causticMirrorSize+uint(q.y)*size+uint(q.x); }
 void causticAdd(CausticSums sums,uint at,vec3 w,float depth) {
   uvec4 fixedPoint=uvec4(vec4(w,dot(w,vec3(1./3))*(depth+causticDepthBias))*causticUnit+random());
   atomicAdd(sums.data[at].x,fixedPoint.x);atomicAdd(sums.data[at].y,fixedPoint.y);
@@ -79,7 +91,9 @@ void causticSplat(CausticMap map,uint slot,CausticTile tile,vec3 p,vec3 weight) 
 }
 // Light into a tile of all directions, by the one from the body it lands in.
 // weight: its share of the light over a square texel of the unfolded map.
-void causticMirrorSplat(CausticMap map,uint slot,CausticTile tile,vec3 p,vec3 weight) {
+// ray: how much of a ray it is, of those whose number tells the noise.
+void causticMirrorSplat(CausticMap map,uint slot,CausticTile tile,vec3 p,vec3 weight,float ray) {
+  if(all(lessThanEqual(weight,vec3(0))))return;
   vec3 d=(p-tile.center.xyz)/uintBitsToFloat(tile.range.w);
   float far=length(d);
   if(far<.02||far>causticDepthLimit)return;
@@ -88,15 +102,20 @@ void causticMirrorSplat(CausticMap map,uint slot,CausticTile tile,vec3 p,vec3 we
   weight*=unfolded*unfolded*unfolded;
   vec2 texel=(causticOctahedron(d)*.5+.5)*float(size)-.5,base=floor(texel),f=texel-base,g=1-f;
   ivec2 at=causticFold(ivec2(floor(texel+.5)),size);
-  uvec2 stored=map.texels[causticFirstTexel(map,map.work[slot])+uint(at.y*size+at.x)];
+  uvec2 stored=map.texels[causticTraced(map,map.work[slot])+uint(at.y*size+at.x)*2u];
   if(stored.x!=0u) {
     atomicAdd(map.shifts[slot].x,64);
     atomicAdd(map.shifts[slot].y,int(round(clamp((far-unpackHalf2x16(stored.y).y)/far,-4.,4.)*64)));
   }
   vec2 k[4]=vec2[4](g*g*g/6,(4-6*f*f+3*f*f*f)/6,(4-6*g*g+3*g*g*g)/6,f*f*f/6);
   CausticSums sums=CausticSums(map.sums);
-  for(int y=0;y<4;++y)for(int x=0;x<4;++x)
-    causticAdd(sums,causticSum(slot,uint(size),causticFold(ivec2(base)+ivec2(x-1,y-1),size)),min(weight*k[x].x*k[y].y,vec3(64)),far);
+  CausticCounts counts=causticCounts(map);
+  for(int y=0;y<4;++y)for(int x=0;x<4;++x) {
+    uint sum=causticSum(slot,uint(size),causticFold(ivec2(base)+ivec2(x-1,y-1),size));
+    float share=k[x].x*k[y].y;
+    causticAdd(sums,sum,min(weight*share,vec3(64)),far);
+    atomicAdd(counts.data[sum],uint(ray*share*causticRayUnit+random()));
+  }
 }
 // Light through a surface that is not the body's: false where it stops.
 bool causticPasses(Surface s,Intersection x,vec3 face,vec3 direction,inout vec3 weight) {
@@ -115,8 +134,12 @@ float causticIndex(Surface s) {
 // A ray from where it meets the body (x), bent at every surface of the body, to
 // the first opaque surface behind: false if it reaches none. colour: the one it
 // stands for where the glass disperses (weight keeps that alone), 3 for all;
-// band: where in its colour's band it is (dispersedIndex).
-bool causticFollow(CausticMap map,CausticTile tile,Intersection x,vec3 origin,vec3 direction,uint colour,float band,inout vec3 weight,out vec3 landing) {
+// band: where in its colour's band it is (dispersedIndex). reflects: it may be
+// reflected where it meets the glass from outside or in, and mirrored is
+// whether it was; for a map that holds that light. Else that part is lost.
+bool causticFollow(CausticMap map,uint slot,CausticTile tile,Intersection x,vec3 origin,vec3 direction,uint colour,float band,bool reflects,inout vec3 weight,out vec3 landing,out bool mirrored) {
+  mirrored=false;
+  bool walls=tile.v.w<0?tile.v.w!=causticSheetBody:(map.mode>>16&1u<<map.work[slot])==0u; // whether what it enters has an inside
   float radius=uintBitsToFloat(tile.range.w);
   bool inside=false;
   landing=vec3(0);
@@ -157,6 +180,37 @@ bool causticFollow(CausticMap map,CausticTile tile,Intersection x,vec3 origin,ve
       origin=p;
       continue;
     }
+    if(!walls)reflected=2*reflected/(1+reflected); // both faces of the sheet
+    if(reflects) {
+      // Often, as it is little light but all this map may hold.
+      float chance=max(reflected,mirrored?.1:.5);
+      if(random()<chance) {
+        weight*=reflected/chance;
+        uint tri=x.primitive*3;
+        vec3 w=vec3(1-x.bary.x-x.bary.y,x.bary);
+        vec2 uv=s.vertices.v[s.indices.i[tri]].uv.xy*w.x+s.vertices.v[s.indices.i[tri+1]].uv.xy*w.y+s.vertices.v[s.indices.i[tri+2]].uv.xy*w.z;
+        vec3 plain=color.rgb;
+        float rough=s.pbr.z!=0?materialParameters(s,uv,plain).x:0;
+        weight*=causticSmooth(rough);
+        if(rough>.03) {
+          mat3 basis=shadingBasis(n);
+          vec3 wo=transpose(basis)*-direction,wi=sampleGgx(wo,rough*rough,vec2(random(),random()));
+          if(wo.z<=0||wi.z<=0)return false;
+          weight*=ggxG2(wi.z,wo.z,rough*rough)/ggxG1(wo.z,rough*rough);
+          direction=normalize(basis*wi);
+        } else direction=reflect(direction,n);
+        if(dot(direction,face)<=0||all(lessThanEqual(weight,vec3(0))))return false;
+        mirrored=true;
+        origin=inside?p:offsetRay(p,face);
+        continue;
+      }
+      weight/=1-chance;
+    }
+    if(!walls) {
+      weight*=sheet?sheetTransmission(s,color,x.primitive,x.bary,cosine,x.t):vec3(1-reflected);
+      origin=offsetRay(p,-face);
+      continue;
+    }
     // A thin wall's colour is its sheet's, once a crossing (Fresnel included).
     weight*=sheet?sheetTransmission(s,color,x.primitive,x.bary,cosine,x.t):vec3(1-reflected);
     direction=normalize(refract(direction,n,eta));
@@ -187,7 +241,7 @@ void causticReflect(CausticMap map,uint slot,CausticTile tile,Intersection x,vec
       // What lands on the body's dull parts at once is the sun's own light.
       if(causticPasses(s,x,face,direction,weight))origin=offsetRay(p,-face);
       else {
-        if(reflected)causticMirrorSplat(map,slot,tile,p,weight);
+        if(reflected)causticMirrorSplat(map,slot,tile,p,weight,1);
         return;
       }
     } else {
@@ -258,7 +312,7 @@ void causticTrace(uint index) {
     origin=offsetRay(p,-face);
   }
   if(!met||all(lessThanEqual(weight,vec3(0))))return;
-  if(tile.v.w==-1){causticReflect(map,slot,tile,x,origin,direction,weight);return;}
+  if(tile.v.w==causticMetalBody){causticReflect(map,slot,tile,x,origin,direction,weight);return;}
   // Where the glass disperses, each ray parts into all three colours: one
   // colour a ray showed as coloured specks where few land, as behind a body
   // that moves, whose tile has few frames to average.
@@ -272,20 +326,68 @@ void causticTrace(uint index) {
   for(uint part=disperses?0u:3u;part<(disperses?3u*halves:4u);++part) {
     uint colour=disperses?part%3u:3u;
     vec3 through=weight,landing;
-    if(causticFollow(map,tile,x,origin,direction,colour,fract(band+.5*float(part/3u)),through,landing)) {
+    bool mirrored;
+    if(causticFollow(map,slot,tile,x,origin,direction,colour,fract(band+.5*float(part/3u)),around&&(map.mode&1u)!=0u,through,landing,mirrored)) {
       if(!around){causticSplat(map,slot,tile,landing,through);continue;}
-      vec2 at;float depth; // only what the body's other tile does not hold
-      causticMirrorSplat(map,slot,tile,landing,through*(1-causticHeld(map,tile,landing,at,depth)));
+      // Of what is not reflected only what the body's other tile does not hold;
+      // what passes a sheet or a pane is the shadow rays' light.
+      if(!mirrored) {
+        if(tile.v.w!=causticSolidBody)continue;
+        vec2 at;float depth;
+        through*=1-causticHeld(map,tile,landing,at,depth);
+      }
+      causticMirrorSplat(map,slot,tile,landing,through,disperses?1/float(3u*halves):1);
     }
   }
 }
 #endif
 #ifdef CAUSTIC_RESOLVE_PASS
+// The light of a tile of all directions, thin as it is where a body spreads it
+// widely, shows the rays it is made of. So a texel few rays have reached takes
+// from those around it, each pass (from 1 on) twice as far as the one before,
+// until it has enough: light that is close together, as a flat mirror's patch,
+// stays sharp. The last pass writes what is looked up.
+const float causticEnoughRays=400;
+const uint causticFilterPasses=5u;
+void causticFilter(CausticMap map,uint slot,uint tile,ivec2 q,uint pass) {
+  const int size=int(causticMirrorSize),reach=1<<(pass-1u);
+  CausticSums from=(pass&1u)!=0u?CausticSums(map.sums):causticScratch(map),to=(pass&1u)!=0u?causticScratch(map):CausticSums(map.sums);
+  uint at=causticSum(slot,uint(size),q);
+  uvec4 here=from.data[at];
+  float rays=uintBitsToFloat(here.z),need=1-smoothstep(.5*causticEnoughRays,causticEnoughRays,rays);
+  if(need>0) {
+    vec2 rg=unpackHalf2x16(here.x),bd=unpackHalf2x16(here.y);
+    float depth=bd.y,tolerance=depth*(.04+.02*float(reach));
+    vec4 sum=vec4(0);float depths=0,lights=0,number=0;
+    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
+      uvec4 there=(x|y)==0?here:from.data[causticSum(slot,uint(size),causticFold(q+ivec2(x,y)*reach,size))];
+      vec3 gain=vec3(unpackHalf2x16(there.x),unpackHalf2x16(there.y).x);
+      float d=unpackHalf2x16(there.y).y,light=dot(gain,vec3(1./3)),w=float((2-abs(x))*(2-abs(y)));
+      // Not what lands at another depth; where none does (0) no light is known to.
+      if(depth>0&&d>0)w*=1-smoothstep(tolerance,2*tolerance,abs(d-depth));
+      sum+=w*vec4(gain,1);
+      depths+=w*light*d;lights+=w*light;
+      number+=w*uintBitsToFloat(there.z);
+    }
+    vec3 gain=mix(vec3(rg,bd.x),sum.rgb/sum.w,need);
+    if(lights>0)depth=depth>0?mix(depth,depths/lights,need):depths/lights;
+    here=uvec4(packHalf2x16(gain.rg),packHalf2x16(vec2(gain.b,depth)),floatBitsToUint(mix(rays,number*.25,need)),0u);
+  }
+  if(pass==causticFilterPasses)map.texels[causticFirstTexel(map,tile)+uint(q.y*size+q.x)]=here.xy;
+  else to.data[at]=here;
+}
 void causticResolve(uint index) {
   CausticMap map=CausticMap(frame.causticMap);
   uint slot=index/(causticMirrorSize*causticMirrorSize),texel=index%(causticMirrorSize*causticMirrorSize);
   if(slot>=map.counts.y)return;
-  uint tile=map.work[slot],size=causticSize(map,tile),at=causticFirstTexel(map,tile)+texel;
+  uint tile=map.work[slot],size=causticSize(map,tile);
+  const bool around=tile>=causticGlassTiles;
+  uint pass=map.mode>>8&255u;
+  if(pass!=0u) {
+    if(around)causticFilter(map,slot,tile,ivec2(texel%size,texel/size),pass);
+    return;
+  }
+  uint at=around?causticTraced(map,tile)+texel*2u:causticFirstTexel(map,tile)+texel;
   if(texel>=size*size)return;
   // What the light falls on moved (the mean depth it lands at, so uneven
   // ground keeps its history): the tile begins anew, as the old light, however
@@ -311,7 +413,15 @@ void causticResolve(uint index) {
     depth=a+b>0?(depth*a+bd.y*b)/(a+b):0;
     gain=mix(before,gain,share);
   }
-  gain=min(gain,vec3(tile<causticGlassTiles?1000:60000));
-  map.texels[at]=uvec2(packHalf2x16(gain.rg),packHalf2x16(vec2(gain.b,depth)));
+  gain=min(gain,vec3(around?60000:1000));
+  uvec2 kept=uvec2(packHalf2x16(gain.rg),packHalf2x16(vec2(gain.b,depth)));
+  map.texels[at]=kept;
+  if(around) {
+    float rays=float(causticCounts(map).data[index])/causticRayUnit;
+    if(share<1)rays=mix(uintBitsToFloat(map.texels[at+1u].x),rays,share);
+    map.texels[at+1u]=uvec2(floatBitsToUint(rays),0u);
+    // For the filter: with the rays of all the updates it averages.
+    CausticSums(map.sums).data[index]=uvec4(kept,floatBitsToUint(rays*float(history+1u)),0u);
+  }
 }
 #endif
