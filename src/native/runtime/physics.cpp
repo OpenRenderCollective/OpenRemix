@@ -252,6 +252,16 @@ namespace remix {
     };
     std::future<Started> starting, firesStarting, vapourStarting; // those being made ready
     std::chrono::steady_clock::time_point startedAt; // the last of them
+    // The destructor of a future waits, and a start can take minutes: one that
+    // is not ready is left to itself.
+    static void leave(std::future<Started> &start) {
+      if (start.valid() && start.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        new std::future<Started>(std::move(start));
+      start = {};
+    }
+    ~PhysicsRuntime() {
+      leave(starting), leave(firesStarting), leave(vapourStarting);
+    }
 #endif
     bool failed = false, firesFailed = false, vapourFailed = false;
     bool computeQueue = false;            // the simulations' (PhysicsSettings::computeQueue)
@@ -775,7 +785,8 @@ namespace remix {
     const auto blasts = frame.smokeFrame(), flames = frame.flameFrame(), vapours = frame.vapourFrame();
     if (state.computeQueue != p.computeQueue) { // they start again on the other queue
       state.computeQueue = p.computeQueue;
-      state.starting = {}, state.firesStarting = {}, state.vapourStarting = {};
+      for (auto *start : {&state.starting, &state.firesStarting, &state.vapourStarting})
+        PhysicsRuntime::leave(*start);
       state.simulation.reset(), state.fires.reset(), state.vapour.reset();
     }
     if (publish.enabled) {
