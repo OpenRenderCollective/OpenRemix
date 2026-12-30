@@ -73,6 +73,10 @@ if get_option('gpu_tests')
     include_directories : test_includes, dependencies : [filesystem_dep] + [runtime_test_dep])
   test('Glass coat lit under primary surface replacement', glass_coat_test,
     args : [meson.current_build_dir() / 'glass-coat'], timeout : 300, is_parallel : false)
+  portal_glass_test = executable('remix-portal-glass-test', 'portal_glass.cpp',
+    include_directories : test_includes, dependencies : [filesystem_dep] + [runtime_test_dep])
+  test('Panes behind one another through ray portals', portal_glass_test,
+    args : [meson.current_build_dir() / 'portal-glass'], timeout : 600, is_parallel : false)
   wound_cut_test = executable('remix-wound-cut-test', 'wound_cut.cpp',
     include_directories : test_includes, dependencies : [filesystem_dep] + [runtime_test_dep])
   test('Wound cuts and gradient maps traced', wound_cut_test,
