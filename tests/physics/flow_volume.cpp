@@ -235,6 +235,28 @@ int main() {
     require(last > .9f && flowFadeShare(5, 1) < 1, "A full grid kept its smoke, or a high fade took all");
   }
   {
+    // A thing thrown through a plume: the sources in its way hold back, then
+    // come again little by little; those beside it, and one who strolls, do not.
+    FlowWakes wakes;
+    const float at[3] = {0, 0, 100}, beside[3] = {0, 0, 400}, fast[3] = {700, 0, 0}, slow[3] = {30, 0, 0};
+    wakes.step(1 / 60., .0254f);
+    require(wakes.left(at, 40) == 1 && wakes.stirred() == 0, "Smoke at rest was stirred");
+    wakes.add(at, slow, 80);
+    require(wakes.left(at, 40) == 1, "A slow thing held a source back");
+    wakes.add(at, fast, 80);
+    require(wakes.left(at, 40) < .01f && wakes.left(beside, 40) == 1 && wakes.stirred() > .9f, "A thrown thing left no wake");
+    require(wakes.left(at, 400) > .9f, "Something small held a large source back");
+    float last = wakes.left(at, 40);
+    for (int i = 0; i < 200; ++i) {
+      wakes.step(1 / 60., .0254f);
+      const float left = wakes.left(at, 40);
+      require(left >= last && left - last < .02f, "A source came back at once");
+      require(i != 30 || left < .1f, "A wake filled again in half a second");
+      last = left;
+    }
+    require(last == 1 && wakes.stirred() == 0, "A wake stayed");
+  }
+  {
     // What moves pushes: a pole as balls along it, a body as one a bone.
     FlowBounds pole;
     pole.min[0] = -40, pole.max[0] = 40, pole.min[1] = pole.min[2] = -4, pole.max[1] = pole.max[2] = 4;

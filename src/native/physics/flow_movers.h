@@ -52,4 +52,26 @@ namespace remix::physics {
     uint64_t m_frame = 0;
     float m_seconds = 0, m_metres = 1;
   };
+
+  // Where something went through the smoke lately. A game's sprites know
+  // nothing of it: their sources would fill its way again at once, so they
+  // hold back there and come again little by little.
+  class FlowWakes {
+  public:
+    void step(double seconds, float metersPerUnit);
+    void add(const float (&position)[3], const float (&velocity)[3], float radius);
+    // How much of a source is left, 0..1 (its sphere, world units).
+    float left(const float (&position)[3], float radius) const;
+    // How stirred the smoke is as a whole, 0..1.
+    float stirred() const;
+
+  private:
+    struct Wake {
+      float position[3] = {}, radius = 0, strength = 0;
+      double age = 0;
+      float now() const;
+    };
+    std::vector<Wake> m_wakes;
+    float m_metres = 1;
+  };
 } // namespace remix::physics

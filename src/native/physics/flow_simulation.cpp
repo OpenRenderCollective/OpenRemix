@@ -1,4 +1,5 @@
 #include "physics/flow_simulation.h"
+#include "physics/flow_movers.h"
 #include <NvFlowBrickVolume.h>
 #include <NvFlowExt.h>
 #include <algorithm>
@@ -116,6 +117,7 @@ namespace remix::physics {
       double time = 0;
     };
     std::unordered_map<uint64_t, Place> places;
+    FlowWakes wakes; // through the vapour
     // A grid begun anew in the middle of a fire (its cells changed size): so
     // many steps to catch up, thrice as fast, while the fire of before is shown.
     double catchUp = 0;
@@ -421,6 +423,11 @@ namespace remix::physics {
     // A grid that fills up clears sooner: many explosions at once share it,
     // and the old ones' smoke makes room for the new (past the limit, Flow
     // lets go of the blocks that hold the least).
+    s.wakes.step(steps * stepSeconds, frame.metersPerUnit);
+    if (settings.marked)
+      for (const auto &one : scene.pushes)
+        if (!one.cut)
+          s.wakes.add(one.position, one.velocity, one.radius);
     const float full = float(m_report.activeBlocks) / float(maxLocations);
     const float crowded = std::clamp((full - .55f) / .25f, 0.f, 1.f);
     advection.smoke.fade = std::max(settings.smokeFade, 0.f) + 1.75f * crowded * crowded;
@@ -460,7 +467,8 @@ namespace remix::physics {
     if (settings.marked) {
       advection.burnPerTemp = 0;
       // (By a share a second, which keeps the mark's: `fade` takes as much from all.)
-      advection.smoke.damping = flowFadeShare(settings.smokeFade, crowded);
+      // (What was thrown out of a plume has no source: it is given time to be seen.)
+      advection.smoke.damping = flowFadeShare(settings.smokeFade * (1 - .65f * s.wakes.stirred()), crowded);
       advection.smoke.fade = .02f;
       advection.fuel = advection.smoke;
       advection.fuel.fade = 0;
@@ -704,8 +712,9 @@ namespace remix::physics {
         p.smoke = settings.vapourSmoke * density;
         p.temperature = settings.vapourHeat;
         p.fuel = settings.marked ? p.smoke * std::clamp(1 - src.shade, 0.f, 1.f) : 0.f;
-        p.coupleRateSmoke = p.coupleRateTemperature = 6;
-        p.coupleRateFuel = settings.marked ? 6.f : 0.f;
+        const float rate = 6 * s.wakes.left(src.position, src.radius * settings.spriteScale);
+        p.coupleRateSmoke = p.coupleRateTemperature = rate;
+        p.coupleRateFuel = settings.marked ? rate : 0.f;
         p.coupleRateVelocity = speed > layer.densityCellSize ? 10.f : 0.f;
       }
     }
@@ -721,6 +730,15 @@ namespace remix::physics {
       for (int k = 0; k < 3; ++k) {
         (&p.position.x)[k] = from.position[k] * unitsPerWorld;
         (&p.velocity.x)[k] = from.velocity[k] * unitsPerWorld;
+      }
+      // Smoke does not go as fast as what goes through it, and would leave the
+      // blocks there are before there are more: it ended in a flat face.
+      if (settings.marked && !from.cut) {
+        constexpr float fastest = 7 * unitsPerMeter;
+        const float speed = std::sqrt(p.velocity.x * p.velocity.x + p.velocity.y * p.velocity.y + p.velocity.z * p.velocity.z);
+        if (speed > fastest)
+          for (int k = 0; k < 3; ++k)
+            (&p.velocity.x)[k] *= fastest / speed;
       }
       p.radius = std::max(from.radius * unitsPerWorld, layer.densityCellSize);
       p.temperature = p.fuel = p.smoke = p.divergence = 0;

@@ -155,4 +155,67 @@ namespace remix::physics {
       m_moving.resize(most);
     return std::move(m_moving);
   }
+
+  namespace {
+    constexpr double wakeSeconds = 3;
+    float distance(const float (&a)[3], const float (&b)[3]) {
+      float squared = 0;
+      for (int k = 0; k < 3; ++k)
+        squared += (a[k] - b[k]) * (a[k] - b[k]);
+      return std::sqrt(squared);
+    }
+  } // namespace
+
+  // Whole for a moment, and gone without a jump.
+  float FlowWakes::Wake::now() const {
+    const float t = float(std::clamp(age / wakeSeconds, 0., 1.));
+    return strength * (1 - t * t * (3 - 2 * t));
+  }
+
+  void FlowWakes::step(double seconds, float metersPerUnit) {
+    m_metres = std::max(metersPerUnit, 1e-6f);
+    for (auto &wake : m_wakes)
+      wake.age += seconds;
+    std::erase_if(m_wakes, [](const Wake &wake) { return wake.age >= wakeSeconds; });
+  }
+
+  void FlowWakes::add(const float (&position)[3], const float (&velocity)[3], float radius) {
+    // (Who strolls through it hardly parts it.)
+    const float still[3] = {};
+    Wake wake;
+    wake.strength = std::clamp((distance(velocity, still) * m_metres - 1) / 5, 0.f, 1.f);
+    if (!(wake.strength > 0) || !(radius > 0))
+      return;
+    std::copy(position, position + 3, wake.position);
+    wake.radius = radius;
+    for (auto &w : m_wakes)
+      if (distance(w.position, position) < radius * .25f && w.radius < radius * 1.5f && w.radius > radius * .67f) {
+        if (wake.strength >= w.now())
+          w = wake;
+        return;
+      }
+    if (m_wakes.size() >= 128)
+      m_wakes.erase(std::min_element(m_wakes.begin(), m_wakes.end(),
+                                     [](const Wake &a, const Wake &b) { return a.now() * a.radius < b.now() * b.radius; }));
+    m_wakes.push_back(wake);
+  }
+
+  float FlowWakes::left(const float (&position)[3], float radius) const {
+    float left = 1;
+    for (const auto &wake : m_wakes) {
+      if (distance(wake.position, position) >= wake.radius + radius * .5f)
+        continue;
+      // (Something small takes little out of a large source.)
+      const float size = radius > wake.radius ? wake.radius * wake.radius / (radius * radius) : 1.f;
+      left = std::min(left, 1 - wake.now() * size);
+    }
+    return left;
+  }
+
+  float FlowWakes::stirred() const {
+    float most = 0;
+    for (const auto &wake : m_wakes)
+      most = std::max(most, wake.now() * std::min(wake.radius * m_metres, 1.f));
+    return most;
+  }
 } // namespace remix::physics
