@@ -1843,6 +1843,10 @@ bool loadBehind(ivec2 pixel,inout Hit hit,out uint layers) {
 bool primaryLayerKeys=true;
 // Whether primarySurface's walk went on through a ray portal behind a sheet.
 bool primaryTeleported=false;
+// Where primarySurface's line past a sheet seen through ray portals starts
+// (screenSheets): its hit's distance is from there, and its direction is the
+// carried one, while `origin` stays the camera's, on the portals' near side.
+vec3 screenSheetOrigin=vec3(0);
 // The sheets a camera ray passes before what is behind them counts as hidden.
 // Each is about three queries in each of three stages (the walk in two, the
 // composition): a stack of fade cards over the screen was 11 ms of a 15 ms
@@ -1887,6 +1891,7 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
     if(hit.blended&&hit.t<1e30&&portalView(loadScreen(pixel))) {
       screenSheets=true;direction=-hit.wo;
       traceDirection=direction;traceOrigin=hit.p+hit.wo*max(1e-2,hit.t*1e-4);
+      screenSheetOrigin=traceOrigin;
     }
 #endif
   }
@@ -7579,7 +7584,7 @@ void main() {
     straight=straight&&layerDirection==entering;
     }
 #ifndef SINGLE_FRONT_PASS
-    if(layer+1<sheetCount)primary=nextLayer(primary,origin,layerDirection,straight);
+    if(layer+1<sheetCount)primary=nextLayer(primary,screenSheets?screenSheetOrigin:origin,layerDirection,straight);
 #endif
   }
   if(frame.firefly.z!=0) {
