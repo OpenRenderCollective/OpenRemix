@@ -33,7 +33,16 @@ namespace remix {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     uint64_t id = 0, address = 0, bytes = 0;
+#if defined(_WIN32)
+    // The memory's handle: Vulkan gives it out once, and importing does not
+    // take it. Kept for every import, until the memory goes.
+    HANDLE handle = nullptr;
+#endif
     ~Slot() {
+#if defined(_WIN32)
+      if (handle)
+        CloseHandle(handle);
+#endif
       if (buffer)
         vkDestroyBuffer(device, buffer, nullptr);
       if (memory)
@@ -122,20 +131,22 @@ namespace remix {
     target.address = slot.address;
     target.bytes = slot.bytes;
     target.owner = *found;
-    target.open = [device = m_device, memory = slot.memory](std::function<void(bool)> &after) -> uint64_t {
 #if defined(_WIN32)
-      HANDLE handle = nullptr;
-      const auto get =
-          reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryWin32HandleKHR"));
-      VkMemoryGetWin32HandleInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR};
-      info.memory = memory;
-      info.handleType = handleType;
-      if (!get || get(device, &info, &handle) != VK_SUCCESS || !handle)
-        return 0;
-      // (Importing does not take the handle: it is closed once Flow has.)
-      after = [handle](bool) { CloseHandle(handle); };
-      return uint64_t(reinterpret_cast<uintptr_t>(handle));
+    // (The target's owner keeps the slot.)
+    target.open = [slot = &slot](std::function<void(bool)> &) -> uint64_t {
+      if (!slot->handle) {
+        const auto get = reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR>(
+            vkGetDeviceProcAddr(slot->device, "vkGetMemoryWin32HandleKHR"));
+        VkMemoryGetWin32HandleInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR};
+        info.memory = slot->memory;
+        info.handleType = handleType;
+        if (!get || get(slot->device, &info, &slot->handle) != VK_SUCCESS)
+          slot->handle = nullptr;
+      }
+      return uint64_t(reinterpret_cast<uintptr_t>(slot->handle));
+    };
 #else
+    target.open = [device = m_device, memory = slot.memory](std::function<void(bool)> &after) -> uint64_t {
       int fd = -1;
       const auto get = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
       VkMemoryGetFdInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
@@ -148,8 +159,8 @@ namespace remix {
           close(fd);
       };
       return uint64_t(fd);
-#endif
     };
+#endif
     return target;
   }
 } // namespace remix

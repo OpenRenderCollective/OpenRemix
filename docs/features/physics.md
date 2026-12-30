@@ -208,7 +208,7 @@ below the surface is out, and steams for a moment (steamOffWater).
 
 - **Flow**: `-Dflow=auto` (default) builds it when `third_party/physx/PhysX`
   is checked out (`git submodule update --init third_party/physx/PhysX`; no
-  recursive update is needed). Its HLSL is compiled at build time on the host
+  recursive update is needed). Its HLSL is compiled at build time on the host (Linux or Windows)
   by `scripts/shaders/flow.py` with the pinned slang; the generated headers
   serve the Windows cross build too.
 

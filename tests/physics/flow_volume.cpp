@@ -82,9 +82,9 @@ int main() {
     require(map(v, 0, 1, 0, 0) == flowBrickNear && map(v, 0, 3, 0, 0) == flowBrickNear &&
                 map(v, 0, 2, 0, 0) == flowBrickFar,
             "Empty bricks were not told apart by their neighbours");
-    FlowVolumeLimits small = one;
-    small.maxBoxBricks = 4;
-    require(Readback{}.brick(0, 0, 0, 1, 0).brick(4, 0, 0, 1, 0).build(small).boxes.empty(),
+    FlowVolumeLimits little = one;
+    little.maxBoxBricks = 4;
+    require(Readback{}.brick(0, 0, 0, 1, 0).brick(4, 0, 0, 1, 0).build(little).boxes.empty(),
             "A box past its bricks was kept");
   }
   {

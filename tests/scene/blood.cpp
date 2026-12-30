@@ -76,10 +76,10 @@ int main() {
     const float way[2] = {1, 0};
     const auto a = bloodPattern(5, way, .7f, 1, 1), b = bloodPattern(5, way, .7f, 1, 1);
     require(a.size() == b.size() && a.size() > 300 && a[7].x == b[7].x, "A splash is not its seed's");
-    size_t near = 0;
+    size_t close = 0;
     for (const auto &d : a)
-      near += std::hypot(d.x, d.y) < 330;
-    require(near > a.size() * 7 / 10, "A splash does not keep to its size");
+      close += std::hypot(d.x, d.y) < 330;
+    require(close > a.size() * 7 / 10, "A splash does not keep to its size");
     require(bloodPattern(5, way, .7f, 1, .3f).size() < a.size() * 6 / 10, "Less blood was not less");
   }
   // A wall (x = 0, facing +x) on a floor (z = 0).

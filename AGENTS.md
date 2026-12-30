@@ -25,7 +25,7 @@ NVIDIA Flow 2.2 (explosions, `docs/features/physics.md`) is built from the PhysX
 `third_party/physx/PhysX`, pinned in `third_party/physx/upstream.json`; check it out without
 `--recursive` (`git submodule update --init third_party/physx/PhysX`). `-Dflow=auto` builds without it.
 Flow's HLSL is compiled on the host by `scripts/shaders/flow.py` (pinned slang, cached under
-`_work/tools/shader-toolchain`), so the Windows cross build reuses the Linux-generated headers.
+`_work/tools/shader-toolchain`), on Linux and Windows alike; the Windows cross build uses the same headers.
 FSR on Windows loads AMD's signed ffx-api DLLs from the FidelityFX SDK 2.4.0 submodule
 `third_party/fidelityfx/FidelityFX-SDK`, pinned in `third_party/fidelityfx/upstream.json` and
 required by Windows builds (`git submodule update --init third_party/fidelityfx/FidelityFX-SDK`);

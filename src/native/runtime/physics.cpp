@@ -240,12 +240,12 @@ namespace remix {
   } // namespace
 
   struct RemixNativeRuntime::PhysicsRuntime {
+    std::vector<scene::FlowRender::Blast> blasts; // the last few
+    uint64_t blastSerial = 0;
 #if REMIX_HAS_FLOW
     std::unique_ptr<FlowTargets> targets, fireTargets, vapourTargets; // outlive the simulations below
     // Explosions; steady flames; steam and light smoke.
     std::unique_ptr<physics::FlowSimulation> simulation, fires, vapour;
-    std::vector<scene::FlowRender::Blast> blasts; // the last few
-    uint64_t blastSerial = 0;
     struct Started {
       std::unique_ptr<physics::FlowSimulation> simulation;
       std::string error;

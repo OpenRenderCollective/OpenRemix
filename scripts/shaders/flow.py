@@ -3,8 +3,9 @@
 
 Flow's compute shaders are HLSL, compiled to SPIR-V by its own tools (nvflowshadercompiler and
 nvflowshadertool, linked against slang). Those tools emit headers holding the SPIR-V and the binding
-layouts that Flow's C++ includes. On a Linux build machine they emit the Vulkan variant only, the one
-OpenRemix uses on every target, so a Windows cross build includes the same headers as a native one.
+layouts that Flow's C++ includes. Only the Vulkan variant is made, the one OpenRemix uses on every
+target, so a Windows cross build includes the same headers as a native one. (On Windows the tools would
+make a Direct3D 12 variant too, which needs dxc: vulkan_only.)
 
 The tools are built for the build machine with the environment's C++ compiler against the pinned slang
 release (toolchain.lock.json 'slang', the one NUMOS uses), and their output is cached, keyed by Flow's
@@ -30,6 +31,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 LOCK = json.loads(Path(__file__).with_name('toolchain.lock.json').read_text())
 FLOW = ROOT / 'third_party/physx/PhysX/flow'
+WINDOWS = sys.platform == 'win32'
 PROJECTS = ['source/nvflow/NvFlow.nfproj', 'source/nvflowext/NvFlowExt.nfproj']
 # Raise to regenerate every cached output after changing how it is made.
 LAYOUT = 1
@@ -47,14 +49,20 @@ def sources_digest():
     return digest.hexdigest()
 
 
+def host_name():
+    """The build machine, as toolchain.lock.json and Flow's _build folders name it."""
+    machine = {'amd64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'aarch64', 'aarch64': 'aarch64'}[platform.machine().lower()]
+    if sys.platform not in ('linux', 'win32'):
+        raise SystemExit('Flow shaders are generated on Linux and Windows build machines only: configure with -Dflow=disabled')
+    return f'{"windows" if WINDOWS else "linux"}-{machine}'
+
+
 def fetch_slang(work):
     """The pinned slang release: headers and libslang for the compiler, as toolchain.py fetches slangc."""
-    machine = {'amd64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'aarch64', 'aarch64': 'aarch64'}[platform.machine().lower()]
-    if sys.platform != 'linux':
-        raise SystemExit('Flow shaders are generated on Linux build machines only: configure with -Dflow=disabled')
-    entry = LOCK['slang'].get(f'linux-{machine}')
+    host = host_name()
+    entry = LOCK['slang'].get(host)
     if entry is None:
-        raise SystemExit(f'No pinned slang release for linux-{machine}')
+        raise SystemExit(f'No pinned slang release for {host}')
     archive = work / 'slang.tar.gz'
     with urllib.request.urlopen(entry['url']) as response:
         archive.write_bytes(response.read())
@@ -72,31 +80,53 @@ def compiler():
     raise SystemExit('No C++ compiler for the build machine (set REMIX_FLOW_HOST_CXX)')
 
 
+def vulkan_only(work):
+    """The shader compiler's sources, without the Direct3D 12 pass it makes on Windows."""
+    sources = sorted((FLOW / 'source/nvflowshadercompiler').glob('*.cpp'))
+    if not WINDOWS:
+        return [str(p) for p in sources]
+    path = FLOW / 'source/nvflowshadercompiler/ShaderPreprocessor.cpp'
+    text = path.read_text(encoding='utf-8')
+    passes = 'NvFlowUint64 slangPasses = 2u;'
+    if text.count(passes) != 1:
+        raise SystemExit(f'{path} changed: its Direct3D 12 pass was not found')
+    changed = work / path.name
+    changed.write_text(text.replace(passes, 'NvFlowUint64 slangPasses = 1u;'), encoding='utf-8')
+    return [str(changed if p == path else p) for p in sources]
+
+
 def generate(work, generated):
     slang = fetch_slang(work)
     cxx = compiler()
     common = ['-O2', '-std=c++17', '-w', f'-I{FLOW}/shared', f'-I{FLOW}/include/nvflow', f'-I{FLOW}/include/nvflow/shaders']
     shared = sorted(str(p) for p in (FLOW / 'shared').glob('*.cpp'))
-    # nvflowshadertool runs the compiler from ../../../_build/linux-<arch>/release, and the projects
+    # nvflowshadertool runs the compiler from ../../../_build/<host>/release, and the projects
     # name their include folders ../../../include and so on: both relative to a folder three levels
-    # below Flow's root. A tree of links gives it that layout without writing into the submodule.
+    # below Flow's root. A tree of links (copies on Windows, where links need a privilege) gives it
+    # that layout without writing into the submodule.
     tree = work / 'tree'
-    arch = 'aarch64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
-    tool_dir = tree / '_build' / f'linux-{arch}' / 'release'
+    tool_dir = tree / '_build' / host_name() / 'release'
     tool_dir.mkdir(parents=True)
     for name in ('include', 'source', 'shared'):
-        (tree / name).symlink_to(FLOW / name)
-    subprocess.run([cxx, *common, f'-I{slang}/include', *shared,
-                    *sorted(str(p) for p in (FLOW / 'source/nvflowshadercompiler').glob('*.cpp')),
-                    f'-L{slang}/lib', '-lslang', f'-Wl,-rpath,{slang}/lib', '-o', str(tool_dir / 'nvflowshadercompiler')],
-                   check=True)
-    shadertool = work / 'nvflowshadertool'
+        if WINDOWS:
+            shutil.copytree(FLOW / name, tree / name)
+        else:
+            (tree / name).symlink_to(FLOW / name)
+    suffix = '.exe' if WINDOWS else ''
+    if WINDOWS: # no rpath: the libraries go beside the program
+        for library in (slang / 'bin').glob('*.dll'):
+            shutil.copy2(library, tool_dir)
+    subprocess.run([cxx, *common, f'-I{slang}/include', f'-I{FLOW}/source/nvflowshadercompiler', *shared,
+                    *vulkan_only(work), f'-L{slang}/lib', '-lslang',
+                    *([] if WINDOWS else [f'-Wl,-rpath,{slang}/lib']),
+                    '-o', str(tool_dir / f'nvflowshadercompiler{suffix}')], check=True)
+    shadertool = work / f'nvflowshadertool{suffix}'
     subprocess.run([cxx, *common, *shared, *sorted(str(p) for p in (FLOW / 'source/nvflowshadertool').glob('*.cpp')),
                     '-o', str(shadertool)], check=True)
     cwd = tree / '_compiler' / 'gmake' / 'nvflow'
     cwd.mkdir(parents=True)
     for project in PROJECTS:
-        result = subprocess.run([str(shadertool), str(generated), f'../../../{project}'], cwd=cwd,
+        result = subprocess.run([str(shadertool), generated.as_posix(), f'../../../{project}'], cwd=cwd,
                                 capture_output=True, text=True)
         log = result.stdout + result.stderr
         if result.returncode != 0 or 'error' in log.lower():
