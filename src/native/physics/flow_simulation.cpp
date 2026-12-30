@@ -2,6 +2,7 @@
 #include <NvFlowBrickVolume.h>
 #include <NvFlowExt.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace remix::physics {
@@ -107,6 +109,13 @@ namespace remix::physics {
     double time = 0;
     double clock = 0;     // FlowSettings' at the last step
     double clearedAt = 0; // when the grid last was
+    // Where each fire's flames were at the last step, by its group: a frame may
+    // pass without one, and a thrown fire burns all along the way since.
+    struct Place {
+      std::array<float, 3> at{};
+      double time = 0;
+    };
+    std::unordered_map<uint64_t, Place> places;
     // A grid begun anew in the middle of a fire (its cells changed size): so
     // many steps to catch up, thrice as fast, while the fire of before is shown.
     double catchUp = 0;
@@ -581,6 +590,26 @@ namespace remix::physics {
     // The velocity is held only where the source moves (a still sprite does
     // not stop the gas rising through it).
     const uint32_t sources = uint32_t(std::min<size_t>(frame.sources.size(), scene::maxSourcesLimit));
+    std::unordered_map<uint64_t, std::array<float, 3>> ways; // world units, of each fire since the last step
+    {
+      std::unordered_map<uint64_t, std::array<float, 4>> sums;
+      for (uint32_t i = 0; i < sources; ++i)
+        if (const auto &src = frame.sources[i]; src.group && src.flags & REMIXAPI_VOLUME_SOURCE_FLAME_EXT) {
+          auto &sum = sums[src.group];
+          for (int k = 0; k < 3; ++k)
+            sum[k] += src.position[k];
+          ++sum[3];
+        }
+      std::unordered_map<uint64_t, State::Place> now;
+      for (const auto &[group, sum] : sums) {
+        State::Place place{{sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]}, s.time};
+        if (const auto last = s.places.find(group); last != s.places.end() && s.time - last->second.time < .25)
+          ways[group] = {place.at[0] - last->second.at[0], place.at[1] - last->second.at[1],
+                         place.at[2] - last->second.at[2]};
+        now[group] = place;
+      }
+      s.places.swap(now);
+    }
     for (uint32_t i = 0; i < sources; ++i) {
       const auto &src = frame.sources[i];
       spheres.push_back(NvFlowEmitterSphereParams_default);
@@ -627,17 +656,27 @@ namespace remix::physics {
         // Thrown, it goes several times its size in a step: it burns all along
         // that way, not in a row of balls.
         if (moving) {
-          const float way = speed * float(steps * stepSeconds);
+          float way[3], length = 0; // since the last step: as far as it went, else as its speed says
+          const auto went = ways.find(src.group);
+          for (int k = 0; k < 3; ++k) {
+            way[k] = went != ways.end() ? went->second[k] * unitsPerWorld
+                                        : (&p.velocity.x)[k] * float(steps * stepSeconds);
+            length += way[k] * way[k];
+          }
+          length = std::sqrt(length);
+          // (Farther than anything flies: it was put elsewhere.)
+          if (length > 20 * unitsPerMeter)
+            length = 0;
           // (Some for each of many: a blast's burning pieces are dozens.)
-          const int more = std::clamp(int(way / std::max(p.radius * 1.2f, 1e-6f)), 0,
-                                      std::clamp(int(96 / std::max(sources, 1u)), 1, 8));
+          const int more = std::clamp(int(length / std::max(p.radius * 1.2f, 1e-6f)), 0,
+                                      std::clamp(int(96 / std::max(sources, 1u)), 1, 15));
           const auto at = p; // (p is gone once the list grows)
           for (int n = 1; n <= more; ++n) {
             auto between = at;
-            const float back = float(n) / float(more + 1) * float(steps * stepSeconds);
+            const float back = float(n) / float(more + 1);
             between.luid = trailLuid + i * 16ull + n;
-            between.position = {at.position.x - at.velocity.x * back, at.position.y - at.velocity.y * back,
-                                at.position.z - at.velocity.z * back};
+            between.position = {at.position.x - way[0] * back, at.position.y - way[1] * back,
+                                at.position.z - way[2] * back};
             spheres.push_back(between);
           }
           continue;
