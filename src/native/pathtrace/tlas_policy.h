@@ -30,6 +30,10 @@ namespace remix::trace {
     // opening (Material::rayPortal without rayPortalOverOpaque) or its draw is
     // camera-only (remixapi_InstanceInfoCameraOnlyEXT). cameraOnlyInstanceMask.
     bool cameraOnly = false;
+    // No ray meets it, the raster primary pass alone draws it (the water's
+    // spray, Draw::waterSpray: its drops fly apart, and rays through a
+    // refitted structure of thousands would test nearly every one).
+    bool rasterOnly = false;
     bool operator==(const InstanceInput &) const = default;
   };
   // VkGeometryInstanceFlagBitsKHR values (static_assert-ed in tlas.cpp):

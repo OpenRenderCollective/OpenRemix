@@ -68,7 +68,7 @@ if metal_backend
     install : true)
   subdir_done()
 endif
-shell_deps = [sdl3_dep, vulkan_dep, threads_dep, imgui_dep, nrd_dep, fsr_dep, dlss_dep, xess_dep, numos_dep, openxr_dep]
+shell_deps = [sdl3_dep, vulkan_dep, threads_dep, imgui_dep, nrd_dep, fsr_dep, dlss_dep, xess_dep, numos_dep, openxr_dep, flow_dep]
 shell_args = ['-DREMIX_LIBRARY_EXPORTS=1', '-DREMIX_HAS_FORWARD=' + (get_option('forward') ? '1' : '0')] + cpp.get_supported_arguments('-Wno-missing-field-initializers', '-Wno-unused-parameter')
 subdir('platform')
 subdir('api')
@@ -107,6 +107,7 @@ if numos_enabled
 endif
 subdir('pathtrace')
 subdir('particles')
+subdir('physics')
 imgui_vulkan = static_library('remix_imgui_vulkan', 'ui/vulkan_backend.cpp',
   include_directories : [native_include, imgui_include],
   dependencies : vulkan_dep, link_with : pipeline_library,
@@ -133,7 +134,7 @@ remix = shared_library('remix',
   name_prefix : system == 'windows' ? '' : 'lib',
   # No precompiled header: the tests link this target's objects (tests/meson.build), and
   # meson lists clang-cl's header object among them without a rule that makes it.
-  link_with : usd_libraries + sky_libraries + [shell_platform, imgui_vulkan, scene_library, raster_library, forward_library, pathtrace_library, denoise_library, upscale_library, particles_library], dependencies : shell_deps,
+  link_with : usd_libraries + sky_libraries + physics_libraries + [shell_platform, imgui_vulkan, scene_library, raster_library, forward_library, pathtrace_library, denoise_library, upscale_library, particles_library], dependencies : shell_deps,
   include_directories : [remix_public_include, native_include, image_include], cpp_args : shell_args,
   link_args : shell_link_args, link_depends : 'api/remix.map',
   gnu_symbol_visibility : 'hidden',

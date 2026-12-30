@@ -149,7 +149,7 @@ namespace remix::usd {
         // the same asset takes over.
         auto &replacements = set.snapshots[i].scene["replacements"];
         for (const auto &entry : replacements["meshes"])
-          if (parts.meshes || parts.lights ||
+          if (parts.meshes || parts.lights || parts.effects ||
               (parts.materials && entry.value("preserve", false) && entry.contains("material")))
             set.meshes.try_emplace(entry["hash"].get<uint64_t>(), i, entry);
         if (parts.lightOverrides)
@@ -351,13 +351,14 @@ namespace remix::usd {
         }
         const float scale = snapshot.scene.value("light_scale", 1.0);
         result.mods.push_back({modName(directory, path), count("meshes"), attached, count("lights"), count("materials"),
-                               missing, path, scale, scale});
+                               snapshot.scene.value("emitters", Json::array()).size(), missing, path, scale, scale});
         scene::MaterialOverrideMap modOverrides;
         std::set<uint64_t> editorOnly;
         loadModMaterialOverrides(path, modOverrides, &editorOnly);
         result.materialOverrides.push_back(std::move(modOverrides));
         result.editorOnlyMaterials.push_back(std::move(editorOnly));
         snapshot.scene.erase("lights");
+        snapshot.scene.erase("emitters");
         result.dependencies.insert(snapshot.dependencies.begin(), snapshot.dependencies.end());
         result.snapshots.push_back(std::move(snapshot));
       }
@@ -770,7 +771,7 @@ namespace remix::usd {
     if (!state.submissions[index]->ready(root))
       return false;
     const auto &parts = state.active.mods[index].parts;
-    if (parts.meshes || parts.lights) {
+    if (parts.meshes || parts.lights || parts.effects) {
       auto parent = info;
       const auto *own = static_cast<const remixapi_InstanceIdentityEXT *>(
           scene::extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT));
@@ -793,7 +794,7 @@ namespace remix::usd {
         parent.pNext = &identity;
       }
       if (!again)
-        state.submissions[index]->draw(false, 1, &parent, root, parts.meshes, parts.lights);
+        state.submissions[index]->draw(false, 1, &parent, root, parts.meshes, parts.lights, parts.effects);
     }
     if (entry.value("preserve", false)) {
       if (!parts.materials || !entry.contains("material"))
@@ -828,7 +829,7 @@ namespace remix::usd {
       identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
       identity.instanceId = original ? original : 1;
       parent.pNext = &identity;
-      state.submissions[index]->draw(false, 1, &parent, entry["path"], false, true);
+      state.submissions[index]->draw(false, 1, &parent, entry["path"], false, true, state.active.mods[index].parts.effects);
     }
     const auto &o = entry["overrides"];
     const std::map<std::string, remixapi_StructType> types{

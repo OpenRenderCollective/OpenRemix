@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/failure.h"
 #include "platform/memory_release.h"
 #include "raster/renderer.h"
 #include "platform/timing.h"
@@ -18,9 +19,9 @@
 namespace remix::raster::detail {
   using namespace scene;
 
-  inline void check(VkResult result) {
+  inline void check(VkResult result, std::source_location where = std::source_location::current()) {
     if (result != VK_SUCCESS) {
-      throw result;
+      platform::raise(result, where);
     }
   }
   // One buffer and its memory that many small buffers are parts of. Creating

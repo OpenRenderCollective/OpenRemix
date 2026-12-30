@@ -19,13 +19,14 @@ namespace remix {
       instance.instanceCustomIndex = input.customIndex;
       // Paint stays paint when reflection-only: the paint queries find it, and
       // closest() lays it only on a reflection-only receiver (state bit 15).
-      instance.mask = input.viewModel    ? trace::viewModelInstanceMask
-                      : input.cameraOnly ? trace::cameraOnlyInstanceMask
-                      : input.decal      ? trace::decalInstanceMask
-                      : input.reflectionOnly
-                          ? (input.blended ? trace::reflectionOnlyBlendedInstanceMask : trace::reflectionOnlyInstanceMask)
-                      : input.blended ? trace::blendedInstanceMask
-                                      : mask;
+      instance.mask = input.rasterOnly       ? 0
+                      : input.viewModel      ? trace::viewModelInstanceMask
+                      : input.cameraOnly     ? trace::cameraOnlyInstanceMask
+                      : input.decal          ? trace::decalInstanceMask
+                      : input.reflectionOnly ? (input.blended ? trace::reflectionOnlyBlendedInstanceMask
+                                                              : trace::reflectionOnlyInstanceMask)
+                      : input.blended        ? trace::blendedInstanceMask
+                                             : mask;
       instance.flags = trace::instanceFlags(input, faceCulling);
       instance.accelerationStructureReference = input.geometry;
       return instance;
@@ -105,7 +106,7 @@ namespace remix {
         continue;
       count[i] = uint32_t(inputs[i]->size());
       if (!software && count[i] > asProperties.maxInstanceCount)
-        throw VK_ERROR_TOO_MANY_OBJECTS;
+        platform::raiseLimit(count[i], asProperties.maxInstanceCount);
       std::vector<VkAccelerationStructureInstanceKHR> data;
       data.reserve(inputs[i]->size());
       {
@@ -218,7 +219,7 @@ namespace remix {
     }
     const size_t total = staticInputs.size() + dynamicInputs.size();
     if (!software && total > asProperties.maxInstanceCount)
-      throw VK_ERROR_TOO_MANY_OBJECTS;
+      platform::raiseLimit(total, asProperties.maxInstanceCount);
     const auto count = uint32_t(total);
     costs.topInstances += count;
     costs.staticChanged = decision.staticChanged;

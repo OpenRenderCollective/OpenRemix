@@ -166,6 +166,9 @@ namespace remix {
       // its lock guards the texels. Its fingerprint is its identity, not its
       // contents; CPU consumers of the texels follow the rules in the header.
       bool dynamic = false;
+      // The GPU alone writes it (blood, scene/blood.h): `dynamic`, its levels
+      // empty here; it starts as zeros.
+      bool gpuWritten = false;
       // Keep CPU mips/hdrMips after GPU upload (height maps read asynchronously by relief_maps).
       CopyableAtomic<bool> pinCpuPixels{false};
       mutable std::weak_ptr<Texture> linear;
@@ -689,6 +692,10 @@ namespace remix {
       // remixapi_InstanceInfoBackdropEXT role (0: none; 1 backdrop geometry, 2
       // backdrop met only by camera rays past a portal, 3 a portal).
       uint8_t backdrop = 0;
+      // The moving mesh of a body of water (scene/water.h): its slot + 1. 0: none.
+      uint32_t water = 0;
+      bool waterSpray = false; // the drops over it instead, which no ray meets
+      bool bloodDrops = false; // drops of blood in the air (scene/blood.h), likewise
       // remixapi_InstanceInfoWoundCutEXT (null: none): cut away for every ray
       // and raster pass, evaluated at the mesh's own (bind pose) positions.
       std::shared_ptr<const WoundCut> wound;

@@ -326,6 +326,7 @@ namespace remix {
     RasterRenderer &renderer() { return m_asyncActive ? *m_frameScene : m_raster; }
     const RasterRenderer &renderer() const { return m_asyncActive ? *m_frameScene : m_raster; }
     remixapi_ErrorCode fail(VkResult result = VK_ERROR_UNKNOWN);
+    void noteFailure(const char *what);
     void destroySharedFrame();
     void sharedBarrier(VkCommandBuffer command, bool acquire);
     // Outside a render pass, after the composite wrote the target's depth.
@@ -507,6 +508,11 @@ namespace remix {
     // true when drawParticles has something to draw inside the target pass,
     // after the world layer (it captures the scene's depth first if no one has).
     void publishParticles();
+    // Physics effects (runtime/physics.cpp): Present setup, before the frame's
+    // snapshot (the API scene: its Flow volume and the fires' lights land in
+    // this frame). destroyPhysics: shutdown, the simulation's device and the lights.
+    void publishPhysics();
+    void destroyPhysics();
     bool simulateParticles(VkCommandBuffer buffer);
     void drawParticles(VkCommandBuffer buffer, VkRenderPassBeginInfo &pass);
 
@@ -622,6 +628,7 @@ namespace remix {
     // The path tracer traverses CPU-built structures (no ray queries, or
     // REMIX_SOFTWARE_RAY_QUERY=1); m_rayQueries: enabled on m_device.
     bool m_softwareRayQuery = false, m_rayQueries = false;
+    bool m_flowSharing = false; // FlowTargets::extension() enabled on m_device.
     bool m_forwardSupported = false;
     bool m_forwardRaySupported = false;
     bool m_fragmentAtomics = false;
@@ -650,6 +657,16 @@ namespace remix {
     scene::ParticleFrame m_particleFrame;
     std::chrono::steady_clock::time_point m_particleClock{}, m_particleStart = std::chrono::steady_clock::now();
     uint32_t m_particleUpAxis = 2; // the up axis the last traced frame resolved
+    // Physics: API-thread state (Present setup), the simulation behind REMIX_HAS_FLOW.
+    struct PhysicsRuntime;
+    struct PhysicsDeleter {
+      void operator()(PhysicsRuntime *physics) const;
+    };
+    std::unique_ptr<PhysicsRuntime, PhysicsDeleter> m_physics;
+    std::chrono::steady_clock::time_point m_physicsClock{};
+    // The direction to the sun the path tracer last lit with (presentation.cpp).
+    std::mutex m_physicsSunLock;
+    float m_physicsSun[3] = {0, 0, 1};
     bool m_snapshotSupported = false, m_snapshotAllocationFailed = false;
     bool m_initialized = false;
     uint64_t m_presentationCount = 0;

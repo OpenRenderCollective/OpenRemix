@@ -49,7 +49,7 @@ namespace remix::usd {
     // instances.
     struct Group {
       bool failed = false; // A mesh or material could not be made: not applied.
-      std::vector<size_t> lights, instances;
+      std::vector<size_t> lights, instances, emitters;
     };
     // A material's stream state. Its textures are the low levels until it is
     // first drawn, and again after pressure lets it go.
@@ -65,7 +65,7 @@ namespace remix::usd {
     PreparedTextures textures;
     std::map<std::string, Json> materials;
     std::map<std::string, Group> groups;
-    std::vector<Json> lights;
+    std::vector<Json> lights, emitters;
     std::vector<Streamed> streamed;
   };
   PreparedMod prepareMod(const Snapshot &snapshot, PreparedMeshes &&meshes, PreparedTextures &&textures);
@@ -94,9 +94,9 @@ namespace remix::usd {
     size_t materialCount() const { return streamed_.size(); }
     size_t materialsInFull() const { return materialsInFull_; }
     void retireAttachments();
-    // `meshes`/`lights` select what of the subtree draws (mod part toggles).
+    // `meshes`/`lights`/`effects` select what of the subtree draws (mod part toggles).
     void draw(bool camera, float aspect, const remixapi_InstanceInfo *parent = nullptr, const std::string &root = "",
-              bool meshes = true, bool lights = true);
+              bool meshes = true, bool lights = true, bool effects = true);
     // Materials are created on first use; their textures load then unless
     // already cached (NativeResources::cacheTexturePath).
     remixapi_MaterialHandle materialHandle(const std::string &id);
@@ -157,6 +157,7 @@ namespace remix::usd {
     std::vector<std::pair<std::string, remixapi_Transform>> instance_origins_;
     std::vector<remixapi_LightHandle> lights_;
     std::vector<Json> light_origins_;
+    std::vector<Json> emitters_; // of fire, smoke and steam
     std::set<remixapi_LightHandle> attached_lights_, used_attachments_;
   };
 } // namespace remix::usd

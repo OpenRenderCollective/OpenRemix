@@ -1,6 +1,7 @@
 #include "api/state.h"
 #include "scene/light_bvh.h"
 #include "scene/particles.h"
+#include "scene/physics.h"
 #if REMIX_HAS_USD
 #include "scene/packages.h"
 #include "usd/capture.h"
@@ -73,6 +74,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_Shutdown() {
     remixapi_ErrorCode status = g_runtime.shutdown();
     if (status == REMIXAPI_ERROR_CODE_SUCCESS) {
       remix::scene::particles().reset();
+      remix::scene::physics().reset();
       g_beginSceneCallback = nullptr;
       g_endSceneCallback = nullptr;
       g_presentCallback = nullptr;

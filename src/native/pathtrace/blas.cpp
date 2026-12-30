@@ -7,6 +7,7 @@ namespace remix {
   void PathTracer::Gpu::complete(VkCommandBuffer command) {
     completeLinearCapture();
     completeLightGuiding();
+    completeBlood();
     completePbrReuse();
     completeRayProfile();
     completePathInspector();

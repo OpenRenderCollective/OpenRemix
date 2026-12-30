@@ -42,6 +42,96 @@ namespace remix::config {
     float intensity = .5f;
     bool operator==(const ParticleSettings &) const = default;
   };
+  // Physics effects (remix_physics_ext.h, runtime/physics.cpp): NVIDIA Flow's
+  // fire and smoke for explosions. The simulation's lengths are metres
+  // (through rtx.native.pathtrace.sceneScale); its temperature and densities
+  // are Flow's own units.
+  struct PhysicsSettings {
+    // FreeFlow as a whole: these, and the tracer's waves and blood (appliedTrace).
+    bool flowEnabled = true;
+    // How fine and how often: sets the cells, blocks, steps and samples below
+    // (withQuality) but for Custom, which takes them as they are. A profile
+    // holds every one of them, saved with whatever the defaults were then.
+    enum Quality : uint32_t { Low, Medium, High, Custom };
+    uint32_t quality = Medium;
+    uint32_t maxExplosions = 8;
+    float linger = 8;          // seconds an explosion stays after its source stops
+    float cellSize = .04f;     // metres
+    uint32_t maxBlocks = 1536; // Flow's sparse blocks at most (0.41 MB of video memory each, taken as needed)
+    // Make the simulations ready when a host asks for physics effects, not at
+    // the first explosion or fire (which would wait a third of a second).
+    bool warmStart = true;
+    bool sharedMemory = true;  // Flow writes its smoke into the renderer's memory, not through the CPU
+    bool computeQueue = false; // Flow on a queue of its own, beside the renderer's work
+    // Simulation steps a second: the volume changes at most this often (a
+    // game at 120 fps shows smoother smoke at 120, for twice Flow's GPU time).
+    float stepsPerSecond = 60;
+    float calmStepsPerSecond = 30; // while all it shows is old, out of sight or farther than
+    float calmDistance = 30;       // metres
+    float smokeFade = .25f, coolingRate = 20, buoyancy = 2, vorticity = 5;
+    float turbulence = 10;     // curl noise stirring the fire and the smoke, m/s^2
+    float fuelDarkening = .5f; // how much less gas that has yet to burn glows (e^-x per unit of fuel)
+    float expansion = 6, smokePerBurn = 3, sourceScale = .4f;
+    // The explosion's shape (physics/flow_simulation.h FlowSettings): the
+    // dust's weight (it settles and spreads), how fast the fuel burns and the
+    // heat it gives, the ground ring's outward and the column's upward speed.
+    float dustWeight = .5f, burnRate = 1.2f, heatPerBurn = 2.18f, dustSpread = 1, columnRise = 1;
+    // Volume sources (the game's sprites, remixapi_EmitVolumeSourcesEXT): at
+    // most this many a frame; each one's sphere per sprite half-size, and its
+    // heat and smoke at density 1.
+    uint32_t maxSources = 1024;
+    float spriteScale = .39f, spriteHeat = 4, spriteSmoke = 4;
+    // Keep the smoke out of the scene's geometry near each explosion.
+    bool collision = true;
+    // Tracing: extinction per metre at smoke density 1, the smoke's albedo
+    // (linear RGB), and the most march steps along a camera ray through a box
+    // (one a cell, up to these).
+    float smokeDensity = 3.5f;
+    float smokeColor[3] = {.0588f, .0588f, .0588f};
+    uint32_t marchSteps = 128;
+    // Emission: Flow temperature to blackbody (see scene::FlowEmission).
+    float temperatureMax = 2, ignition = .1f, kelvinMin = 1000, kelvinMax = 2600, emissionScale = 40;
+    // The explosion's sphere light: its power over the volume's emitted power.
+    float lightScale = 1;
+    // Fires that go on burning (remixapi_VolumeSourceEXT FLAME): a second
+    // simulation, with a steady flame's own numbers (the explosions' are a
+    // blast's: they cool at once and smoke heavily).
+    struct Fire {
+      bool enabled = true;
+      float cellSize = .02f;     // metres
+      uint32_t maxBlocks = 1024; // Flow's sparse blocks
+      float coolingRate = 3, buoyancy = 13, vorticity = 5, turbulence = 9, fuelDarkening = .8f;
+      float burnRate = 1, heatPerBurn = 2, smokePerBurn = .4f, smokeFade = .6f;
+      float heat = 1, fuel = 2;               // a source's of density 1
+      float sourceScale = .7f, flicker = .7f; // a source's sphere over its radius; how unevenly it burns
+      // Its temperatures on the emission's scale (colour and brightness), and
+      // how much the hottest gas stands out.
+      float glow = 1.15f, contrast = 2.2f;
+      // How much of what burns behind them a large fire's flames hide, per
+      // metre at their hottest (a fire that burns in cells of cellSize: none).
+      float soot = 18;
+      bool operator==(const Fire &) const = default;
+    } fire;
+    // Steam, mist and thin light smoke (VAPOUR): a third simulation, made when
+    // the first comes.
+    struct Vapour {
+      bool enabled = true;
+      float cellSize = .05f;    // metres
+      uint32_t maxBlocks = 768; // Flow's sparse blocks
+      float coolingRate = .8f, buoyancy = 2.2f, vorticity = 4, turbulence = 7, fade = .75f;
+      float smoke = 1.8f, density = 3; // a source's, of density 1; extinction per metre
+      float color[3] = {.86f, .88f, .9f};
+      bool operator==(const Vapour &) const = default;
+    } vapour;
+    // What moves through smoke and fire pushes it: the scene's things, the
+    // player, new explosions. 0: nothing does.
+    float push = 1;
+    // Explosions under water throw up a plume; fire that meets it goes out in steam.
+    bool waterSteam = true;
+    bool operator==(const PhysicsSettings &) const = default;
+  };
+  // The settings with what their quality stands for.
+  PhysicsSettings withQuality(PhysicsSettings settings);
   // OpenXR stereo (runtime/xr_session.h, scene/stereo.h). The world is traced
   // once as a center view covering both eyes; each eye is resolved from it by
   // depth-tested reprojection. `enable` applies at startup (the XR runtime
@@ -164,12 +254,16 @@ namespace remix::config {
     bool hostPassEdges = true;
     SkySettings sky;
     ParticleSettings particles;
+    PhysicsSettings physics;
     XrSettings xr;
     // Hidden textures
     std::vector<uint64_t> hideTextures;
     bool operator==(const Settings &) const = default;
   };
   using UnknownSettings = std::map<std::string, std::string>;
+  // The tracer's options as they apply: no waves nor blood while FreeFlow
+  // (PhysicsSettings::flowEnabled) is off.
+  TraceOptions appliedTrace(const Settings &settings);
   enum class SetResult { Success, Unknown, Invalid };
   SetResult set(Settings &settings, std::string_view key, std::string_view value);
   // A NUMOS setting key (rtx.atmosphere.*).

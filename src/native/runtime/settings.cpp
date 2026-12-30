@@ -12,6 +12,33 @@
 #endif
 
 namespace remix::config {
+  PhysicsSettings withQuality(PhysicsSettings settings) {
+    struct Level {
+      float cells[3]; // explosions, fires, steam: metres
+      uint32_t blocks[3];
+      float steps;
+      uint32_t marchSteps;
+    };
+    // (A blast in finer cells crosses several in a step, and its smoke is striped.)
+    static constexpr Level levels[] = {{{.06f, .03f, .075f}, {768, 512, 384}, 30, 64},
+                                       {{.04f, .02f, .05f}, {1536, 1024, 768}, 60, 128},
+                                       {{.04f, .016f, .04f}, {2560, 1536, 1024}, 60, 192}};
+    if (settings.quality < std::size(levels)) {
+      const auto &level = levels[settings.quality];
+      settings.cellSize = level.cells[0], settings.maxBlocks = level.blocks[0];
+      settings.fire.cellSize = level.cells[1], settings.fire.maxBlocks = level.blocks[1];
+      settings.vapour.cellSize = level.cells[2], settings.vapour.maxBlocks = level.blocks[2];
+      settings.stepsPerSecond = level.steps, settings.marchSteps = level.marchSteps;
+    }
+    return settings;
+  }
+  TraceOptions appliedTrace(const Settings &settings) {
+    auto options = normalized(settings.trace);
+    options.waterWaves &= settings.physics.flowEnabled;
+    options.blood &= settings.physics.flowEnabled;
+    return options;
+  }
+
   namespace {
     struct Entry {
       std::string key;
@@ -517,6 +544,22 @@ namespace remix::config {
         TRACE(causticsStrength, 0, 1);
         TRACE(causticsContrast, 0, 7.96875);
         TRACE(causticsDepth, 0, 100);
+        TRACE(waterWaves, 0, 1);
+        TRACE(waterWavePlayer, 0, 1);
+        TRACE(waterWaveCell, .005, .5);
+        TRACE(waterWaveStrength, 0, 4);
+        TRACE(waterWaveDamping, 0, 10);
+        TRACE(waterFoam, 0, 2);
+        TRACE(waterSpray, 0, 2);
+        TRACE(waterShore, 0, 3);
+        TRACE(waterShoreTerrain, 0, 1);
+        TRACE(blood, 0, 1);
+        TRACE(bloodFly, 0, 1);
+        TRACE(bloodRun, 0, 1);
+        TRACE(bloodAmount, 0, 4);
+        TRACE(bloodDrySeconds, 1, 600);
+        TRACE(bloodTexel, 1, 8);
+        TRACE(bloodTiles, 16, 1024);
         TRACE(iridescence, 0, 1);
         TRACE(subsurface, 0, 1);
         result.push_back(
@@ -745,6 +788,83 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.particles.shelter", FIELD(particles.shelter), 0, 1));
         result.push_back(scalar("rtx.native.particles.followWeather", FIELD(particles.followWeather), 0, 1));
         result.push_back(scalar("rtx.native.particles.intensity", FIELD(particles.intensity), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.enabled", FIELD(physics.flowEnabled), 0, 1));
+        result.push_back(
+            choices("rtx.native.physics.flow.quality", FIELD(physics.quality), {"low", "medium", "high", "custom"}));
+        result.push_back(scalar("rtx.native.physics.flow.maxExplosions", FIELD(physics.maxExplosions), 1, 64));
+        result.push_back(scalar("rtx.native.physics.flow.linger", FIELD(physics.linger), 0, 60));
+        result.push_back(scalar("rtx.native.physics.flow.cellSize", FIELD(physics.cellSize), 0.02, 2));
+        result.push_back(scalar("rtx.native.physics.flow.maxBlocks", FIELD(physics.maxBlocks), 64, 65536));
+        result.push_back(scalar("rtx.native.physics.flow.stepsPerSecond", FIELD(physics.stepsPerSecond), 15, 240));
+        result.push_back(scalar("rtx.native.physics.flow.calmStepsPerSecond", FIELD(physics.calmStepsPerSecond), 15, 240));
+        result.push_back(scalar("rtx.native.physics.flow.calmDistance", FIELD(physics.calmDistance), 0, 1000));
+        result.push_back(scalar("rtx.native.physics.flow.smokeFade", FIELD(physics.smokeFade), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.coolingRate", FIELD(physics.coolingRate), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.buoyancy", FIELD(physics.buoyancy), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.vorticity", FIELD(physics.vorticity), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.turbulence", FIELD(physics.turbulence), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.fuelDarkening", FIELD(physics.fuelDarkening), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.expansion", FIELD(physics.expansion), 0, 50));
+        result.push_back(scalar("rtx.native.physics.flow.smokePerBurn", FIELD(physics.smokePerBurn), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.sourceScale", FIELD(physics.sourceScale), 0.05, 2));
+        result.push_back(scalar("rtx.native.physics.flow.dustWeight", FIELD(physics.dustWeight), 0, 5));
+        result.push_back(scalar("rtx.native.physics.flow.burnRate", FIELD(physics.burnRate), 0.05, 20));
+        result.push_back(scalar("rtx.native.physics.flow.heatPerBurn", FIELD(physics.heatPerBurn), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.dustSpread", FIELD(physics.dustSpread), 0, 5));
+        result.push_back(scalar("rtx.native.physics.flow.columnRise", FIELD(physics.columnRise), 0, 5));
+        result.push_back(scalar("rtx.native.physics.flow.collision", FIELD(physics.collision), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.warmStart", FIELD(physics.warmStart), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.sharedMemory", FIELD(physics.sharedMemory), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.computeQueue", FIELD(physics.computeQueue), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.maxSources", FIELD(physics.maxSources), 1, 1024));
+        result.push_back(scalar("rtx.native.physics.flow.spriteScale", FIELD(physics.spriteScale), 0.1, 3));
+        result.push_back(scalar("rtx.native.physics.flow.spriteHeat", FIELD(physics.spriteHeat), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.spriteSmoke", FIELD(physics.spriteSmoke), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.smokeDensity", FIELD(physics.smokeDensity), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.smokeColor.r", FIELD(physics.smokeColor[0]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.smokeColor.g", FIELD(physics.smokeColor[1]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.smokeColor.b", FIELD(physics.smokeColor[2]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.marchSteps", FIELD(physics.marchSteps), 4, 256));
+        result.push_back(scalar("rtx.native.physics.flow.temperatureMax", FIELD(physics.temperatureMax), 0.1, 20));
+        result.push_back(scalar("rtx.native.physics.flow.ignition", FIELD(physics.ignition), 0, 5));
+        result.push_back(scalar("rtx.native.physics.flow.kelvinMin", FIELD(physics.kelvinMin), 500, 10000));
+        result.push_back(scalar("rtx.native.physics.flow.kelvinMax", FIELD(physics.kelvinMax), 500, 10000));
+        result.push_back(scalar("rtx.native.physics.flow.emissionScale", FIELD(physics.emissionScale), 0, 10000));
+        result.push_back(scalar("rtx.native.physics.flow.lightScale", FIELD(physics.lightScale), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.fire.enabled", FIELD(physics.fire.enabled), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.fire.cellSize", FIELD(physics.fire.cellSize), 0.01, 1));
+        result.push_back(scalar("rtx.native.physics.flow.fire.maxBlocks", FIELD(physics.fire.maxBlocks), 64, 16384));
+        result.push_back(scalar("rtx.native.physics.flow.fire.coolingRate", FIELD(physics.fire.coolingRate), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.fire.buoyancy", FIELD(physics.fire.buoyancy), 0, 40));
+        result.push_back(scalar("rtx.native.physics.flow.fire.vorticity", FIELD(physics.fire.vorticity), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.fire.turbulence", FIELD(physics.fire.turbulence), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.fire.fuelDarkening", FIELD(physics.fire.fuelDarkening), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.fire.burnRate", FIELD(physics.fire.burnRate), 0.05, 20));
+        result.push_back(scalar("rtx.native.physics.flow.fire.heatPerBurn", FIELD(physics.fire.heatPerBurn), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.fire.smokePerBurn", FIELD(physics.fire.smokePerBurn), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.fire.smokeFade", FIELD(physics.fire.smokeFade), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.fire.heat", FIELD(physics.fire.heat), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.fire.fuel", FIELD(physics.fire.fuel), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.fire.glow", FIELD(physics.fire.glow), 0, 4));
+        result.push_back(scalar("rtx.native.physics.flow.fire.contrast", FIELD(physics.fire.contrast), 0.5, 4));
+        result.push_back(scalar("rtx.native.physics.flow.fire.soot", FIELD(physics.fire.soot), 0, 60));
+        result.push_back(scalar("rtx.native.physics.flow.fire.sourceScale", FIELD(physics.fire.sourceScale), 0.1, 3));
+        result.push_back(scalar("rtx.native.physics.flow.fire.flicker", FIELD(physics.fire.flicker), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.enabled", FIELD(physics.vapour.enabled), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.cellSize", FIELD(physics.vapour.cellSize), 0.01, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.maxBlocks", FIELD(physics.vapour.maxBlocks), 64, 16384));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.coolingRate", FIELD(physics.vapour.coolingRate), 0, 20));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.buoyancy", FIELD(physics.vapour.buoyancy), 0, 40));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.vorticity", FIELD(physics.vapour.vorticity), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.turbulence", FIELD(physics.vapour.turbulence), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.fade", FIELD(physics.vapour.fade), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.smoke", FIELD(physics.vapour.smoke), 0, 10));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.density", FIELD(physics.vapour.density), 0, 100));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.color.r", FIELD(physics.vapour.color[0]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.color.g", FIELD(physics.vapour.color[1]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.vapour.color.b", FIELD(physics.vapour.color[2]), 0, 1));
+        result.push_back(scalar("rtx.native.physics.flow.push", FIELD(physics.push), 0, 4));
+        result.push_back(scalar("rtx.native.physics.flow.waterSteam", FIELD(physics.waterSteam), 0, 1));
         result.push_back({"rtx.hideInstanceTextures",
             [](const Settings &s) {
               std::string text;

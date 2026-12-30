@@ -230,6 +230,8 @@ void pathDebugRecord(float kind,vec3 a,float aw,vec4 b,vec4 c,vec4 d) {
   records.data[i*4]=vec4(a,aw);records.data[i*4+1]=b;records.data[i*4+2]=c;records.data[i*4+3]=vec4(d.xyz,kind);
 }
 uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16); }
+#include "flow_shadow.glsl"
+#include "water_waves.glsl"
 float random() { rng = hash(rng + 0x9e3779b9u); return float(rng >> 8) * (1.0 / 16777216.0); }
 #include "ray_profile.glsl"
 // A wounded gradient map's blood follows the wound's W (woundTerm): surfaceHit
@@ -256,8 +258,13 @@ vec4 albedo(Surface s, uint triangle, vec2 bary) {
 }
 // W of the last wounded candidate tested (queryScene keeps it for its hit).
 float candidateWound=0;
-bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
+// moving: a ray along the camera's line of sight, which meets the water's
+// moving mesh where there is one; every other ray meets its flat surface.
+bool acceptCandidate(Surface s,uint triangle,vec2 bary,vec3 origin,vec3 direction,bool moving) {
   if((frame.target.z&16u)!=0u)return true; // traversalDebug 2
+  if(waterSurface(s)) {
+    if(moving?!waterShows(s,triangle,bary):!waterCrossed(s,origin,direction[uint(frame.upAxis)]>0))return false;
+  }
   // A wound cut (remixapi_InstanceInfoWoundCutEXT) holes the surface for every ray.
   if(s.textureState.y!=0u&&woundAt(s,triangle,bary,candidateWound))return false;
   if(s.state.y==7&&!coverageBlended(s))return true;
@@ -550,7 +557,8 @@ void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, ino
       if(abs(dot(direction,n))*t<=originPaint*length(n))continue;
     }
     profileAlpha(s,0);
-    if (acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false))) {
+    if (acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),
+                        origin,direction,(traceMask&cameraOnlyInstanceMask)!=0u)) {
       rayQueryConfirmIntersectionEXT(query);
       confirmedT=rayQueryGetIntersectionTEXT(query,false);
       if(s.textureState.y!=0u){woundT=rayQueryGetIntersectionTEXT(query,false);wound=candidateWound;}
@@ -748,7 +756,7 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
     {
     normal=shadingNormal(toWorld*normal,hit.ng,hit.wo);
     mat3 basis=materialBasis(normal,model*vec4(b-a,0),model*vec4(c-a,0),ub-ua,uc-ua);
-    hit.n=materialNormal(s,uv,basis,hit.wo);
+    hit.n=waterNormal(s,hit.p,materialNormal(s,uv,basis,hit.wo),hit.wo);
     uvBasis=basis;
     }
     // An OpenPBR surface (remixapi_MaterialOpenPbrEXT; brdf.glsl
@@ -915,10 +923,29 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   hit.thick=(s.state.w&8)!=0&&s.pbr.w!=0?unpackHalf2x16(floatBitsToUint(s.pbr.w)):vec2(0);
   if(hit.thick.x>1)hit.thick.x=1+(hit.thick.x-1)*hit.optic.y; // (an OpenPBR glass's index map)
   loadSheet(hit, s, uv);
+#if !defined(INDIRECT_PASS) && !defined(SHARC_UPDATE_PASS) && !defined(ORCA_SPARSE_PASS)
+  {
+    // Foam on the water: an opaque white surface there. (Not for bounces: the
+    // code would cost each of their hits.)
+    float white;vec2 tilt;
+    if(waterSurface(s)&&waterFoam(s,hit.p,hit.t,random(),white,tilt)) {
+      hit.color=vec4(vec3(white),1);
+      hit.blended=hit.tinted=false;hit.thick=vec2(0);hit.sheetIndex=0u;hit.layers=0u;
+      hit.rm=vec2(.85,0);hit.metal=vec4(0);hit.film=vec4(0);hit.emission=hit.self=vec3(0);
+      vec3 bumped=hit.n;uint up=uint(frame.upAxis);
+      bumped[up==0u?1:0]+=tilt.x;bumped[up==2u?1:2]+=tilt.y;
+      bumped=normalize(bumped);
+      if(dot(bumped,hit.wo)>.02)hit.n=bumped;
+    }
+  }
+#endif
   hit.previousPosition=hit.p;hit.previousNormal=hit.n;hit.historyValid=false;
 // The visibility pass captures foreground and background motion before shading.
 #if defined(TEMPORAL) && !defined(TRANSPARENCY_PASS)
-  if(motion&&s.previousVertices!=0) {
+  if(motion&&waterMesh(s)) {
+    // The water's mesh follows the camera; the water stays where it is.
+    hit.historyValid=true;
+  } else if(motion&&s.previousVertices!=0) {
     Vertices previous=Vertices(s.previousVertices);
     vec3 pa=previous.v[s.indices.i[tri]].position.xyz;
     vec3 pb=previous.v[s.indices.i[tri+1]].position.xyz;
@@ -987,6 +1014,18 @@ Hit wavefrontPeeled(Hit hit);
 // rayOnly, its receiver query meets only the triangle keyed layerOnlyKey.
 float rayMinimum=0;
 bool rayOnly=false;
+// Ground that waves on a beach have left wet (water_waves.glsl waterWet). (Not
+// for bounces, as the foam.)
+void wetGround(inout Hit hit) {
+#if !defined(INDIRECT_PASS) && !defined(SHARC_UPDATE_PASS) && !defined(ORCA_SPARSE_PASS)
+  if(frame.waterField==0ul||hit.t>=1e30||hit.blended||hit.surface<0||waterSurface(surfaces[hit.surface]))return;
+  vec2 wet=waterWet(hit.p,hit.ng);
+  if(wet.x<=0)return;
+  // (What did not reflect does so as its film grows.)
+  if(!hit.pbr&&wet.y>0){hit.pbr=true;hit.rm=vec2(1,0);hit.metal=vec4(vec3(.04*wet.y),2);}
+  waterWetten(wet,hit.ng,hit.color.rgb,hit.rm.x,hit.n);
+#endif
+}
 Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   Hit hit;
   Intersection receiver,x;
@@ -1137,7 +1176,7 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
 #if WAVEFRONT_PASS==3 && !defined(WAVEFRONT_PLAIN)
     if(wavefrontPeelQueue)return paint?wavefrontPeeled(hit):hit;
 #endif
-    if(layers==0u)return hit;
+    if(layers==0u){wetGround(hit);return hit;}
     // Paint coats the surface right behind it. The gap is measured across the
     // paint, not along the ray: a grazing ray travels 1/cos further between the
     // paint and its receiver, and paint lifted an inch stopped being attached
@@ -1171,11 +1210,15 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   hit.self=min(self+through*hit.self,vec3(1)-hit.color.rgb);
   normal+=remaining*hit.n;
   hit.n=dot(normal,normal)>1e-12?shadingNormal(normal,hit.ng,hit.wo):hit.n;
+  // Glossy alpha paint (wet blood) reflects on a receiver without PBR too,
+  // which is matte itself: its layers sum to less than matte ones would.
+  if(!hit.pbr&&parameters.x<(1-remaining)*.98){hit.pbr=true;hit.rm=vec2(1,0);}
   parameters+=remaining*(finish.x>=0?finish:vec2(hit.rm.x*hit.rm.x,hit.rm.y));
   hit.rm=vec2(sqrt(max(parameters.x,0)),parameters.y);
   // A finish is a reflection even on a receiver without PBR (Lambert).
   if(finish.x>=0)hit.pbr=true;
   if(finishFilm.x>0)hit.film=vec4(finishFilm.xyz,0);
+  wetGround(hit);
   return hit;
 }
 Hit closest(vec3 origin,vec3 direction) { return closest(origin,direction,1e30,true); }
@@ -1240,7 +1283,7 @@ void tieScene(accelerationStructureEXT scene,vec3 origin,vec3 direction,float t,
     Surface s=surfaces[key.x];
     s.indices=s.traceIndices;
     if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false))continue;
-    if(!acceptCandidate(s,key.y,rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
+    if(!acceptCandidate(s,key.y,rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,true))continue;
     found=true;next=key;
   }
 }
@@ -2099,7 +2142,7 @@ vec3 sunVisibility(Hit receiver,ivec2 pixel,out float blockerDistance) {
   // SCCR self-shadow first: the relief may hide the sun before any ray.
   float relief=reliefShellShadow(receiver,direction,false);
   if(relief<=.001)return vec3(0);
-  vec3 transmission=vec3(cloudShadow(receiver.p)*relief),origin=reliefShadowOrigin(receiver);
+  vec3 transmission=vec3(cloudShadow(receiver.p)*flowShadow(receiver.p,direction)*relief),origin=reliefShadowOrigin(receiver);
   float distance=0;blockerDistance=65504;
 #ifndef SIGMA_PASS
   // Only SIGMA reads the blocker distance. Without it this is the same
@@ -2212,6 +2255,7 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
       weight=materialSample(hit,direction,lobeSpecular);
     }
     float relief=reliefShellShadow(hit,direction,reliefCoarse);
+    if(relief>.001)relief*=flowShadow(hit.p,direction);
     weight*=relief;lobeSpecular*=relief;
 #ifdef WAVEFRONT_DEFER_SHADOWS
     if(source==0)wavefrontSun=weight*cloudShadow(hit.p);
@@ -4071,6 +4115,9 @@ Hit wavefrontPeeled(Hit hit) {
   hit.self=min(self+through*hit.self,vec3(1)-hit.color.rgb);
   normal+=remaining*hit.n;
   hit.n=dot(normal,normal)>1e-12?shadingNormal(normal,hit.ng,hit.wo):hit.n;
+  // Glossy alpha paint (wet blood) reflects on a receiver without PBR too,
+  // which is matte itself: its layers sum to less than matte ones would.
+  if(!hit.pbr&&parameters.x<(1-remaining)*.98){hit.pbr=true;hit.rm=vec2(1,0);}
   parameters+=remaining*(finish.x>=0?finish:vec2(hit.rm.x*hit.rm.x,hit.rm.y));
   hit.rm=vec2(sqrt(max(parameters.x,0)),parameters.y);
   // A finish is a reflection even on a receiver without PBR (Lambert).
@@ -4422,7 +4469,7 @@ void psrShadeReflection(uint id) {
         vec3 lit=environmentRadiance(gh.n);
         if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
           if(nearest(offsetRay(gh.p,gh.ng),sunDir,1e30,0).surface==~0u)
-            lit+=cloudShadow(gh.p)*ndotl*frame.lightRadiance.rgb/3.14159265;
+            lit+=cloudShadow(gh.p)*flowShadow(gh.p,sunDir)*ndotl*frame.lightRadiance.rgb/3.14159265;
         }
         rad+=gWeight*materialFactor(gh)*lit;
         break;
@@ -4644,7 +4691,7 @@ vec3 psrSecondaryOpaque(Hit hit,bool smoothSharc) {
   vec3 lit=environmentRadiance(hit.n);
   if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
     if(nearest(offsetRay(hit.p,hit.ng),sunDir,1e30,0).surface==~0u)
-      lit+=cloudShadow(hit.p)*ndotl*frame.lightRadiance.rgb/3.14159265;
+      lit+=cloudShadow(hit.p)*flowShadow(hit.p,sunDir)*ndotl*frame.lightRadiance.rgb/3.14159265;
   }
   return rad+materialFactor(hit)*lit;
 }
@@ -4748,7 +4795,7 @@ vec3 psrSpecularGlints(vec3 hitP,vec3 n,vec3 ng,vec3 inDir,vec3 refl,vec3 reflWe
       float spec=ggxD(NoH,alphaSun)*ggxG2(NoL,NoV,alpha)/(4.*NoV);
       vec3 sunGlint=reflWeight*(spec*frame.lightRadiance.rgb);
       if(dot(sunGlint,luma)>1e-3) {
-        glintSum+=sunGlint*cloudShadow(hitP)*shadow(offsetRay(hitP,ng),sunDir);
+        glintSum+=sunGlint*cloudShadow(hitP)*flowShadow(hitP,sunDir)*shadow(offsetRay(hitP,ng),sunDir);
       }
     }
   }
@@ -4915,7 +4962,10 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       traceMask=viewModelOnly?viewModelInstanceMask:(phase==1u||reflectedFirst)?bounceMask():cameraMask;
       cameraRay=false;
     }
+    // (Just into the water: paint on the ground is close below a thin sheet of it.)
+    passOriginPaint=!waterPending;
     Hit hit=closest(qOrigin,qDir);
+    passOriginPaint=true;
     traceMask=cameraMask;
     cameraRay=false;
     // Past the view model's last surface: the same ray, in the scene.
@@ -5815,7 +5865,7 @@ bool volumeShaftBlockedIn(accelerationStructureEXT scene,vec3 origin,vec3 direct
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue;
     if((s.state.w&2)!=0)continue;
-    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
+    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false))continue;
     rayQueryConfirmIntersectionEXT(query);
   }
   return rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT;
@@ -6001,6 +6051,7 @@ float cameraFogJitter(ivec2 noise,bool moving) {
   if(moving)noisePixel+=5.588238*float(frame.config.z&63u);
   return fract(52.9829189*fract(dot(noisePixel,vec2(.06711056,.00583715))));
 }
+#include "flow_volume.glsl"
 void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
   light=vec3(0);transmittance=1;
   if((frame.volumeConfig.x&1u)!=0u) {
@@ -6010,6 +6061,14 @@ void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 
     light=rasterFogGlow(origin,direction,far,rasterFogForward(direction),jitter);
   }
   if(frame.volumeShaftConfig.x!=0u)light+=volumeShaftGlow(origin,direction,far,cameraFogJitter(noise,false));
+  // The explosions' fire and smoke (flow_volume.glsl): local, so composited
+  // over the fog as if in front of it, which their size makes near enough.
+  if(frame.flowConfig.x!=0u) {
+    vec3 flowLight=vec3(0);float flowTransmittance=1;
+    flowMarch(origin,direction,far,noise,cameraFogJitter(noise,true),flowLight,flowTransmittance);
+    light=flowLight+flowTransmittance*light;
+    transmittance*=flowTransmittance;
+  }
 }
 // Both parts (the Metal backend's composition, which has no camera fog pass).
 void cameraFog(ivec2 pixel,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
@@ -7032,8 +7091,30 @@ void main() {
   vec3 origin,direction;
   ray((vec2(at)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
   float far=mediumFar(at,origin,compositionDepth(at));
+  // Behind a mirror (or water) the PSR pass put the surface it shows: the media
+  // up to the mirror, then the fire and smoke on the way from there to that
+  // surface, straight on (what a mirror shows is one bounce away).
+  float reach=far;vec3 mirrored=vec3(0);
+  if(frame.target.w!=0&&frame.flowConfig.x!=0u) {
+    float kind=imageLoad(primaryNormal,at).w;
+    if(kind>=16&&kind<32)kind-=16;
+    vec4 shown=imageLoad(primaryPosition,at);
+    if(kind>0&&kind<2&&shown.w>=0&&shown.w<1) {
+      vec4 front=frame.inverseCameraRelative*vec4((vec2(at)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,shown.w,1);
+      vec3 surface=front.xyz/front.w+frame.eye.xyz,to=shown.xyz-surface;
+      float d=length(surface-origin),along=dot(shown.xyz-origin,direction);
+      // (Displaced surfaces lie a little off their raster depth, on the ray.)
+      if(length(shown.xyz-origin-direction*along)>.02*d||along<.95*d){reach=d;mirrored=to;}
+    }
+  }
   vec3 light;float transmittance;
-  cameraFogScatter(pixel,origin,direction,far,light,transmittance);
+  cameraFogScatter(pixel,origin,direction,reach,light,transmittance);
+  float away=length(mirrored);
+  if(away>0&&transmittance>1e-3) {
+    vec3 behind=vec3(0);float through=1;
+    flowMarch(direction*reach+origin,mirrored/away,away,pixel,cameraFogJitter(pixel,true),behind,through);
+    light+=transmittance*behind;transmittance*=through;
+  }
   light=min(light,vec3(65504));
   cameraFogResults().pixels[uint(pixel.x)+uint(pixel.y)*uint(size.x)]=
       CameraFogTransport(packHalf2x16(light.rg),packHalf2x16(vec2(light.b,transmittance)),far,0u);

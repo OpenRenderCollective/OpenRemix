@@ -1,4 +1,5 @@
 #include "pathtrace/gpu.h"
+#include "platform/device_memory.h"
 #if REMIX_HAS_NUMOS
 #include "sky/renderer.h"
 #endif
@@ -27,6 +28,9 @@ namespace remix {
     swap(table, frame.table);
     swap(sheetMaterials, frame.sheetMaterials);
     swap(woundVertices, frame.woundVertices);
+    swap(flowCells, frame.flowCells);
+    swap(flowCellsVersion, frame.flowCellsVersion);
+    swap(flowVolumes, frame.flowVolumes);
     swap(tableVersion, frame.tableVersion);
     swap(retiredStates, frame.retiredStates);
     swap(tableUpload, frame.tableUpload);
@@ -52,6 +56,8 @@ namespace remix {
     swap(sharc.pending, frame.sharcPending);
     swap(lightGuiding.readback, frame.guidingReadback);
     swap(lightGuiding.pending, frame.guidingPending);
+    swap(blood.reports, frame.bloodReports);
+    swap(blood.reported, frame.bloodReported);
     swap(lightBufferGeneration, frame.lightGeneration);
     swap(torchBufferGeneration, frame.torchGeneration);
     swap(emissiveBufferGeneration, frame.emissiveGeneration);
@@ -228,7 +234,7 @@ namespace remix {
     if (xrEyes.layout)
       pipeline::destroyPipelineLayout(device, xrEyes.layout, nullptr);
     xrEyes.texels.reset();
-    for (auto pipeline : {sparse.compact, sparse.arguments, volume.update, sheetTiles.classify, sheetTiles.plain,
+    for (auto pipeline : {sparse.compact, sparse.arguments, volume.update, water.simulate, blood.simulate, sheetTiles.classify, sheetTiles.plain,
                           sheetTiles.plainTemporal, sheetTiles.front, sheetTiles.frontTemporal}) {
       forgetLightingPipeline(pipeline);
       if (pipeline)
@@ -243,6 +249,10 @@ namespace remix {
     for (auto shader : shaders)
       if (shader)
         pipeline::destroyShaderModule(device, shader, nullptr);
+    if (blood.layout)
+      pipeline::destroyPipelineLayout(device, blood.layout, nullptr);
+    if (water.layout)
+      pipeline::destroyPipelineLayout(device, water.layout, nullptr);
     if (layout)
       pipeline::destroyPipelineLayout(device, layout, nullptr);
     if (pool)
@@ -277,7 +287,7 @@ namespace remix {
                                      .allocationSize = requirements.size,
                                      .memoryTypeIndex =
                                          memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    check(vkAllocateMemory(device, &allocate, nullptr, &out->memory));
+    check(platform::allocateMemory(device, memory, requirements.memoryTypeBits, allocate, &out->memory));
     check(vkBindImageMemory(device, out->handle, out->memory, 0));
     VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                   .image = out->handle,
@@ -310,7 +320,7 @@ namespace remix {
                                      .allocationSize = requirements.size,
                                      .memoryTypeIndex =
                                          memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    check(vkAllocateMemory(device, &allocate, nullptr, &out->memory));
+    check(platform::allocateMemory(device, memory, requirements.memoryTypeBits, allocate, &out->memory));
     check(vkBindImageMemory(device, out->handle, out->memory, 0));
     VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                   .image = out->handle,

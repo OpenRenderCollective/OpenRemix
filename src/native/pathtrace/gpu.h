@@ -1,4 +1,6 @@
 #pragma once
+#include "platform/failure.h"
+#include "scene/water.h"
 #include "platform/memory_release.h"
 #include <future>
 #include "pathtrace/buffer_cache.h"
@@ -9,6 +11,7 @@
 #include <unordered_map>
 #include "pathtrace/tlas_policy.h"
 #include "pathtrace/volume_policy.h"
+#include "scene/physics.h"
 #include "scene/portals.h"
 #include "platform/gpu_timers.h"
 #include "platform/timing.h"
@@ -68,9 +71,9 @@ namespace remix::trace::detail {
                                                        {VK_SHADER_STAGE_COMPUTE_BIT, featuresOffset, 4}};
   using namespace scene;
 
-  inline void check(VkResult result) {
+  inline void check(VkResult result, std::source_location where = std::source_location::current()) {
     if (result != VK_SUCCESS)
-      throw result;
+      platform::raise(result, where);
   }
   inline VkDeviceSize align(VkDeviceSize value, VkDeviceSize alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
@@ -284,7 +287,7 @@ namespace remix::trace::detail {
     // radius (rtx.subsurface.diffusionProfileScale in them) and the thickness scale.
     uint64_t woundVertices = 0;
     float subsurfaceUnits = 0, subsurfaceThickness = 1;
-    uint32_t rayPortalPadding[2] = {}; // The frame signature compares these bytes too.
+    uint64_t waterField = 0; // waves on the water (water_waves.glsl); 0: none
     // remixapi_MaterialInfoPortalEXT by index (scene::RayPortals): the rows of
     // the map to the partner portal, then the front's normal with flags (w: 1
     // the pair is open, plus 2 when it moved since the last frame: what is
@@ -340,14 +343,39 @@ namespace remix::trace::detail {
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
     uint32_t indirectFallbackPad[2] = {};
+    // Physics effects (scene::FlowRender, flow_volume.glsl): Flow's fire and
+    // smoke. flowCells: every box's brick map and bricks (scene::FlowVolumeBox).
+    // flowConfig: boxes (0: none), most march steps, the emission table's
+    // top temperature and metres per world unit (float bits). flowMedia: each
+    // box's extinction per metre at density 1, its smoke's albedo (unorm4x8
+    // bits), and what its hottest gas takes of the light through it, per metre
+    // (flowMedium: the first box's). Extinction below 0: its magnitude, and the
+    // box's temperatures are how dark its smoke is (0 to 1), not heat. flowBoxes:
+    // per box its minimum (w: bricks along x, bits), maximum (w: along y),
+    // (bricks along z, the map's first word, 0, 0) as bits, its fire's power
+    // (rgb, per steradian; w: a unorm2x16 of the contrast / 8 and the mean smoke / 16) and
+    // its fire's centre (w: spread).
+    // flowEmission: the temperature to radiance table (rgb, w temperature).
+    // flowLight: the volumetrics' cells (volume.glsl; 0: none lit this frame),
+    // the scene's light at the smoke. The first box's two spare words describe
+    // them: the finest cell's size in world units, and cells a side with the
+    // levels in the upper half.
+    uint64_t flowCells = 0, flowLight = 0;
+    uint32_t flowConfig[4] = {};
+    float flowMedium[4] = {};
+    alignas(16) float flowBoxes[scene::flowVolumeSlots][5][4] = {};
+    float flowEmission[scene::flowEmissionEntries][4] = {};
+    float flowMedia[scene::flowVolumeSlots][4] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
                 offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
                 offsetof(Frame, indirectFallback) == 3456 + volumeShaftSlots * 80 + 144 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160);
+                offsetof(Frame, flowCells) == 3456 + volumeShaftSlots * 80 + 160 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160 + 16 + 32 + scene::flowVolumeSlots * 80 +
+                                     scene::flowEmissionEntries * 16 + scene::flowVolumeSlots * 16);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
-                offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
+                offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, waterField) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
                 offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, primaryLocal) == 2928 &&
                 offsetof(Frame, screenCameras) == 1808 && offsetof(Frame, srgbTextures) == 1280 &&
@@ -413,7 +441,8 @@ namespace remix {
     void launchSpares();
     // `warm`: also pays the driver's first-use costs (for a spare, off the render thread).
     static std::shared_ptr<trace::detail::BufferMemory> allocateBufferMemory(VkDevice device, VkDeviceSize size,
-                                                                             uint32_t type, bool host, bool warm);
+                                                                             uint32_t type, bool host, bool warm,
+                                                                             bool local = true);
     using Buffer = trace::detail::Buffer;
     using Image = trace::detail::Image;
     using Arena = trace::detail::Arena;
@@ -920,6 +949,15 @@ namespace remix {
     bool postCombinedDirect = false;
     std::unique_ptr<Buffer> lightNodes, lightEmitters;
     std::unique_ptr<Buffer> movedLights; // this frame's scene::LightBvh::moved()
+    // This frame's scene::FlowVolume cells, device-local (the march reads
+    // them many times a pixel), and the version of it they hold: swapped per
+    // frame slot, copied in only when the slot's is not the volume's.
+    std::unique_ptr<Buffer> flowCells;
+    // The volumes this frame slot traces, whose bricks may lie in buffers that
+    // Flow writes again once nobody holds them.
+    std::array<std::shared_ptr<const scene::FlowVolume>, 3> flowVolumes;
+    std::vector<uint32_t> flowMaps; // scratch
+    uint64_t flowCellsVersion = ~0ull;
     // The IES profiles (NativeResources::iesProfiles) the buffer holds.
     std::shared_ptr<const std::vector<float>> iesUploaded;
     std::shared_ptr<Buffer> iesBuffer;
@@ -1040,6 +1078,9 @@ namespace remix {
       bool valid = false; // the cells belong to `eye` and the sizes below
       uint32_t cellsPerSide = 0, levels = 0, counter = 0;
       float cellUnits = 0, eye[3] = {};
+      // This frame's lit cells (0: none; the sizes above are theirs): Flow's smoke
+      // reads them (Frame::flowLight).
+      uint64_t lightAddress = 0;
       VkDeviceSize bytes = 0; // requested size of `cells`
       const char *inactiveReason = "not requested";
       // Raster fog's glow (volume_policy.h rasterGlowFrame): the update
@@ -1071,6 +1112,67 @@ namespace remix {
     // whether or not a medium is marched.
     void configureVolume(VkCommandBuffer command, Frame &frame, const TraceOptions &options, bool litOverlays);
     void recordVolume(VkCommandBuffer command);
+    // Waves on the water near the camera (water.cpp).
+    struct Water {
+      struct Body {
+        std::unique_ptr<Buffer> cells; // a WaterField and its windows (water_waves.glsl)
+        uint64_t generation = 0;       // scene::WaterBody's it holds
+        bool valid = false;            // its last frame's waves can go on
+        bool meshed = false;           // its mesh was placed on them this frame
+        float cell = 0;
+        int32_t windows[4][2] = {};
+        uint32_t idle = 0; // frames unused
+        float fetch = 0;   // how much of the wind's waves its size allows
+        bool shore = false, charted = false; // beaches have waves; their map is made
+      };
+      VkPipelineLayout layout = VK_NULL_HANDLE;
+      VkPipeline simulate = VK_NULL_HANDLE;
+      std::array<Body, scene::waterSlots> bodies;
+      scene::WaterFrame wanted; // this frame's
+      bool failed = false, running = false;
+      uint32_t steps = 0;
+      uint64_t frames = 0, lastBlast = 0;
+      float shoreClock = 0; // seconds (the waves on beaches)
+      VkDeviceAddress field = 0; // the last simulated frame's Frame::waterField
+      std::chrono::steady_clock::time_point time{};
+    } water;
+    scene::WaterBodies waterBodies; // prepareScene's thread
+    // Blood on the scene's surfaces (blood.cpp).
+    struct Blood {
+      struct Tile {
+        std::shared_ptr<Buffer> cells; // two states (blood.comp)
+        uint32_t which = 0;            // the state that holds it
+        bool baked = false;            // its textures show something of it
+        double looked = 0;             // when it last stepped
+        double painted = 0;            // when they were last written
+        uint32_t torn = 0;
+        bool stale = true;             // it changed since
+        float fade = 1;
+      };
+      VkPipelineLayout layout = VK_NULL_HANDLE;
+      VkPipeline simulate = VK_NULL_HANDLE;
+      bool failed = false;
+      std::unordered_map<uint64_t, Tile> tiles; // by scene::BloodTile's serial
+      std::unique_ptr<Buffer> texels;
+      std::shared_ptr<Buffer> fliers;
+      scene::BloodFrame wanted; // this frame's
+      std::unordered_map<uint64_t, double> ran; // when each group of tiles last did (BloodTile::group)
+      uint64_t taken = 0, changes = 0;
+      uint32_t ticks = 0; // steps taken in all
+      // This frame slot's: what the GPU found of which tiles (swapFrame).
+      std::unique_ptr<Buffer> reports;
+      std::vector<uint64_t> reported;
+    } blood;
+    scene::BloodPatches bloodPatches; // prepareScene's thread
+    bool bloodPipeline();
+    void prepareBlood(VkCommandBuffer command);
+    void completeBlood();
+    void recordBlood(VkCommandBuffer command, const TraceOptions &options, const RasterRenderer &resources);
+    bool waterPipeline();
+    VkDeviceAddress waterMeshField(uint32_t slot, bool spray);
+    bool configureWater(VkCommandBuffer command, Frame &frame, const TraceOptions &options,
+                        const RasterRenderer &resources);
+    void recordWater(VkCommandBuffer command);
     void recordSparse(VkCommandBuffer command, VkExtent2D extent);
     // Per-frame radiance cache from sparse paths (orca.cpp, orca.glsl).
     struct Orca {
@@ -1313,7 +1415,9 @@ namespace remix {
         eligible = surface < shells.size();
         return eligible && shells[surface] ? shells[surface]->address : 0;
       }
-      [[noreturn]] void tooManyObjects() const { throw VK_ERROR_TOO_MANY_OBJECTS; }
+      [[noreturn]] void tooManyObjects(std::source_location where = std::source_location::current()) const {
+        platform::raise(VK_ERROR_TOO_MANY_OBJECTS, where);
+      }
     };
     scene::StaticScene statics;
     trace::FrameTables<TableViews> tables;
@@ -1388,7 +1492,12 @@ namespace remix {
       uint32_t compactionCapacity = 0;
       bool timingPending = false, sharcPending = false, guidingPending = false, reusePending = false,
            rayPending = false;
-      std::unique_ptr<Buffer> table, uniform, scratch, topScratch, sheetMaterials, instances[3], woundVertices;
+      std::unique_ptr<Buffer> bloodReports;
+      std::vector<uint64_t> bloodReported;
+      std::unique_ptr<Buffer> table, uniform, scratch, topScratch, sheetMaterials, instances[3], woundVertices,
+          flowCells;
+      std::array<std::shared_ptr<const scene::FlowVolume>, 3> flowVolumes;
+      uint64_t flowCellsVersion = ~0ull;
       uint64_t combinedPrefix = 0; // Tlas::prefix of the combined TLAS's instances
       std::unique_ptr<Buffer> tableUpload;
       std::vector<uint8_t> tableShadow;
@@ -1437,8 +1546,9 @@ namespace remix {
     struct SkinJob {
       VkDeviceAddress source = 0, weights = 0, indices = 0, bones = 0, positions = 0, target = 0;
       uint32_t count = 0, bonesPerVertex = 0;
+      VkDeviceAddress water = 0; // the water its mesh lies on (waterMeshField); + 1: its spray's
     };
-    static_assert(sizeof(SkinJob) == 56);
+    static_assert(sizeof(SkinJob) == 64);
     VkPipelineLayout skinLayout = VK_NULL_HANDLE;
     VkPipeline skin = VK_NULL_HANDLE;
     bool skinFailed = false; // Creation failed: skinned views convert on the CPU.

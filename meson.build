@@ -97,6 +97,7 @@ if metal_backend
   subdir('third_party/spirv-cross')
 endif
 subdir('third_party/numos')
+subdir('third_party/physx')
 subdir('src/native')
 subdir('samples/remix-native')
 # The desktop samples open a window of their own.

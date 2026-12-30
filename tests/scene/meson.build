@@ -83,3 +83,12 @@ test('SCCR fields, background cones and their disk cache', relief_maps_test, tim
 relief_shell_test = executable('remix-relief-shell-test', 'relief_shell.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR shell data: neighbours, welded directions and fold limits', relief_shell_test, timeout : 120)
+physics_test = executable('remix-physics-test', 'physics.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Physics effects: validation, lifetimes, budgets and emission', physics_test)
+water_bodies_test = executable('remix-water-bodies-test', 'water.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Water: found, covered and meshed', water_bodies_test)
+blood_test = executable('remix-blood-test', 'blood.cpp',
+  include_directories : test_includes, link_with : scene_library, dependencies : dependency('threads'))
+test('Blood: splashes, their tiles, and making way', blood_test)

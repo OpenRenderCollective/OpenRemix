@@ -29,7 +29,8 @@ for manifest, base in [(root / 'tests/abi/headers.sha256', root),
 numos = json.loads((root / 'third_party/numos/upstream.json').read_text())
 fidelityfx = json.loads((root / 'third_party/fidelityfx/upstream.json').read_text())
 openxr = json.loads((root / 'third_party/openxr/upstream.json').read_text())
-for name, pin in [('NUMOS', numos), ('FidelityFX SDK', fidelityfx), ('OpenXR SDK', openxr)]:
+physx = json.loads((root / 'third_party/physx/upstream.json').read_text())
+for name, pin in [('NUMOS', numos), ('FidelityFX SDK', fidelityfx), ('OpenXR SDK', openxr), ('PhysX', physx)]:
     if not (root / '.git').exists():
         break
     gitlink = subprocess.check_output(['git', '-C', root, 'ls-files', '-s', pin['path']], text=True).split()

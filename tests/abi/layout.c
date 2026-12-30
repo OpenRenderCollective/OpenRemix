@@ -3,6 +3,7 @@
 #include <remix/remix_editor_ext.h>
 #include <remix/remix_usd_ext.h>
 #include <remix/remix_particles_ext.h>
+#include <remix/remix_physics_ext.h>
 #if defined(_WIN32)
 #include "windows_layout.h"
 #else
@@ -105,4 +106,12 @@ _Static_assert(offsetof(remixapi_ParticleEmitterInfoEXT, transform) == 40, "Part
 _Static_assert(offsetof(remixapi_ParticleEmitterInfoEXT, colorStart) == 168, "Particle emitter colours");
 _Static_assert(offsetof(remixapi_ParticleEmitterInfoEXT, texture) == 216, "Particle emitter texture");
 _Static_assert(sizeof(remixapi_ParticleStatisticsEXT) == 56, "Particle statistics ABI");
+_Static_assert(sizeof(remixapi_PhysicsCapabilitiesEXT) == 24, "Physics capabilities ABI");
+_Static_assert(sizeof(remixapi_ExplosionInfoEXT) == 64, "Explosion ABI");
+_Static_assert(offsetof(remixapi_ExplosionInfoEXT, position) == 20, "Explosion position");
+_Static_assert(offsetof(remixapi_ExplosionInfoEXT, velocity) == 48, "Explosion velocity");
+_Static_assert(sizeof(remixapi_PhysicsStatisticsEXT) == 40, "Physics statistics ABI");
+_Static_assert(sizeof(remixapi_VolumeSourceEXT) == 64 && offsetof(remixapi_VolumeSourceEXT, density) == 48 &&
+                   offsetof(remixapi_VolumeSourceEXT, group) == 56,
+               "Volume source ABI");
 int main(void) { return 0; }

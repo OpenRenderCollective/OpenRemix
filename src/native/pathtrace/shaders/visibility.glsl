@@ -65,7 +65,7 @@ void queryVisibility(accelerationStructureEXT scene,vec3 origin,vec3 direction,i
     if(additiveSurface(s))continue; // Added light casts no shadow.
     if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(12);continue;}
     profileAlpha(s,8);
-    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false))){profileRay(11);continue;}
+    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false)){profileRay(11);continue;}
     if(anyOpaque&&(s.state.w&2)==0) {hit.blocked=true;rayQueryTerminateEXT(query);return;}
     rayQueryConfirmIntersectionEXT(query);
   }
@@ -86,7 +86,7 @@ void queryVisibility(accelerationStructureEXT scene,vec3 origin,vec3 direction,i
   hit.n=normalize(cross(model*vec4(b-a,0),model*vec4(c-a,0)));
   if(dot(hit.n,direction)>0)hit.n=-hit.n;
   hit.transmission=sheetTransmission(s,color,tri/3,bary,abs(dot(hit.n,direction)),hit.t);
-  if((s.state.w&2048u)!=0)hit.transmission*=causticTint(s,tri/3,bary,hit.t);
+  if((s.state.w&2048u)!=0)hit.transmission*=causticTint(s,tri/3,bary,hit.t)*waterCaustic(s,hit.p,hit.t);
 
 }
 VisibilityHit visibilityHit(vec3 origin,vec3 direction,bool anyOpaque) {
@@ -131,7 +131,7 @@ bool firstBlocker(accelerationStructureEXT scene,vec3 origin,vec3 direction,floa
     profileAlpha(s,profile);
     uint primitive=rayQueryGetIntersectionPrimitiveIndexEXT(query,false);
     vec2 bary=rayQueryGetIntersectionBarycentricsEXT(query,false);
-    if(!acceptCandidate(s,primitive,bary)){profileRay(profile+3);continue;}
+    if(!acceptCandidate(s,primitive,bary,origin,direction,false)){profileRay(profile+3);continue;}
     if((s.state.w&2)==0) {rayQueryTerminateEXT(query);return true;}
     // A later candidate at an equal distance replaces the sheet, as a later
     // confirmation replaces an equally distant committed one.
@@ -170,7 +170,7 @@ VisibilityHit earlyVisibilityHit(vec3 origin,vec3 direction,float maximum,uint p
   hit.p=sheet.p;hit.n=sheet.n;
   if(dot(hit.n,direction)>0)hit.n=-hit.n;
   hit.transmission=sheetTransmission(s,color,sheet.primitive,sheet.bary,abs(dot(hit.n,direction)),hit.t);
-  if((s.state.w&2048u)!=0)hit.transmission*=causticTint(s,sheet.primitive,sheet.bary,hit.t);
+  if((s.state.w&2048u)!=0)hit.transmission*=causticTint(s,sheet.primitive,sheet.bary,hit.t)*waterCaustic(s,hit.p,hit.t);
 
   return hit;
 }

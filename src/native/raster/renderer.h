@@ -193,6 +193,9 @@ namespace remix {
     VkDescriptorImageInfo sampledTexture(const std::shared_ptr<scene::Material> &material,
                                          const std::shared_ptr<scene::Texture> &texture, VkCommandBuffer command);
     VkImageView textureView(const scene::Texture *texture) const;
+    // The image itself (null: none yet), in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    // between uses: for what writes a scene::Texture::gpuWritten.
+    VkImage textureImage(const scene::Texture *texture) const;
     // The texture's image holds sRGB-encoded texels (stored UNORM): shaders
     // sampling it as colour decode them with pow 2.2.
     bool textureSrgb(const scene::Texture *texture) const;

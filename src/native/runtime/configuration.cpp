@@ -296,7 +296,7 @@ namespace remix {
         retireTracer(std::move(m_pathTracer), renderer().depthLifetime());
       }
       m_activePreparationKey.clear();
-      m_traceOptions = normalized(settings.trace);
+      m_traceOptions = config::appliedTrace(settings);
       preparePostProcessing();
       return;
     }
@@ -329,7 +329,7 @@ namespace remix {
         const auto extent = m_swapchainExtent;
         const auto depthFormat = renderer().depthFormat();
         const auto depth = renderer().depthView();
-        const auto options = normalized(settings.trace);
+        const auto options = config::appliedTrace(settings);
         const auto ngx = m_ngx;
         const auto exposureState = m_exposureState;
         const auto failedBackends = m_reconstructionFailureMask;
@@ -417,7 +417,7 @@ namespace remix {
         m_preparationFailure.clear();
       }
     }
-    m_traceOptions = normalized(m_appliedSettings.trace);
+    m_traceOptions = config::appliedTrace(m_appliedSettings);
     m_traceOptions.sharcReset = m_sharcReset;
     preparePostProcessing();
     std::copy(m_appliedSettings.clearColor.begin(), m_appliedSettings.clearColor.end(), m_clearColor);

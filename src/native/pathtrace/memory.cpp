@@ -1,4 +1,5 @@
 #include "pathtrace/gpu.h"
+#include "platform/device_memory.h"
 
 namespace remix {
   using namespace scene;
@@ -107,22 +108,41 @@ namespace remix {
               c.slowestBlocks += other->type == type;
           }
         };
-        if (!block) {
+        if (!block)
           block = allocateBufferMemory(device, std::max(bufferBlockSize, out->allocationSize), type, host, false);
-          if (!block)
-            throw VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        if (!block) {
+          // The card is full: system memory, of a block already there or one more.
+          const uint32_t other = platform::systemMemoryType(memory, requirements.memoryTypeBits, type);
+          if (other == UINT32_MAX)
+            platform::raise(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+          for (const auto &candidate : bufferMemory)
+            if (candidate->type == other)
+              if (const auto offset = candidate->take(out->allocationSize, alignment)) {
+                out->block = candidate;
+                out->memoryOffset = *offset;
+                break;
+              }
+          if (!out->block) {
+            block =
+                allocateBufferMemory(device, std::max(bufferBlockSize, out->allocationSize), other, host, false, false);
+            if (!block)
+              platform::raise(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+            platform::noteSystemMemory(block->size);
+          }
         }
-        noteBlock();
-        if (standard && std::none_of(sparesWanted.begin(), sparesWanted.end(),
-                                     [&](const SpareWanted &wanted) { return wanted.type == type; }))
-          sparesWanted.push_back({type, host, 0});
-        ++performance.memoryAllocations;
-        performance.memoryAllocationBytes += block->size;
-        const auto offset = block->take(out->allocationSize, alignment);
-        out->block = block;
-        out->memoryOffset = *offset;
-        firstInBlock = true;
-        bufferMemory.push_back(std::move(block));
+        if (block) {
+          noteBlock();
+          if (standard && std::none_of(sparesWanted.begin(), sparesWanted.end(),
+                                       [&](const SpareWanted &wanted) { return wanted.type == type; }))
+            sparesWanted.push_back({type, host, 0});
+          ++performance.memoryAllocations;
+          performance.memoryAllocationBytes += block->size;
+          const auto offset = block->take(out->allocationSize, alignment);
+          out->block = block;
+          out->memoryOffset = *offset;
+          firstInBlock = true;
+          bufferMemory.push_back(std::move(block));
+        }
       }
       out->memory = out->block->memory;
       if (host) {
@@ -140,7 +160,7 @@ namespace remix {
                                                   .buffer = out->handle};
       if (dedicated.requiresDedicatedAllocation)
         flags.pNext = &dedicatedInfo;
-      check(vkAllocateMemory(device, &allocate, nullptr, &out->memory));
+      check(platform::allocateMemory(device, memory, requirements.memoryTypeBits, allocate, &out->memory));
       ++performance.memoryAllocations;
       performance.memoryAllocationBytes += allocate.allocationSize;
     }
@@ -169,13 +189,13 @@ namespace remix {
       if (!(++wanted.frames > 1 && quiet) && wanted.frames < 120)
         return false;
       spareBufferMemory.emplace_back(wanted.type, std::async(std::launch::async, allocateBufferMemory, device,
-                                                             bufferBlockSize, wanted.type, wanted.host, true));
+                                                             bufferBlockSize, wanted.type, wanted.host, true, true));
       return true;
     });
   }
 
   std::shared_ptr<BufferMemory> PathTracer::Gpu::allocateBufferMemory(VkDevice device, VkDeviceSize size, uint32_t type,
-                                                                      bool host, bool warm) {
+                                                                      bool host, bool warm, bool local) {
     auto block = std::make_shared<BufferMemory>();
     block->device = device;
     block->type = type;
@@ -186,7 +206,7 @@ namespace remix {
                                            .pNext = &flags,
                                            .allocationSize = size,
                                            .memoryTypeIndex = type};
-    if (vkAllocateMemory(device, &allocate, nullptr, &block->memory) != VK_SUCCESS)
+    if (platform::allocateMemory(device, allocate, local && !host, &block->memory) != VK_SUCCESS)
       return nullptr;
     block->free.emplace_back(0, size);
     // The driver finishes a memory allocation at its first use: the first

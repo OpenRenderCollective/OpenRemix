@@ -1,0 +1,664 @@
+#version 460
+// Waves on the water near the camera (water.cpp, water_waves.glsl). A height
+// field: gravity pulls a cell's surface back by the surface's vertical
+// derivative, a convolution (Tessendorf's iWave) that gives waves of every
+// length their own speed, as deep water does: rings that spread out into
+// ripples, and a boat's V. What is in the water comes from the scene itself,
+// a ray down from the surface at each cell: from inside something, the ray
+// meets the far side of its hull, that deep below the surface.
+// Tiles of 8 x 8 cells (a group each) sleep where the water is still: each
+// frame lists those to look into, then those to simulate, and the passes run
+// over the lists (water.cpp).
+// Beaches have waves of their own (surf, below): a height field pulled level
+// cannot break, or run up the sand.
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=8,local_size_y=8) in;
+#include "scene.glsl"
+#define WATER_FIELD_ONLY
+#include "water_waves.glsl"
+layout(set=0,binding=0) uniform accelerationStructureEXT staticScene;
+layout(set=0,binding=1) uniform accelerationStructureEXT dynamicScene;
+layout(push_constant) uniform Push { uint64_t field; uint pass,level,steps,turn; } push;
+const float maximumDraft=1.5,gravity=9.81;
+const float fades[4]=float[4](2.5,1.5,.5,.15); // ripples die soon, swell crosses a lake
+const int reach=6;
+const uint side=20u; // a group's cells and `reach` around them
+shared vec2 near[side*side]; // what a pass reads around a cell; y 0: no water there
+shared uint stirred;
+// After the last window: the indirect dispatches of twelve lists (four windows
+// to look into, four to simulate, four to publish), and the lists: a tile's
+// place in its window.
+layout(buffer_reference,std430,buffer_reference_align=16) buffer WaterLists { uvec4 groups[12]; uint tiles[]; };
+const uint64_t waterListsAt=44158976ul;
+uint waterListStart(uint which) {
+  uint level=which&3u;
+  return (which>>2)*28672u+(level==0u?0u:16384u+(level-1u)*4096u);
+}
+
+WaterField field=WaterField(push.field);
+WaterCells cells;
+uint n;
+ivec2 groupCorner;
+// A window's arrays, after the two words a cell the tracer reads.
+uint slotOf(ivec2 cell,uint array) {
+  uvec2 c=uvec2(cell)&(n-1u);
+  return (array*n+c.y)*n+c.x;
+}
+const float unset=1e9;
+const uint heights=2u,speeds=3u,applied=4u,drafts=5u;
+const uint awakeFrames=30u;
+float load(ivec2 cell,uint array) { return uintBitsToFloat(cells.data[slotOf(cell,array)]); }
+void store(ivec2 cell,uint array,float v) { cells.data[slotOf(cell,array)]=floatBitsToUint(v); }
+bool inWindow(ivec2 cell,ivec2 first) {
+  return all(greaterThanEqual(cell,first))&&all(lessThan(cell,first+int(n)));
+}
+vec3 fromPlane(vec2 place,float height) {
+  uint up=field.config.y;
+  return up==2u?vec3(place,height):up==1u?vec3(place.x,height,place.y):vec3(height,place);
+}
+// Whether a tile or one beside it is awake.
+bool awake(ivec2 cell,ivec2 first) {
+  for(int y=-8;y<=8;y+=8)for(int x=-8;x<=8;x+=8)
+    if(inWindow(cell+ivec2(x,y),first)&&(cells.data[waterTile(cell+ivec2(x,y),n)]&255u)!=0u)return true;
+  return false;
+}
+// The window an impulse belongs to: the coarsest that has three cells to its radius.
+uint impulseLevel(float radius) {
+  uint level=0u;
+  while(level+1u<waterLevels&&radius>=3*field.cells[level+1u])++level;
+  return level;
+}
+// What is known of the shores, for the cells of window 2 (24 cm each, 61 m
+// around): the ground's height over the level surface (metres; below it: under
+// water), the nearest beach's cell, how far it is (metres, smoothed; less than
+// 0 on land), up to which height the ground is wet (metres), and the highest
+// ground on the way from the beach. Then, for windows 0 to 2, the shore's waves at each cell:
+// height, foam (window 0: how much its heights count) (surf).
+layout(buffer_reference,std430,buffer_reference_align=16) buffer ShoreWords { uint data[]; };
+const uint shoreLevel=2u,shoreSide=512u,noBeach=~0u;
+const float shoreNone=1000;
+ShoreWords shoreMap() { return ShoreWords(push.field+waterShoreAt); }
+uint shoreSlot(ivec2 cell,uint array) {
+  uvec2 c=uvec2(cell)&(shoreSide-1u);
+  return (array*shoreSide+c.y)*shoreSide+c.x;
+}
+float shoreBed(ivec2 cell) { return uintBitsToFloat(shoreMap().data[shoreSlot(cell,0u)]); }
+ShoreWords surfWords(uint level) {
+  return ShoreWords(push.field+waterShoreAt+5242880ul+(level==0u?0ul:4194304ul+uint64_t(level-1u)*1048576ul));
+}
+vec2 loadSurf(ivec2 cell,uint level) {
+  uint side=waterSide(level);
+  uvec2 c=uvec2(cell)&(side-1u);
+  return unpackHalf2x16(surfWords(level).data[c.y*side+c.x]);
+}
+// The nearest closed, opaque surface along a ray: its distance, whether it was
+// met from behind, whether it stands still.
+struct Met { float t; bool behind,still,terrain; };
+void meet(accelerationStructureEXT scene,vec3 origin,vec3 direction,inout Met met) {
+  rayQueryEXT query;
+  // Opaque instances, and the player's own body (tlas_policy.h).
+  rayQueryInitializeEXT(query,scene,gl_RayFlagsNoneEXT,17u,origin,0,direction,met.t);
+  while(rayQueryProceedEXT(query)) {
+    if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
+    Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+rayQueryGetIntersectionGeometryIndexEXT(query,false)];
+    // Not blended, cut out by its alpha (leaves, grass) or paint.
+    if((s.state.w&66u)==0u&&s.state.y==7u)rayQueryConfirmIntersectionEXT(query);
+  }
+  if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)return;
+  Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,true)+rayQueryGetIntersectionGeometryIndexEXT(query,true)];
+  met.t=rayQueryGetIntersectionTEXT(query,true);
+  met.behind=!rayQueryGetIntersectionFrontFaceEXT(query,true);
+  met.still=(s.state.w&16u)!=0u;
+  met.terrain=(s.state.w>>31)!=0u;
+}
+Met look(vec3 origin,vec3 direction,float maximum) {
+  Met met;met.t=maximum;met.behind=false;met.still=false;met.terrain=false;
+  if((frame.target.z&1u)!=0u)meet(staticScene,origin,direction,met);
+  if((frame.target.z&2u)!=0u)meet(dynamicScene,origin,direction,met);
+  return met;
+}
+// What is in the water at a cell; true where that is news.
+bool findDraft(ivec2 cell,float cellUnits,bool fresh) {
+  float units=field.motion.w;
+  vec2 place=(vec2(cell)+.5)*cellUnits;
+  vec3 at=fromPlane(place,field.height),down=fromPlane(vec2(0),-1);
+  const float deepest=40/units;
+  Met below=look(at,down,deepest);
+  bool land=false;
+  float draft=0,depth=below.t*units;
+  if(below.behind) {
+    if(below.still)land=true;
+    else draft=min(depth,maximumDraft);
+    depth=40;
+  } else if(below.t>=deepest) {
+    // Nothing below: open water without a bottom, or the ground's inside.
+    Met above=look(at,-down,deepest);
+    land=above.behind&&above.still;
+  }
+  // The player, whose own body a first-person game may not draw.
+  float from=distance(place,field.body.xy)*units;
+  draft=max(draft,min(field.body.z,depth)*(1-smoothstep(field.body.w*.6,field.body.w*1.2,from)));
+  uint slot=slotOf(cell,drafts);
+  float before=unpackHalf2x16(cells.data[slot]).x;
+  cells.data[slot]=packHalf2x16(vec2(draft,land?-1:min(depth,40)));
+  if(fresh) {
+    store(cell,heights,0);store(cell,speeds,0);
+    store(cell,applied,unset); // disturb takes what is there now
+    uint index=slotOf(cell,0u)*2u;
+    cells.data[index]=0u;cells.data[index+1u]=0u;
+    return false;
+  }
+  return abs(draft-before)>.002;
+}
+// Foam (0 to 1) lies in the word of the height the tracer reads.
+void addFoam(ivec2 cell,float amount) {
+  uint index=slotOf(cell,0u)*2u+1u;
+  vec2 v=unpackHalf2x16(cells.data[index]);
+  v.y=clamp(v.y+amount*(1-v.y),0.,1.);
+  cells.data[index]=packHalf2x16(v);
+}
+uint seed;
+float chance() {
+  seed=seed*747796405u+2891336453u;
+  uint v=((seed>>((seed>>28u)+4u))^seed)*277803737u;
+  return float((v>>22u)^v)*(1./4294967296.);
+}
+void throwSpray(vec2 place,float hard,float spread) {
+  WaterSpray spray=waterSpray(push.field);
+  uint slot=atomicAdd(spray.state.y,1u);
+  if(slot<waterThrows)spray.throws[slot]=vec4(place,hard,spread);
+}
+void gather(ivec2 first) {
+  ivec2 corner=groupCorner-reach;
+  // A group fills its cells and those around them, 400 by 64 threads.
+  for(uint i=gl_LocalInvocationIndex;i<side*side;i+=64u) {
+    ivec2 cell=corner+ivec2(i%side,i/side);
+    vec2 v=vec2(0);
+    if(inWindow(cell,first)) {
+      vec2 d=unpackHalf2x16(cells.data[slotOf(cell,drafts)]);
+      v=vec2(push.pass==1u?d.x:load(cell,heights),d.y>=0?1:0);
+    }
+    near[i]=v;
+  }
+  barrier();
+}
+vec2 around(int x,int y) {
+  return near[uint(int(gl_LocalInvocationID.y)+reach+y)*side+uint(int(gl_LocalInvocationID.x)+reach+x)];
+}
+// What entered or left the water since the last frame pushes the surface.
+void disturb(ivec2 cell,float cellUnits) {
+  float close=0,wide=0,closeWeight=0,wideWeight=0;
+  for(int y=-reach;y<=reach;++y)for(int x=-reach;x<=reach;++x) {
+    vec2 v=around(x,y);
+    float r2=float(x*x+y*y);
+    float a=exp(-r2*.7)*v.y,b=exp(-r2*.045)*v.y;
+    close+=v.x*a;closeWeight+=a;wide+=v.x*b;wideWeight+=b;
+  }
+  // The coarsest window takes the whole, the others what is finer than the next's cells.
+  float target=closeWeight>0?close/closeWeight:0;
+  if(push.level+1u<waterLevels&&wideWeight>0)target-=wide/wideWeight;
+  float now=load(cell,applied);
+  if(now>=unset)now=target;
+  float next=mix(now,target,1-exp(-field.motion.x*30));
+  store(cell,applied,next);
+  // What churns the water whitens it and throws drops.
+  float churn=abs(next-now)/field.motion.x*min(field.motion.z,1);
+  addFoam(cell,smoothstep(.4,3.5,churn)*field.motion.x*3);
+  float metres=cellUnits*field.motion.w;
+  if(field.uvAxes[1].w>0&&chance()<smoothstep(.9,4.,churn)*field.motion.x*metres*metres*16000*field.uvAxes[1].w)
+    throwSpray((vec2(cell)+chance())*cellUnits,min(churn,5.),cellUnits*2);
+  float height=load(cell,heights)+(next-now)*field.motion.z,speed=load(cell,speeds);
+  vec2 place=(vec2(cell)+.5)*cellUnits;
+  for(uint i=0u;i<field.config.x;++i) {
+    // A blast: a hole pushed in the surface and the ring around it, level overall.
+    vec4 blast=field.impulses[i];
+    float r=distance(place,blast.xy)/blast.z;
+    if(r<3&&impulseLevel(blast.z)==push.level) {
+      speed-=blast.w*(1-r*r)*exp(-r*r);
+      addFoam(cell,smoothstep(.1,1.5,blast.w)*exp(-r*r*.3));
+    }
+  }
+  store(cell,heights,height);store(cell,speeds,speed);
+}
+void pull(ivec2 cell,float cellMeters,float damping) {
+  vec2 self=around(0,0);
+  float speed=0;
+  if(self.y>0) {
+    float sum=0;
+    for(int y=-reach;y<=reach;++y)for(int x=-reach;x<=reach;++x) {
+      vec2 v=around(x,y);
+      // Ground returns the wave: as if the surface went on there, level.
+      sum+=field.kernel[abs(y)*7+abs(x)]*(v.x-self.x)*v.y;
+    }
+    float depth=unpackHalf2x16(cells.data[slotOf(cell,drafts)]).y;
+    // Shallow water is slower, by its depth over these waves' length.
+    float shallow=tanh(depth*.5236/cellMeters);
+    speed=(load(cell,speeds)-field.motion.x*gravity*shallow*sum/cellMeters)*damping;
+  }
+  store(cell,speeds,speed);
+}
+// (Windows move by whole tiles.)
+bool freshTile(ivec2 corner) {
+  return field.config.z!=0u||!inWindow(corner,waterWindow(field.previousWindows,push.level));
+}
+bool struck(ivec2 corner,float cellUnits) {
+  vec2 middle=(vec2(corner)+4)*cellUnits;
+  for(uint i=0u;i<field.config.x;++i)
+    if(impulseLevel(field.impulses[i].z)==push.level&&
+       distance(middle,field.impulses[i].xy)<3*field.impulses[i].z+6*cellUnits)return true;
+  return false;
+}
+// The shore near a place: the ground (metres over the level surface), the way
+// to the beach (shoreNone: there is none) and the highest ground on that way.
+vec3 shoreNear(vec2 place) {
+  vec2 at=place/field.cells[shoreLevel]-.5;
+  ivec2 cell=ivec2(floor(at)),first=waterWindow(field.windows,shoreLevel);
+  if(any(lessThan(cell,first))||any(greaterThanEqual(cell+1,first+int(shoreSide))))return vec3(0,shoreNone,0);
+  vec2 part=at-vec2(cell);
+  vec3 sum=vec3(0);
+  ShoreWords map=shoreMap();
+  for(int i=0;i<4;++i) {
+    ivec2 c=cell+ivec2(i&1,i>>1);
+    vec3 v=vec3(uintBitsToFloat(map.data[shoreSlot(c,0u)]),uintBitsToFloat(map.data[shoreSlot(c,2u)]),uintBitsToFloat(map.data[shoreSlot(c,4u)]));
+    if(v.y>=shoreNone)return vec3(0,shoreNone,0);
+    vec2 w=mix(1-part,part,vec2(i&1,i>>1));
+    sum+=v*w.x*w.y;
+  }
+  return sum;
+}
+bool shoreTile(ivec2 corner) {
+  if(field.shore.x<=0||push.level>shoreLevel)return false;
+  float across=8*field.cells[push.level]*field.motion.w,away=shoreNear((vec2(corner)+4)*field.cells[push.level]).y;
+  // (The finest cells only where there is something fine: where waves break.)
+  return away<(push.level==0u?5.:field.shore.w)+across&&away>-8-across;
+}
+// One thread a tile: passes 5, 6 and 9 fill the lists of pass 0, of the
+// simulation and of what the tracer reads.
+void list(ivec2 first) {
+  uvec2 t=gl_GlobalInvocationID.xy;
+  ivec2 corner=first+ivec2(t)*8;
+  bool wanted=awake(corner,first);
+  if(push.pass==5u&&!wanted) {
+    // Still water is looked at every fourth frame.
+    ivec2 place=corner>>3;
+    wanted=((uint(place.x)+uint(place.y)*2u+field.config.w)&3u)==0u||freshTile(corner)||struck(corner,field.cells[push.level]);
+  }
+  if(push.pass==9u)wanted=wanted||cells.data[waterTile(corner,n)]!=0u||shoreTile(corner);
+  if(!wanted)return;
+  WaterLists lists=WaterLists(push.field+waterListsAt);
+  uint which=(push.pass==9u?2u:push.pass-5u)*waterLevels+push.level;
+  uint slot=atomicAdd(lists.groups[which].x,1u);
+  lists.tiles[waterListStart(which)+slot]=t.y<<16|t.x;
+}
+// The drops: each flies on until it meets the water again. Those that a throw
+// or a blast makes this frame take the oldest ones' places.
+uint blastDrops(uint i) {
+  vec4 blast=field.impulses[i];
+  return uint(clamp(blast.w*blast.z*field.motion.w*400,40.,3000.)*min(field.uvAxes[1].w,2.));
+}
+uint thrown(WaterSpray spray) {
+  uint count=min(spray.state.y,waterThrows);
+  if(field.uvAxes[1].w>0)for(uint i=0u;i<field.config.x;++i)count+=blastDrops(i);
+  return min(count,waterDrops);
+}
+void fly() {
+  WaterSpray spray=waterSpray(push.field);
+  uint i=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;
+  seed=i*2654435769u^field.config.w*1597334677u;chance();
+  uint up=field.config.y,place=(i+waterDrops-spray.state.x)%waterDrops;
+  float units=1/field.motion.w,seconds=field.motion.x*float(push.steps);
+  WaterDrop drop=spray.drops[i];
+  if(field.config.z!=0u)drop.motion.w=0;
+  if(place<thrown(spray)) {
+    uint throws=min(spray.state.y,waterThrows);
+    float turn=chance()*6.2831853,out_=sqrt(chance()),rise,wide;
+    vec2 at,way=vec2(cos(turn),sin(turn));
+    if(place<throws) {
+      vec4 t=spray.throws[place];
+      at=t.xy+way*out_*t.w;
+      rise=sqrt(t.z)*(.3+1.4*pow(chance(),2));wide=rise*.6*chance();
+    } else {
+      place-=throws;uint b=0u;
+      while(b+1u<field.config.x&&place>=blastDrops(b)){place-=blastDrops(b);++b;}
+      vec4 blast=field.impulses[b];
+      // A crown: from the rim outward, highest at the middle.
+      at=blast.xy+way*out_*blast.z*.8;
+      rise=sqrt(blast.w*max(blast.z*field.motion.w,.15))*(1.1-.6*out_)*(.7+1.6*chance());
+      wide=rise*(.15+.5*out_)*chance();
+    }
+    drop.place=vec4(fromPlane(at,field.height+waterWave(field,at,0u).z*units),4);
+    drop.motion=vec4(fromPlane(way*wide,rise)*units,mix(.0015,.009,pow(chance(),4))*units);
+  } else if(drop.motion.w>0) {
+    // Small drops are slowed by the air.
+    float slow=exp(-seconds*.0025/(drop.motion.w*field.motion.w));
+    drop.motion[up]-=gravity*units*seconds;
+    drop.motion.xyz*=slow;
+    drop.place.xyz+=drop.motion.xyz*seconds;
+    drop.place.w-=seconds;
+    vec2 at=waterPlaneAxes(drop.place.xyz,up);
+    if(drop.place.w<=0||(drop.motion[up]<0&&drop.place[up]<field.height+waterWave(field,at,0u).z*units))drop.motion.w=0;
+  }
+  spray.drops[i]=drop;
+}
+// How far inside the next finer window a cell of this one lies, in its cells.
+float insideFiner(ivec2 cell) {
+  if(push.level==0u)return -1;
+  uint level=push.level-1u;
+  ivec2 corner=waterWindow(field.windows,level),c=cell*4+2;
+  ivec2 rim=min(c-corner,corner+int(waterSide(level))-1-c);
+  return float(min(rim.x,rim.y));
+}
+// The shore's waves at a cell, less what the next coarser window says of them there.
+float surfBeyond(ivec2 cell,ivec2 first) {
+  cell=clamp(cell,first,first+int(n)-1);
+  vec2 here=loadSurf(cell,push.level);
+  if(push.level>=shoreLevel)return here.x;
+  if(push.level==0u&&here.y<=0)return 0;
+  vec2 at=(vec2(cell)+.5)*.25-.5;
+  ivec2 c=ivec2(floor(at));
+  vec2 part=at-vec2(c);
+  float sum=0;
+  for(int i=0;i<4;++i) {
+    vec2 w=mix(1-part,part,vec2(i&1,i>>1));
+    sum+=loadSurf(c+ivec2(i&1,i>>1),push.level+1u).x*w.x*w.y;
+  }
+  return (here.x-sum)*(push.level==0u?here.y:1);
+}
+// --- Beaches -----------------------------------------------------------------
+// The way from a cell to another whose place is kept in 16 bits an axis.
+ivec2 wayTo(ivec2 cell,uint packed) {
+  ivec2 there=ivec2(packed&0xffffu,packed>>16);
+  return ((there-cell+32768)&65535)-32768;
+}
+// Shallow water beside ground that rises gently out of it: not a dock, a post
+// or a boat.
+bool beachCell(ivec2 cell,ivec2 first) {
+  float bed=shoreBed(cell);
+  if(!inWindow(cell,first)||bed>=0||bed<-.35)return false;
+  for(int i=0;i<4;++i) {
+    ivec2 c=cell+ivec2(i==0?1:i==1?-1:0,i==2?1:i==3?-1:0);
+    float side=inWindow(c,first)?shoreBed(c):-1;
+    if(side>=0&&side<.35) {
+      // Not a puddle, where ground that lies over the water dips below its
+      // level: waves come from deeper water, 4 m off.
+      for(int k=0;k<8;++k) {
+        float turn=k*.7853982;
+        ivec2 far=cell+ivec2(round(16*vec2(cos(turn),sin(turn))));
+        if(!inWindow(far,first)||shoreBed(far)<-.2)return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+// The map of the shores (a group a tile): each frame a quarter of it looks at
+// the ground again and passes on which beach is the nearest, by jumps of
+// several lengths in turn. A new map takes all its turns (1 to 8) in a frame.
+void chart(ivec2 first) {
+  ivec2 corner=first+ivec2(gl_WorkGroupID.xy)*8,cell=corner+ivec2(gl_LocalInvocationID.xy),place=corner>>3;
+  bool fresh=push.turn==1u||(push.turn==0u&&freshTile(corner));
+  if(!fresh&&push.turn==0u&&((uint(place.x)+uint(place.y)*2u+field.config.w)&3u)!=0u)return;
+  ShoreWords map=shoreMap();
+  uint bedSlot=shoreSlot(cell,0u),nearSlot=shoreSlot(cell,1u),waySlot=shoreSlot(cell,2u);
+  float units=field.motion.w,size=field.cells[shoreLevel];
+  if(fresh) {
+    map.data[bedSlot]=floatBitsToUint(-40.);map.data[nearSlot]=noBeach;map.data[waySlot]=floatBitsToUint(shoreNone);
+    map.data[shoreSlot(cell,3u)]=floatBitsToUint(-1.);
+  }
+  if(push.turn<=1u) {
+    // Ground over the surface is met from below, its underside.
+    vec3 at=fromPlane((vec2(cell)+.5)*size,field.height),down=fromPlane(vec2(0),-1);
+    const float highest=6/units,deepest=40/units;
+    Met above=look(at,-down,highest);
+    // (Ground that may be no beach is a wall to the waves.)
+    if(above.behind&&above.still)
+      map.data[bedSlot]=floatBitsToUint(max(above.t*units,field.ground.x!=0u&&!above.terrain?.5:1e-3));
+    else {
+      Met below=look(at,down,deepest);
+      if(below.behind&&below.still)map.data[bedSlot]=floatBitsToUint(6.); // inside something solid
+      else if(below.still||below.t>=deepest)map.data[bedSlot]=floatBitsToUint(-max(below.t*units,1e-3));
+    }
+  }
+  barrier();
+  memoryBarrierBuffer();
+  uint best=noBeach;
+  float shortest=1e30;
+  if(beachCell(cell,first)){best=uint(cell.y&65535)<<16|uint(cell.x&65535);shortest=0;}
+  else {
+    const int jumps[8]=int[8](1,16,4,64,2,32,8,1);
+    int jump=push.turn>0u?max(128>>push.turn,1):jumps[(field.config.w>>2u)&7u];
+    for(int i=0;i<9;++i) {
+      ivec2 c=cell+ivec2(i%3-1,i/3-1)*jump;
+      if(!inWindow(c,first))continue;
+      uint found=map.data[shoreSlot(c,1u)];
+      if(found==noBeach)continue;
+      ivec2 way=wayTo(cell,found);
+      float r=dot(vec2(way),vec2(way));
+      if(r<shortest&&beachCell(cell+way,first)){shortest=r;best=found;}
+    }
+  }
+  map.data[nearSlot]=best;
+  // Water does not run through a ridge, nor under the ground behind one.
+  float sill=shoreBed(cell);
+  if(best!=noBeach&&sill>=0&&shortest<900) {
+    vec2 way=vec2(wayTo(cell,best));
+    int steps=min(int(ceil(max(abs(way.x),abs(way.y)))),24);
+    for(int i=1;i<steps;++i) {
+      ivec2 c=cell+ivec2(round(way*(float(i)/steps)));
+      if(inWindow(c,first))sill=max(sill,shoreBed(c));
+    }
+  }
+  map.data[shoreSlot(cell,4u)]=floatBitsToUint(sill);
+  // The way there, the mean over a few cells: steps of whole cells would show
+  // as notches in the waves.
+  float sum=0,count=0;
+  for(int i=0;i<13;++i) {
+    ivec2 c=cell+(i<9?ivec2(i%3-1,i/3-1)*2:ivec2(i==9?4:i==10?-4:0,i==11?4:i==12?-4:0));
+    if(!inWindow(c,first))continue;
+    uint found=map.data[shoreSlot(c,1u)];
+    if(found==noBeach)continue;
+    float far=length(vec2(wayTo(c,found)));
+    sum+=shoreBed(c)>=0?.5-far:far+.5;++count;
+  }
+  float before=uintBitsToFloat(map.data[waySlot]),way=count>0?sum/count*size*units:shoreNone;
+  map.data[waySlot]=floatBitsToUint(push.turn>0u||before>=shoreNone||way>=shoreNone?way:mix(before,way,.35));
+}
+float grain(ivec2 c) {
+  uvec2 v=uvec2(c)*1664525u+1013904223u;
+  v.x+=v.y*1664525u;v.y+=v.x*1664525u;v^=v>>16u;v.x+=v.y*1664525u;v^=v>>16u;
+  return float(v.x&0xffffu)/65535.;
+}
+// Smooth noise, -.5 to .5.
+float drift(vec2 p) {
+  ivec2 c=ivec2(floor(p));
+  vec2 f=p-vec2(c);f=f*f*(3-2*f);
+  return mix(mix(grain(c),grain(c+ivec2(1,0)),f.x),mix(grain(c+ivec2(0,1)),grain(c+1),f.x),f.y)-.5;
+}
+// How high the wave of that number is here: they come in sets, and none is as
+// high all along the beach.
+float waveOf(float number,vec2 metres) {
+  float set=.62+.38*sin(number*.9+1.3*sin(number*.37));
+  return set*(.7+.3*grain(ivec2(int(number),7)))*(1+.7*drift(metres*.13+number*vec2(3.7,1.9)));
+}
+float washLine; // how high up the beach the water stands (surf)
+// A beach's waves at a place: how high they stand, and the foam that belongs
+// there now (0 to 1). Every wave runs in along the way to the shore, slower
+// where it is shallower, rises, leans over and breaks where the water is about
+// as deep as the wave is high, goes on as a rolling front, and runs up the sand
+// as a thin sheet that drains back.
+vec2 surf(vec2 place,float cellMeters,ivec2 first,ivec2 cell,float seconds) {
+  washLine=-1;
+  vec3 here=shoreNear(place);
+  float bed=here.x,way=here.y,reachMeters=field.shore.w;
+  if(way>=reachMeters||way<-8||bed>2)return vec2(0);
+  vec2 metres=place*field.motion.w;
+  float period=field.shore.z,size=field.shore.x;
+  // Nowhere do two parts of a crest arrive at once.
+  float late=drift(metres*.09)*.8+drift(metres*.027+5.)*1.3;
+  float atShore=field.shore.y/period+late;
+  float phase=atShore+2*sqrt(max(way,0)/(gravity*.08))/period;
+  float number=floor(phase),part=phase-number;
+  float depth=max(-bed,0.);
+  float rise=size*(1+.9*exp(-max(way,0)*.35))*(1-smoothstep(reachMeters*.4,reachMeters,way));
+  // Ahead of the crest to come its front rises: steeper the nearer it is to breaking.
+  float next=rise*waveOf(number+1,metres),nextBreaks=smoothstep(.35,.8,next/max(depth,.03));
+  float front=mix(.42,.075,nextBreaks);
+  bool rising=part>=1-front;
+  float high=rising?next:rise*waveOf(number,metres);
+  float breaks=rising?nextBreaks:smoothstep(.35,.8,high/max(depth,.03));
+  high=min(high,.8*depth);
+  float from=rising?(1-part)/front:part/(1-front); // the crest's, 0 to 1
+  float smooth_=.5+.5*cos(3.14159265*from);
+  // (Narrow crests, wide troughs.)
+  smooth_=pow(max(smooth_,0.),1.5);
+  float shape=rising?smooth_:mix(smooth_,pow(max(1-from,0.),1.8),breaks);
+  float height=high*shape-.22*min(rise*.7,.8*depth);
+  // On the sand: up in a rush, back more slowly.
+  float wash=fract(atShore),reaches=size*waveOf(floor(atShore),metres)*.95;
+  float up=wash<.3?sin(wash*5.2359878):1-pow(smoothstep(0.,1.,(wash-.3)/.66),1.3);
+  float line=reaches*up-.015; // how high up the sheet stands
+  // The sand brakes it: over ground that is nearly level it comes only so far,
+  // from the sea on, and what lies behind a ridge stays dry.
+  float inland=max(-way,0);
+  line-=.07*inland+.15*max(inland-3,0)+4*max(here.z-max(bed,0)-.02,0);
+  washLine=line;
+  // The sheet's surface: over the sand by a share of what it stands higher, on
+  // into the sea, whose level it meets without a crease.
+  float slant=.4*line+.6*bed,sheet=line>0?.5*(slant+sqrt(slant*slant+.06*line*line)):line*exp(-max(way,0)*1.2);
+  float foam=0;
+  if(bed>=0) {
+    height=line>bed?sheet:line; // (dry sand: below it)
+    if(line>bed)foam=(1-smoothstep(0.,.09,line-bed))*(wash<.34?1.:.5)+.55*(1-smoothstep(.05,.4,wash));
+  } else {
+    height=max(height+sheet,bed-.05);
+    foam=breaks*(rising?smoothstep(.55,.1,from):exp(-part*period*1.1));
+    foam=max(foam,exp(-max(way,0)*1.5)*(1-smoothstep(.05,.45,wash))*smoothstep(.03,.12,reaches));
+    // Drops fly off the crest as it falls over.
+    float falling=breaks*(rising?smoothstep(.5,.05,from):smoothstep(.06,0.,part))*smoothstep(.08,.3,high);
+    bool own=push.level==1u?min(min(cell.x-first.x,cell.y-first.y),min(first.x+int(n)-1-cell.x,first.y+int(n)-1-cell.y))>=24
+                           :push.level==2u&&insideFiner(cell)<24;
+    if(own&&falling>0&&field.uvAxes[1].w>0&&chance()<falling*seconds*cellMeters*cellMeters*420*field.uvAxes[1].w)
+      throwSpray(place,1.5+6*high,field.cells[push.level]);
+  }
+  // (Window 0 holds no foam but how much its cells say: less towards the edge
+  // of where it has any.)
+  return vec2(height,push.level==0u?1-smoothstep(3.5,5.,way):clamp(foam,0.,1.));
+}
+void main() {
+  n=waterSide(push.level);
+  cells=waterCells(push.field,push.level);
+  ivec2 first=waterWindow(field.windows,push.level);
+  if(push.pass==7u) { fly(); return; }
+  if(push.pass==8u) {
+    WaterSpray spray=waterSpray(push.field);
+    if(gl_LocalInvocationIndex==0u)spray.state.x=(spray.state.x+thrown(spray))%waterDrops;
+    return;
+  }
+  if(push.pass==10u) { chart(first); return; }
+  if(push.pass==5u||push.pass==6u||push.pass==9u) { list(first); return; }
+  seed=uint(gl_GlobalInvocationID.x*8191u+gl_LocalInvocationIndex)*2654435769u^field.config.w*1597334677u^push.level<<20;
+  float frameSeconds=field.motion.x*float(push.steps);
+  WaterLists lists=WaterLists(push.field+waterListsAt);
+  uint listed=lists.tiles[waterListStart((push.pass==0u?0u:push.pass==4u||push.pass==11u?2u:1u)*waterLevels+push.level)+gl_WorkGroupID.x];
+  groupCorner=first+ivec2(listed&0xffffu,listed>>16)*8;
+  ivec2 cell=groupCorner+ivec2(gl_LocalInvocationID.xy),corner=groupCorner;
+  float cellUnits=field.cells[push.level],cellMeters=cellUnits*field.motion.w;
+  uint tile=waterTile(corner,n);
+  if(push.pass==0u) {
+    if(gl_LocalInvocationIndex==0u)stirred=0u;
+    barrier();
+    bool fresh=freshTile(corner);
+    if(findDraft(cell,cellUnits,fresh))atomicOr(stirred,1u);
+    barrier();
+    if(gl_LocalInvocationIndex==0u) {
+      if(struck(corner,cellUnits))stirred=1u;
+      // A new tile runs twice: it learns what stands in it already.
+      cells.data[tile]=stirred!=0u?(fresh?0u:cells.data[tile]&256u)|awakeFrames:fresh?2u:cells.data[tile];
+    }
+    return;
+  }
+  if(push.pass==11u) {
+    // (Out of the shores' reach: level.)
+    vec2 v=field.shore.x>0&&push.level<=shoreLevel?surf((vec2(cell)+.5)*cellUnits,cellMeters,first,cell,frameSeconds):vec2(0);
+    if(push.level<=shoreLevel)surfWords(push.level).data[uint(cell.y&int(n-1u))*n+uint(cell.x&int(n-1u))]=packHalf2x16(v);
+    if(push.level==shoreLevel) {
+      // The sand dries from the top down.
+      uint slot=shoreSlot(cell,3u);
+      float wet=uintBitsToFloat(shoreMap().data[slot])-frameSeconds*.012;
+      shoreMap().data[slot]=floatBitsToUint(max(field.shore.x>0?washLine:-1.,wet));
+    }
+    return;
+  }
+  // The window's rim lets waves out instead of sending them back.
+  ivec2 rim=min(cell-first,first+int(n)-1-cell);
+  float inside=float(min(rim.x,rim.y));
+  float damping=exp(-field.motion.x*(field.motion.y*fades[push.level]+(inside<24?(24-inside)*.3:0)));
+  if(push.pass==1u) {
+    gather(first);
+    disturb(cell,cellUnits);
+  } else if(push.pass==2u) {
+    gather(first);
+    pull(cell,cellMeters,damping);
+  } else if(push.pass==3u) {
+    float highest=min(cellMeters*3,.8);
+    float height=(load(cell,heights)+load(cell,speeds)*field.motion.x)*damping;
+    // A wave higher than its water is deep breaks: none ends in a cliff on a beach.
+    float depth=unpackHalf2x16(cells.data[slotOf(cell,drafts)]).y;
+    highest=depth<0?0:min(highest,.7*depth+.01);
+    store(cell,heights,clamp(height,-highest,highest));
+  } else {
+    if(gl_LocalInvocationIndex==0u)stirred=0u;
+    gather(first);
+    vec2 self=around(0,0),l=around(-1,0),r=around(1,0),d=around(0,-1),u=around(0,1);
+    l.x=mix(self.x,l.x,l.y);r.x=mix(self.x,r.x,r.y);d.x=mix(self.x,d.x,d.y);u.x=mix(self.x,u.x,u.y);
+    vec2 slope=clamp(vec2(r.x-l.x,u.x-d.x)/(2*cellMeters),-.8,.8);
+    // Foam: where a wave is steep enough to break, and where water moves on a
+    // shore; thick foam goes in seconds, its lace lingers.
+    float foam=unpackHalf2x16(cells.data[slotOf(cell,0u)*2u+1u]).y,moving=abs(load(cell,speeds));
+    float depth=unpackHalf2x16(cells.data[slotOf(cell,drafts)]).y,sides=l.y+r.y+d.y+u.y;
+    float steep=smoothstep(.22,.5,length(slope));
+    float shore=depth<0?0:(1-smoothstep(.05,.35,depth)+(4-sides)*.35)*smoothstep(.04,.25,moving);
+    foam+=(steep*3+min(shore,1)*2.5)*frameSeconds*(1-foam);
+    foam*=exp(-frameSeconds*(.05+.1*foam));
+    // The shore's own waves, less what the next window has of them.
+    vec3 beach=vec3(0);
+    float white=0;
+    if(field.shore.x>0&&push.level<=shoreLevel) {
+      vec2 here=loadSurf(cell,push.level);
+      beach.z=surfBeyond(cell,first);
+      if(here!=vec2(0)||beach.z!=0) {
+        beach.xy=clamp(vec2(surfBeyond(cell+ivec2(1,0),first)-surfBeyond(cell-ivec2(1,0),first),
+                            surfBeyond(cell+ivec2(0,1),first)-surfBeyond(cell-ivec2(0,1),first))/(2*cellMeters),-1.6,1.6);
+        atomicOr(stirred,2u);
+      }
+      // Foam is kept by the finest of windows 1 and 2 that holds the place.
+      white=push.level==0u?0:here.y*(push.level==1u?smoothstep(8,40,inside):1-smoothstep(8,40,insideFiner(cell)));
+      if(white>0) {
+        foam+=min(white*frameSeconds*14,1.)*max(white-foam,0.);
+        atomicOr(stirred,2u);
+      } else if(here!=vec2(0))foam*=exp(-frameSeconds*.3);
+    }
+    if(foam<.02||(self.y<=0&&white<=0&&beach.z==0))foam=0;
+    if(foam>0)atomicOr(stirred,2u);
+    if(abs(self.x)>cellMeters*.002||abs(load(cell,speeds))>cellMeters*.01)atomicOr(stirred,1u);
+    barrier();
+    uint before=cells.data[tile]&255u,after=(stirred&1u)!=0u?awakeFrames:before>0u?before-1u:0u;
+    memoryBarrierBuffer();
+    barrier();
+    if(after==0u) {
+      // Asleep: level.
+      self.x=0;slope=vec2(0);
+      store(cell,heights,0);store(cell,speeds,0);
+    }
+    if((stirred&2u)!=0u)after|=256u;
+    uint index=slotOf(cell,0u)*2u;
+    cells.data[index]=packHalf2x16(slope+beach.xy);
+    cells.data[index+1u]=packHalf2x16(vec2(self.x+beach.z,after==0u?0:foam));
+    if(gl_LocalInvocationIndex==0u)cells.data[tile]=after;
+  }
+}

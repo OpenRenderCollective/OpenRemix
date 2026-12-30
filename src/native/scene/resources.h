@@ -30,6 +30,7 @@
 #include "scene/free_camera.h"
 #include "scene/stereo.h"
 #include "scene/volume_shaft.h"
+#include "scene/physics.h"
 #include "platform/utf8_path.h"
 
 namespace remix {
@@ -107,6 +108,12 @@ namespace remix {
       m_paths.erase(std::filesystem::absolute(utf8Path(path)).lexically_normal());
     }
     void createMaterial(const remixapi_MaterialInfo &info, remixapi_MaterialHandle &handle);
+    // A material made in the process, under a handle of its own (a blood canvas's).
+    remixapi_MaterialHandle adoptMaterial(uint64_t handle, std::shared_ptr<scene::Material> material) {
+      m_materials[handle] = std::move(material);
+      ++m_resourceGeneration;
+      return reinterpret_cast<remixapi_MaterialHandle>(uintptr_t(handle));
+    }
     void setMaterialStreamUse(remixapi_MaterialHandle handle, std::shared_ptr<uint8_t> use) {
       auto it = m_materials.find(uint64_t(reinterpret_cast<uintptr_t>(handle)));
       if (it != m_materials.end())
@@ -342,6 +349,8 @@ namespace remix {
     size_t pendingDrawCount() const { return m_draws.size() + m_staticDraws; }
 
     const std::vector<scene::Draw> &draws() const { return m_draws; }
+    // A draw of the renderer's own (scene/water.h), traced with the frame's.
+    void addDraw(scene::Draw draw) { m_draws.push_back(std::move(draw)); }
     // Halo sources of this frame (remixapi_InstanceInfoHaloEXT), in submission
     // order of each group's first instance. Not part of draws().
     const std::vector<scene::HaloGroup> &halos() const { return m_halos; }
@@ -372,6 +381,10 @@ namespace remix {
     // remixapi_DrawVolumeShaftsEXT: this frame's light shafts (scene/instances.cpp).
     void drawVolumeShafts(const remixapi_VolumeShaftEXT *shafts, uint32_t count);
     const std::vector<VolumeShaft> &volumeShafts() const { return m_volumeShafts; }
+    // Physics effects (runtime/physics.cpp): the simulated fire and smoke the
+    // frame traces, or null. Set before the frame's snapshot; kept until replaced.
+    void setFlowRender(scene::FlowRender render) { m_flowRender = std::move(render); }
+    const scene::FlowRender &flowRender() const { return m_flowRender; }
     void createLight(const remixapi_LightInfo &info, remixapi_LightHandle &handle);
     // IES profiles (remixapi_LightInfoIesProfileEXT), scene::kIesBins floats
     // each. Adding one makes a new vector, so a published frame keeps its own.
@@ -590,6 +603,7 @@ namespace remix {
     std::vector<scene::Draw> m_draws, m_uiDraws, m_overlay;
     std::vector<scene::HaloGroup> m_halos;
     std::vector<VolumeShaft> m_volumeShafts;
+    scene::FlowRender m_flowRender;
     size_t m_haloDraws = 0;
     uint64_t m_selectedTextureHalo = 0;
     // Moves a halo instance's draws into its group (the group with equal

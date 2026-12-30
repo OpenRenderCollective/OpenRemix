@@ -89,6 +89,8 @@ namespace remix {
     // Records the paths of render pixel (x, y) each frame; x < 0 stops.
     void inspectPixel(int x, int y);
     PathInspection pathInspection() const;
+    // The water over a place (scene::WaterBodies::surfaceOver). Any thread.
+    bool waterOver(const float p[3], float deep, float &height) const;
     static constexpr uint32_t textureLimit = 4096;
     PathTracer();
     ~PathTracer();

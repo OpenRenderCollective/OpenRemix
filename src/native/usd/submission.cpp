@@ -1,4 +1,5 @@
 #include "usd/submission.h"
+#include "scene/physics.h"
 #include "usd/alpha_state.h"
 #include "usd/mods.h"
 #include "usd/render_categories.h"
@@ -131,6 +132,8 @@ namespace remix::usd {
         mesh(m);
       for (const auto &l : snapshot.scene["lights"])
         add_light(l);
+      for (const auto &e : snapshot.scene.value("emitters", Json::array()))
+        emitters_.push_back(e);
     } catch (...) {
       clear();
       throw;
@@ -319,6 +322,11 @@ namespace remix::usd {
         group->second.lights.push_back(mod.lights.size());
         mod.lights.push_back(l);
       }
+    for (const auto &e : snapshot.scene.value("emitters", Json::array()))
+      if (auto group = mod.groups.find(replacementRoot(e.value("id", std::string()))); group != mod.groups.end()) {
+        group->second.emitters.push_back(mod.emitters.size());
+        mod.emitters.push_back(e);
+      }
     mod.streamed.reserve(mod.materials.size());
     for (const auto &[id, def] : mod.materials) {
       PreparedMod::Streamed stream;
@@ -339,6 +347,7 @@ namespace remix::usd {
     material_defs_ = std::move(mod.materials);
     groups_ = std::move(mod.groups);
     light_origins_ = std::move(mod.lights);
+    emitters_ = std::move(mod.emitters);
     streamed_ = std::move(mod.streamed);
     // Kept for the draws asking for them by path (create_light, overrideLight).
     for (const auto &[path, texture] : whole_)
@@ -570,7 +579,7 @@ namespace remix::usd {
     used_attachments_.clear();
   }
   void Submission::draw(bool camera, float aspect, const remixapi_InstanceInfo *parent, const std::string &root,
-                        bool meshes, bool lights) {
+                        bool meshes, bool lights, bool effects) {
     if (parent) {
       auto *batch = static_cast<const remixapi_InstanceInfoGpuInstancingEXT *>(
           scene::extension(parent->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_GPU_INSTANCING_EXT));
@@ -588,7 +597,7 @@ namespace remix::usd {
           identity.instanceId =
               source && source->instanceId ? hash64(std::to_string(source->instanceId) + ":" + std::to_string(i)) : 0;
           instance.pNext = &identity;
-          draw(false, aspect, &instance, root, meshes, lights);
+          draw(false, aspect, &instance, root, meshes, lights, effects);
         }
         return;
       }
@@ -805,6 +814,42 @@ namespace remix::usd {
         resources_.drawLight(handle);
       } else if (!applyMods_ || !modLight(resources_, lights_[i], light_origins_[i].value("hash", uint64_t(0))))
         resources_.drawLight(lights_[i]);
+    }
+    // Its fire, smoke and steam: the runtime's own effects while it is drawn.
+    const size_t emitterCount = group ? group->emitters.size() : emitters_.size();
+    for (size_t n = 0; effects && n < emitterCount; ++n) {
+      const auto &data = emitters_[group ? group->emitters[n] : n];
+      const auto &id = data["id"].get_ref<const std::string &>();
+      if ((group && !parent) || (!group && !root.empty() && id != root && !id.starts_with(root + "/")))
+        continue;
+      auto matrix = transform(data["transform"]);
+      if (parent) {
+        auto base = parent->transform; // (where a rigid replacement goes: above)
+        if (const auto *given = static_cast<const remixapi_InstanceInfoBoneTransformsEXT *>(
+                scene::extension(parent->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_TRANSFORMS_EXT));
+            given && given->boneTransforms_count && given->boneTransforms_values)
+          base = transformed(parent->transform, given->boneTransforms_values[0]);
+        matrix = transformed(base, matrix);
+      }
+      scene::AuthoredEmitter emitter;
+      emitter.id = hash64(std::to_string(parentId) + ":" + id);
+      const auto &kind = data["kind"].get_ref<const std::string &>();
+      emitter.kind = kind == "fire"    ? scene::AuthoredEmitter::Fire
+                     : kind == "smoke" ? scene::AuthoredEmitter::Smoke
+                                       : scene::AuthoredEmitter::Steam;
+      float size = 0;
+      for (int k = 0; k < 3; ++k) {
+        emitter.position[k] = matrix.matrix[k][3];
+        size += matrix.matrix[k][0] * matrix.matrix[k][0] + matrix.matrix[k][1] * matrix.matrix[k][1] +
+                matrix.matrix[k][2] * matrix.matrix[k][2];
+        for (int c = 0; c < 3; ++c)
+          emitter.velocity[k] += matrix.matrix[k][c] * data["velocity"][c].get<float>();
+      }
+      emitter.radius = data["radius"].get<float>() * std::sqrt(size / 3);
+      emitter.strength = data["strength"].get<float>();
+      emitter.shade = data["shade"].get<float>();
+      emitter.distance = data["distance"].get<float>();
+      scene::physics().offer(emitter);
     }
   }
   remixapi_MaterialHandle Submission::materialHandle(const std::string &id) {

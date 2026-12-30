@@ -619,6 +619,8 @@ namespace remix {
       queueLock.lock();
       updateFreeCamera();
       m_raster.applyFreeCamera(m_freeCamera);
+      // The explosions' volume and lights join this frame (runtime/physics.cpp).
+      publishPhysics();
       // The frame snapshot: from here on API calls change the next frame.
       setupTime.stop();
       measured(m_asyncCaller.captureMilliseconds, [&] { m_raster.publishFrame(frame); });
@@ -844,7 +846,7 @@ namespace remix {
     } catch (VkResult result) {
       fail(result);
     } catch (const std::exception &error) {
-      SDL_Log("OpenRemix asynchronous frame failed: %s", error.what());
+      noteFailure(error.what());
       fail();
     } catch (...) {
       fail();
@@ -935,6 +937,7 @@ namespace remix {
       updateFreeCamera();
       m_raster.applyFreeCamera(m_freeCamera);
       xrPrepareFrame();
+      publishPhysics();
       publishParticles();
       prepareSettings();
       {
@@ -1109,7 +1112,7 @@ namespace remix {
     } catch (VkResult result) {
       return fail(result);
     } catch (const std::exception &error) {
-      SDL_Log("OpenRemix synchronous frame failed: %s", error.what());
+      noteFailure(error.what());
       return fail();
     } catch (...) {
       return fail();
@@ -1785,6 +1788,12 @@ namespace remix {
         // shown as the composite shows the scene (as simulateParticles').
         if (m_pathTracer && raster.cameraValid()) {
           const auto lighting = m_pathTracer->overlayLighting();
+          {
+            // For the physics step's smoke lighting (publishPhysics), a frame late.
+            std::lock_guard lock(m_physicsSunLock);
+            for (int i = 0; i < 3; ++i)
+              m_physicsSun[i] = -lighting.sunDirection[i];
+          }
           SpriteLighting sprites;
           sprites.worldFromClip = scene::inverse(raster.camera(REMIXAPI_CAMERA_TYPE_WORLD));
           sprites.cells = lighting.volumeCells;
