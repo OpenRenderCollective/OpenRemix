@@ -32,6 +32,11 @@ namespace remix::physics {
   float flowKeptCells(float wanted, float current, uint32_t blocks, uint32_t maxBlocks, double seconds,
                       double &crowded);
 
+  // The share of its smoke a grid loses a second, `fade` of it when there is
+  // room and `crowded` (0 to 1) more. Always under 1: Flow takes that as all of
+  // it, in one step.
+  float flowFadeShare(float fade, float crowded);
+
   struct FlowVolumeLimits {
     uint32_t maxBoxes = scene::flowVolumeSlots;
     // A box's bricks, empty ones too (its map's words): a group that would

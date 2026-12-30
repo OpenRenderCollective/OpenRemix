@@ -222,6 +222,19 @@ int main() {
             "The cells stayed coarse");
   }
   {
+    // Smoke fades sooner in a full grid, but never all at once: the vapour's
+    // reached a share of 1 at 495 of its 768 blocks, and a column of smoke
+    // started over every few seconds.
+    require(approx(flowFadeShare(.75f, 0), .75f, 1e-6f), "Smoke with room to spare faded at another pace");
+    float last = 0;
+    for (int i = 0; i <= 100; ++i) {
+      const float share = flowFadeShare(.75f, float(i) / 100);
+      require(share >= last && share < .97f, "A full grid lost its smoke at once");
+      last = share;
+    }
+    require(last > .9f && flowFadeShare(5, 1) < 1, "A full grid kept its smoke, or a high fade took all");
+  }
+  {
     // What moves pushes: a pole as balls along it, a body as one a bone.
     FlowBounds pole;
     pole.min[0] = -40, pole.max[0] = 40, pole.min[1] = pole.min[2] = -4, pole.max[1] = pole.max[2] = 4;

@@ -460,7 +460,7 @@ namespace remix::physics {
     if (settings.marked) {
       advection.burnPerTemp = 0;
       // (By a share a second, which keeps the mark's: `fade` takes as much from all.)
-      advection.smoke.damping = advection.smoke.fade;
+      advection.smoke.damping = flowFadeShare(settings.smokeFade, crowded);
       advection.smoke.fade = .02f;
       advection.fuel = advection.smoke;
       advection.fuel.fade = 0;

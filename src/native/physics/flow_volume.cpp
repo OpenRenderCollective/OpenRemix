@@ -58,6 +58,10 @@ namespace remix::physics {
     return current > 0 && wanted > current && crowded < 2 ? current : wanted;
   }
 
+  float flowFadeShare(float fade, float crowded) {
+    return 1 - (1 - std::clamp(fade, 0.f, .99f)) * std::exp(-1.75f * crowded * crowded);
+  }
+
   bool flowCalm(const scene::PhysicsFrame &frame, const float *eye, const float *clip, float distance) {
     const float metres = std::max(frame.metersPerUnit, 1e-6f);
     // A sphere the camera sees, and near it.
