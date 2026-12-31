@@ -122,6 +122,11 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
   vec3 offsets=vec3(cameraFogJitter(noise+ivec2(11,47),true),cameraFogJitter(noise+ivec2(71,23),true),
                     cameraFogJitter(noise+ivec2(43,89),true));
   uint most=max(frame.flowConfig.y,4u);
+  // The boxes with fire: each lights the smoke of all (its own alone left a
+  // seam where two boxes of a blast meet).
+  uint fires[8];uint burning=0u;
+  for(uint b=0u;b<boxes;++b)
+    if(any(greaterThan(frame.flowBoxes[b*5u+3u].rgb,vec3(0))))fires[burning++]=b;
   for(uint h=0u;h<hit&&transmittance>1e-3;++h) {
     uint b=order[h];
     float sigma=abs(frame.flowMedia[b].x)*metersPerUnit; // per world unit at density 1
@@ -135,10 +140,7 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
     uint first=floatBitsToUint(frame.flowBoxes[b*5u+2u].y);
     FlowCells cells=flowBricks(first);
     float cellSize=(frame.flowBoxes[b*5u+1u].x-lo.x)/float(n.x*8u);
-    vec4 fire=frame.flowBoxes[b*5u+3u]; // power (rgb)
-    vec4 glow=frame.flowBoxes[b*5u+4u]; // centre, spread
-    vec2 shape=unpackUnorm2x16(floatBitsToUint(fire.w))*vec2(8,16); // contrast, mean smoke
-    bool burning=any(greaterThan(fire.rgb,vec3(0)));
+    float contrast=unpackUnorm2x16(floatBitsToUint(frame.flowBoxes[b*5u+3u].w)).x*8;
     // A cell a step, or what a pixel covers where that is more.
     float dt=max(max(cellSize,t0*.002),(t1-t0)/float(most));
     vec3 perCell=direction/cellSize;
@@ -171,8 +173,8 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
       // That cell and the one mirrored through q: across a gradient the two err
       // by as much either way, and most of the noise is gone.
       vec2 a,b2,litA,litB;
-      bool some=flowCell(cells,first,n,shape.x,brick,word,ivec3(floor(q+shift)),a,litA);
-      if(!flowCell(cells,first,n,shape.x,brick,word,ivec3(floor(q-shift)),b2,litB)&&!some)continue;
+      bool some=flowCell(cells,first,n,contrast,brick,word,ivec3(floor(q+shift)),a,litA);
+      if(!flowCell(cells,first,n,contrast,brick,word,ivec3(floor(q-shift)),b2,litB)&&!some)continue;
       float smoke=(a.x+b2.x)*.5;
       vec2 lit=smoke>0?(litA*a.x+litB*b2.x)/(a.x+b2.x):vec2(1);
       float segment=1-exp(-smoke*sigma*step_);
@@ -190,10 +192,10 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
             // Somewhere in the smoke's first metre and a half, and the sun a little
             // aside: a wall's shadow through a cloud has no edge.
             vec3 aside=(offsets.zxy-.5)*.08,within=p+direction*min(offsets.x*1.5/metersPerUnit,max(t1-t,0.));
-            sunVisible=volumeShaftBlocked(within,normalize(toSun+aside),1e4)?0:1;
+            sunVisible=volumeShaftBlocked(within,normalize(toSun+aside),1e30,true)?0:cloudShadow(within);
           }
           if(!flowSceneLight(p,sunVisible,sky,lamps)) {
-            if(skyVisible<0)skyVisible=volumeShaftBlocked(p,up,1e4)?0:1;
+            if(skyVisible<0)skyVisible=volumeShaftBlocked(p,up,1e30,true)?0:1;
             sky=openSky*skyVisible;
           }
         }
@@ -208,12 +210,16 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
         vec2 deep=sqrt(lit),deeper=sqrt(deep);
         vec2 through=marked?lit:.4*lit+.35*deep+.25*deeper;
         scattered=sun*(sunVisible*through.x)+(sky+lamps)*(through.y*.0795775);
-        if(burning) {
+        for(uint f=0u;f<burning;++f) {
           // The fire's power from its middle, by the inverse square no nearer
-          // than its spread, through the box's mean smoke.
+          // than its spread, through its box's mean smoke.
+          uint of=fires[f];
+          vec4 fire=frame.flowBoxes[of*5u+3u]; // power (rgb)
+          vec4 glow=frame.flowBoxes[of*5u+4u]; // centre, spread
+          float mean=unpackUnorm2x16(floatBitsToUint(fire.w)).y*16;
           float spread=max(glow.w,cellSize)*metersPerUnit,d=length(p-glow.xyz)*metersPerUnit;
           float reach=max(d,spread);
-          scattered+=fire.rgb*(exp(-frame.flowMedia[b].x*shape.y*max(d-spread,0.))/(157.91367*reach*reach)); // (4 pi)^2
+          scattered+=fire.rgb*(exp(-abs(frame.flowMedia[of].x)*mean*max(d-spread,0.))/(157.91367*reach*reach)); // (4 pi)^2
         }
       }
       // The emission is the fire's own, unattenuated within its step.

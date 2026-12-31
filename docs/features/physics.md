@@ -59,11 +59,15 @@ The path tracer marches camera rays through the boxes in the camera fog pass
 once. A sample reads two cells, a random one near it and its mirror image, so that the mean is
 a quadratic B-spline's: no cell edges show. It has smoke extinction and single
 scattering of the sun (the scene's shadow on it from raster fog's sun map
-where it runs, else one ray a box), the fire's glow, the sky's and the lamps'
+where it runs, else one ray a box, and the clouds'), the fire's glow, the sky's and the lamps'
 light where the smoke is, shadowed by the scene (the volumetrics' cells, lit
-while there is smoke; until they hold samples, the sky if straight up is
+while there is smoke and emptied when it goes, and relit at once when the sun
+or the sky becomes another; until they hold samples, the sky if straight up is
 open), and blackbody emission from temperature. Smoke
 shadows surfaces from the sun and the sky (`pathtrace/shaders/flow_shadow.glsl`), not yet from lamps.
+A new explosion is thrown apart: for its first moments its round sources are
+broken into smaller puffs that go their own ways, and the gas is stirred harder,
+in smaller eddies. (Smooth balls took a second to get any shape.)
 While there is fire or smoke the pass runs at full resolution
 (`volumetricHalfResolution` applies to fog, and to a traced medium).
 
@@ -123,7 +127,7 @@ switches itself off and says why in the log; rendering goes on.
 | `maxSources` | 1024 | Volume sources a frame (1–1024). |
 | `spriteScale`, `spriteHeat`, `spriteSmoke` | 0.39, 4, 4 | A source's sphere per sprite half size, its heat and smoke at density 1. |
 | `smokeDensity` | 3.5 | Extinction per metre at smoke density 1. |
-| `smokeColor.r`, `.g`, `.b` | 0.0588 each | The smoke's albedo (#0F0F0F as the panels show it): near 0 its own shading, and with it its shape, is lost. |
+| `smokeColor.r`, `.g`, `.b` | 0.15 each | The smoke's albedo: dust and soot. Near 0 (it was 0.06) no sun lights it, and its own shading, and with it its shape, is lost. |
 | `marchSteps` | 128 | Samples at most along a camera ray through a box; one a cell up to that. |
 | `temperatureMax`, `ignition` | 2, 0.1 | Flow's temperatures mapped to the emission table. |
 | `kelvinMin`, `kelvinMax` | 1000, 2600 | The fire's colour from ignition to `temperatureMax`. |

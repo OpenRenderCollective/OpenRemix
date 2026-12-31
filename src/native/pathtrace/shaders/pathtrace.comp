@@ -5856,7 +5856,9 @@ void volumeShaftCone(vec2 p,vec2 d,float g,float k,inout float t0,inout float t1
 // Whether an opaque surface lies within `maximum` along a shaft's shadow ray
 // (volumeShaftGlow): blended sheets let the light through, as raster fog's
 // shadow rays do (rasterShadowLayer); the first opaque hit ends the query.
-bool volumeShaftBlockedIn(accelerationStructureEXT scene,vec3 origin,vec3 direction,float maximum) {
+// facing: only surfaces that face the ray stop it, as they do the sun's for
+// the scene (shadow()): a sky's light comes in through the backs of its walls.
+bool volumeShaftBlockedIn(accelerationStructureEXT scene,vec3 origin,vec3 direction,float maximum,bool facing) {
   rayQueryEXT query;
   rayQueryInitializeEXT(query,scene,shadowFlags()|gl_RayFlagsTerminateOnFirstHitEXT,shadowMask(),origin,0,direction,maximum);
   while(rayQueryProceedEXT(query)) {
@@ -5865,14 +5867,15 @@ bool volumeShaftBlockedIn(accelerationStructureEXT scene,vec3 origin,vec3 direct
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue;
     if((s.state.w&2)!=0)continue;
+    if(facing&&(additiveSurface(s)||((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false))))continue;
     if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false))continue;
     rayQueryConfirmIntersectionEXT(query);
   }
   return rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT;
 }
-bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum) {
-  return ((frame.target.z&1)!=0&&volumeShaftBlockedIn(staticScene,origin,direction,maximum))||
-         ((frame.target.z&2)!=0&&volumeShaftBlockedIn(dynamicScene,origin,direction,maximum));
+bool volumeShaftBlocked(vec3 origin,vec3 direction,float maximum,bool facing) {
+  return ((frame.target.z&1)!=0&&volumeShaftBlockedIn(staticScene,origin,direction,maximum,facing))||
+         ((frame.target.z&2)!=0&&volumeShaftBlockedIn(dynamicScene,origin,direction,maximum,facing));
 }
 // remixapi_DrawVolumeShaftsEXT: the light shafts' glow along a camera ray up to
 // `far` (the first surface that is not a sheet). Each shaft is clipped to its
@@ -5939,7 +5942,7 @@ vec3 volumeShaftGlow(vec3 origin,vec3 direction,float far,float jitter) {
         // The near cap's point at the same part of its width, in world space.
         vec3 toCap=sideU.xyz*(across.x*sideU.w-q.x)+sideV.xyz*(across.y*sideV.w-q.y)-axis*q.z;
         float reach=length(toCap);
-        if(reach>1e-4&&volumeShaftBlocked(origin+direction*t,toCap/reach,reach*.65))weight=0;
+        if(reach>1e-4&&volumeShaftBlocked(origin+direction*t,toCap/reach,reach*.65,false))weight=0;
       }
       if(weight>0)weight*=volumeShaftDensity(origin,direction,t0+stretch*float(k)*.125,stretch*.125,jitter);
       along+=weight;

@@ -44,6 +44,64 @@ namespace remix::physics {
     constexpr uint64_t sourceLuid = 1ull << 56;
     constexpr uint64_t pushLuid = 1ull << 57;
     constexpr uint64_t trailLuid = 1ull << 58;
+    constexpr uint64_t burstLuid = 1ull << 59;
+
+    // The round sources of a new blast, broken up: each a smaller ball with
+    // puffs about its edge that go their own ways. The puffs are at places of
+    // the world, not of the source (sources have no identity from frame to
+    // frame, and a blast's lie over one another): the same ones each step.
+    void breakUp(std::vector<NvFlowEmitterSphereParams> &spheres, float cell, float amount) {
+      constexpr size_t most = 384;
+      const size_t count = spheres.size();
+      size_t made = 0;
+      for (size_t i = 0; i < count; ++i) {
+        const auto ball = spheres[i]; // (the list grows)
+        if (!ball.enabled || ball.radius < cell * 3 || (ball.coupleRateSmoke <= 0 && ball.coupleRateFuel <= 0))
+          continue;
+        // The places' distance: half to a whole radius, the same for sizes alike.
+        float apart = cell * 2;
+        while (apart * 2 <= ball.radius)
+          apart *= 2;
+        const float at[3] = {ball.position.x, ball.position.y, ball.position.z};
+        int low[3], high[3];
+        for (int k = 0; k < 3; ++k) {
+          low[k] = int(std::floor((at[k] - ball.radius) / apart)) - 1;
+          high[k] = int(std::floor((at[k] + ball.radius) / apart)) + 1;
+        }
+        const size_t before = made;
+        for (int z = low[2]; z <= high[2]; ++z)
+          for (int y = low[1]; y <= high[1]; ++y)
+            for (int x = low[0]; x <= high[0] && made < most; ++x) {
+              uint32_t h = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ uint32_t(z) * 83492791u;
+              auto random = [&] {
+                h ^= h >> 16, h *= 0x7feb352du, h ^= h >> 15, h *= 0x846ca68bu, h ^= h >> 16, h += 0x9e3779b9u;
+                return float(h >> 8) * (1.f / 16777216.f);
+              };
+              const float place[3] = {(float(x) + random()) * apart, (float(y) + random()) * apart,
+                                      (float(z) + random()) * apart};
+              const float size = random(), pace = random(), there = random();
+              float away[3], distance = 0;
+              for (int k = 0; k < 3; ++k)
+                away[k] = place[k] - at[k], distance += away[k] * away[k];
+              distance = std::sqrt(distance);
+              if (there > .8f || distance > ball.radius * .95f || distance < ball.radius * .45f)
+                continue;
+              auto puff = ball;
+              puff.luid = burstLuid + made++;
+              puff.position = {place[0], place[1], place[2]};
+              puff.radius = std::max(apart * (.25f + .35f * size), cell * 1.5f);
+              const float speed = amount * pace * pace * 4 * unitsPerMeter;
+              puff.velocity.x += away[0] / distance * speed;
+              puff.velocity.y += away[1] / distance * speed;
+              puff.velocity.z += away[2] / distance * speed;
+              puff.coupleRateVelocity = std::max(ball.coupleRateVelocity, 6.f);
+              puff.divergence = 0, puff.coupleRateDivergence = 0;
+              spheres.push_back(puff);
+            }
+        if (made > before)
+          spheres[i].radius *= .85f;
+      }
+    }
   } // namespace
 
   // REMIX_FLOW_PROFILE=1: Flow's own GPU times by pass, which the renderer's
@@ -451,12 +509,24 @@ namespace remix::physics {
     // neighbours: the same smoke in about a fifth fewer blocks.
     layer.summaryAllocate.neighborReach = .1f;
     layer.blockMinLifetime = 2;
+    // A blast is thrown apart: what is new of it is stirred harder, in smaller
+    // eddies. (It was smooth balls for the second its own turbulence took.)
+    float fresh = 0;
+    if (!settings.marked && settings.burst > 0) {
+      double age = 10;
+      for (const auto &e : frame.explosions)
+        age = std::min(age, double(e.age));
+      for (const auto &g : frame.groups)
+        if (!g.flame && !g.vapour)
+          age = std::min(age, g.age);
+      fresh = settings.burst * float(std::clamp((.9 - age) / .6, 0., 1.));
+    }
     auto &vorticity = layer.vorticity;
     vorticity.isotropic = NV_FLOW_TRUE;
     vorticity.forceScale = std::max(settings.vorticity, 0.f);
-    vorticity.turbulenceForce = std::max(settings.turbulence, 0.f) * unitsPerMeter;
-    vorticity.turbulenceSize = std::max(settings.turbulenceSize, .01f) * unitsPerMeter;
-    vorticity.turbulenceSmokeMask = std::max(settings.turbulenceSmoke, 0.f);
+    vorticity.turbulenceForce = std::max(settings.turbulence, 0.f) * (1 + 3 * fresh) * unitsPerMeter;
+    vorticity.turbulenceSize = std::max(settings.turbulenceSize * (1 - .4f * std::min(fresh, 1.f)), .01f) * unitsPerMeter;
+    vorticity.turbulenceSmokeMask = std::max(settings.turbulenceSmoke, 0.f) * (1 + fresh);
     auto &exported = layer.brickExport;
     exported.enabled = NV_FLOW_TRUE;
     exported.smokeThreshold = .003f;
@@ -718,6 +788,8 @@ namespace remix::physics {
         p.coupleRateVelocity = speed > layer.densityCellSize ? 10.f : 0.f;
       }
     }
+    if (fresh > 0)
+      breakUp(spheres, layer.densityCellSize, settings.burst);
     // What moves through the gas, or beside it (none of it makes room of its own).
     uint64_t pushed = 0;
     const auto push = [&](const FlowPush &from) {

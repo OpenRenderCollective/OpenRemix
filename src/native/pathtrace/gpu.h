@@ -1077,6 +1077,8 @@ namespace remix {
       bool active = false, pipelineFailed = false;
       bool valid = false; // the cells belong to `eye` and the sizes below
       uint32_t cellsPerSide = 0, levels = 0, counter = 0;
+      uint64_t frames = 0, overlaysAt = 0; // frames so far, and the last that lit cells for overlays
+      trace::VolumeLight light;            // the sun and sky the cells were lit by
       float cellUnits = 0, eye[3] = {};
       // This frame's lit cells (0: none; the sizes above are theirs): Flow's smoke
       // reads them (Frame::flowLight).

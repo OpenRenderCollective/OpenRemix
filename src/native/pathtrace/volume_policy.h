@@ -661,4 +661,25 @@ namespace remix::trace {
     out.threads = uint32_t(threads);
     return true;
   }
+
+  // The sun and the sky that cells of light average over many frames: whether
+  // they are others now, so that what the cells hold is no longer of use. (A
+  // day that goes by is not, until it has gone by a good deal.)
+  struct VolumeLight {
+    float toSun[3] = {}, sun = 0, sky = 0, environment = 0;
+    VolumeLight() = default;
+    // As the frame holds them: directions and radiances of four floats.
+    VolumeLight(const float *direction, const float *sunRadiance, const float *skyRadiance) {
+      auto luminance = [](const float *c) { return .2126f * c[0] + .7152f * c[1] + .0722f * c[2]; };
+      std::copy_n(direction, 3, toSun);
+      sun = luminance(sunRadiance), sky = luminance(skyRadiance);
+      environment = skyRadiance[3] > 0 ? 1.f : 0.f; // a picture of the sky, or one colour
+    }
+    bool differs(const VolumeLight &o) const {
+      auto other = [](float a, float b) { return std::max(a, b) > 1.5f * std::min(a, b) + 1e-6f; };
+      const float along = toSun[0] * o.toSun[0] + toSun[1] * o.toSun[1] + toSun[2] * o.toSun[2];
+      return environment != o.environment || other(sun, o.sun) || other(sky, o.sky) ||
+             (std::min(sun, o.sun) > 1e-6f && along < .985f); // ten degrees
+    }
+  };
 } // namespace remix::trace
