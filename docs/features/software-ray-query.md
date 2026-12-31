@@ -266,6 +266,8 @@ The same view, one session: 23.9 ms off, 21.0 ms on. The traced launches go
 to 0.57 ms) and the front guides pass the two queries (0.08 to 1.2 ms). The
 same resolve through `primarySurface`'s own walk in that pass took 5.9 ms.
 A view without water is as before (front guides 0.07 ms).
+With the translucency denoiser off (DLSS-RR) the pass ends at once at a pixel
+whose G-buffer surface is the sky, solid or an untinted sheet.
 
 `primarySurface` takes the record wherever it walks the sheets, so the split
 local pass, which walked them for every pixel, goes from 1.15 to 0.26 ms.
