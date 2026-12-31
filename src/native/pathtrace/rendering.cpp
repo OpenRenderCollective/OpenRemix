@@ -859,7 +859,8 @@ namespace remix {
 #if REMIX_HAS_NUMOS
     // Effects take the fog's shadow at the camera, not each at its own place.
     if (options.sky && numosActive && !options.overrideLight) {
-      const float left = std::exp(-numosSky->sunFogShadow().opticalDepth(frame.eye[std::min(options.volumetricUpAxis, 2u)]));
+      const float left =
+          std::exp(-numosSky->sunFogShadow().opticalDepth(frame.eye[std::min(options.volumetricUpAxis, 2u)]));
       for (float &radiance : overlay.sunRadiance)
         radiance *= left;
     }

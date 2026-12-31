@@ -32,10 +32,10 @@ Metal backend does not draw it yet.
 ## The v3 haze
 
 `rtx.atmosphere.hazeMode 1` replaces the haze with NUMOS's newer one: the fog
-scatters sun, sky and lamp light with their shadows, lamps glow per pixel, the
-sun's shadows go on past the fine grid, and fog volumes and rooms have air of
-their own. The sky draws the older haze while v3's shaders compile, and keeps
-it on a device whose limits do not hold v3's bindings. What each path sees:
+scatters sun and sky light with their shadows, the sun's shadows go on past the
+fine grid, and fog volumes and rooms have air of their own. The sky draws the
+older haze while v3's shaders compile, and keeps it on a device whose limits do
+not hold v3's bindings. What each path sees:
 
 - **What the camera sees**, sky included: the haze between the camera and the
   surface, the cloud or the open sky, laid over the finished picture before
@@ -86,6 +86,14 @@ frames. The differences are NUMOS's own figures.
 | `hazeLitMediumInterval` | 2 | Every other slice keeps last frame's light: wisps and shaft edges a little softer in motion. |
 | `aerialPerspectiveFarLutInterval` | 2 to 4 | Changes of the sun and clouds reach the distant air that many frames late. |
 | `hazeSkipEmptyInterior` | 1 | None: a room without fog is left out. |
+
+In the **Sky** tab, **Haze and fog** has the choice of the haze, the fog, rooms
+and rolling fog, and two boxes for these: **Faster, looks the same** sets the
+tables, the cloud fog shortcut and the empty rooms; **Faster still, a little
+less exact** the shadow map, the coarser sky light (12, smoothed) and the frame
+intervals at 2. Two of the look settings are not physical: **Clear air around
+the camera** (`hazeNearFadeMeters`) and **Even light in a room's fog**
+(`hazeInteriorAmbient`); both are 0 unless set.
 
 The first four need shaders of the sky's own that read the tables, compiled
 when one of them is turned on.

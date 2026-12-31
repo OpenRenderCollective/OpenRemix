@@ -180,7 +180,8 @@ namespace remix::sky {
     bool weatherActive = false, weatherWanted = false;
     float weatherElapsed = 0, weatherDuration = 0;
     config::SkyState state;
-    numos::GpuHandle environment = 0, environmentFog = 0, cloudShadow = 0, missDepth = 0, depthImport = 0, sceneImport = 0;
+    numos::GpuHandle environment = 0, environmentFog = 0, cloudShadow = 0, missDepth = 0, depthImport = 0,
+                     sceneImport = 0;
     // The raster renderer's linear depth and composite images.
     numos::GpuHandle rasterDepth = 0, rasterAddition = 0, rasterTransmittance = 0;
     uint32_t rasterWidth = 0, rasterHeight = 0;
@@ -451,7 +452,9 @@ namespace remix::sky {
     m->volumes.clear();
     if (m->v3)
       for (const auto &set : m->control.fogVolumes) {
-        const float physical = 1 / std::max(frame.radianceScale, 1e-30f);
+        // NUMOS scales the lamps by its pre-exposure itself but takes a
+        // volume's own light as already scaled: by the last frame's.
+        const float physical = m->numos.outputs().radianceScale / std::max(frame.radianceScale, 1e-30f);
         const auto light = [&](const float *v) {
           return numos::Vector3{v[0] * physical, v[1] * physical, v[2] * physical};
         };
@@ -574,8 +577,7 @@ namespace remix::sky {
     named["environment"] = {.resource = m->environment};
     named["environmentFog"] = {.resource = m->environmentFog};
     named["AtmosphereFogLightTable"] = {.resource = m->numos.outputs().hazeFogLightTable};
-    m->dispatch(environment, named, &push, sizeof(push), (environmentWidth + 7) / 8,
-                (environmentHeight + 7) / 8);
+    m->dispatch(environment, named, &push, sizeof(push), (environmentWidth + 7) / 8, (environmentHeight + 7) / 8);
 
     if (!m->cloudShadow)
       m->cloudShadow = m->bridge.createTexture({.type = numos::TextureType::Tex2D,
@@ -737,10 +739,10 @@ namespace remix::sky {
         layered ? m->bridge.importTexture(layers.backgroundImage, layers.backgroundView, colorDesc) : 0;
     const bool screenSky = layers.screenPositionView;
     const auto screenPosition =
-      screenSky ? m->bridge.importTexture(
-              layers.screenPositionImage, layers.screenPositionView,
-              {.format = numos::Format::RGBA32Float, .width = m->renderWidth, .height = m->renderHeight})
-            : 0;
+        screenSky ? m->bridge.importTexture(
+                        layers.screenPositionImage, layers.screenPositionView,
+                        {.format = numos::Format::RGBA32Float, .width = m->renderWidth, .height = m->renderHeight})
+                  : 0;
     const auto depth =
         m->depthView == depthView
             ? m->depthImport
@@ -877,8 +879,7 @@ namespace remix::sky {
                                    .exposure = exposure / std::max(out.radianceScale, 1e-30f),
                                    .gameSky = uint32_t(gameSky)};
     m->bridge.barrier();
-    m->dispatch(m->composite, named, &push, sizeof(push), (m->renderWidth + 7) / 8,
-                (m->renderHeight + 7) / 8);
+    m->dispatch(m->composite, named, &push, sizeof(push), (m->renderWidth + 7) / 8, (m->renderHeight + 7) / 8);
     m->bridge.end();
     return true;
   }

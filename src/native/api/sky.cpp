@@ -190,8 +190,8 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyLensEXT(uint32_t slot, 
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyPlaceEXT(const remixapi_SkyPlaceEXT *place) {
-  constexpr uint32_t known = REMIXAPI_SKY_PLACE_INTERIOR_EXT | REMIXAPI_SKY_PLACE_SEALED_EXT |
-                             REMIXAPI_SKY_PLACE_WORLD_CHANGED_EXT;
+  constexpr uint32_t known =
+      REMIXAPI_SKY_PLACE_INTERIOR_EXT | REMIXAPI_SKY_PLACE_SEALED_EXT | REMIXAPI_SKY_PLACE_WORLD_CHANGED_EXT;
   if (place && (place->structSize != sizeof(*place) || (place->flags & ~known) ||
                 ((place->flags & REMIXAPI_SKY_PLACE_SEALED_EXT) && !(place->flags & REMIXAPI_SKY_PLACE_INTERIOR_EXT))))
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
@@ -216,11 +216,11 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyFogVolumesEXT(const rem
     for (uint32_t i = 0; i < count; ++i) {
       const auto &volume = volumes[i];
       if (volume.structSize != sizeof(volume) || volume.shape > REMIXAPI_SKY_FOG_VOLUME_ELLIPSOID_EXT ||
-          volume.blend > REMIXAPI_SKY_FOG_VOLUME_REPLACE_EXT || !finite(volume.center) ||
-          !finite(volume.halfAxes[0]) || !finite(volume.halfAxes[1]) || !finite(volume.halfAxes[2]) ||
-          !share(volume.softness) || !finite(volume.visibilityMeters) || !share(volume.subtractShare) ||
-          !share(volume.albedo[0]) || !share(volume.albedo[1]) || !share(volume.albedo[2]) ||
-          !(std::abs(volume.anisotropy) <= .95f) || !light(volume.emission) || !light(volume.ambient) ||
+          volume.blend > REMIXAPI_SKY_FOG_VOLUME_REPLACE_EXT || !finite(volume.center) || !finite(volume.halfAxes[0]) ||
+          !finite(volume.halfAxes[1]) || !finite(volume.halfAxes[2]) || !share(volume.softness) ||
+          !finite(volume.visibilityMeters) || !share(volume.subtractShare) || !share(volume.albedo[0]) ||
+          !share(volume.albedo[1]) || !share(volume.albedo[2]) || !(std::abs(volume.anisotropy) <= .95f) ||
+          !light(volume.emission) || !light(volume.ambient) ||
           (volume.blend != REMIXAPI_SKY_FOG_VOLUME_SUBTRACT_EXT && !(volume.visibilityMeters > 0)))
         return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
       // The axes span a volume, whatever their lengths.
