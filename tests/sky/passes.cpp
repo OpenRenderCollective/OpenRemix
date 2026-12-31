@@ -129,31 +129,27 @@ int main() {
   numos::Settings drawn;
   auto none = [](uint32_t) { return false; };
   auto all = [](uint32_t) { return true; };
-  expect(!drawableSettings(legacy, none, drawn), "nothing compiled draws nothing");
-  expect(drawableSettings(v3, all, drawn) && drawn.hazeMode == 1, "all compiled draws what is wanted");
+  auto either = [](bool) { return true; };
+  expect(!drawableSettings(legacy, none, either, drawn), "nothing compiled draws nothing");
+  expect(drawableSettings(v3, all, either, drawn) && drawn.hazeMode == 1, "all compiled draws what is wanted");
   auto wanted = v3;
   for (uint32_t i = 0; i < uint32_t(Feature::Count); ++i)
     turnOn(Feature(i), wanted);
   const auto plain = passes(v3), old = passes(legacy);
-  expect(drawableSettings(
-             wanted, [&](uint32_t pass) { return plain.contains(pass); }, drawn) &&
-             drawn.hazeMode == 1 && !drawn.hazeFogLightTable && drawn.hazeFarSunInterval == 1 &&
-             drawn.cloudMarchRate == 0,
+  expect(drawableSettings(wanted, [&](uint32_t pass) { return plain.contains(pass); }, either, drawn) && drawn.hazeMode == 1 &&
+             !drawn.hazeFogLightTable && drawn.hazeFarSunInterval == 1 && drawn.cloudMarchRate == 0,
          "features wait for their passes");
-  expect(drawableSettings(
-             wanted, [&](uint32_t pass) { return old.contains(pass); }, drawn) &&
-             drawn.hazeMode == 0,
+  expect(drawableSettings(wanted, [&](uint32_t pass) { return old.contains(pass); }, either, drawn) && drawn.hazeMode == 0,
          "the legacy haze stands in for v3");
-  expect(drawableSettings(
-             legacy, [&](uint32_t pass) { return plain.contains(pass); }, drawn) &&
-             drawn.hazeMode == 1,
+  expect(drawableSettings(legacy, [&](uint32_t pass) { return plain.contains(pass); }, either, drawn) && drawn.hazeMode == 1,
          "v3 stands in for the legacy haze");
   auto reference = v3;
   reference.hazeMode = 2;
-  expect(drawableSettings(
-             reference, [&](uint32_t pass) { return plain.contains(pass); }, drawn) &&
-             drawn.hazeMode == 1,
+  expect(drawableSettings(reference, [&](uint32_t pass) { return plain.contains(pass); }, either, drawn) && drawn.hazeMode == 1,
          "v3 stands in for the reference");
+  expect(drawableSettings(v3, all, [](bool v3) { return !v3; }, drawn) && drawn.hazeMode == 0,
+         "the legacy haze stands in while v3's composite compiles");
+  expect(!drawableSettings(v3, all, [](bool) { return false; }, drawn), "no composite draws nothing");
   if (!failures)
     std::puts("sky passes: passed");
   return failures ? 1 : 0;

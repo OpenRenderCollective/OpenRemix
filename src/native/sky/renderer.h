@@ -2,6 +2,7 @@
 #include "runtime/settings.h"
 #include "runtime/sky_control.h"
 #include "scene/types.h"
+#include "sky/fog_shadow.h"
 #include "sky/host.h"
 #include <chrono>
 #include <memory>
@@ -25,6 +26,13 @@ namespace remix::sky {
     // The raster renderer's frame (recordRasterPostDepth, recordRasterComposite)
     // instead of the path tracer's: which composite is compiled.
     bool raster = false;
+    // The fog the game asks for: extinction per world unit (0: none) and its
+    // colour (linear, 0 to 1). The v3 haze is at least this dense; the legacy
+    // haze leaves it to the volumetrics.
+    float fogExtinction = 0;
+    float fogColor[3] = {1, 1, 1};
+    // The camera is inside water or another medium: no haze in front of it.
+    bool submerged = false;
   };
 
   // The distant light NUMOS puts in the scene (its sun, a moon or a lightning
@@ -114,6 +122,11 @@ namespace remix::sky {
     SampledImage cloudShadow() const;
     const float (&cloudShadowTransform() const)[3][4] { return m_cloudShadowTransform; }
     static constexpr uint32_t cloudShadowSlices = 4;
+    // The v3 haze filled the air of the last recorded frame, the game's fog
+    // included (FrameDescription::fogExtinction): other fog would count twice.
+    bool hazeFillsAir() const;
+    // What its fog leaves of sun() on the way to a surface.
+    FogShadow sunFogShadow() const;
     const std::string &status() const { return m_status; }
 
   private:

@@ -286,14 +286,16 @@ namespace remix::sky {
   // The settings to draw this frame while `ready(pass)` says some passes are
   // still compiling: the wanted ones without the features that wait and, where
   // the wanted haze itself waits, with the other haze if that one is compiled.
-  // False when nothing can be drawn. ready() is true for passes that never run.
-  template <typename Ready>
-  bool drawableSettings(const numos::Settings &wanted, Ready &&ready, numos::Settings &drawn) {
+  // `hostReady(v3)` says the same of the sky's own passes for the v3 haze or
+  // the legacy one. False when nothing can be drawn. ready() is true for
+  // passes that never run.
+  template <typename Ready, typename HostReady>
+  bool drawableSettings(const numos::Settings &wanted, Ready &&ready, HostReady &&hostReady, numos::Settings &drawn) {
     const auto complete = [&](const numos::Settings &s) {
       for (uint32_t pass = 0; pass < numos::passCount(); ++pass)
         if (passNeeded(numos::PassId(pass), s) && !ready(pass))
           return false;
-      return true;
+      return bool(hostReady(s.hazeMode != 0));
     };
     drawn = wanted;
     for (uint32_t i = 0; i < uint32_t(Feature::Count); ++i) {

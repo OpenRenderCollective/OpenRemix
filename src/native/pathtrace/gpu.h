@@ -263,7 +263,8 @@ namespace remix::trace::detail {
     float volumeLightScales[4] = {1, 1, 1, 1};
     // The NUMOS sky's cloud shadow (sky::Renderer::cloudShadow): rows taking
     // a world position (w 1) to (u, v, slice) in its box; cloudShadowConfig:
-    // its texture + 1 (0: none), slices.
+    // its texture + 1 (0: none), slices, and its fog's shadow
+    // (sky/fog_shadow.h packFogShadow).
     float cloudShadow[3][4] = {};
     uint32_t cloudShadowConfig[4] = {};
     // A bit per texture slot (slot / 32, its bit slot % 32): the slot holds

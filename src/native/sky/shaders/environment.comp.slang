@@ -1,3 +1,8 @@
+//!variant environment.comp
+//!> NUMOS_HAZE_V3=0
+//!variant environment_v3.comp
+//!> NUMOS_HAZE_V3=1
+//!end-variants
 // NUMOS's sky for rays that miss the scene, baked into the equirectangular
 // environment the path tracer samples like a dome (pathtrace/shaders/scene.glsl,
 // environmentRadiance): secondary rays, clouds from the dome LUT, and no sun or
@@ -25,6 +30,11 @@
 
 [[vk::binding(9)]] ConstantBuffer<AtmosphereArgs> atmosphereArgs;
 [[vk::binding(10)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> environment;
+#if NUMOS_HAZE_V3
+// The fog alone, over the same directions: in-scatter (without the indirect
+// light's scale) and mean transmittance.
+[[vk::binding(11)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> environmentFog;
+#endif
 
 struct EnvironmentPush
 {
@@ -53,8 +63,25 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const vec3 local = vec3(sin(theta) * cos(phi), cos(theta), sin(theta) * sin(phi));
   const vec3 world = normalize(vec3(dot(push.localToWorld[0].xyz, local), dot(push.localToWorld[1].xyz, local),
                                     dot(push.localToWorld[2].xyz, local)));
-  const vec3 radiance = evalSkyRadiance(world, atmosphereArgs, pixel, push.frameIndex, push.zUp != 0u,
+  vec3 radiance = evalSkyRadiance(world, atmosphereArgs, pixel, push.frameIndex, push.zUp != 0u,
                                         /*isPrimaryRay=*/false, /*applySkyIndirectRadianceScale=*/true,
                                         /*skyDisks=*/NUMOS_SKY_DISKS_NONE);
+#if NUMOS_HAZE_V3
+  // The fog between the camera's surroundings and the open sky: a ray that
+  // reaches the sky crosses it all. The air itself is in the sky's radiance.
+  // The fog's light takes the scale of the light the sky gives, so that it
+  // comes out again with it where the sky is seen (a mirror). An interior's
+  // fog is the room's, not the open air's.
+  vec4 fog = vec4(0.0f, 0.0f, 0.0f, 1.0f);
+  if (atmosphereArgs.hazeInterior == 0u && atmosphereArgs.fogExtinctionPerKm > 0.0f)
+  {
+    vec3 transmittance;
+    fog.rgb = numosHazeSegment(atmosphereArgs, atmosphereArgs.cameraPosition, world, 1e30f, /*nodes=*/2u,
+                               /*includeAir=*/false, transmittance);
+    fog.a = dot(transmittance, vec3(1.0f / 3.0f));
+    radiance = radiance * transmittance + fog.rgb * max(atmosphereArgs.skyIndirectRadianceScale, 0.0f);
+  }
+  environmentFog[pixel] = fog;
+#endif
   environment[pixel] = vec4(max(radiance, vec3(0.0f)), 1.0f);
 }

@@ -142,7 +142,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 localProbeParams; // movingShadowBlur, shadowTerminatorSoften (1/0), emissiveSpecularRoughness, terminator lift max length (units; 0 off)
   vec4 volumeLightScales; // volumetrics: sun, lights, emissive surfaces, sky
   vec4 cloudShadow[3]; // rows: world position (w 1) to the sky's cloud shadow box, (u, v, slice) in [0, 1]
-  uvec4 cloudShadowConfig; // its texture + 1 (0: no cloud shadow), slices, reserved
+  uvec4 cloudShadowConfig; // its texture + 1 (0: no cloud shadow); slices, bits 16-31 the sky fog's depth toward the sun (half float; 0: none); that fog's ground on the up axis, its falloff (float bits)
   uvec4 srgbTextures[32]; // a bit per texture slot: sRGB-encoded texels (stored UNORM), decoded with pow 2.2
   uvec4 pathDebug; // path inspector: record buffer address (x low, y high), pixel (x | y << 16; ~0 none), capacity
   vec4 screenCameras[32]; // remixapi_CameraScreensEXT, 4 per slot: position (w: 1 set, +2 moved), right and up (half extents), forward
@@ -309,20 +309,29 @@ vec3 environmentRadiance(vec3 direction) {
   uint index=uint(frame.skyRadiance.w)-1;
   return frame.skyRadiance.rgb*slotTexel(index,textureLod(textures[nonuniformEXT(index)],uv,0)).rgb;
 }
-// The clouds' transmittance toward the sun at p (the NUMOS sky's cloud
+// What the NUMOS sky's fog leaves of the sun at p (sky/fog_shadow.h): the
+// light it scatters out of the beam comes back with the sky's (environment.comp.slang).
+float fogSunlight(vec3 p) {
+  float depth=unpackHalf2x16(frame.cloudShadowConfig.y).y;
+  if(depth==0)return 1;
+  float x=(p[uint(frame.upAxis)]-uintBitsToFloat(frame.cloudShadowConfig.z))*uintBitsToFloat(frame.cloudShadowConfig.w);
+  return exp(-min(depth*(x>0?exp(-x):1-x),80.));
+}
+// The clouds' (and that fog's) transmittance toward the sun at p (the NUMOS sky's cloud
 // shadow box, its edge beyond it): horizontal slices side by side, blended
 // between the two around p's height.
 float cloudShadow(vec3 p) {
-  if(frame.cloudShadowConfig.x==0u)return 1;
+  float through=fogSunlight(p);
+  if(frame.cloudShadowConfig.x==0u)return through;
   vec3 box=clamp(vec3(dot(frame.cloudShadow[0],vec4(p,1)),dot(frame.cloudShadow[1],vec4(p,1)),dot(frame.cloudShadow[2],vec4(p,1))),0,1);
-  float slices=float(frame.cloudShadowConfig.y),slice=box.z*(slices-1),lower=min(floor(slice),slices-2);
+  float slices=float(frame.cloudShadowConfig.y&0xffffu),slice=box.z*(slices-1),lower=min(floor(slice),slices-2);
   // Inside each slice, half a texel from its sides.
   vec2 size=vec2(textureSize(textures[nonuniformEXT(frame.cloudShadowConfig.x-1u)],0));
   float u=clamp(box.x,.5*slices/size.x,1-.5*slices/size.x);
   uint index=frame.cloudShadowConfig.x-1u;
   float a=textureLod(textures[nonuniformEXT(index)],vec2((u+lower)/slices,box.y),0).r;
   float b=textureLod(textures[nonuniformEXT(index)],vec2((u+lower+1)/slices,box.y),0).r;
-  return mix(a,b,clamp(slice-lower,0,1));
+  return through*mix(a,b,clamp(slice-lower,0,1));
 }
 // Perceptual roughness and metalness; albedo is the linear material colour.
 // A roughness (map 0) or metallic (1) texel's value (frame_tables.h

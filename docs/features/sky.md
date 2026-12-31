@@ -29,12 +29,45 @@ Metal backend does not draw it yet.
   of the game's sky, `under` keeps the game's sky behind the clouds and haze,
   `over` leaves sky pixels alone.
 
+## The v3 haze
+
+`rtx.atmosphere.hazeMode 1` replaces the haze with NUMOS's newer one: the fog
+scatters sun, sky and lamp light with their shadows, lamps glow per pixel, the
+sun's shadows go on past the fine grid, and fog volumes and rooms have air of
+their own. The sky draws the older haze while v3's shaders compile, and keeps
+it on a device whose limits do not hold v3's bindings. What each path sees:
+
+- **What the camera sees**, sky included: the haze between the camera and the
+  surface, the cloud or the open sky, laid over the finished picture before
+  upscaling. Under water (`remixapi_CameraMediumEXT`) none is laid.
+- **Bounces and reflections that reach the sky**: the fog of the whole way is
+  in the 512×256 environment. It is taken from the camera's place, not from
+  each surface, and without the scene's shadows.
+- **Sun and moon on surfaces**: dimmed by the fog on their way to each point.
+  Effects drawn over the frame take the dimming at the camera's place.
+- **A mirror or a portal that shows a surface**: the haze of the whole distance
+  the light travelled, taken along the camera's ray. A blurred reflection or a
+  bounce that hits a surface has no fog on the way between the two.
+- **A screen whose camera sees the sky**: the fog of that direction from the
+  main camera's place, then the air up to the screen.
+- **Volumetrics** (`rtx.native.pathtrace.volumetrics`): the haze takes their
+  place. Their fog, the game's or the override's, becomes the least density of
+  the haze's fog, in its colour; the grids are not marched and raster fog is
+  not drawn. With volumetrics off the game's fog is left out, as before.
+- **`gameSky under`**: where the game's own sky lets NUMOS's through, the fog
+  is laid twice (once in the environment, once over the picture).
+
+Without ray queries, and on the raster backend, sun and sky light in the haze
+is not shadowed by the scene. The Metal backend keeps the older haze.
+
 ## Raster
 
 With the raster backend, NUMOS's sky and clouds replace the game's sky (or
 sit over or under it, `gameSky`) and its haze covers the world, before the view
 model and the HUD. The frame is display-referred, so the sky's light is
 exposed by `rtx.native.sky.rasterExposure` (default 1) and tone mapped.
+The game draws its own fog there; `hazeMode 1` adds NUMOS's fog and does not
+dim the game's sunlight.
 There is no scene light: the game lights its own world. Without the path
 tracer's TLAS the haze is unshadowed and NUMOS uses the configured ground
 level.
@@ -55,6 +88,7 @@ NUMOS's own names, saved in the profile and settable with
 | `rtx.native.sky.ignoreGameControl` | 0 | Keep the profile's time and weather when the game sets them (API below). |
 | `rtx.native.pathtrace.volumetricUpAxis` | 3 | The world's up axis: 1 Y, 2 Z, 3 Auto (from the camera). A wrong axis turns the sky on its side. |
 | `rtx.atmosphere.hazeWorldScale` | 1 | The haze's world relative to the game's. Below 1 hazes small worlds (0.2 makes a block of 1 m count as 5 m of air). |
+| `rtx.atmosphere.hazeMode` | 0 | Which haze fills the air: 0 the older one, 1 the v3 haze (below), 2 a slow, noise-averaging reference of v3 for comparing. |
 | `rtx.atmosphere.timeOfDayHours` | 12 | The time of day; `timeCycleEnable` runs it, a day in `dayLengthMinutes`. |
 | `rtx.atmosphere.nightGainStops` | 0 | Brightens the night (moonlight, starlight, airglow) for a display. |
 | `rtx.atmosphere.starGainStops`, `moonlightGainStops`, `moonDiscGainStops` | 0 | The night's balance on top of the night gain: the stars and Milky Way, the moons' light, and the drawn moon discs alone. |

@@ -1,5 +1,7 @@
 //!variant raster_composite.comp
 //!> NUMOS_HAZE_V3=0
+//!variant raster_composite_v3.comp
+//!> NUMOS_HAZE_V3=1
 //!end-variants
 // NUMOS over the raster renderer's frame, which is display-referred and
 // cannot be written here: per pixel, what the target is multiplied by (the
@@ -49,6 +51,14 @@
 [[vk::binding(27)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> transmittance;
 // The deepest surface of each haze froxel column, for the near field's depth-aware upsample.
 [[vk::binding(28)]] Texture2D<float> apTileDepth;
+#if NUMOS_HAZE_V3
+[[vk::binding(32)]] Texture2D<float4> hazeReference;
+[[vk::binding(33)]] Texture3D<float4> hazeFarSun;
+[[vk::binding(34)]] Texture2DArray<float4> hazeShapingAtlas;
+[[vk::binding(35)]] SamplerState hazeShapingSampler;
+[[vk::binding(36)]] ConstantBuffer<HazeFogVolumeList> hazeVolumes;
+[[vk::binding(37)]] StructuredBuffer<uint2> hazeVolumeMask;
+#endif
 
 // gameSky: 0 hidden (NUMOS's sky replaces the miss), 1 under (the game's sky
 // stays behind the clouds and air), 2 over (sky pixels are left alone).
@@ -66,6 +76,34 @@ struct RasterCompositePush
 };
 [[vk::push_constant]] ConstantBuffer<RasterCompositePush> push;
 
+#if NUMOS_HAZE_V3
+// The clouds and the haze over the radiance, and over black as well when
+// `both`: they are worked out once and laid twice.
+vec3 composite(Camera view, AtmosphereArgs args, uint2 pixel, bool miss, float viewDistance, vec3 radiance, bool both,
+               out vec3 overBlack)
+{
+  const NumosCloudComposite cloud = numosEvaluateCloud(view, args, cloudRender, cloudDepth, apFarScatter,
+                                                       apFarTransmittance, apSampler, pixel,
+                                                       /*alphaBlendSurfaceValid=*/false, 0.0f, 0.0f,
+                                                       /*performedPSR=*/false);
+  vec3 alphaBlend = vec3(0.0f), foreground = vec3(0.0f);
+  vec4 cloudOverPixel;
+  numosLayCloud(cloud, 0.0f, vec3(1.0f), radiance, alphaBlend, foreground, cloudOverPixel);
+  vec3 inScatter, transmittance, nearInScatter;
+  numosApplyHaze(view, args, /*hostSkyOverride=*/false, apNearScatter, hazeReference,
+                 args.apHazeMode == kHazeModeReference, apFarScatter, apFarTransmittance, hazeFarSun, apFroxelAux,
+                 apSampler, apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeVolumes,
+                 hazeVolumeMask, apTileDepth, pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel,
+                 radiance, inScatter, transmittance, nearInScatter);
+  overBlack = vec3(0.0f);
+  if (both)
+  {
+    numosLayCloud(cloud, 0.0f, vec3(1.0f), overBlack, alphaBlend, foreground, cloudOverPixel);
+    numosApplySameHaze(vec3(1.0f), vec3(1.0f), cloudOverPixel, overBlack);
+  }
+  return radiance;
+}
+#else
 vec3 composite(Camera view, AtmosphereArgs args, uint2 pixel, bool miss, float viewDistance, vec3 radiance)
 {
   vec3 alphaBlend = vec3(0.0f), foreground = vec3(0.0f);
@@ -79,6 +117,14 @@ vec3 composite(Camera view, AtmosphereArgs args, uint2 pixel, bool miss, float v
                               viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
   return radiance;
 }
+
+vec3 composite(Camera view, AtmosphereArgs args, uint2 pixel, bool miss, float viewDistance, vec3 radiance, bool both,
+               out vec3 overBlack)
+{
+  overBlack = both ? composite(view, args, pixel, miss, viewDistance, vec3(0.0f)) : vec3(0.0f);
+  return composite(view, args, pixel, miss, viewDistance, radiance);
+}
+#endif
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -102,8 +148,11 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const CameraDirections ray = cameraScreenUVToDirection(view, uv, true);
   const float forwardPerDistance = max(abs(cameraScreenUVToDirection(view, uv, false).viewDirection.z), 1e-6f);
   const float viewDistance = miss ? 0.0f : viewZ / forwardPerDistance;
-  vec3 added, kept;
-  if (miss && push.gameSky == 0u)
+  // Over NUMOS's own sky the result is all addition; over the target it is
+  // told apart by laying it over white and black.
+  const bool ownSky = miss && push.gameSky == 0u;
+  vec3 behind = vec3(1.0f);
+  if (ownSky)
   {
     // Through a lens the sky is the one its magnified ray sees, as the screen clouds'.
     vec3 skyDirection = ray.worldDirection;
@@ -116,17 +165,14 @@ void main(uint2 pixel : SV_DispatchThreadID)
     {
       skyDirection = cloudLensMagnify(cloudLens.lenses[lens], ray.worldDirection);
     }
-    const vec3 sky = evalSkyRadiance(skyDirection, args, pixel, push.frameIndex, push.zUp != 0u,
-                                     /*isPrimaryRay=*/true, /*applySkyIndirectRadianceScale=*/false,
-                                     /*skyDisks=*/NUMOS_SKY_DISKS_ALL);
-    added = composite(view, args, pixel, miss, viewDistance, sky);
-    kept = vec3(0.0f);
+    behind = evalSkyRadiance(skyDirection, args, pixel, push.frameIndex, push.zUp != 0u,
+                             /*isPrimaryRay=*/true, /*applySkyIndirectRadianceScale=*/false,
+                             /*skyDisks=*/NUMOS_SKY_DISKS_ALL);
   }
-  else
-  {
-    added = composite(view, args, pixel, miss, viewDistance, vec3(0.0f));
-    kept = saturate(composite(view, args, pixel, miss, viewDistance, vec3(1.0f)) - added);
-  }
+  vec3 overBlack;
+  const vec3 over = composite(view, args, pixel, miss, viewDistance, behind, !ownSky, overBlack);
+  vec3 added = ownSky ? over : overBlack;
+  vec3 kept = ownSky ? vec3(0.0f) : saturate(over - overBlack);
   // Exposed and tone mapped toward the display's range.
   added = max(added, vec3(0.0f)) * push.exposure;
   added = added / (1.0f + added);

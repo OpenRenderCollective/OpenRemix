@@ -89,6 +89,12 @@ namespace remix::sky {
       return geometry;
     }
 
+    // The adapters that hold the haze come once for each kind of it.
+    Stage environmentStage(bool v3) { return v3 ? Stage::environment_v3 : Stage::environment; }
+    Stage compositeStage(bool v3) { return v3 ? Stage::composite_v3 : Stage::composite; }
+    Stage rasterCompositeStage(bool v3) { return v3 ? Stage::raster_composite_v3 : Stage::raster_composite; }
+    uint32_t hostPass(Stage stage) { return numos::passCount() + uint32_t(stage); }
+
     // A world direction as NUMOS's elevation and azimuth (degrees): its Y-up
     // frame, as NUMOS turns its own lights back into the world, inverted.
     void skyAngles(const float *direction, bool zUp, bool flipUp, float &elevation, float &azimuth) {
@@ -113,6 +119,8 @@ namespace remix::sky {
     // over them for the world's up axis (lightsZUp) in `wanted`. NUMOS gets
     // what of it is compiled (drawableSettings).
     numos::Settings values, wanted;
+    // The game's fog as the haze has it, eased over half a second.
+    float fogExtinction = 0, fogColor[3] = {1, 1, 1};
     bool lightsOverride = false, lightsZUp = true;
     uint64_t lightsGeneration = 0;
 
@@ -130,9 +138,18 @@ namespace remix::sky {
         moon.phase = control.moonPhase;
         skyAngles(control.moonDirection, zUp, applied.flipUpAxis, moon.elevation, moon.rotation);
       }
-      // The composites draw the legacy haze.
+#if defined(REMIX_METAL)
+      // The Metal tracer takes neither its fog nor its sunlight from the v3 haze.
       applied.hazeMode = 0;
-      wanted = applied;
+#endif
+      // Without what the device's limits do not hold.
+      if (!drawableSettings(
+              applied, [&](uint32_t pass) { return !runs(pass) || bridge.fits(pass); },
+              [&](bool v3) {
+                return bridge.fits(hostPass(environmentStage(v3))) && bridge.fits(hostPass(compositeStage(v3)));
+              },
+              wanted))
+        wanted = applied;
       lightsZUp = zUp;
     }
     uint64_t timeGeneration = 0, weatherGeneration = 0, lightningGeneration = 0;
@@ -140,7 +157,7 @@ namespace remix::sky {
     bool weatherActive = false, weatherWanted = false;
     float weatherElapsed = 0, weatherDuration = 0;
     config::SkyState state;
-    numos::GpuHandle environment = 0, cloudShadow = 0, missDepth = 0, depthImport = 0, sceneImport = 0;
+    numos::GpuHandle environment = 0, environmentFog = 0, cloudShadow = 0, missDepth = 0, depthImport = 0, sceneImport = 0;
     // The raster renderer's linear depth and composite images.
     numos::GpuHandle rasterDepth = 0, rasterAddition = 0, rasterTransmittance = 0;
     uint32_t rasterWidth = 0, rasterHeight = 0;
@@ -150,6 +167,7 @@ namespace remix::sky {
     uint32_t frameIndex = 0, lastCut = 0;
     numos::Camera camera{};
     bool zUp = true, clouds = false, rayQuery = true;
+    bool v3 = false, submerged = false; // of the last recorded frame
     std::chrono::steady_clock::time_point last{};
     bool begun = false;
     // The magnifier lenses of the last recorded frame, by slot, and this
@@ -161,6 +179,9 @@ namespace remix::sky {
     } lenses[numos::kMaxLenses];
     numos::CloudLensArgs lensArgs{};
     State(PhysicalDevice physical, Device device) : bridge(physical, device, hostPasses()) {}
+
+    // Without ray queries NUMOS runs none of its passes that trace.
+    bool runs(uint32_t pass) const { return rayQuery || !tracesScene(pass); }
 
     // Dispatches an adapter, binding NUMOS outputs and the host's resources by
     // the shader variables' names.
@@ -201,6 +222,21 @@ namespace remix::sky {
               {"NightSkyStarlightLow", texture(out.nightSkyStarlightLow)},
               {"NightSkyMoon", texture(out.nightSkyMoon)},
               {"atmosphereArgs", {.resource = args.buffer, .offset = args.offset, .size = args.size}}};
+    }
+
+    // What the v3 haze's composites read besides; a stand-in is bound where
+    // NUMOS gives none this frame, whose settings then keep it unread.
+    void addHaze(std::map<std::string_view, numos::Binding> &named) {
+      if (!v3)
+        return;
+      const auto &out = numos.outputs();
+      named["hazeReference"] = {.resource = out.hazeReference};
+      named["hazeFarSun"] = {.resource = out.hazeFarSun};
+      named["hazeShapingAtlas"] = {.resource = out.hazeShapingAtlas};
+      named["hazeShapingSampler"] = {.resource = out.hazeShapingSampler};
+      named["hazeVolumes"] = {.resource = out.hazeVolumes};
+      named["hazeVolumeMask"] = {.resource = out.hazeVolumeMask};
+      named["environmentFog"] = {.resource = environmentFog};
     }
 
     // The composites' lens table.
@@ -280,34 +316,29 @@ namespace remix::sky {
     }
     // Only what the settings can dispatch is compiled: NUMOS's passes, and the
     // composite of the backend that draws.
-    const auto runs = [&](uint32_t pass) { return m->rayQuery || !tracesScene(pass); };
+    const auto composite = [&](bool v3) { return frame.raster ? rasterCompositeStage(v3) : compositeStage(v3); };
     const auto needed = [&](uint32_t pass) {
       if (pass < numos::passCount())
-        return runs(pass) && passNeeded(numos::PassId(pass), m->wanted);
-      switch (Stage(pass - numos::passCount())) {
-      case Stage::composite:
-        return !frame.raster;
-      case Stage::raster_composite:
-      case Stage::raster_depth:
-        return frame.raster;
-      default:
-        return true;
-      }
+        return m->runs(pass) && passNeeded(numos::PassId(pass), m->wanted);
+      const auto stage = Stage(pass - numos::passCount());
+      const bool v3 = m->wanted.hazeMode != 0;
+      return stage == environmentStage(v3) || stage == composite(v3) || stage == Stage::cloud_shadow ||
+             (stage == Stage::raster_depth && frame.raster);
     };
+    const auto compiled = [&](Stage stage) { return m->bridge.compiled(hostPass(stage)); };
     uint32_t ready = 0, total = 0;
     m->bridge.preparePipelines(needed, ready, total);
-    bool drawable = true;
-    for (uint32_t stage = 0; stage < uint32_t(Stage::Count); ++stage) {
-      const uint32_t pass = numos::passCount() + stage;
-      drawable &= !needed(pass) || m->bridge.compiled(pass);
-    }
     numos::Settings drawn;
-    if (!drawable || !drawableSettings(
-                         m->wanted, [&](uint32_t pass) { return !runs(pass) || m->bridge.compiled(pass); }, drawn)) {
+    if (!compiled(Stage::cloud_shadow) || (frame.raster && !compiled(Stage::raster_depth)) ||
+        !drawableSettings(
+            m->wanted, [&](uint32_t pass) { return !m->runs(pass) || m->bridge.compiled(pass); },
+            [&](bool v3) { return compiled(environmentStage(v3)) && compiled(composite(v3)); }, drawn)) {
       m_status = "Compiling sky shaders (" + std::to_string(ready) + " of " + std::to_string(total) + ")";
       return false;
     }
     m->numos.setSettings(drawn);
+    m->v3 = drawn.hazeMode != 0;
+    m->submerged = frame.submerged;
     m_status.clear();
     const auto now = std::chrono::steady_clock::now();
     const float delta = m->frameIndex ? std::chrono::duration<float>(now - m->last).count() : 0.f;
@@ -360,6 +391,23 @@ namespace remix::sky {
       m->scene = frame.scene;
     }
     inputs.opaqueTlas = m->sceneImport;
+    // Every shader here reads the haze volume through NUMOS's helpers.
+    inputs.hostReadsSunLobe = true;
+    {
+      const float ease = inputs.cameraCut ? 1.f : 1 - std::exp(-inputs.deltaSeconds / .5f);
+      const float target = std::isfinite(frame.fogExtinction) ? std::max(frame.fogExtinction, 0.f) : 0.f;
+      // Fog that starts from nothing has its colour from the first frame.
+      const float tint = m->fogExtinction > 0 ? ease : 1.f;
+      for (int c = 0; target > 0 && c < 3; ++c)
+        m->fogColor[c] += (std::clamp(frame.fogColor[c], 0.f, 1.f) - m->fogColor[c]) * tint;
+      m->fogExtinction += (target - m->fogExtinction) * ease;
+      // Gone once it is thinner than a visibility of 100 km.
+      if (target == 0 && m->fogExtinction * inputs.hostUnitsPerMeter * 1e5f < 3.912f)
+        m->fogExtinction = 0;
+      if (m->fogExtinction > 0)
+        inputs.hostFogVisibilityWorldUnits = 3.912f / m->fogExtinction; // 2 % contrast
+      inputs.hostFogColor = vector(m->fogColor);
+    }
 
     // The game's weather eases in from the weather in force; cleared, it
     // eases back to the profile's and then lets go.
@@ -452,10 +500,17 @@ namespace remix::sky {
         m_domeTransform[r][c] = rows[r][c];
         push.localToWorld[r][c] = rows[c][r];
       }
+    if (m->v3 && !m->environmentFog)
+      m->environmentFog = m->bridge.createTexture({.type = numos::TextureType::Tex2D,
+                                                   .format = numos::Format::RGBA16Float,
+                                                   .width = environmentWidth,
+                                                   .height = environmentHeight,
+                                                   .debugName = "NUMOS environment fog"});
     m->bridge.barrier();
     auto named = m->outputs();
     named["environment"] = {.resource = m->environment};
-    m->dispatch(Stage::environment, named, &push, sizeof(push), (environmentWidth + 7) / 8,
+    named["environmentFog"] = {.resource = m->environmentFog};
+    m->dispatch(environmentStage(m->v3), named, &push, sizeof(push), (environmentWidth + 7) / 8,
                 (environmentHeight + 7) / 8);
 
     if (!m->cloudShadow)
@@ -489,6 +544,7 @@ namespace remix::sky {
       m_cloudShadowTransform[a][3] = -corner[a] / extent[a];
     }
     named.erase("environment");
+    named.erase("environmentFog");
     named["cloudShadow"] = {.resource = m->cloudShadow};
     m->dispatch(Stage::cloud_shadow, named, &shadowPush, sizeof(shadowPush),
                 (cloudShadowSize * cloudShadowSlices + 7) / 8, (cloudShadowSize + 7) / 8);
@@ -645,6 +701,7 @@ namespace remix::sky {
     named["apSampler"] = texture(out.linearClampSampler);
     named["linearViewZ"] = texture(depth);
     named["color"] = texture(color);
+    m->addHaze(named);
     named["screenPosition"] = texture(screenSky ? screenPosition : out.skyViewLut);
     if (layered) {
       named["sheetTransmittance"] = texture(transmittance);
@@ -657,8 +714,8 @@ namespace remix::sky {
                              .missDepth = missDepth,
                              .scale = scale,
                              .gameSky = uint32_t(gameSky),
-                             .flags = (layered ? 1u : 0u) | (screenSky ? 2u : 0u)};
-    m->dispatch(Stage::composite, named, &push, sizeof(push), (m->renderWidth + 7) / 8, (m->renderHeight + 7) / 8);
+                             .flags = (layered ? 1u : 0u) | (screenSky ? 2u : 0u) | (m->submerged ? 4u : 0u)};
+    m->dispatch(compositeStage(m->v3), named, &push, sizeof(push), (m->renderWidth + 7) / 8, (m->renderHeight + 7) / 8);
     m->bridge.end();
     m->bridge.forget(color);
     if (layered) {
@@ -672,6 +729,15 @@ namespace remix::sky {
   }
 
   const config::SkyState &Renderer::state() const { return m->state; }
+
+  bool Renderer::hazeFillsAir() const {
+    const auto &args = m->numos.outputs().args;
+    return m->v3 && args.apHazeMode != 0 && args.apFroxelSizeX != 0;
+  }
+
+  FogShadow Renderer::sunFogShadow() const {
+    return hazeFillsAir() && m_sun.active ? fogShadow(m->numos.outputs().args, m_sun.direction, m->zUp) : FogShadow{};
+  }
 
   void Renderer::recordRasterPostDepth(CommandBuffer command, Image depthImage, ImageView depthView,
                                        const scene::Matrix &projection, float clearDepth) {
@@ -737,6 +803,7 @@ namespace remix::sky {
     named["apSampler"] = texture(out.linearClampSampler);
     named["linearViewZ"] = texture(m->rasterDepth);
     named["addition"] = texture(m->rasterAddition);
+    m->addHaze(named);
     named["transmittance"] = texture(m->rasterTransmittance);
     const RasterCompositePush push{.width = m->renderWidth,
                                    .height = m->renderHeight,
@@ -746,7 +813,7 @@ namespace remix::sky {
                                    .exposure = exposure / std::max(out.radianceScale, 1e-30f),
                                    .gameSky = uint32_t(gameSky)};
     m->bridge.barrier();
-    m->dispatch(Stage::raster_composite, named, &push, sizeof(push), (m->renderWidth + 7) / 8,
+    m->dispatch(rasterCompositeStage(m->v3), named, &push, sizeof(push), (m->renderWidth + 7) / 8,
                 (m->renderHeight + 7) / 8);
     m->bridge.end();
     return true;
