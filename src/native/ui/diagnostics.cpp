@@ -1,21 +1,20 @@
 #include "ui/tabs.h"
+#include "ui/theme.h"
 #include "ui/widgets.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <imgui.h>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace remix {
   namespace {
-    // The Latency panel's stage colors (Okabe-Ito; distinct on the dark theme).
-    constexpr ImU32 stageColors[latency::StageCount] = {
-        IM_COL32(150, 150, 150, 255), IM_COL32(86, 180, 233, 255), IM_COL32(230, 159, 0, 255),
-        IM_COL32(240, 228, 66, 255),  IM_COL32(204, 121, 167, 255), IM_COL32(0, 158, 115, 255),
-        IM_COL32(213, 94, 0, 255)};
-    constexpr ImU32 totalColor = IM_COL32(255, 255, 255, 255);
+    using ui::theme::colors, ui::theme::u32;
+    static_assert(std::size(ui::theme::Palette{}.stages) == latency::StageCount);
+    ImU32 stageColor(uint32_t stage) { return u32(colors().stages[stage]); }
 
     bool shownStage(const latency::Summary &s, uint32_t stage) {
       return s.gpu || (stage != latency::Queued && stage != latency::Gpu);
@@ -41,15 +40,15 @@ namespace remix {
         p.hover = std::clamp(int(std::lround((x - p.min.x) / width * float(frames - 1))), 0, int(frames) - 1);
       }
       auto *draw = ImGui::GetWindowDrawList();
-      draw->AddRectFilled(p.min, p.max, IM_COL32(20, 20, 20, 255), 3);
-      draw->AddRect(p.min, p.max, IM_COL32(70, 70, 70, 255), 3);
+      draw->AddRectFilled(p.min, p.max, u32(colors().graph), 3);
+      draw->AddRect(p.min, p.max, u32(colors().graphFrame), 3);
       for (int line = 1; line < 4; ++line) {
         const float y = p.max.y - (p.max.y - p.min.y) * float(line) / 4;
-        draw->AddLine(ImVec2(p.min.x, y), ImVec2(p.max.x, y), IM_COL32(50, 50, 50, 255));
+        draw->AddLine(ImVec2(p.min.x, y), ImVec2(p.max.x, y), u32(colors().graphGrid));
       }
       char label[32];
       std::snprintf(label, sizeof(label), "%.1f ms", p.top);
-      draw->AddText(ImVec2(p.min.x + 4, p.min.y + 2), IM_COL32(160, 160, 160, 255), label);
+      draw->AddText(ImVec2(p.min.x + 4, p.min.y + 2), u32(colors().graphLabel), label);
       return p;
     }
     ImVec2 plotPoint(const Plot &p, size_t index, size_t frames, double value) {
@@ -70,7 +69,7 @@ namespace remix {
       if (p.hover < 0)
         return;
       const float x = plotPoint(p, size_t(p.hover), frames, 0).x;
-      ImGui::GetWindowDrawList()->AddLine(ImVec2(x, p.min.y), ImVec2(x, p.max.y), IM_COL32(255, 255, 255, 90));
+      ImGui::GetWindowDrawList()->AddLine(ImVec2(x, p.min.y), ImVec2(x, p.max.y), u32(colors().graphHover));
     }
     void legendItem(const char *name, ImU32 color) {
       const float size = ImGui::GetTextLineHeight() * .7f;
@@ -91,7 +90,7 @@ namespace remix {
       ImGui::Separator();
       for (uint32_t i = 0; i < latency::StageCount; ++i)
         if (shownStage(s, i)) {
-          legendItem(latency::stageName(latency::Stage(i)), stageColors[i]);
+          legendItem(latency::stageName(latency::Stage(i)), stageColor(i));
           ImGui::SameLine(ImGui::GetFontSize() * 13);
           ImGui::Text("%6.2f ms", f.stage[i]);
         }
@@ -129,12 +128,12 @@ namespace remix {
       auto x = [&](int64_t t) { return barLeft + (barRight - barLeft) * float(double(t - origin) / 1e6 / span); };
       auto *draw = ImGui::GetWindowDrawList();
       const float height = row * float(rows + 1);
-      draw->AddRectFilled(ImVec2(barLeft, start.y), ImVec2(barRight, start.y + row * float(rows)),
-                          IM_COL32(20, 20, 20, 255), 3);
+      draw->AddRectFilled(ImVec2(barLeft, start.y), ImVec2(barRight, start.y + row * float(rows)), u32(colors().graph),
+                          3);
       // The frame's start: where input is read.
       if (f.at[latency::FrameStart]) {
         const float fx = x(f.at[latency::FrameStart]);
-        draw->AddLine(ImVec2(fx, start.y), ImVec2(fx, start.y + row * float(rows)), IM_COL32(255, 255, 255, 120));
+        draw->AddLine(ImVec2(fx, start.y), ImVec2(fx, start.y + row * float(rows)), u32(colors().graphStart));
       }
       uint32_t r = 0;
       for (uint32_t i = 0; i < latency::StageCount; ++i) {
@@ -146,18 +145,18 @@ namespace remix {
         if (!f.at[from] || !f.at[to])
           continue;
         const float a = x(f.at[from]), b = std::max(x(f.at[to]), a + 2);
-        draw->AddRectFilled(ImVec2(a, y + 2), ImVec2(b, y + row - 2), stageColors[i], 2);
+        draw->AddRectFilled(ImVec2(a, y + 2), ImVec2(b, y + row - 2), stageColor(i), 2);
       }
       char label[48];
       const float axis = start.y + row * float(rows);
-      draw->AddText(ImVec2(barLeft, axis), IM_COL32(160, 160, 160, 255), "0");
+      draw->AddText(ImVec2(barLeft, axis), u32(colors().graphLabel), "0");
       std::snprintf(label, sizeof(label), "%.2f ms", span);
-      draw->AddText(ImVec2(barRight - ImGui::CalcTextSize(label).x, axis), IM_COL32(160, 160, 160, 255), label);
+      draw->AddText(ImVec2(barRight - ImGui::CalcTextSize(label).x, axis), u32(colors().graphLabel), label);
       if (f.at[latency::FrameStart]) {
         const char *text = "frame start (input)";
         const float fx = x(f.at[latency::FrameStart]), w = ImGui::CalcTextSize(text).x;
         if (fx + w < barRight - ImGui::CalcTextSize(label).x - 8 && fx > barLeft + 12)
-          draw->AddText(ImVec2(fx + 3, axis), IM_COL32(200, 200, 200, 255), text);
+          draw->AddText(ImVec2(fx + 3, axis), u32(colors().graphNote), text);
       }
       ImGui::Dummy(ImVec2(width, height));
     }
@@ -217,11 +216,11 @@ namespace remix {
           }
         };
         if (s.gpu)
-          row("Frame start to GPU done", totalColor, s.toGpuEnd);
-        row("Frame start to present", IM_COL32(120, 120, 120, 255), s.toPresent);
+          row("Frame start to GPU done", u32(colors().graphTotal), s.toGpuEnd);
+        row("Frame start to present", u32(colors().graphPresent), s.toPresent);
         for (uint32_t i = 0; i < latency::StageCount; ++i)
           if (shownStage(s, i))
-            row(latency::stageName(latency::Stage(i)), stageColors[i], s.stage[i]);
+            row(latency::stageName(latency::Stage(i)), stageColor(i), s.stage[i]);
         ImGui::EndTable();
       }
 
@@ -230,7 +229,8 @@ namespace remix {
       {
         const double top = s.gpu ? s.toGpuEnd.maximum : s.toPresent.maximum;
         const auto p = plotArea("##latencyTotal", ImGui::GetFrameHeight() * 4, s.frames.size(), top);
-        plotLine(p, s.frames, totalColor, [&](const latency::FrameLatency &f) { return total(s, f); }, 1.5f);
+        plotLine(
+            p, s.frames, u32(colors().graphTotal), [&](const latency::FrameLatency &f) { return total(s, f); }, 1.5f);
         hoverLine(p, s.frames.size());
         if (p.hover >= 0)
           frameTooltip(s, s.frames[size_t(p.hover)]);
@@ -246,7 +246,7 @@ namespace remix {
         const auto p = plotArea("##latencyStages", ImGui::GetFrameHeight() * 5, s.frames.size(), top);
         for (uint32_t i = 0; i < latency::StageCount; ++i)
           if (shownStage(s, i))
-            plotLine(p, s.frames, stageColors[i], [i](const latency::FrameLatency &f) { return f.stage[i]; }, 1.2f);
+            plotLine(p, s.frames, stageColor(i), [i](const latency::FrameLatency &f) { return f.stage[i]; }, 1.2f);
         hoverLine(p, s.frames.size());
         if (p.hover >= 0)
           frameTooltip(s, s.frames[size_t(p.hover)]);
@@ -470,7 +470,7 @@ namespace remix {
     auto *draw = ImGui::GetBackgroundDrawList();
     const ImVec2 pixel((float(m_inspectX) + .5f) / float(inspection.width) * io.DisplaySize.x,
                        (float(m_inspectY) + .5f) / float(inspection.height) * io.DisplaySize.y);
-    draw->AddCircle(pixel, 6, IM_COL32(255, 255, 255, 255), 12, 2);
+    draw->AddCircle(pixel, 6, u32(ui::theme::withAlpha(colors().pathLine, 1)), 12, 2);
     // Vertices follow their path in record order (bounce 1 starts a path at
     // the primary); a path vertex's light samples follow it.
     const float *primary = nullptr, *last = nullptr;
@@ -483,14 +483,14 @@ namespace remix {
       if (kind == 1) {
         const float *from = int(r[3]) == 1 ? primary : last;
         if (from && project(from, a) && project(r.data(), b))
-          draw->AddLine(a, b, IM_COL32(255, 255, 255, 220), 1.5f);
+          draw->AddLine(a, b, u32(colors().pathLine), 1.5f);
         last = r.data();
       } else if (kind == 2 || kind == 4) {
         const float *from = kind == 4 && last ? last : primary;
         if (from && project(from, a) && project(r.data(), b))
-          draw->AddLine(a, b, r[8] > 0 ? IM_COL32(60, 230, 90, 200) : IM_COL32(240, 60, 60, 200), 1);
+          draw->AddLine(a, b, r[8] > 0 ? u32(colors().pathLit) : u32(colors().pathBlocked), 1);
       } else if (kind == 3 && project(r.data(), b))
-        draw->AddCircleFilled(b, 4, IM_COL32(255, 220, 40, 255));
+        draw->AddCircleFilled(b, 4, u32(colors().pathLight));
     }
   }
 

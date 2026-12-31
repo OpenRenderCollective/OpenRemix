@@ -3,6 +3,7 @@
 #include <remix/remix_c.h>
 #include <filesystem>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -14,6 +15,8 @@ namespace remix::config {
 #else
   inline constexpr uint32_t defaultShortcutModifiers = 1;
 #endif
+  // PanelState's colors while the user has chosen none: the theme's own.
+  inline constexpr uint32_t themeColor = 0xffffffff;
   struct PanelState {
     bool right = false;
     float width = 520;
@@ -26,8 +29,10 @@ namespace remix::config {
     uint32_t sceneCaptureKey = 0, sceneCaptureModifiers = 0;
     // The screenshot shortcut, the same way. Alt+F12 (Cmd+F12 on macOS).
     uint32_t screenshotKey = REMIXAPI_KEY_F12, screenshotModifiers = defaultShortcutModifiers;
-    // The panel's background and accent colors, 0xRRGGBB (ui::theme::setColors).
-    uint32_t background = 0x303030, accent = 0x4772b3;
+    // The user's own background and accent colors, 0xRRGGBB, on top of the theme (ui::theme::apply).
+    uint32_t background = themeColor, accent = themeColor;
+    // The panel's theme (ui/themes.h); empty: the one the settings name (rtx.native.ui.theme).
+    std::string theme{};
     bool operator==(const PanelState &) const = default;
   };
 

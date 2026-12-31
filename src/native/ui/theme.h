@@ -1,31 +1,30 @@
 #pragma once
-#include <cstdint>
-#include <imgui.h>
+#include "ui/themes.h"
+#include <string>
+#include <string_view>
 
-// The panel's Blender-like palette and metrics, shared by the ImGui style (ui/style.cpp) and the
-// widgets drawn by ui/widgets.cpp.
+namespace remix::config {
+  struct PanelState;
+}
+
+// The panel's current colors and sizes, shared by the ImGui style (ui/style.cpp) and the widgets
+// drawn by ui/widgets.cpp. The themes they come from are ui/themes.h's.
 namespace remix::ui::theme {
-  constexpr ImVec4 rgb(unsigned hex, float alpha = 1) {
-    return ImVec4(float((hex >> 16) & 0xff) / 255, float((hex >> 8) & 0xff) / 255, float(hex & 0xff) / 255, alpha);
-  }
-  // The two colors chosen in the panel (config::PanelState, 0xRRGGBB); setColors() derives the rest.
-  struct Colors {
-    ImVec4 region, panel, subpanel, tab, tabHover; // from the background
-    ImVec4 accent, accentHover;                    // from the accent
-  };
-  // The current colors (ui/style.cpp).
-  const Colors &colors();
-  // Applies the chosen colors to the theme and the ImGui style, when they changed.
-  void setColors(uint32_t background, uint32_t accent);
+  // The current theme, and its colors with the user's own background and accent.
+  const Theme &current();
+  const Palette &colors();
+  inline const Metrics &metrics() { return current().metrics; }
+  // The theme chosen in the panel, else by the settings (rtx.native.ui.theme), else the default;
+  // `unknown` receives a name none has.
+  const Theme &choose(std::string_view panel, std::string_view settings, std::string *unknown = nullptr);
+  // Applies the choices to the theme and the ImGui style when they changed; between frames, for
+  // sizes change too. Returns a line for the log, once per unknown theme name, or nothing.
+  std::string apply(const config::PanelState &panel, std::string_view settingsTheme);
 
-  inline const ImVec4 text = rgb(0xe6e6e6), textDim = rgb(0x999999), textSelected = rgb(0xffffff);
-  inline const ImVec4 field = rgb(0x545454), fieldHover = rgb(0x656565), fieldActive = rgb(0x222222);
-  inline const ImVec4 menu = rgb(0x282828), menuHover = rgb(0x333333), menuBack = rgb(0x181818);
-  inline const ImVec4 textField = rgb(0x1d1d1d), textFieldHover = rgb(0x262626);
-  inline const ImVec4 outline = rgb(0x262626), separator = rgb(0xe6e6e6, .15f);
+  inline ImU32 u32(const ImVec4 &color) { return ImGui::ColorConvertFloat4ToU32(color); }
 
   // Sizes at a display scale of 1 (multiplied by ImGuiStyle::FontScaleDpi).
-  constexpr float fontSize = 14, rounding = 4, panelGap = 4, panelPadding = 8;
+  constexpr float fontSize = 14, panelGap = 4, panelPadding = 8;
   // Width of the label column of a property row, as a fraction of the row.
   constexpr float labelColumn = .42f;
 } // namespace remix::ui::theme

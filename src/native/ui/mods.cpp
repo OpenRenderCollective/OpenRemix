@@ -1,4 +1,5 @@
 #include "ui/profiles.h"
+#include "ui/theme.h"
 #include "ui/widgets.h"
 #include <cstdio>
 #include <imgui.h>
@@ -65,13 +66,13 @@ namespace remix::ui {
         ImGui::TextWrapped("Saved %s", status.path.c_str());
         break;
       case State::Failed:
-        ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "Capture failed");
+        ImGui::TextColored(theme::colors().error, "Capture failed");
         break;
       default:
         break;
       }
       if (!status.message.empty())
-        ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", status.message.c_str());
+        ImGui::TextColored(theme::colors().error, "%s", status.message.c_str());
     }
   } // namespace
 #endif
@@ -122,7 +123,7 @@ namespace remix::ui {
                   status.fromCache ? " from its cache" : "", double(status.geometryBytes) / 1e9, status.materialsInFull,
                   status.materials);
     if (!status.diagnostic.empty())
-      ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", status.diagnostic.c_str());
+      ImGui::TextColored(theme::colors().error, "%s", status.diagnostic.c_str());
 
     // Create a new RTX Remix mod directory + mod.usda and select it as edit target.
     static char newModName[96] = {};
@@ -141,7 +142,7 @@ namespace remix::ui {
       ImGui::SetTooltip("Create a new RTX Remix mod (<mods>/<name>/mod.usda) and select it as the\n"
                         "active target for Material PBR edits in the Textures tab.");
     if (!createModError.empty())
-      ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", createModError.c_str());
+      ImGui::TextColored(theme::colors().error, "%s", createModError.c_str());
 
     ImGui::Separator();
     if (status.mods.empty()) {
@@ -184,7 +185,7 @@ namespace remix::ui {
       const bool open = ImGui::TreeNodeEx(mod.name.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth);
       if (isTarget) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.35f, 0.88f, 1.0f, 1.0f), "[Edit target]");
+        ImGui::TextColored(theme::colors().editTarget, "[Edit target]");
       }
       if (!(parts == usd::ModParts{.enabled = parts.enabled})) {
         ImGui::SameLine();
@@ -192,7 +193,7 @@ namespace remix::ui {
       }
       if (mod.missingTextures) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%zu textures missing", mod.missingTextures);
+        ImGui::TextColored(theme::colors().error, "%zu textures missing", mod.missingTextures);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Not found or not decodable: the materials using them draw without them");
       }
@@ -223,15 +224,15 @@ namespace remix::ui {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
           ImGui::SetTooltip("Write this light scale into the mod's mod.usda");
         if (!saveError.empty())
-          ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", saveError.c_str());
+          ImGui::TextColored(theme::colors().error, "%s", saveError.c_str());
         ImGui::EndDisabled();
 
         // Remove mod (with inline confirmation so it cannot be triggered by accident).
         static std::string confirmRemoveMod;
         static std::string removeError;
         if (confirmRemoveMod == mod.name) {
-          ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.18f, 0.18f, 1.0f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.25f, 0.25f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_Button, theme::colors().danger);
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::colors().dangerHover);
           if (ImGui::SmallButton("Confirm delete")) {
             removeError = usd::removeMod(mod.name);
             confirmRemoveMod.clear();
@@ -249,7 +250,7 @@ namespace remix::ui {
             ImGui::SetTooltip("Permanently delete \"%s\" from the mods folder.", mod.name.c_str());
         }
         if (!removeError.empty() && confirmRemoveMod.empty())
-          ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", removeError.c_str());
+          ImGui::TextColored(theme::colors().error, "%s", removeError.c_str());
 
         ImGui::TreePop();
       }

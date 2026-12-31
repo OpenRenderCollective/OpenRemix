@@ -187,7 +187,8 @@ fragment half4 uiFragment(VertexOut in [[stage_in]], texture2d<half, access::sam
     if (!m_gui)
       return;
     ui::UiScope scope(m_gui);
-    ui::theme::setColors(m_profiles.panel().background, m_profiles.panel().accent);
+    if (const auto line = ui::theme::apply(m_profiles.panel(), m_profiles.current().uiTheme); !line.empty())
+      SDL_Log("%s", line.c_str());
     ImGui_ImplSDL3_NewFrame();
     ImGui::GetIO().MouseDrawCursor = m_window.embedded() && m_uiState != REMIXAPI_UI_STATE_NONE;
     ImGui::NewFrame();
@@ -196,7 +197,7 @@ fragment half4 uiFragment(VertexOut in [[stage_in]], texture2d<half, access::sam
       const auto &io = ImGui::GetIO();
       ImGui::SetNextWindowPos(m_loading ? ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f) : ImVec2(16, 16),
                               ImGuiCond_Always, m_loading ? ImVec2(.5f, .5f) : ImVec2(0, 0));
-      ImGui::SetNextWindowBgAlpha(.94f);
+      ImGui::SetNextWindowBgAlpha(ui::theme::metrics().preparationAlpha);
       ImGui::Begin("Renderer preparation", nullptr,
                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                        ImGuiWindowFlags_NoSavedSettings);

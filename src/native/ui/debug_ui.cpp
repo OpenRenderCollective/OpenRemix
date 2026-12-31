@@ -67,7 +67,8 @@ namespace remix {
     // A host window usually hides the OS cursor on its thread (games do), so
     // draw ImGui's own while the menu is open and the OS cursor is hidden.
     ImGui::GetIO().MouseDrawCursor = m_window.embedded() && m_uiState != REMIXAPI_UI_STATE_NONE && !SDL_CursorVisible();
-    ui::theme::setColors(m_profiles.panel().background, m_profiles.panel().accent);
+    if (const auto line = ui::theme::apply(m_profiles.panel(), m_profiles.current().uiTheme); !line.empty())
+      SDL_Log("%s", line.c_str());
     fitUiToXrTarget();
     ImGui::NewFrame();
     m_uiEventsAdjusted = ImGui::GetCurrentContext()->InputEventsQueue.Size;
@@ -76,7 +77,7 @@ namespace remix {
       const auto &io = ImGui::GetIO();
       ImGui::SetNextWindowPos(m_loading ? ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f) : ImVec2(16, 16),
                               ImGuiCond_Always, m_loading ? ImVec2(.5f, .5f) : ImVec2(0, 0));
-      ImGui::SetNextWindowBgAlpha(.94f);
+      ImGui::SetNextWindowBgAlpha(ui::theme::metrics().preparationAlpha);
       ImGui::Begin("Renderer preparation", nullptr,
                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                        ImGuiWindowFlags_NoSavedSettings);
@@ -106,7 +107,7 @@ namespace remix {
     if (const auto loading = usd::modLoadText(); !loading.empty()) {
       const auto &io = ImGui::GetIO();
       ImGui::SetNextWindowPos(ImVec2(16, io.DisplaySize.y - 16), ImGuiCond_Always, ImVec2(0, 1));
-      ImGui::SetNextWindowBgAlpha(.6f);
+      ImGui::SetNextWindowBgAlpha(ui::theme::metrics().cornerAlpha);
       ImGui::Begin("Mod loading", nullptr,
                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);

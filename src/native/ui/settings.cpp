@@ -13,6 +13,7 @@
 #include "scene/relief_shell.h"
 #include "ui/tabs.h"
 #include "ui/sky.h"
+#include "ui/theme.h"
 #include "ui/widgets.h"
 #include <algorithm>
 #include <array>
@@ -1799,7 +1800,7 @@ namespace remix {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("The primaries the tone curve runs in, per channel: OpenRemix's own, or BT.709.");
       } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .65f, .45f, 1));
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::theme::colors().warning);
         ImGui::TextWrapped("%s", "Warning: without Prism the output is clipped at the display's peak; highlights "
                                  "lose detail and bright colours shift in hue.");
         ImGui::PopStyleColor();

@@ -13,28 +13,47 @@
 
 namespace remix::ui {
   namespace {
-    // The panel's own colors: session state, like its width and side, not a rendering profile.
-    void drawPanelColors(config::PanelState &panel) {
-      Panel colors{"Panel colors", ImGuiTreeNodeFlags_DefaultOpen};
-      if (!colors)
+    // The panel's own look: session state, like its width and side, not a rendering profile. It
+    // applies with the next frame (ui::theme::apply), as sizes cannot change within one.
+    void drawAppearance(config::PanelState &panel, const std::string &settingsTheme) {
+      Panel appearance{"Panel appearance", ImGuiTreeNodeFlags_DefaultOpen};
+      if (!appearance)
         return;
-      auto edit = [](const char *label, uint32_t &stored) {
-        float rgb[3] = {float((stored >> 16) & 0xff) / 255, float((stored >> 8) & 0xff) / 255,
-                        float(stored & 0xff) / 255};
+      const auto all = theme::themes();
+      const std::string automatic = std::string(settingsTheme.empty() ? "Automatic (" : "The game's choice (") +
+                                    theme::choose({}, settingsTheme).name + ")";
+      std::vector<const char *> names{automatic.c_str()};
+      int selected = 0;
+      for (const auto &theme : all) {
+        names.push_back(theme.name);
+        if (!panel.theme.empty() && theme::find(panel.theme) == &theme)
+          selected = int(names.size()) - 1;
+      }
+      if (Combo("Theme", &selected, names.data(), int(names.size()))) {
+        panel.theme = selected ? all[size_t(selected) - 1].id : "";
+        panel.background = panel.accent = config::themeColor;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s\nChoosing a theme starts with its own colors.", theme::current().about);
+      auto edit = [](const char *label, uint32_t &stored, const ImVec4 &shown) {
+        float rgb[3] = {shown.x, shown.y, shown.z};
         if (!ColorEdit3(label, rgb))
           return;
         stored = 0;
         for (float channel : rgb)
           stored = stored << 8 | uint32_t(std::lround(std::clamp(channel, 0.f, 1.f) * 255));
       };
-      edit("Background", panel.background);
-      edit("Accent", panel.accent);
-      if (ImGui::Button("Reset colors")) {
-        const config::PanelState defaults;
-        panel.background = defaults.background;
-        panel.accent = defaults.accent;
-      }
-      theme::setColors(panel.background, panel.accent);
+      const auto &colors = theme::colors();
+      edit("Background", panel.background, colors.region);
+      edit("Accent", panel.accent, colors.accent);
+      const bool own = panel.background != config::themeColor || panel.accent != config::themeColor;
+      if (own && (theme::contrast(colors.text, colors.subpanel) < 4.5f ||
+                  theme::contrast(colors.textSelected, colors.accent) < 3))
+        ImGui::TextWrapped("Text is hard to read on these colors.");
+      ImGui::BeginDisabled(!own);
+      if (ImGui::Button("Use the theme's colors"))
+        panel.background = panel.accent = config::themeColor;
+      ImGui::EndDisabled();
     }
 
     // The tabs as shelves: rows of tab buttons that wrap at the panel's width, so each one is
@@ -225,7 +244,7 @@ namespace remix::ui {
       contents("Tab contents", [&] {
         if (i == int(Tab::Profiles)) {
           drawProfiles(profiles, profileUi);
-          drawPanelColors(panel);
+          drawAppearance(panel, draft.uiTheme);
         } else if (i == int(Tab::Plugin)) {
           // The runtime's settings that are the game's, then the plugin's own.
           drawTab(user, i, draft);

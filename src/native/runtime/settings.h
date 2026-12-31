@@ -153,6 +153,9 @@ namespace remix::config {
     // Diagnostics (and GetGpuPassTimingsEXT). Off by default; off records no
     // additional queries.
     bool gpuPassTimers = false;
+    // The panel's theme where the user chose none (ui/themes.h): how a game
+    // brings its own. Any name is taken; one no theme has shows the default.
+    std::string uiTheme;
     // The host's screen-space passes with its own shaders
     // (remixapi_SubmitHostPassesEXT): off, submissions are dropped and the
     // frame is composed as without them. Experimental, so off by default.
