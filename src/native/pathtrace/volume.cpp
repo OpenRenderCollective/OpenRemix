@@ -16,6 +16,7 @@ namespace remix {
     // Flow's smoke takes its light from the same cells as LIT sprites, but
     // only from those it is in.
     const bool flowSmoke = frame.flowConfig[0] != 0, litOverlays = litSprites || flowSmoke;
+    ++v.frames;
     overlay.volumeCells = VK_NULL_HANDLE;
     frame.volumeGrid = 0;
     std::fill_n(frame.volumeConfig, 4, 0u);
@@ -92,6 +93,11 @@ namespace remix {
       if (!allocateIn(cellBuffer, size, valid, bytes))
         return false;
       // A buffer just allocated is empty (allocateIn clears `valid`).
+      // (Those for overlays wait for some: what they held before a pause is old.)
+      if (overlaysOnly && v.overlaysAt + 1 != v.frames)
+        valid = false;
+      if (overlaysOnly)
+        v.overlaysAt = v.frames;
       const bool reset = !valid || v.cellsPerSide != cells || v.levels != levels || v.cellUnits != cellUnits;
       v.cellsPerSide = cells;
       v.levels = levels;
@@ -113,7 +119,13 @@ namespace remix {
       target.volumeFrame[0] = v.counter++;
       target.volumeFrame[1] = overlaysOnly ? 8u : std::clamp(options.volumetricHistory, 1u, 256u);
       target.volumeFrame[2] = std::clamp(options.volumetricSteps, 1u, 64u);
-      target.volumeFrame[3] = reset;
+      // 1: nothing they hold is kept; 2: another sun or sky (they average
+      // seconds of it, and smoke stayed as dark as before NUMOS's sun rose).
+      const trace::VolumeLight light(frame.direction, frame.radiance, frame.skyRadiance);
+      const bool relit = overlaysOnly && light.differs(v.light);
+      if (reset || relit || !overlaysOnly)
+        v.light = light;
+      target.volumeFrame[3] = reset ? 1 : relit ? 2 : 0;
       target.volumeParams[0] = cellUnits;
       target.volumeParams[1] = reachMeters / options.sceneScale;
       target.volumeParams[2] = std::max(options.volumetricScattering, 0.f);

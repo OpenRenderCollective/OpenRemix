@@ -32,6 +32,7 @@ namespace remix::physics {
     // How much less the gas glows for each unit of fuel still in it (e^-x): the
     // flame is the sheet where it burns, not a solid lump.
     float fuelDarkening = .5f;
+    float burst = 1;             // how broken up a new blast is: 0 smooth balls
     float turbulenceSmoke = .5f; // its share where there is smoke but no heat
     float expansion = 6.f;       // the fireball's outward push per unit energy
     float smokePerBurn = 3.f;    // smoke made by burning fuel

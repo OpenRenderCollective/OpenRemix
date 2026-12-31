@@ -436,14 +436,14 @@ void volumeUpdate(uint index) {
   // A cell that was outside last frame's window holds another place's light:
   // it starts from the next level's value there, or empty.
   ivec3 previous=volumeOrigin(frame.volumePrevious.xyz,level);
-  bool entered=frame.volumeFrame.w!=0u||any(lessThan(cell,previous))||any(greaterThanEqual(cell,previous+int(n)));
+  bool entered=frame.volumeFrame.w==1u||any(lessThan(cell,previous))||any(greaterThanEqual(cell,previous+int(n)));
   // Cells lit for sprites and smoke (volumeConfig.x bit 1) never start from the
   // open sky's light beyond the grids: indoors that made squares of smoke glow
   // in the dark. Those for the smoke alone (bit 3) stay empty until it comes.
   bool overlays=(frame.volumeConfig.x&2u)!=0u,forSmoke=(frame.volumeConfig.x&8u)!=0u;
   if(entered) {
     stored=storedSky=vec4(0);
-    if(frame.volumeFrame.w==0u&&!forSmoke&&!(overlays&&level+1==levels)) {
+    if(frame.volumeFrame.w!=1u&&!forSmoke&&!(overlays&&level+1==levels)) {
       vec3 centre=(vec3(cell)+.5)*size;
       ivec3 outerOrigin=volumeOrigin(frame.volumeEye.xyz,level+1);
       vec4 outer=level+1<levels?volumeFetch(level+1,centre,outerOrigin):vec4(volumeFar().rgb,volumeFar().w>0?1.:0.);
@@ -454,6 +454,8 @@ void volumeUpdate(uint index) {
     }
   }
   bool due=(hash(index)+frame.volumeFrame.x)%max(frame.volumeConfig.w,1u)==0u;
+  // The sun or the sky is another: what the cells hold counts for one sample.
+  if(frame.volumeFrame.w==2u){stored.w=min(stored.w,1);storedSky.w=min(storedSky.w,1);}
   // Whether the smoke is about here: in the cell, or in one beside it, which
   // its samples interpolate.
   bool within=false;
@@ -465,11 +467,13 @@ void volumeUpdate(uint index) {
   // (New smoke does not wait its turn.)
   due=due||(within&&stored.w<=1);
   if(!due) {
-    if(entered){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
+    if(entered||frame.volumeFrame.w==2u){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
     return;
   }
   if(forSmoke&&!within) {
-    if(entered){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
+    // (Nor do they keep their light once it has gone: the next smoke here, and
+    // what its walls reflect, had that of another hour.)
+    cells.data[index]=cells.data[skyFirst+index]=vec4(0);
     return;
   }
   uint state=hash(index^hash(frame.volumeFrame.x^0x766f6c75u));

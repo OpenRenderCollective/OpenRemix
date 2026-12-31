@@ -164,5 +164,19 @@ int main() {
                 approximately(windCells[1], float(std::fmod(1e6 / 16, 512.))) && approximately(windCells[3], .25f),
             "Wrapping changes nothing within a noise");
   }
+  {
+    // The light that cells were lit by, and another.
+    const float down[4] = {0, 0, -1, 0}, aside[4] = {.5f, 0, -.866f, 0}, near_[4] = {.05f, 0, -.9987f, 0};
+    const float day[4] = {3, 3, 3, 1}, later[4] = {2.6f, 2.5f, 2.3f, 1}, night[4] = {}, game[4] = {1, 1, 1, 1};
+    const float map[4] = {1, 1, 1, 7}, other[4] = {1, 1, 1, 9}, flat[4] = {1, 1, 1, 0};
+    const VolumeLight lit(down, day, map);
+    require(!lit.differs(lit) && !lit.differs(VolumeLight(near_, later, other)), "A day going by relit the cells");
+    require(lit.differs(VolumeLight(aside, day, map)), "A sun elsewhere left the cells as they were");
+    require(lit.differs(VolumeLight(down, game, map)) && lit.differs(VolumeLight(down, night, map)),
+            "Another sun left the cells as they were");
+    require(lit.differs(VolumeLight(down, day, flat)), "Another sky left the cells as they were");
+    require(VolumeLight().differs(lit) && !VolumeLight(down, night, night).differs(VolumeLight(aside, night, night)),
+            "The dark's direction is none");
+  }
   return 0;
 }
