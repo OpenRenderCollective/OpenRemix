@@ -995,7 +995,7 @@ namespace remix {
       std::vector<trace::InstanceInput> statics; // the static set's bodies
       std::vector<trace::CausticBody> bodies;
       std::vector<trace::CausticCaster> casters;
-      trace::CausticSides sides;
+      trace::CausticDetails details;
       std::vector<uint8_t> upload; // the frame's header and casters
       uint32_t rays = 0, pixels[2] = {};
       uint64_t staticGeneration = 0;

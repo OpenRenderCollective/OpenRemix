@@ -13,8 +13,8 @@ const uint causticRefracts=2048u,causticReflects=0x80000000u;
 struct CausticCaster {
   vec4 center; // its bounding sphere
   vec4 area;   // the tile of the window its rays start over, from the window's centre: corner, size
-  uvec4 rays;  // the first one's index, across, down; the colour they stand for (3: all), 4 those it reflects, 8 where it first meets them
-  uvec4 range; // first surface, surfaces, the tile's own number
+  uvec4 rays;  // the first one's index, how many a side, log2 of their spacing (float bits), what they do (caustics_policy.h causticMirrored...)
+  uvec4 range; // first surface, surfaces, the tile's own number, detail (float bits: causticSpacing)
 };
 layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer CausticCasters { CausticCaster data[]; };
 layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer CausticFrame {
@@ -22,13 +22,14 @@ layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Causti
   vec4 u,v;      // across the sun's light; w: the window's centre along them
   vec4 window;   // a metre, its half side, dispersion, a pixel's size over the camera's w
   uint64_t casters,landings,receivers,light;
-  uint64_t cells; // CausticCells, for mirrors
+  uint64_t cells,reserved; // CausticCells, for mirrors
+  vec4 planes[5]; // of the view, facing in
 };
 layout(buffer_reference,std430,buffer_reference_align=4) buffer CausticLight { uint data[]; }; // a pixel: red, green, blue, fixed point
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticReceivers { uvec4 data[]; }; // position (x all ones: none), normal (its lowest bit: not on the pixel's line of sight)
-// The light is gathered in pictures of falling size, the view's and of a half, a
-// quarter and an eighth of its sides, by how wide a landing is (causticMerge).
-const uint causticLevels=4u;
+// The light is gathered in pictures each half the size of the one before, from
+// the view's, by how wide a landing is (causticMerge).
+const uint causticLevels=8u;
 uint causticLevelSide(uint level) { return 1u<<level; }
 uvec2 causticLevelSize(uint level) { return (frame.target.xy+causticLevelSide(level)-1u)/causticLevelSide(level); }
 uint causticTexel(uint level,uvec2 texel) {
@@ -44,9 +45,9 @@ uvec4 causticReceiver(CausticFrame c,uint level,uvec2 texel) {
 const float causticLightUnit=2048;
 // The same light by place, for the pixels that see it in a mirror or through
 // water or glass, to which no landing can be projected: squares of a surface
-// three to six pixels wide as the camera sees them straight, and two sizes up
-// for wide landings, in a hash table of this frame alone. After the last: whether
-// any pixel looks there, and the sizes that hold any light (bits).
+// three to six pixels wide as the camera sees them straight, and up to four
+// sizes more for wide landings, in a hash table of this frame alone. After the last: whether
+// any pixel looks there, the sizes and the smaller pictures that hold any light (bits).
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticCells { uvec4 data[]; }; // key (0: free), light in fixed point
 const uint causticCellCount=1u<<20;
 uint causticHash(uint x) { x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;return x^(x>>16); }

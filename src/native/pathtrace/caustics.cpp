@@ -12,8 +12,9 @@ namespace remix {
       float u[4], v[4];
       float window[4]; // a metre, half, dispersion, a pixel's size over the camera's w
       uint64_t casters = 0, landings = 0, receivers = 0, light = 0, cells = 0, reserved = 0;
+      float planes[5][4]; // of the view, facing in
     };
-    static_assert(sizeof(Header) == 112);
+    static_assert(sizeof(Header) == 192);
     constexpr VkDeviceSize landingBytes = 48;
     constexpr uint32_t splatVisits = 192;
     constexpr VkDeviceSize cellBytes = (VkDeviceSize(16) << 20) + 16; // caustics.glsl causticCellCount, and one
@@ -68,26 +69,15 @@ namespace remix {
       c.pending = !c.pipelineFailed; // (until then glass passes the sun as any sheet does)
       return;
     }
-    const auto at = [&](float x, float y) { // the way the camera sees that place of the view
-      const auto &m = frame.inverseCameraRelative;
-      std::array<float, 3> p{};
-      const float w = m[3] * x + m[7] * y + m[11] + m[15];
-      for (int k = 0; k < 3; ++k)
-        p[k] = (m[k] * x + m[4 + k] * y + m[8 + k] + m[12 + k]) / w;
-      const float length = std::hypot(p[0], p[1], p[2]);
-      for (float &k : p)
-        k /= std::max(length, 1e-20f);
-      return p;
-    };
-    const auto forward = at(0, 0);
+    // What a pixel spans.
     const auto &view = frame.camera;
     const float pixel = 2 / (float(extent.height) * std::max(std::hypot(view[1], view[5], view[9]), 1e-20f));
-    trace::CausticWindow window(d, frame.eye, forward.data(), 1 / options.sceneScale);
+    trace::CausticWindow window(d, frame.eye, 1 / options.sceneScale);
     window.view(&frame.camera[0]);
     const uint32_t budget = trace::causticRays(options.causticsQuality);
     const float dispersion = std::clamp(options.causticsDispersion, 0.f, 1.f);
     c.rays =
-        trace::causticCasters(c.bodies, window, budget, dispersion > 0, options.causticsMirrors, c.casters, c.sides);
+        trace::causticCasters(c.bodies, window, budget, dispersion > 0, options.causticsMirrors, c.casters, c.details);
     if (!c.rays)
       return;
     const auto need = [&](std::unique_ptr<Buffer> &held, VkDeviceSize bytes) {
@@ -101,10 +91,10 @@ namespace remix {
     const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
     try {
       need(c.frame, sizeof(Header) + trace::causticCasterLimit * sizeof(trace::CausticCaster));
-      need(c.landings, VkDeviceSize(std::max(c.rays, budget + budget / 2)) * landingBytes);
+      need(c.landings, VkDeviceSize(std::max(c.rays, budget * 2)) * landingBytes);
       need(c.receivers, pixels * 16);
       VkDeviceSize texels = 0; // of the view's picture and the smaller ones (caustics.glsl causticLevels)
-      for (uint32_t level = 0; level < 4; ++level) {
+      for (uint32_t level = 0; level < 8; ++level) {
         const uint32_t past = (1u << level) - 1;
         texels += VkDeviceSize((extent.width + past) >> level) * ((extent.height + past) >> level);
       }
@@ -129,6 +119,8 @@ namespace remix {
     header.window[1] = window.reach;
     header.window[2] = dispersion;
     header.window[3] = pixel;
+    for (size_t i = 0; i < 5; ++i)
+      std::copy(window.planes[i].begin(), window.planes[i].end(), header.planes[i]);
     header.casters = c.frame->address + sizeof(Header);
     header.landings = c.landings->address;
     header.receivers = c.receivers->address;

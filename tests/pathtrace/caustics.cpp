@@ -655,7 +655,7 @@ int main(int argc, char **argv) {
         for (int x = 0; x < width; ++x) {
           const float u = (float(x) + .5f) / width * 2 - 1, v = (float(y) + .5f) / height * 2 - 1;
           const float across = std::hypot(u, v);
-          if (across < .55f || across > .95f)
+          if (across < .55f) // (its corners are at 1.4)
             continue;
           const float light = ballLight(across);
           const float got = image[size_t(y) * width + x][1] / lit - 1;

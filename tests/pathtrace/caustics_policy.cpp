@@ -3,6 +3,7 @@
 #include "scene/caustic_body.h"
 
 #include <cstdio>
+#include <cstring>
 #include <set>
 #include <stdexcept>
 
@@ -102,22 +103,22 @@ int main() try {
 
   // Where the rays start. The sun straight down, the eye at the origin looking along x.
   using trace::InstanceInput;
-  const float down[3] = {0, 0, -1}, eye[3] = {}, ahead[3] = {1, 0, 0};
-  const trace::CausticWindow window(down, eye, ahead, 1);
-  trace::CausticSides sides;
+  const float down[3] = {0, 0, -1}, eye[3] = {};
+  const trace::CausticWindow window(down, eye, 1);
+  trace::CausticDetails details;
   std::vector<trace::CausticCaster> casters;
   const auto share = [&](const std::vector<InstanceInput> &inputs, bool parted, bool reflected,
                          const trace::CausticWindow &from) {
     std::vector<trace::CausticBody> bodies;
     for (const auto &in : inputs)
       bodies.push_back(trace::causticBounds(in));
-    return trace::causticCasters(bodies, from, trace::causticRays(1), parted, reflected, casters, sides);
+    return trace::causticCasters(bodies, from, trace::causticRays(1), parted, reflected, casters, details);
   };
   const auto count = [&](uint64_t id) {
     uint32_t rays = 0;
     for (const auto &c : casters)
       if (c.range[0] == id * 10)
-        rays += c.rays[1] * c.rays[2];
+        rays += c.rays[1] * c.rays[1];
     return rays;
   };
   std::vector<InstanceInput> inputs;
@@ -126,21 +127,22 @@ int main() try {
   uint32_t rays = share(inputs, false, true, window);
   for (uint64_t i = 1; i <= 300; ++i)
     require(count(i) >= 32, "A body among many is left out");
-  require(rays <= trace::causticRays(1) * 3 / 2, "More rays than there is room for");
+  require(rays <= trace::causticRays(1) * 2, "More rays than there is room for");
   uint32_t next = 0;
   for (const auto &c : casters) {
-    require(c.rays[0] == next && c.rays[1] >= 4 && c.rays[2] >= 4, "The bodies' rays do not follow one another");
-    next += c.rays[1] * c.rays[2];
+    require(c.rays[0] == next && c.rays[1] >= 8, "The bodies' rays do not follow one another");
+    next += c.rays[1] * c.rays[1];
   }
   require(next == rays, "Rays without a body");
   // Its rays do not depend on which bodies come before it.
   const uint32_t alone = count(7);
   std::reverse(inputs.begin(), inputs.end());
+  details.clear();
   share(inputs, false, true, window);
   require(count(7) == alone, "A body's rays depend on its place in the list");
   // A pool leaves a bottle enough.
   inputs = {body(1, 4, .05f), body(2, 10, 20)};
-  sides.clear();
+  details.clear();
   share(inputs, false, true, window);
   require(count(1) >= 256 && count(2) > 60000, "A pool takes the bottle's rays");
   // Kinds: colours apart, reflections off, metal.
@@ -152,8 +154,13 @@ int main() try {
   };
   inputs = {body(1, 4)};
   share(inputs, true, true, window);
-  require(kinds() == (1u << 0 | 1u << 1 | 1u << 2 | 1u << 7),
-          "The colours and the reflection have no grids of their own");
+  require(kinds() == (1u << 0 | 1u << 1 | 1u << 2 | 1u << 15 | 1u << 20 | 1u << 21 | 1u << 22),
+          "The colours and the reflections have no grids of their own");
+  std::set<std::array<float, 3>> red, blue;
+  for (const auto &c : casters)
+    if (c.rays[3] == 0 || c.rays[3] == 2)
+      (c.rays[3] ? blue : red).insert({c.area[0], c.area[1], c.area[2]});
+  require(red == blue, "The colours do not start at the same places");
   share(inputs, false, false, window);
   require(kinds() == 1u << 3, "Reflections are traced while off");
   inputs[0].causticKinds = InstanceInput::causticReflects | InstanceInput::causticOnce;
@@ -163,53 +170,114 @@ int main() try {
   require(share(inputs, false, true, window) == 0 && casters.empty(), "A body outside the window has rays");
 
   // A lake: most rays go where its light lands in view, 45 degrees to each side of x, ...
-  InstanceInput lake = body(3, 0, 30);
+  InstanceInput lake = body(3, 0, 42.5f);
   lake.causticBounds = {-30, -30, -2, 30, 30, -2};
   inputs = {lake};
   const float clip[16] = {0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
   auto facing = window;
   facing.view(clip);
-  sides.clear();
+  details.clear();
   share(inputs, false, false, facing);
+  const auto level = [](const trace::CausticCaster &c) {
+    float power;
+    std::memcpy(&power, &c.rays[2], 4);
+    return power;
+  };
+  // ... each place has rays of both spacings around the one due there (or a
+  // hole would show), ...
+  const auto covered = [&](const trace::CausticWindow &from) {
+    float detail;
+    std::memcpy(&detail, &casters.front().range[3], 4);
+    for (int i = 0; i < 4000; ++i) {
+      const std::array<float, 3> p{-29.0137f + 58.f * float(i % 63) / 62, -29.0171f + 58.f * float(i / 63) / 63, -2};
+      const float away = std::hypot(p[0] - from.eye[0], p[1] - from.eye[1], p[2] - from.eye[2]);
+      const float due = std::max(std::log2(detail * std::hypot(away, trace::causticNear)) +
+                                     2.5f * std::clamp(trace::causticHidden(from, p, false), 0.f, 1.f),
+                                 std::log2(.0015f));
+      double at[2] = {-from.center[0], -from.center[1]};
+      for (size_t k = 0; k < 3; ++k)
+        at[0] += double(p[k]) * from.u[k], at[1] += double(p[k]) * from.v[k];
+      float sum = 0;
+      for (const auto &c : casters)
+        if (at[0] >= c.area[0] && at[0] < c.area[0] + c.area[2] && at[1] >= c.area[1] && at[1] < c.area[1] + c.area[3])
+          sum += std::max(1 - std::abs(due - level(c)), 0.f);
+      if (std::abs(sum - 1) >= .01f)
+        std::fprintf(stderr, "at %.1f %.1f: due 2^%.2f, sum %.3f, detail %.5f\n", p[0], p[1], due, sum, detail);
+      require(std::abs(sum - 1) < .01f, "The two spacings do not add up to all the light");
+    }
+  };
+  covered(facing);
+  double worth = 0, traced = 0; // rays with a share, of all of them
+  const auto useful = [&](const trace::CausticWindow &from) {
+    float detail;
+    std::memcpy(&detail, &casters.front().range[3], 4);
+    for (const auto &c : casters)
+      for (int i = 0; i < 64; ++i) {
+        const double q[2] = {c.area[0] + from.center[0] + c.area[2] * (i % 8 + .5) / 8,
+                             c.area[1] + from.center[1] + c.area[3] * (i / 8 + .5) / 8};
+        std::array<float, 3> p{0, 0, -2};
+        for (size_t k = 0; k < 2; ++k)
+          p[k] = float(q[0] * from.u[k] + q[1] * from.v[k]);
+        const float away = std::hypot(p[0] - from.eye[0], p[1] - from.eye[1], p[2] - from.eye[2]);
+        const float due = std::log2(detail * std::hypot(away, trace::causticNear)) +
+                          2.5f * std::clamp(trace::causticHidden(from, p, false), 0.f, 1.f);
+        traced += c.rays[1] * c.rays[1];
+        worth += std::abs(due - level(c)) < 1 ? c.rays[1] * c.rays[1] : 0;
+      }
+  };
   double seen = 0, all = 0;
-  // ... and stay where they are in the world while the camera moves on.
+  // ... and they stay where they are in the world while the camera moves on.
   using Place = std::array<double, 3>;
   const auto places = [&](const trace::CausticWindow &from) {
     std::set<Place> found;
     for (const auto &c : casters)
-      if (c.rays[1] > 8)
-        found.insert({std::round((c.area[0] + from.center[0]) * 1024), std::round((c.area[1] + from.center[1]) * 1024),
-                      double(c.rays[1])});
+      found.insert({std::round((c.area[0] + from.center[0]) * 1024), std::round((c.area[1] + from.center[1]) * 1024),
+                    double(level(c))});
     return found;
   };
   for (const auto &c : casters) {
     const double u = c.area[0] + .5 * c.area[2] + facing.center[0], v = c.area[1] + .5 * c.area[3] + facing.center[1];
     const double x = u * facing.u[0] + v * facing.v[0];
-    all += c.rays[1] * c.rays[2];
-    seen += x > -1 ? c.rays[1] * c.rays[2] : 0;
+    all += c.rays[1] * c.rays[1];
+    seen += x > -3 ? c.rays[1] * c.rays[1] : 0;
   }
-  require(seen > .9 * all, "A lake's rays go where nobody looks");
+  // They settle near what is due, and then change no more.
+  for (int i = 0; i < 300; ++i)
+    rays = share(inputs, false, false, facing);
+  useful(facing);
+  require(worth > .5 * traced, "Most rays have no share of the light");
+  const auto settled = details;
+  share(inputs, false, false, facing);
+  require(settled == details, "The spacing never settles");
+  const float due = .75f * float(trace::causticRays(1));
+  require(float(rays) > .7f * due && float(rays) < 1.4f * due, "The rays settle far from what is due");
   auto before = places(facing);
   require(before.size() > 20, "A lake is not cut into tiles");
   double kept = 0, total = 0;
+  float fastest = 0;
   for (int step = 1; step <= 40; ++step) {
     const float moved[3] = {.02f * float(step), .01f * float(step), 0};
-    trace::CausticWindow there(down, moved, ahead, 1);
+    trace::CausticWindow there(down, moved, 1);
     float shifted[16];
     std::copy_n(clip, 16, shifted);
     shifted[15] = -moved[0]; // w = x - the eye's
     shifted[12] = -moved[1];
     there.view(shifted);
+    const float was = details.begin()->second;
     share(inputs, false, false, there);
+    fastest = std::max(fastest, std::abs(std::log2(details.begin()->second / was)));
+    covered(there);
     const auto now = places(there);
     for (const auto &place : now)
       kept += before.count(place);
     total += double(now.size());
     before = now;
   }
-  std::printf("lake: %.3f of the rays in front, %.3f of the tiles stay from frame to frame\n", seen / all,
-              kept / total);
+  std::printf("lake: %u rays, %.3f in front, %.3f of the tiles stay from frame to frame, spacing by %.3f at most\n",
+              rays, seen / all, kept / total, fastest);
+  require(seen > .85 * all, "A lake's rays go where nobody looks");
   require(kept > .95 * total, "The rays move with the camera");
+  require(fastest < .04f, "The spacing changes at once");
   std::puts("Caustic rays passed");
   return 0;
 } catch (const std::exception &error) {
