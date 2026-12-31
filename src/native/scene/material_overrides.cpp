@@ -27,7 +27,6 @@ namespace remix::scene {
       m->transmittanceDistance = 0.f;
       m->thinWallThickness = 0.f;
       m->fogBody = false;
-      m->caustics = false;
       m->translucent = false;
       m->forceOpaque = !ov.overrideBlendType && !(ov.overrideOpacity && ov.opacity < 1.f);
     } else if (ov.surfaceMode == MaterialOverride::SurfaceMode::Translucent) {
@@ -52,6 +51,7 @@ namespace remix::scene {
     }
 
     // --- Transmissive / glass / water parameters ---
+    m->causticBody = !ov.overrideCaustics || ov.caustics;
     if (m->transmission) {
       if (ov.overrideRefractiveIndex)
         m->refractiveIndex = clampFinite(ov.refractiveIndex, 1.f, 4.f, 1.5f);
@@ -87,8 +87,6 @@ namespace remix::scene {
         m->fogBody = false;
       }
 
-      m->caustics = ov.overrideCaustics ? (ov.caustics && m->normalTexture) : (m->translucent && m->normalTexture);
-      m->causticBody = !ov.overrideCaustics || ov.caustics;
     } else {
       // --- Opaque / blended albedo, opacity, alpha test & blend mode ---
       const float scale = clampFinite(ov.albedoScale, 0.f, 16.f, 1.f);

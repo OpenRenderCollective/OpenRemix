@@ -670,7 +670,6 @@ namespace remix {
                 merged->roughness = .04f;
                 merged->metallic = 0;
               }
-              merged->caustics = merged->translucent && merged->normalTexture;
               merged->emissionCache.clear();
               merged->retired = false;
               merged->streamUse = mod->streamUse;

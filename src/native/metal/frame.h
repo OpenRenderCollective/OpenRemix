@@ -151,7 +151,7 @@ namespace remix::metal::trace {
     uint64_t indirectFallback = 0; // Vulkan fast-path indirect fallback list (0 here)
     uint32_t indirectFallbackPad[2] = {};
     uint64_t causticMap = 0;
-    uint32_t causticSuns = 0, causticLenses = 0; // the sun's caustic maps (Vulkan only; 0 here)
+    uint32_t causticPad[2] = {}; // traced caustics (Vulkan only; 0 here)
   };
   static_assert(offsetof(Frame, volumeShafts) == 3456 && offsetof(Frame, volumeShaftConfig) == 3456 + 32 * 80 &&
                 offsetof(Frame, reliefConfig) == 6096 && offsetof(Frame, indirectFallback) == 6160 && offsetof(Frame, causticMap) == 6176);

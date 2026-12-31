@@ -194,9 +194,7 @@ namespace remix::trace::detail {
     float restirParams[4] =
         {}; // spatial radius (pixels), emitter count, boiling filter strength, contact gap (world units)
     uint64_t regirRead = 0, regirWrite = 0, regirSlots = 0;
-    // Caustics (visibility.glsl causticTint): strength (8 bits) and contrast
-    // (8 bits, in 32nds), then the half float focus depth in world units
-    // (bits 16-31); 0 off.
+    // Caustics: how bright (16 bits, in 4096ths).
     uint64_t caustics = 0;
     uint32_t regirConfig[4] = {}; // cell capacity, slots per cell, cells per world unit (float bits), active
     // lightCookies: each light cookie slot's texture in this frame's table + 1.
@@ -341,10 +339,9 @@ namespace remix::trace::detail {
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
     uint32_t indirectFallbackPad[2] = {};
-    // The sun's caustic maps (caustics.cpp, caustics.glsl CausticMap; 0: none).
+    // This frame's traced light of the sun (caustics.cpp, caustics.glsl CausticFrame; 0: none).
     uint64_t causticMap = 0;
-    // Its tiles with a sun map (metal bodies from bit 16 on), the glass that bends lamps' light (bits).
-    uint32_t causticSuns = 0, causticLenses = 0;
+    uint32_t causticPad[2] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
@@ -991,24 +988,21 @@ namespace remix {
       bool valid = false, active = false, pipelineFailed = false;
     } regir;
     void configureRegir(Frame &frame, const TraceOptions &options);
-    // The sun's light through glass bodies (caustics.cpp, caustics.glsl).
+    // The sun's light through and off glass, water and metal (caustics.cpp, caustics.glsl).
     struct Caustics {
-      VkPipeline trace = VK_NULL_HANDLE, resolve = VK_NULL_HANDLE;
-      std::unique_ptr<Buffer> map, sums;
-      std::array<trace::CausticTile, trace::CausticTile::total> tiles; // glass bodies', then metal ones'
+      VkPipeline trace = VK_NULL_HANDLE, receive = VK_NULL_HANDLE, splat = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> frame, landings, receivers, light;
       std::vector<trace::InstanceInput> statics; // the static set's bodies
-      std::vector<trace::CausticCandidate> candidates, mirrors;
-      std::vector<uint32_t> work; // the tiles traced this frame
-      uint32_t grid = 0;          // and their rays a side
-      std::vector<uint8_t> header;
-      float sun[3] = {};
-      uint64_t staticGeneration = 0, frames = 0;
-      // Still filling: its pipelines compile, or a tile's history is short. A
-      // view that stands still is drawn until then.
-      bool pending = false;
+      std::vector<trace::CausticBody> bodies;
+      std::vector<trace::CausticCaster> casters;
+      std::vector<uint8_t> upload; // the frame's header and casters
+      uint32_t rays = 0, pixels[2] = {};
+      uint64_t staticGeneration = 0;
+      bool pending = false; // its pipelines compile: a view that stands still is drawn until then
       bool pipelineFailed = false;
     } caustics;
-    void configureCaustics(Frame &frame, const TraceOptions &options);
+    void configureCaustics(Frame &frame, const TraceOptions &options, VkExtent2D extent);
+    void recordCausticLight(VkCommandBuffer command);
     void recordCaustics(VkCommandBuffer command);
     // OpenXR eye visibility (xr_eyes.cpp): a camera ray per eye pixel after
     // the cache's update, for the eye resolve's disocclusions.

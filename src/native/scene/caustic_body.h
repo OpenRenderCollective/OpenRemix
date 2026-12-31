@@ -8,11 +8,10 @@ namespace remix::scene {
   // Sheet: a single layer (or one drawn from both sides) that bends nothing and
   // only reflects. A pane is flat, of either kind; it bends no light together.
   // Radius: the farthest vertex from the centre of its bounds, in mesh units (0:
-  // no body). Round: how much it is a ball (1), by how its faces look out from
-  // that centre (0: a box).
+  // no body).
   struct CausticBody {
     bool solid = false, pane = false;
-    float radius = 0, round = 0;
+    float radius = 0;
     bool focuses() const { return solid && !pane && radius > 0; }
   };
   // Worked out at the first use of the (immutable) surface and kept with it;

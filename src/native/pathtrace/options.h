@@ -581,25 +581,16 @@ namespace remix {
     // its first hit is not the partner portal.
     float rayPortalExitOffset = .25f;
     bool waterIndirectReuse = true;
-    // Caustics: light through translucent surfaces with normal maps (water,
-    // bumpy glass) focused by their waves or bumps. Strength scales the
-    // bending (.4: as the material bends it); contrast raises the result to a
-    // power (past 1, brighter lines and darker gaps).
+    // Caustics (caustics.cpp): the sun's light that glass and water bend and
+    // smooth metal and glass reflect, by rays traced from the sun each frame.
+    // Brightness 1: as it is. Quality 0-2: how many rays. Mirrors: reflected
+    // light too. Dispersion spreads the light's colours (0: only materials that
+    // disperse; 1: far more than any glass).
     bool caustics = true;
-    float causticsStrength = .4f, causticsContrast = 1;
-    // Caustics fade in over this depth (meters, see sceneScale) behind the
-    // surface: shallow water and thin glass have none, as light has not yet
-    // been focused. 0: at once.
-    float causticsDepth = .5f;
-    // Caustics of closed glass bodies, by their shape (caustics.cpp). Quality
-    // 0-2: how many bodies, and the rays that fill their sun maps. Lamps: they
-    // bend local lights too. Dispersion spreads the light's colours (0: only
-    // materials that disperse; 1: far more than any glass).
+    float causticsBrightness = 1;
     uint32_t causticsQuality = 1;
-    bool causticsLamps = true;
-    float causticsDispersion = 0;
-    // Smooth metal and glass bodies reflect the sun onto what is around them.
     bool causticsMirrors = true;
+    float causticsDispersion = 0;
     // Thin-film iridescence of materials that have it (remixapi_MaterialIridescenceEXT).
     bool iridescence = true;
     // Subsurface scattering of materials that have it (remixapi_MaterialSubsurfaceEXT).

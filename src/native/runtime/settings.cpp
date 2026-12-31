@@ -514,11 +514,8 @@ namespace remix::config {
         TRACE(taa, 0, 1);
         TRACE(waterIndirectReuse, 0, 1);
         TRACE(caustics, 0, 1);
-        TRACE(causticsStrength, 0, 1);
-        TRACE(causticsContrast, 0, 7.96875);
-        TRACE(causticsDepth, 0, 100);
+        TRACE(causticsBrightness, 0, 4);
         TRACE(causticsQuality, 0, 2);
-        TRACE(causticsLamps, 0, 1);
         TRACE(causticsDispersion, 0, 1);
         TRACE(causticsMirrors, 0, 1);
         TRACE(iridescence, 0, 1);

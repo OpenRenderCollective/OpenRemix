@@ -4,170 +4,170 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <span>
 #include <vector>
 
-// The sun's caustic maps (caustics.cpp): which glass bodies get one of the
-// tiles, and how a tile lies across the sun's light.
+// The sun's light through and off glass, water and metal (caustics.cpp): where
+// the rays start this frame, and how many each body gets.
 namespace remix::trace {
-  // What a quality setting spends (rtx.native.pathtrace.causticsQuality): bodies
-  // that get a tile, tiles traced a frame, rays a side of a settled and of a
-  // changing one (whole groups of 64), tiles of all directions.
-  struct CausticBudget {
-    uint32_t bodies = 16, updates = 4, grid = 64, denseGrid = 256, mirrors = 8;
+  // As the shaders read it (caustics.glsl CausticCaster).
+  struct CausticCaster {
+    float center[4] = {};
+    float area[4] = {};     // corner and size in the window's angles
+    uint32_t rays[4] = {};  // first, across, down, colour | 4 reflected | 8 where first met
+    uint32_t range[4] = {}; // first surface, surfaces
   };
-  inline CausticBudget causticBudget(uint32_t quality) {
-    return quality == 0 ? CausticBudget{4, 2, 48, 160, 4} : quality == 1 ? CausticBudget{} : CausticBudget{16, 4, 96, 384, 8};
-  }
-  struct CausticTile {
-    static constexpr uint32_t limit = 16, updates = 4, size = 192;
-    // After the glass bodies' tiles come those of all directions from a body
-    // (caustics.glsl causticOctahedron), for the light it reflects and, of
-    // glass, what it bends past its first tile.
-    static constexpr uint32_t mirrorLimit = 8, mirrorSize = 512, total = limit + mirrorLimit;
-    // Frames a settled tile averages, and at most what one that changed keeps.
-    static constexpr uint32_t history = 64, changedHistory = 3;
-    // The tile's half side over the body's: focused light lands beside it too.
-    static constexpr float reach = 2;
-    bool used = false;
-    InstanceInput::Caustic kind = InstanceInput::Caustic::Refracts;
-    uint64_t id = 0, boundsRevision = 0, look = 0;
-    uint32_t sub = 0, first = 0, count = 0, samples = 0;
-    scene::Matrix model = scene::identity();
-    std::array<float, 3> center{};
-    float radius = 0, round = 0;
-    uint32_t traced = 0;  // updates so far
-    uint64_t updated = 0; // the frame its last update was in
+  static_assert(sizeof(CausticCaster) == 64);
+  // The rays start in a window across the light, around what the camera has in
+  // front of it: evenly over the angle atan(distance / closeUp), so they are dense
+  // close by and go `reach` to each side.
+  struct CausticWindow {
+    static constexpr float nearMetres = 4, halfMetres = 40, aheadMetres = 4;
+    std::array<float, 3> sun{}, u{}, v{};
+    float center[2] = {}, closeUp = 1, reach = 1;
+    float eye[3] = {}, ahead[3] = {};
+    // units: world units a metre.
+    CausticWindow(const float direction[3], const float from[3], const float forward[3], float units) {
+      const float length = std::hypot(direction[0], direction[1], direction[2]);
+      for (int c = 0; c < 3; ++c)
+        sun[c] = direction[c] / length, eye[c] = from[c], ahead[c] = forward[c];
+      const std::array<float, 3> axis =
+          std::abs(sun[2]) < .999f ? std::array<float, 3>{0, 0, 1} : std::array<float, 3>{0, 1, 0};
+      const auto cross = [](const std::array<float, 3> &a, const std::array<float, 3> &b) {
+        return std::array<float, 3>{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+      };
+      u = cross(axis, sun);
+      const float scale = 1 / std::hypot(u[0], u[1], u[2]);
+      for (float &x : u)
+        x *= scale;
+      v = cross(sun, u);
+      closeUp = nearMetres * units;
+      reach = halfMetres * units;
+      for (int c = 0; c < 3; ++c) {
+        const float at = eye[c] + ahead[c] * aheadMetres * units;
+        center[0] += at * u[c];
+        center[1] += at * v[c];
+      }
+    }
   };
-  struct CausticCandidate {
+  struct CausticBody {
     const InstanceInput *input = nullptr;
     std::array<float, 3> center{};
-    float radius = 0, round = 0, score = 0;
-    float weight = 1; // of its size, in the choice of bodies
+    float half[3][3] = {}; // its box, from the centre to the middle of each side
+    float radius = 0;      // of its bounding sphere
   };
-
   // The body's bounding sphere in the world; a zero radius if it has none.
-  inline CausticCandidate causticCandidate(const InstanceInput &input) {
-    CausticCandidate c{&input};
+  inline CausticBody causticBounds(const InstanceInput &input) {
+    CausticBody body{&input};
     const auto &m = input.model;
     const auto &b = input.causticBounds;
-    float scale = 0, least = 1e30f;
-    for (int r = 0; r < 3; ++r)
-      c.center[r] =
-          m[r] * .5f * (b[0] + b[3]) + m[4 + r] * .5f * (b[1] + b[4]) + m[8 + r] * .5f * (b[2] + b[5]) + m[12 + r];
+    float scale = 0;
     for (int k = 0; k < 3; ++k) {
-      const float axis = std::hypot(m[k * 4], m[k * 4 + 1], m[k * 4 + 2]);
-      scale = std::max(scale, axis);
-      least = std::min(least, axis);
+      body.center[k] =
+          m[k] * .5f * (b[0] + b[3]) + m[4 + k] * .5f * (b[1] + b[4]) + m[8 + k] * .5f * (b[2] + b[5]) + m[12 + k];
+      scale = std::max(scale, std::hypot(m[k * 4], m[k * 4 + 1], m[k * 4 + 2]));
+      for (int side = 0; side < 3; ++side)
+        body.half[side][k] = m[side * 4 + k] * .5f * (b[side + 3] - b[side]);
     }
-    c.radius = input.causticRadius * scale;
-    c.round = least > .95f * scale ? input.causticRound : 0; // (a stretched ball is none)
-    if (!std::isfinite(c.radius + c.center[0] + c.center[1] + c.center[2]))
-      c.radius = 0;
-    return c;
+    body.radius = input.causticRadius * scale;
+    if (!std::isfinite(body.radius + body.center[0] + body.center[1] + body.center[2]))
+      body.radius = 0;
+    return body;
   }
+  // Rays a frame by quality (rtx.native.pathtrace.causticsQuality).
+  constexpr uint32_t causticRays(uint32_t quality) {
+    return quality == 0 ? 1u << 17 : quality == 1 ? 3u << 17 : 1u << 20;
+  }
+  constexpr size_t causticCasterLimit = 2048;
 
-  // Gives the tiles to the bodies that look largest from the eye. A body with
-  // a tile keeps it against one that looks up to a quarter larger, and keeps
-  // the same tile, so its history stays its own. Lengths in world units.
-  inline void selectCausticTiles(std::vector<CausticCandidate> &candidates, const float eye[3], float largest,
-                                 float farthest, std::span<CausticTile> tiles, size_t limit = CausticTile::limit) {
-    limit = std::min(limit, tiles.size());
-    const auto holder = [&](const CausticCandidate &c) {
-      return std::find_if(tiles.begin(), tiles.end(),
-                          [&](const CausticTile &t) { return t.used && t.id == c.input->id && t.sub == c.input->sub; });
-    };
-    for (auto &c : candidates) {
-      const float distance = std::hypot(c.center[0] - eye[0], c.center[1] - eye[1], c.center[2] - eye[2]);
-      c.score = c.radius > 0 && c.radius <= largest && distance - c.radius <= farthest
-                    ? c.weight * c.radius / std::max(distance, c.radius)
-                    : 0;
-      if (c.score > 0 && holder(c) != tiles.end())
-        c.score *= 1.25f;
-    }
-    std::erase_if(candidates, [](const auto &c) { return !(c.score > 0); });
-    const auto before = [](const CausticCandidate &a, const CausticCandidate &b) {
-      return a.score != b.score           ? a.score > b.score
-             : a.input->id != b.input->id ? a.input->id < b.input->id
-                                          : a.input->sub < b.input->sub;
-    };
-    if (candidates.size() > limit) {
-      std::partial_sort(candidates.begin(), candidates.begin() + std::ptrdiff_t(limit), candidates.end(), before);
-      candidates.resize(limit);
-    }
-    std::vector<bool> kept(tiles.size());
-    std::vector<const CausticCandidate *> added;
-    const auto place = [](CausticTile &t, const CausticCandidate &c) {
-      const auto &in = *c.input;
-      const float moved = std::hypot(c.center[0] - t.center[0], c.center[1] - t.center[1], c.center[2] - t.center[2]);
-      if (!t.used || moved > c.radius)
-        t.samples = 0;
-      else if (t.model != in.model || t.boundsRevision != in.boundsRevision)
-        t.samples = std::min(t.samples, CausticTile::changedHistory);
-      t.used = true;
-      t.kind = in.caustic;
-      t.id = in.id;
-      t.sub = in.sub;
-      t.boundsRevision = in.boundsRevision;
-      t.model = in.model;
-      t.first = in.customIndex;
-      t.count = in.causticSurfaces;
-      t.center = c.center;
-      t.radius = c.radius;
-      t.round = c.round;
-    };
-    for (const auto &c : candidates) {
-      const auto held = holder(c);
-      if (held == tiles.end() || kept[size_t(held - tiles.begin())]) {
-        added.push_back(&c);
+  // Every body within the window gets its rays: in grids of their own those it
+  // bends (one for each colour where they part) and those it reflects. A
+  // body's part goes by the square root of its share of the window, so that a
+  // bottle beside a pool still has enough. No body is left out for another:
+  // more bodies mean fewer rays for each. Returns the rays used.
+  inline uint32_t causticCasters(const std::vector<CausticBody> &bodies, const CausticWindow &window, uint32_t budget,
+                                 bool parted, bool reflected, std::vector<CausticCaster> &casters) {
+    constexpr uint32_t least = 8, most = 1024;
+    casters.clear();
+    std::vector<float> weights;
+    const float edge = std::atan(window.reach / window.closeUp);
+    for (const auto &body : bodies) {
+      if (!(body.radius > 0))
         continue;
+      const auto &in = *body.input;
+      CausticCaster c;
+      float ahead = 0;
+      for (int k = 0; k < 3; ++k)
+        ahead += (body.center[k] - window.eye[k]) * window.ahead[k];
+      for (int k = 0; k < 2; ++k) {
+        const auto &axis = k ? window.v : window.u;
+        const float at =
+            body.center[0] * axis[0] + body.center[1] * axis[1] + body.center[2] * axis[2] - window.center[k];
+        float reach = 0; // of its box, or of its sphere where that is less
+        for (const auto &side : body.half)
+          reach += std::abs(side[0] * axis[0] + side[1] * axis[1] + side[2] * axis[2]);
+        reach = std::min(reach, body.radius) * 1.001f + 1e-4f * window.closeUp;
+        const float low = std::max(std::atan((at - reach) / window.closeUp), -edge);
+        const float high = std::min(std::atan((at + reach) / window.closeUp), edge);
+        c.area[k] = low;
+        c.area[2 + k] = high - low;
       }
-      kept[size_t(held - tiles.begin())] = true;
-      place(*held, c);
+      if (!(c.area[2] > 0 && c.area[3] > 0))
+        continue;
+      std::copy(body.center.begin(), body.center.end(), c.center);
+      c.center[3] = body.radius;
+      c.range[0] = in.customIndex;
+      c.range[1] = in.causticSurfaces;
+      // Behind the camera its light may still land in view, but seldom does.
+      const float weight = std::sqrt(c.area[2] * c.area[3]) * (ahead < -body.radius - window.closeUp ? .3f : 1.f);
+      const auto add = [&](uint32_t kind, float share) {
+        c.rays[3] = kind;
+        casters.push_back(c);
+        weights.push_back(weight * share);
+      };
+      if (in.causticKinds & InstanceInput::causticBends) {
+        if (parted)
+          for (uint32_t colour = 0; colour < 3; ++colour)
+            add(colour, .5f);
+        else
+          add(3, 1);
+      }
+      if (reflected && (in.causticKinds & InstanceInput::causticReflects))
+        add(3 | 4 | (in.causticKinds & InstanceInput::causticOnce ? 8 : 0),
+            in.causticKinds & InstanceInput::causticBends ? .5f : 1.f);
     }
-    for (size_t i = 0; i < tiles.size(); ++i)
-      if (!kept[i])
-        tiles[i] = {};
-    size_t next = 0;
-    for (const auto *c : added) {
-      while (tiles[next].used)
-        ++next;
-      place(tiles[next], *c);
+    if (casters.size() > causticCasterLimit) {
+      // (The smallest of more bodies than that are far or tiny.)
+      std::vector<size_t> order(casters.size());
+      for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+      std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return weights[a] > weights[b]; });
+      std::vector<CausticCaster> kept;
+      std::vector<float> keptWeights;
+      for (size_t i = 0; i < causticCasterLimit; ++i)
+        kept.push_back(casters[order[i]]), keptWeights.push_back(weights[order[i]]);
+      casters = std::move(kept);
+      weights = std::move(keptWeights);
     }
-  }
-
-  // The tiles traced this frame: those with the least history first, and of
-  // the settled ones only the one longest untouched (what they light may move).
-  inline std::vector<uint32_t> causticUpdates(std::span<const CausticTile> tiles,
-                                              const CausticBudget &budget = {}) {
-    std::vector<uint32_t> order;
-    for (uint32_t i = 0; i < tiles.size(); ++i)
-      if (tiles[i].used)
-        order.push_back(i);
-    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
-      const auto &x = tiles[a], &y = tiles[b];
-      return x.samples != y.samples ? x.samples < y.samples : x.updated != y.updated ? x.updated < y.updated : a < b;
-    });
-    size_t count = 0;
-    while (count < order.size() && count < budget.updates &&
-           (!count || tiles[order[count]].samples < CausticTile::history))
-      ++count;
-    order.resize(count);
-    return order;
-  }
-
-  // Rays a side for this frame's tiles (whole groups of 64). One with little
-  // history, as while its body moves, has few frames to average: too few rays
-  // would show as waves. So it traces a settled tile's whole history in four
-  // frames, and fewer as its history grows; tiles changing together share that.
-  inline uint32_t causticGrid(std::span<const CausticTile> tiles,
-                              const std::vector<uint32_t> &work, const CausticBudget &budget = {}) {
-    uint32_t samples = CausticTile::history;
-    for (const uint32_t i : work)
-      samples = std::min(samples, tiles[i].samples);
-    const uint32_t side = samples < 16 ? budget.denseGrid : samples < 32 ? budget.denseGrid / 2 : 0;
-    // Tiles of all directions spread their light over more texels.
-    const bool around = std::any_of(work.begin(), work.end(), [](uint32_t i) { return i >= CausticTile::limit; });
-    return std::max(around ? 2 * budget.grid : budget.grid, uint32_t(float(side) / std::sqrt(float(std::max<size_t>(work.size(), 1)))) / 8 * 8);
+    float total = 0;
+    for (const float w : weights)
+      total += w;
+    uint32_t first = 0;
+    const float free = float(budget) - float(casters.size()) * least * least * 2;
+    for (size_t i = 0; i < casters.size(); ++i) {
+      auto &c = casters[i];
+      const float count = std::max(free * weights[i] / total, float(least * least));
+      const float shape = std::sqrt(std::clamp(c.area[2] / c.area[3], 1.f / 16, 16.f));
+      const float side = std::sqrt(count);
+      // No closer than a millimetre and a half in the middle of the window: finer is no longer seen.
+      const auto across = [&](float part, float size) {
+        const float finest = size * CausticWindow::nearMetres / .0015f;
+        return uint32_t(std::clamp(std::min(part, finest), float(least), float(most)));
+      };
+      c.rays[0] = first;
+      c.rays[1] = across(side * shape, c.area[2]);
+      c.rays[2] = across(side / shape, c.area[3]);
+      first += c.rays[1] * c.rays[2];
+    }
+    return first;
   }
 } // namespace remix::trace

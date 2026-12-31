@@ -1,4 +1,4 @@
-// Which glass bodies the sun's caustic maps take, and which tiles are traced.
+// Which shapes bend the sun, and how its rays are shared out.
 #include "pathtrace/caustics_policy.h"
 #include "scene/caustic_body.h"
 
@@ -6,7 +6,6 @@
 #include <stdexcept>
 
 using namespace remix;
-using trace::CausticTile;
 
 namespace {
   void require(bool condition, const char *message) {
@@ -60,6 +59,9 @@ namespace {
     in.causticSurfaces = 1;
     in.causticBounds = {-1, -1, -1, 1, 1, 1};
     in.causticRadius = radius;
+    in.causticKinds = trace::InstanceInput::causticBends | trace::InstanceInput::causticReflects;
+    for (float &side : in.causticBounds)
+      side *= radius;
     in.model[12] = x;
     return in;
   }
@@ -93,74 +95,62 @@ int main() try {
   require(scene::causticBody(box(1, 1, 1)).focuses(), "A glass block is a body");
   require(scene::causticBody(box(1, 1, .02f)).pane && !scene::causticBody(box(1, 1, .02f)).focuses(),
           "A pane bends light");
-  require(scene::causticBody(ball).round > .97f && scene::causticBody(box(1, 1, 1)).round == 0,
-          "A ball is round, a block is not");
   auto copy = ball;
   copy.indices.resize(copy.indices.size() / 2);
   require(!scene::causticBody(copy).solid, "A copied surface kept the original's shape");
 
-  std::array<CausticTile, CausticTile::limit> tiles;
-  const float eye[3] = {};
-  std::vector<trace::InstanceInput> inputs;
-  for (uint64_t i = 1; i <= 20; ++i)
-    inputs.push_back(body(i, 10.f * float(i)));
-  inputs.push_back(body(50, 5, 100)); // too large
-  inputs.push_back(body(51, 5000));   // too far
-  auto select = [&] {
-    std::vector<trace::CausticCandidate> candidates;
+  // Where the rays start. The sun straight down, the eye at the origin looking along x.
+  using trace::InstanceInput;
+  const float down[3] = {0, 0, -1}, eye[3] = {}, ahead[3] = {1, 0, 0};
+  const trace::CausticWindow window(down, eye, ahead, 1);
+  const auto share = [&](const std::vector<InstanceInput> &inputs, bool parted, bool reflected,
+                         std::vector<trace::CausticCaster> &casters) {
+    std::vector<trace::CausticBody> bodies;
     for (const auto &in : inputs)
-      candidates.push_back(trace::causticCandidate(in));
-    trace::selectCausticTiles(candidates, eye, 10, 1000, tiles);
+      bodies.push_back(trace::causticBounds(in));
+    return trace::causticCasters(bodies, window, trace::causticRays(1), parted, reflected, casters);
   };
-  auto find = [&](uint64_t id) {
-    for (size_t i = 0; i < tiles.size(); ++i)
-      if (tiles[i].used && tiles[i].id == id)
-        return int(i);
-    return -1;
+  std::vector<trace::CausticCaster> casters;
+  std::vector<InstanceInput> inputs;
+  for (uint64_t i = 1; i <= 300; ++i)
+    inputs.push_back(body(i, .1f * float(i), .1f));
+  uint32_t rays = share(inputs, false, true, casters);
+  require(casters.size() == 600, "A body among many is left out");
+  require(rays <= trace::causticRays(1), "More rays than the budget");
+  uint32_t next = 0;
+  for (const auto &c : casters) {
+    require(c.rays[0] == next && c.rays[1] >= 8 && c.rays[2] >= 8, "The bodies' rays do not follow one another");
+    next += c.rays[1] * c.rays[2];
+  }
+  require(next == rays, "Rays without a body");
+  // Its rays do not depend on which bodies come before it.
+  const auto count = [&](uint64_t id) {
+    for (const auto &c : casters)
+      if (c.range[0] == id * 10)
+        return c.rays[1] * c.rays[2];
+    return 0u;
   };
-  select();
-  for (uint64_t i = 1; i <= 16; ++i)
-    require(find(i) >= 0, "A near body has no tile");
-  require(find(17) < 0 && find(50) < 0 && find(51) < 0, "A far or oversized body took a tile");
-  auto work = trace::causticUpdates(tiles);
-  require(work.size() == CausticTile::updates, "New tiles are not traced at the budget");
-  require(trace::causticGrid(tiles, work) == trace::CausticBudget{}.denseGrid / 2,
-          "New tiles do not share the dense grid's rays");
-
-  for (auto &t : tiles)
-    t.samples = CausticTile::history;
-  require(trace::causticUpdates(tiles).size() == 1, "Settled tiles are traced more than one a frame");
-  require(trace::causticGrid(tiles, trace::causticUpdates(tiles)) == trace::CausticBudget{}.grid,
-          "A settled tile is traced densely");
-  const int first = find(1), last = find(16);
-  // 17 comes slightly nearer than 16: not by enough to take its tile.
-  inputs[16].model[12] = 150;
-  inputs[0].model[12] = 10.5f;
-  select();
-  require(find(16) == last && find(17) < 0, "Tiles swap between bodies of like size");
-  require(find(1) == first && tiles[first].samples == CausticTile::changedHistory, "A moved body kept its history");
-  work = trace::causticUpdates(tiles);
-  require(work.size() == 1 && work[0] == uint32_t(first), "The moved body is not traced first");
-  require(trace::causticGrid(tiles, work) == trace::CausticBudget{}.denseGrid, "A moving body is traced sparsely");
-  inputs[16].model[12] = 90;
-  inputs[0].model[12] = 14;
-  select();
-  require(find(17) == last && find(16) < 0 && tiles[last].samples == 0, "A much nearer body got no fresh tile");
-  require(tiles[first].samples == 0, "A body that jumped kept its history");
-  for (auto &in : inputs)
-    in.caustic = trace::InstanceInput::Caustic::Metal;
-  std::array<CausticTile, CausticTile::mirrorLimit> mirrors;
-  std::vector<trace::CausticCandidate> metal;
-  for (const auto &in : inputs)
-    metal.push_back(trace::causticCandidate(in));
-  trace::selectCausticTiles(metal, eye, 10, 1000, mirrors, 4);
-  require(std::count_if(mirrors.begin(), mirrors.end(),
-                        [](const auto &t) { return t.used && t.kind == trace::InstanceInput::Caustic::Metal; }) == 4,
-          "Metal bodies take more tiles than their budget");
-  inputs.clear();
-  select();
-  require(trace::causticUpdates(tiles).empty(), "Tiles without bodies are traced");
-  std::puts("Caustic map selection passed");
+  const uint32_t alone = count(7);
+  std::reverse(inputs.begin(), inputs.end());
+  share(inputs, false, true, casters);
+  require(count(7) == alone, "A body's rays depend on its place in the list");
+  // A pool leaves a bottle enough.
+  inputs = {body(1, 4, .05f), body(2, 10, 20)};
+  rays = share(inputs, false, true, casters);
+  require(count(1) >= 256 && count(2) > 100000 && rays <= trace::causticRays(1), "A pool takes the bottle's rays");
+  // Kinds: colours apart, reflections off, metal.
+  inputs = {body(1, 4)};
+  share(inputs, true, true, casters);
+  require(casters.size() == 4 && casters[0].rays[3] == 0 && casters[2].rays[3] == 2 && casters[3].rays[3] == 7,
+          "The colours and the reflection have no grids of their own");
+  share(inputs, false, false, casters);
+  require(casters.size() == 1 && casters[0].rays[3] == 3, "Reflections are traced while off");
+  inputs[0].causticKinds = InstanceInput::causticReflects | InstanceInput::causticOnce;
+  share(inputs, true, true, casters);
+  require(casters.size() == 1 && casters[0].rays[3] == 15, "Metal is traced as glass");
+  inputs = {body(1, 500)};
+  require(share(inputs, false, true, casters) == 0 && casters.empty(), "A body outside the window has rays");
+  std::puts("Caustic rays passed");
   return 0;
 } catch (const std::exception &error) {
   std::fprintf(stderr, "%s\n", error.what());

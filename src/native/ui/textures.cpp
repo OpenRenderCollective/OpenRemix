@@ -598,12 +598,6 @@ namespace {
           }
         }
 
-        changed |= remix::ui::Checkbox("Override caustics", &ov.overrideCaustics);
-        if (ov.overrideCaustics) {
-          ImGui::Indent();
-          changed |= remix::ui::Checkbox("Generate caustics", &ov.caustics);
-          ImGui::Unindent();
-        }
       } else {
         changed |= remix::ui::Checkbox("Override opacity", &ov.overrideOpacity);
         if (ov.overrideOpacity) {
@@ -635,6 +629,12 @@ namespace {
           changed |= remix::ui::Checkbox("Inverted blend", &ov.invertedBlend);
           ImGui::Unindent();
         }
+      }
+      changed |= remix::ui::Checkbox("Override caustics", &ov.overrideCaustics);
+      if (ov.overrideCaustics) {
+        ImGui::Indent();
+        changed |= remix::ui::Checkbox("Generate caustics", &ov.caustics);
+        ImGui::Unindent();
       }
     }
 

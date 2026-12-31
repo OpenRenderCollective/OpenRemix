@@ -978,33 +978,50 @@ namespace remix::trace {
       size_t surface = 0, primary = 0, bytes = 0, materials = 0; // materials: first entry in m_placementSlots
     };
 
-    // A glass surface whose shape says how light passes it (scene/caustic_body.h).
-    static bool glassBody(const scene::Draw &draw) {
-      const auto &material = *draw.material;
-      return material.transmission && material.causticBody && !material.fogBody && !material.rayPortal &&
-             draw.blend.enabled && !draw.decal && !draw.wound && (!draw.bones || draw.bones->empty()) && draw.surface;
-    }
-    // A smooth metal surface, as far as its constants tell: what its maps hold
-    // is only known where it is hit (caustics.glsl causticMetal).
-    static bool reflects(const scene::Draw &draw) {
+    // What a surface does to the sun's light, whose rays caustics.cpp traces
+    // (InstanceInput::causticKinds): by its material and shape alone.
+    static uint8_t sunKinds(const scene::Draw &draw) {
       const auto &m = *draw.material;
+      if (!m.causticBody || m.rayPortal || m.colorModulation || draw.decal || draw.wound || !draw.surface ||
+          draw.viewModel || draw.reflectionOnly || draw.backdrop || (draw.bones && !draw.bones->empty()))
+        return 0;
       const auto reach = [](float value, bool mapped, float scale, float bias, float map) {
         return std::clamp((mapped ? map : value) * scale + bias, 0.f, 1.f);
       };
-      return m.pbr && !m.transmission && m.causticBody && !m.rayPortal && !draw.blend.enabled && !draw.decal &&
-             !draw.wound && draw.surface &&
-             reach(m.metallic, bool(m.metallicTexture), m.metallicScale, m.metallicBias, 1) > .3f &&
-             reach(m.roughness, bool(m.roughnessTexture), m.roughnessScale, m.roughnessBias, 0) < .55f;
+      // A map's texels are only known where a ray meets them (caustics.glsl causticMetal).
+      const float metal = reach(m.metallic, bool(m.metallicTexture), m.metallicScale, m.metallicBias, 1);
+      const float rough = reach(m.roughness, bool(m.roughnessTexture), m.roughnessScale, m.roughnessBias, 0);
+      if (!draw.blend.enabled)
+        return m.pbr && !m.transmission && metal > .3f && rough < .55f
+                   ? InstanceInput::causticReflects | InstanceInput::causticOnce
+                   : 0;
+      // Glass: translucent, or an ordinary blended surface as smooth as glass, in
+      // games without a glass material. (Whatever its metalness: what shows what
+      // is behind it is no metal, but hosts take Source's shiny glass for one.)
+      if (!m.transmission && (!m.pbr || detail::additiveBits(draw) || rough > .35f))
+        return 0;
+      const auto shape = scene::causticBody(*draw.surface);
+      if (!(shape.radius > 0))
+        return 0;
+      uint8_t kinds = InstanceInput::causticReflects;
+      if (shape.pane)
+        kinds |= InstanceInput::causticOnce;
+      // A flat surface of a material with a body under it is that body's: water's.
+      if (shape.focuses() || (m.transmission && m.transmittanceDistance > 0 && m.thinWallThickness == 0))
+        kinds |= InstanceInput::causticBends;
+      return kinds;
+    }
+    // Whether glass shades the sun by its shape: what bends it, and a hollow single sheet, but no flat pane.
+    static bool shadesSun(uint8_t kinds) {
+      return (kinds & InstanceInput::causticBends) || (kinds && !(kinds & InstanceInput::causticOnce));
     }
     // Whether shadow rays left without wholly blended instances
     // (skipBlendedSecondaryRays, InstanceInput::blended) still meet a blended
-    // layer of this instance: one beside an opaque surface or drawing caustics.
+    // layer of this instance: one beside an opaque surface.
     template <class Instance> static bool blendedShadows(const Instance &instance) {
       auto layer = [](const auto &surface) { return surface.draw.blend.enabled && !surface.draw.decal; };
       return std::any_of(instance.begin(), instance.end(), layer) &&
-             !std::all_of(instance.begin(), instance.end(), [&](const auto &surface) {
-               return layer(surface) && !surface.draw.material->caustics;
-             });
+             !std::all_of(instance.begin(), instance.end(), layer);
     }
     static Flags surfaceFlags(const scene::Draw &surface) {
       const auto &material = *surface.material;
@@ -1327,38 +1344,20 @@ namespace remix::trace {
           geometry.diagonal * scale, geometry.revision,
           std::none_of(instance.begin(), instance.end(), [](const auto &surface) { return surface.draw.doubleSided; }),
           // Wholly blended instances may be left out of shadow and bounce rays
-          // (skipBlendedSecondaryRays); surfaces drawing caustics stay in them, the
-          // light through them carrying the caustics.
-          std::all_of(instance.begin(), instance.end(), [](const auto &surface) {
-            return surface.draw.blend.enabled && !surface.draw.decal && !surface.draw.material->caustics;
-          })};
-      if (!geometry.deform && !draw.viewModel && !draw.reflectionOnly) {
-        // A body of several surfaces is what the first of these is: glass with
-        // an inside, metal, a single sheet, a pane.
-        using Caustic = InstanceInput::Caustic;
-        scene::CausticBody body;
-        bool found = false, metal = false;
-        const auto rank = [](const scene::CausticBody &b) { return b.focuses() ? 2 : b.pane ? 0 : 1; };
-        for (const auto &surface : instance) {
-          metal |= reflects(surface.draw);
-          if (!glassBody(surface.draw))
-            continue;
-          const auto shape = scene::causticBody(*surface.draw.surface);
-          if (shape.radius > 0 && (!found || rank(shape) > rank(body)))
-            body = shape, found = true;
-        }
-        if (found || metal) {
-          input.caustic = found && body.focuses() ? Caustic::Refracts
-                          : metal                 ? Caustic::Metal
-                          : body.solid            ? Caustic::Pane
-                                                  : Caustic::Sheet;
-          const bool alone = instance.size() == 1 && !metal;
-          input.causticSurfaces = uint32_t(groupCount(instance, view));
-          std::copy_n(geometry.buildLow.begin(), 3, input.causticBounds.begin());
-          std::copy_n(geometry.buildHigh.begin(), 3, input.causticBounds.begin() + 3);
-          input.causticRadius = alone ? body.radius : .5f * geometry.diagonal;
-          input.causticRound = alone ? body.round : 0;
-        }
+          // (skipBlendedSecondaryRays); the pixels' own rays to the sun look for the glass
+          // that shades it all the same (caustics.glsl causticShadows).
+          std::all_of(instance.begin(), instance.end(),
+                      [](const auto &surface) { return surface.draw.blend.enabled && !surface.draw.decal; })};
+      if (!geometry.deform)
+        for (const auto &surface : instance)
+          input.causticKinds |= sunKinds(surface.draw);
+      if (input.causticKinds) {
+        input.causticSurfaces = uint32_t(groupCount(instance, view));
+        std::copy_n(geometry.buildLow.begin(), 3, input.causticBounds.begin());
+        std::copy_n(geometry.buildHigh.begin(), 3, input.causticBounds.begin() + 3);
+        input.causticRadius = .5f * geometry.diagonal;
+        if (const float radius = instance.size() == 1 ? scene::causticBody(*draw.surface).radius : 0; radius > 0)
+          input.causticRadius = radius;
       }
       input.viewModel = draw.viewModel;
       input.reflectionOnly = draw.reflectionOnly;
@@ -1451,12 +1450,17 @@ namespace remix::trace {
         value.state[1] = surface.ignoreAlpha ? 7 : surface.alphaOverride ? surface.compare : material.compare;
         const float reference = surface.alphaOverride ? surface.reference : material.reference;
         std::memcpy(&value.state[2], &reference, 4);
+        const uint8_t sun = input.causticKinds ? sunKinds(surface) : 0;
+        // (Glass is not displaced: the word is free.) Bit 0: it shades the sun by its shape;
+        // bit 1: its instance is one skipBlendedSecondaryRays leaves out.
+        value.relief[3] = uint32_t(surface.blend.enabled && shadesSun(sun)) | uint32_t(input.blended) << 1;
         value.state[3] = uint32_t(surface.ignoreAlpha) | uint32_t(b.enabled) << 1 | uint32_t(surface.doubleSided) << 2 |
                          uint32_t(material.transmission) << 3 | uint32_t(draw.classification == 0) << 4 |
                          uint32_t(material.translucent && !surface.decal) << 5 | uint32_t(surface.decal) << 6 |
                          (surface.decal ? detail::decalMode(b) : 0u) << 7 |
-                         // Bit 11: light through it draws caustics.
-                         uint32_t(material.caustics) << 11 |
+                         // Bits 11 and 31: it bends the sun's light, it reflects it (caustics.glsl).
+                         uint32_t((sun & InstanceInput::causticBends) != 0) << 11 |
+                         uint32_t((sun & InstanceInput::causticReflects) != 0) << 31 |
                          // Bits 12-14: the screen camera slot + 1 it shows (0: none).
                          uint32_t(material.screenCamera) << 12 |
                          // Bit 15: reflection-only (Draw::reflectionOnly): its paint

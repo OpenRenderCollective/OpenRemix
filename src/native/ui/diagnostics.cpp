@@ -595,9 +595,9 @@ namespace remix {
           "Relief silhouettes: the sun's shadow march per pixel, green (little work) to red (the whole budget), "
           "darker where the relief shadows it. Blue: the sun does not reach the texel; grey: no relief point "
           "found; black: not a relief silhouette pixel, or their shadows are off.",
-          "Objects that focus light by their shape: each in a colour of its own, and the sunlight glass "
-          "focuses and glass and metal reflect onto what is around it (white: four times the bare sun). Glass that stays black "
-          "is too large, too far, or past the number the caustics quality allows."};
+          "What bends or reflects the sun, each in a colour of its own, and the light it throws on what is around it "
+          "(white: four times the bare sun). Glass that stays black is no closed or curved shape, has caustics turned off "
+          "in its material, or is more than 40 m away."};
       ImGui::TextWrapped("%s", help[options.debugView]);
       if (options.debugView) {
         ImGui::TextWrapped(

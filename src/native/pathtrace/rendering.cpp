@@ -941,12 +941,8 @@ namespace remix {
       const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - animationStart).count();
       frame.animationTime = float(std::fmod(seconds, 4096.0));
     }
-    if (options.caustics && options.causticsStrength > 0) {
-      const uint64_t strength = uint64_t(std::lround(std::clamp(options.causticsStrength, 0.f, 1.f) * 255));
-      const uint64_t contrast = uint64_t(std::lround(std::clamp(options.causticsContrast, 0.f, 7.96875f) * 32));
-      const uint64_t depth = uint64_t(trace::detail::halfBits(options.causticsDepth / options.sceneScale));
-      frame.caustics = strength | contrast << 8 | depth << 16;
-    }
+    if (options.caustics)
+      frame.caustics = uint64_t(std::lround(std::clamp(options.causticsBrightness, 0.f, 15.f) * 4096));
     frame.config[1] = options.bounces;
     frame.target[0] = extent.width;
     frame.target[1] = extent.height;
@@ -1047,7 +1043,6 @@ namespace remix {
     append(&options.validation, sizeof(options.validation));
     // (Their place in the frame is filled only once it is traced: configureCaustics.)
     append(&options.causticsQuality, sizeof(options.causticsQuality));
-    append(&options.causticsLamps, sizeof(options.causticsLamps));
     append(&options.causticsDispersion, sizeof(options.causticsDispersion));
     append(&options.causticsMirrors, sizeof(options.causticsMirrors));
     append(&options.localGuiding, sizeof(options.localGuiding));
@@ -1368,7 +1363,7 @@ namespace remix {
     configureRestir(frame, options, extent);
     configureLocalProbes(frame, options, extent);
     configureRegir(frame, options);
-    configureCaustics(frame, options);
+    configureCaustics(frame, options, extent);
     configureOrca(frame, options);
     if (options.pbrLocalReuse) {
       const uint32_t settings[] = {options.localSamples,
@@ -2035,6 +2030,16 @@ namespace remix {
       }
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    if (caustics.rays) {
+      // (After the kernels that note what is behind the pixels' sheets.)
+      recordCausticLight(command);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, denoiser ? temporalLayout : layout, 0, 1, &set, 0,
+                              nullptr);
+      if (denoiser) {
+        auto inputs = denoiser->inputs();
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 1, 1, &inputs, 0, nullptr);
+      }
     }
     {
       // One dispatch: surface shading, sun and local-light shadow rays,

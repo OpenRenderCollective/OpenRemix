@@ -1734,42 +1734,26 @@ namespace remix {
                           "oil slicks, beetle shells). Off: those materials reflect without it.");
       ui::Checkbox("Caustics", &options.caustics);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Glass focuses light by its shape: a ball casts a dark shadow with a bright\n"
-                          "spot in it. Water and bumpy glass focus it by their waves and bumps.");
+        ImGui::SetTooltip("The sun's light through glass and water, and off smooth metal and glass:\n"
+                          "traced from the sun every frame, onto the pixels it lands on.");
       ImGui::BeginDisabled(!options.caustics);
-      ui::SliderFloat("Caustics strength", &options.causticsStrength, 0.f, 1.f, "%.2f");
+      ui::SliderFloat("Caustics brightness", &options.causticsBrightness, 0.f, 4.f, "%.2f");
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("How bright the focused light is (.4: as water and glass do).");
-      ImGui::SeparatorText("Glass objects");
+        ImGui::SetTooltip("1: as bright as the light really is.");
       int quality = int(options.causticsQuality);
       if (ui::Combo("Caustics quality", &quality, "Low\0Medium\0High\0"))
         options.causticsQuality = uint32_t(quality);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("How many glass objects focus light at once (4, 16, 16: those that look\n"
-                          "largest) and how many rays trace the sun through them.");
-      ui::Checkbox("Lamps through glass", &options.causticsLamps);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Lamps and flashlights are shadowed and focused by glass too: exactly by\n"
-                          "balls, roughly by other shapes.");
+        ImGui::SetTooltip("Rays a frame (130, 390 or 1050 thousand), shared by all the glass, water and\n"
+                          "metal within 40 m. More are sharper and cost more.");
       ui::SliderFloat("Caustics dispersion", &options.causticsDispersion, 0.f, 1.f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Glass splits the light into colours, as a prism does. 0: only materials with\n"
                           "dispersion of their own; about .1: real glass; 1: far more than any glass.");
-      ImGui::SeparatorText("Metal and glass objects");
       ui::Checkbox("Reflected sunlight", &options.causticsMirrors);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Smooth metal, and faintly glass, throws the sun onto what is around it:\n"
-                          "patches from flat faces, bright curves from hollow ones. The caustics\n"
-                          "quality sets how many objects at once (4, 8, 8).");
-      ImGui::SeparatorText("Water and bumpy glass");
-      ui::SliderFloat("Caustics focus depth (m)", &options.causticsDepth, 0.f, 4.f, "%.2f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Caustics fade in over this depth behind the surface: shallow water and thin\n"
-                          "glass have none, as light has not yet been focused. 0: at once.");
-      ui::SliderFloat("Caustics contrast", &options.causticsContrast, 0.f, 6.f, "%.2f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Exaggerates the caustics: past 1, brighter lines and darker gaps\n"
-                          "(not physical; for surfaces whose waves barely focus the light).");
+        ImGui::SetTooltip("Smooth metal, and faintly glass and water, throws the sun onto what is\n"
+                          "around it: patches from flat faces, bright curves from hollow ones.");
       ImGui::EndDisabled();
     }
     if (ui::Panel panel{"Experimental"}) {

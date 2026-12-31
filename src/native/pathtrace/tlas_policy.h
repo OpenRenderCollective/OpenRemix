@@ -30,15 +30,16 @@ namespace remix::trace {
     // opening (Material::rayPortal without rayPortalOverOpaque) or its draw is
     // camera-only (remixapi_InstanceInfoCameraOnlyEXT). cameraOnlyInstanceMask.
     bool cameraOnly = false;
-    // A glass body the sun's caustic maps may take (caustics_policy.h): its
-    // surfaces in the table from customIndex on (0: none), its bounds (low,
-    // high) and radius about their centre, in mesh units, and how round it is.
+    // A body whose light of the sun is traced (caustics_policy.h): its surfaces
+    // in the table from customIndex on (0: none), its bounds (low, high) and
+    // radius about their centre, in mesh units, and what it does: bends the
+    // light, reflects it, reflects it where a ray first meets it alone (metal, a
+    // flat pane; a hollow body also from its inside).
+    static constexpr uint8_t causticBends = 1, causticReflects = 2, causticOnce = 4;
     uint32_t causticSurfaces = 0;
     std::array<float, 6> causticBounds{};
-    float causticRadius = 0, causticRound = 0;
-    // Refracts: glass with an inside. The others' maps hold what the body
-    // reflects alone: metal, a single sheet of glass, a flat pane of it.
-    enum class Caustic : uint8_t { Refracts, Metal, Sheet, Pane } caustic = Caustic::Refracts;
+    float causticRadius = 0;
+    uint8_t causticKinds = 0;
     bool operator==(const InstanceInput &) const = default;
   };
   // VkGeometryInstanceFlagBitsKHR values (static_assert-ed in tlas.cpp):
