@@ -24,6 +24,9 @@ namespace remix::postfx {
     // Optional: the sky the convolution bloom's sky mask leaves out
     // (ConvolutionOptions::skyMask). The path tracer's, with the NUMOS sky.
     SkyMask sky;
+    // The luminance in cd/m2 of one unit of colour, 0 where it is not known:
+    // what tells the meter night from day (meter.h).
+    float candelas = 0;
   };
   struct Statistics {
     float exposure = 1, target = 1, limit = 0, milliseconds = 0;

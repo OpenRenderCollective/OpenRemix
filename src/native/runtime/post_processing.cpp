@@ -11,6 +11,8 @@ namespace remix {
       out.autoExposureCentre = in.autoExposureCentre;
       out.autoExposureMinEv = in.autoExposureMinEv;
       out.autoExposureMaxEv = in.autoExposureMaxEv;
+      out.autoExposureNightStops = in.autoExposureNightStops;
+      out.autoExposureSky = in.autoExposureSky;
       out.bloom = in.bloom;
       out.bloomIntensity = in.bloomIntensity;
       out.bloomRadius = in.bloomRadius;

@@ -169,6 +169,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   // Compacted fallback pixel list written by INDIRECT_FAST_PASS and
   // indirect-dispatched by INDIRECT_PASS (0: single-launch indirect pass).
   uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
+  vec4 displayLimits; // x: the most a surface's own glow shows (gpu.h Frame)
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;

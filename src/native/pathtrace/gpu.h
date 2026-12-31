@@ -340,12 +340,15 @@ namespace remix::trace::detail {
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
     uint32_t indirectFallbackPad[2] = {};
+    // x: the most radiance a surface's own glow shows (TraceOptions::
+    // emissiveDisplayLevel over the exposure; 0: no limit).
+    float displayLimits[4] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
                 offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
                 offsetof(Frame, indirectFallback) == 3456 + volumeShaftSlots * 80 + 144 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160);
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 176);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
