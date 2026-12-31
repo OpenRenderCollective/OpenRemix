@@ -1681,7 +1681,8 @@ namespace remix {
       drawUi(VK_NULL_HANDLE);
     lap(breakdown.uiMilliseconds);
     // The raster backend's NUMOS sky records its frame outside the pass.
-    const bool rasterSky = !m_loading && !m_pathTracer && !m_forward && recordRasterSky(buffer, raster);
+    const bool rasterSky =
+        !m_loading && sceneEnabled && !m_pathTracer && !m_forward && recordRasterSky(buffer, raster);
     const bool rasterSkyHides = rasterSky && m_profiles.current().sky.gameSky == config::SkySettings::GameSky::Hide;
     {
       // Includes the swapchain pass's clear and, when the GPU runs ahead of

@@ -198,7 +198,10 @@ uint bounceMask(){return secondaryMask()|(viewModelPath?0u:reflectionOnlySeconda
 const uint decalInstanceMask=32u;
 // With playerModelShadows the player's own body shadows the scene, not the
 // view model it holds (the hand is inside that body).
-uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath?reflectionOnlySecondaryMask():0u);}
+// Nor does it shadow a light it carries (light_bvh.glsl carriedLight): set for
+// the ray to one.
+bool shadowWithoutPlayer=false;
+uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath&&!shadowWithoutPlayer?reflectionOnlySecondaryMask():0u);}
 layout(set=0,binding=6) uniform sampler2D textures[4096];
 // remixapi_InstanceInfoMaskEXT CUT: the camera does not see a surface where
 // its mask group's coverage is set (state.w bits 16-21: the group). Coverage

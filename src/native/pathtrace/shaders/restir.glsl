@@ -192,7 +192,7 @@ Reservoir restirInitial(Hit hit,uint state,float depth,ivec2 pixel) {
   if(r.light!=restirNone&&(frame.restirConfig.w&1u)!=0) {
     vec3 specular,endpoint;float distance;
     restirContribution(hit,emitters.data[r.light],vec2(r.u,r.v),specular,endpoint,distance);
-    if(localLuminance(localVisibility(shadowOrigin(hit),endpoint))*reliefShadow(hit,normalize(endpoint-hit.p))<=0){r.W=0;r.light=restirNone;}
+    if(localLuminance(localVisibility(shadowOrigin(hit),endpoint,carriedLight(emitters.data[r.light])))*reliefShadow(hit,normalize(endpoint-hit.p))<=0){r.W=0;r.light=restirNone;}
   }
   r.target=selected;
   float occlusionChange=0;
@@ -231,7 +231,7 @@ Reservoir restirInitial(Hit hit,uint state,float depth,ivec2 pixel) {
           RestirPoint q=restirPoint(light,vec2(p.u,p.v));
           vec3 point=vec3(p.x,p.y,p.z),normal=restirUnpackNormal(p.normal);
           vec3 endpoint=light.radiance.w==0?clearedEndpoint(light,point,q.x):offsetRay(q.x,dot(q.n,point-q.x)>0?q.n:-q.n);
-          float visible=clamp(localLuminance(localVisibility(offsetRay(point,normal),endpoint)),0,1);
+          float visible=clamp(localLuminance(localVisibility(offsetRay(point,normal),endpoint,carriedLight(light))),0,1);
           occlusionChange=wasOccluded?visible:1-visible;
         }
         if(wasOccluded)p.light=restirNone; // never reuse an occluded sample
@@ -320,7 +320,7 @@ vec3 restirShade(Hit hit,ivec2 pixel,uint state,float depth,out float lightDista
   if(r.light!=restirNone) {
     vec3 endpoint;
     vec3 physical=restirContribution(hit,emitters.data[r.light],vec2(r.u,r.v),specular,endpoint,lightDistance);
-    vec3 visibility=localVisibility(shadowOrigin(hit),endpoint)*reliefShadow(hit,normalize(endpoint-hit.p));
+    vec3 visibility=localVisibility(shadowOrigin(hit),endpoint,carriedLight(emitters.data[r.light]))*reliefShadow(hit,normalize(endpoint-hit.p));
     visibility*=causticLens(hit,endpoint);
     radiance=physical*r.W*visibility;specular*=r.W*visibility;
     localDirection(endpoint-hit.p,radiance);

@@ -356,6 +356,7 @@ vec3 volumeLocal(vec3 p,float size,inout uint state) {
   uint pool=every?regirNone:regirPool(p,state);
   vec3 best=vec3(0),bestEndpoint=p,chosen=vec3(0),chosenEndpoint=p,endpoint;
   float bestWeight=0,chosenWeight=0,rest=0;
+  bool bestCarried=false,chosenCarried=false;
   for(uint i=0;i<count;++i) {
     uint leaf=i;float pmf=1;
     if(every) {
@@ -380,19 +381,20 @@ vec3 volumeLocal(vec3 p,float size,inout uint state) {
     vec3 radiance=volumeCandidate(emitters.data[emitter],p,size,state,endpoint)/(pmf*share);
     float weight=dot(radiance,vec3(.2126,.7152,.0722));
     if(weight<=0)continue;
+    bool carried=carriedLight(emitters.data[emitter]);
     // The largest so far is held apart; the one it replaces joins the rest.
     if(weight>bestWeight) {
-      vec3 r=best,e=bestEndpoint;float w=bestWeight;
-      best=radiance;bestEndpoint=endpoint;bestWeight=weight;
-      radiance=r;endpoint=e;weight=w;
+      vec3 r=best,e=bestEndpoint;float w=bestWeight;bool c=bestCarried;
+      best=radiance;bestEndpoint=endpoint;bestWeight=weight;bestCarried=carried;
+      radiance=r;endpoint=e;weight=w;carried=c;
       if(weight<=0)continue;
     }
     rest+=weight;
-    if(lightRandom(state)*rest<weight){chosen=radiance;chosenEndpoint=endpoint;chosenWeight=weight;}
+    if(lightRandom(state)*rest<weight){chosen=radiance;chosenEndpoint=endpoint;chosenWeight=weight;chosenCarried=carried;}
   }
   vec3 sum=vec3(0);
-  if(bestWeight>0)sum+=best*localVisibility(p,bestEndpoint);
-  if(chosenWeight>0)sum+=chosen*(rest/chosenWeight)*localVisibility(p,chosenEndpoint);
+  if(bestWeight>0)sum+=best*localVisibility(p,bestEndpoint,bestCarried);
+  if(chosenWeight>0)sum+=chosen*(rest/chosenWeight)*localVisibility(p,chosenEndpoint,chosenCarried);
   return sum;
 }
 void volumeUpdate(uint index) {

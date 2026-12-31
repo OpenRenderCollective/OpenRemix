@@ -628,6 +628,9 @@ namespace remix {
       // (remixapi_LightInfoFalloffEXT), in scene units. Zero: none.
       float holdDistance = 0;
       float range = 0;         // remixapi_LightInfoRangeEXT: path-traced reach, in scene units (0: unbounded)
+      // Spheres: the player's own body (Draw::reflectionOnly) does not shadow it
+      // (remixapi_LightInfo::ignoreFirstPersonPlayerShadow).
+      bool carried = false;
       bool operator==(const SphereLight &) const = default;
     };
     struct DomeLight {

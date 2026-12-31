@@ -21,6 +21,10 @@ vec3 clearedEndpoint(LightEmitter light,vec3 origin,vec3 endpoint) {
   float entry=-along-sqrt(discriminant);
   return entry>0&&entry<reach?origin+direction*entry:endpoint;
 }
+// A sphere light the player carries (corners[1].z; remixapi_LightInfo's
+// ignoreFirstPersonPlayerShadow): the player's own body, which it is inside,
+// does not shadow it.
+bool carriedLight(LightEmitter light) { return light.radiance.w==0&&light.corners[1].z!=0; }
 // Within its clearance a sphere light lights as from the clearance's distance
 // (times distance squared over clearance squared): what holds the glow is in
 // it, not beside a small bright ball whose outline shows on it.
@@ -297,11 +301,19 @@ vec3 localVisibility(vec3 origin,vec3 endpoint) {
   }
   return vec3(0);
 }
+// carried: the ray to a carriedLight.
+vec3 localVisibility(vec3 origin,vec3 endpoint,bool carried) {
+  shadowWithoutPlayer=carried;
+  vec3 transmission=localVisibility(origin,endpoint);
+  shadowWithoutPlayer=false;
+  return transmission;
+}
 #ifdef WAVEFRONT_DEFER_SHADOWS
 // The wavefront shade kernel's local light sample (pathtrace.comp): its
 // visibility ray waits for the shadow kernel, which adds the estimate where
 // the endpoint is visible. One sample at a bounce vertex.
 vec3 wavefrontLocalEndpoint=vec3(0),wavefrontLocalEstimate=vec3(0);
+bool wavefrontLocalCarried=false; // carriedLight, for the shadow kernel: the sign of the ray's length
 // Its light guide observation (trainLightGuide's key, leaf with bit 20:
 // guided, and physical light), for the shadow kernel to make once it knows
 // the visibility: made here, with none, it would teach the cell that its
@@ -310,18 +322,18 @@ uint wavefrontTrainKey=0u,wavefrontTrainLeaf=0u;vec3 wavefrontTrainPhysical=vec3
 #endif
 // A light sample's visibility from the surface (the bounce vertices' and
 // unguided samples' call sites).
-vec3 sampleVisibility(Hit hit,vec3 endpoint,vec3 estimate) {
+vec3 sampleVisibility(Hit hit,vec3 endpoint,vec3 estimate,bool carried) {
 #ifdef WAVEFRONT_DEFER_SHADOWS
-  wavefrontLocalEndpoint=endpoint;wavefrontLocalEstimate=estimate*reliefShadow(hit,normalize(endpoint-hit.p));
+  wavefrontLocalEndpoint=endpoint;wavefrontLocalCarried=carried;wavefrontLocalEstimate=estimate*reliefShadow(hit,normalize(endpoint-hit.p));
   return vec3(0);
 #else
-  return localVisibility(shadowOrigin(hit),endpoint)*reliefShadow(hit,normalize(endpoint-hit.p));
+  return localVisibility(shadowOrigin(hit),endpoint,carried)*reliefShadow(hit,normalize(endpoint-hit.p));
 #endif
 }
 #include "light_guiding.glsl"
 #include "regir.glsl"
 // A sphere candidate includes solid-angle weighting, but not discrete selection.
-struct LocalCandidate { vec3 physical; vec3 specular; vec3 endpoint; float distance; };
+struct LocalCandidate { vec3 physical; vec3 specular; vec3 endpoint; float distance; bool carried; };
 #include "triangle_sampling.glsl"
 // IES profile (scene/ies.h): 256 samples from 0 to 180 degrees off the axis.
 layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer IesProfiles { float bins[]; };
@@ -365,7 +377,7 @@ vec3 emitterRadiance(LightEmitter light,vec3 outgoing) {
   return light.radiance.rgb*emitterShaping(light,outgoing)*emitterCookie(light,outgoing);
 }
 LocalCandidate triangleCandidate(LightEmitter light,Hit hit,inout uint state,bool angular,vec2 blue,uint stream) {
-  LocalCandidate result;result.physical=result.specular=vec3(0);result.endpoint=hit.p;result.distance=0;
+  LocalCandidate result;result.physical=result.specular=vec3(0);result.endpoint=hit.p;result.distance=0;result.carried=false;
   vec3 a=light.corners[0].xyz,b=light.corners[1].xyz,c=light.corners[2].xyz;
   vec3 normal=cross(b-a,c-a);float twiceArea=length(normal);
   if(twiceArea<=1e-12)return result;
@@ -415,7 +427,7 @@ void sphereLightCone(float distance2,float radius,out float oneMinusCos,out floa
 }
 LocalCandidate localCandidate(LightEmitter light,Hit hit,inout uint state,bool angular,vec2 blue,uint stream) {
   if(light.radiance.w!=0)return triangleCandidate(light,hit,state,angular,blue,stream);
-  LocalCandidate result;result.physical=result.specular=vec3(0);result.endpoint=hit.p;result.distance=0;
+  LocalCandidate result;result.physical=result.specular=vec3(0);result.endpoint=hit.p;result.distance=0;result.carried=carriedLight(light);
   vec3 delta=light.positionRadius.xyz-hit.p;
   float distance2=dot(delta,delta),radius=light.positionRadius.w;
   float attenuation=emitterFalloff(light,distance2);
@@ -475,7 +487,7 @@ vec3 smallLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint sta
   specular=vec3(0);vec3 result=vec3(0);float distanceWeight=0;lightDistance=0;
   for(uint sampleIndex=0;sampleIndex<samples;++sampleIndex) {
     LocalCandidate selected,preferredSample;
-    selected.physical=selected.specular=vec3(0);selected.distance=0;selected.endpoint=hit.p;
+    selected.physical=selected.specular=vec3(0);selected.distance=0;selected.endpoint=hit.p;selected.carried=false;
     preferredSample=selected;
     uint selectedIndex=0;float total=0;
     uint nodeCount=2*nodes.data[0].links.w-1;
@@ -495,7 +507,7 @@ vec3 smallLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint sta
     if(guided) {selected=preferredSample;selectedIndex=preferred;}
     float pdf=(1-mixWeight)*localLuminance(selected.physical)/total+(selectedIndex==preferred?mixWeight:0);
     vec3 estimate=selected.physical/pdf;
-    vec3 visibility=sampleVisibility(hit,selected.endpoint,estimate);
+    vec3 visibility=sampleVisibility(hit,selected.endpoint,estimate,selected.carried);
     noteLocalProbe(visibility,estimate);
     if(angular||causticLamps)visibility*=causticLens(hit,selected.endpoint);
     vec3 contribution=estimate*visibility,specularContribution=selected.specular/pdf*visibility;
@@ -580,7 +592,7 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
   vec2 blueTree=blue.x>=0?blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u):vec2(-1);
   for(uint sampleIndex=0;sampleIndex<samples;++sampleIndex) {
     LocalCandidate selected;
-    selected.physical=selected.specular=vec3(0);selected.endpoint=hit.p;selected.distance=0;
+    selected.physical=selected.specular=vec3(0);selected.endpoint=hit.p;selected.distance=0;selected.carried=false;
     float total=0;uint selectedIndex=0;bool selectedGuided=false;vec3 selectedPhysical=vec3(0);
     // Candidates descend the tree in pairs (lightWalkPairFrom): one walk's
     // dependent loads and weights leave the GPU idle, two overlap.
@@ -617,7 +629,7 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
     }
     if(total<=0)continue;
     vec3 estimate=selected.physical*(total/(float(count)*localLuminance(selected.physical)));
-    vec3 visibility=localVisibility(shadowOrigin(hit),selected.endpoint)*reliefShadow(hit,normalize(selected.endpoint-hit.p));
+    vec3 visibility=localVisibility(shadowOrigin(hit),selected.endpoint,selected.carried)*reliefShadow(hit,normalize(selected.endpoint-hit.p));
     noteLocalProbe(visibility,estimate);
     visibility*=causticLens(hit,selected.endpoint);
     vec3 contribution=estimate*visibility,specularContribution=selected.specular*(total/(float(count)*localLuminance(selected.physical)))*visibility;
@@ -877,7 +889,7 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
       continue;
     }
     vec3 estimate=physical/selectionPdf;
-    vec3 visibility=sampleVisibility(hit,endpoint,estimate);
+    vec3 visibility=sampleVisibility(hit,endpoint,estimate,carriedLight(light));
     noteLocalProbe(visibility,estimate);
     if(useGuiding||causticLamps)visibility*=causticLens(hit,endpoint);
     vec3 contribution=estimate*visibility,specularContribution=physicalSpecular/selectionPdf*visibility;
