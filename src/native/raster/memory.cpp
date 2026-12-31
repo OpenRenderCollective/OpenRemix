@@ -1,4 +1,5 @@
 #include "raster/gpu.h"
+#include <set>
 
 namespace remix {
   using namespace scene;
@@ -123,6 +124,13 @@ namespace remix {
   void RasterRenderer::Gpu::launchSpareImageBlock() {
     const bool quiet = imagesCreated == imagesSeen;
     imagesSeen = imagesCreated;
+    // Empty blocks go back to the driver, as the path tracer's do; one of each
+    // memory type stays for the next image.
+    if (quiet) {
+      std::set<uint32_t> kept;
+      std::erase_if(imageBlocks,
+                    [&](const auto &block) { return block.use_count() == 1 && !kept.insert(block->type).second; });
+    }
     if (!spareImageWanted || (!(++spareImageFrames > 1 && quiet) && spareImageFrames < 120))
       return;
     spareImageBlock = std::async(std::launch::async, allocateBlock, device, imageBlockSize, *spareImageWanted, true);

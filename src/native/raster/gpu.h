@@ -319,8 +319,9 @@ namespace remix {
     // Arenas small geometry is part of, and the ones its staging copies are
     // part of: those per frame slot, since a slot's staging is released
     // together when the slot comes round again.
-    // Blocks texture images are parts of, and the next one, allocated ahead
-    // on another thread so that no frame waits for it.
+    // Blocks texture images are parts of (empty ones are freed once a frame
+    // passes without a new image), and the next one, allocated ahead on
+    // another thread so that no frame waits for it.
     std::vector<std::shared_ptr<MemoryBlock>> imageBlocks;
     std::future<std::shared_ptr<MemoryBlock>> spareImageBlock;
     // The spare is not allocated the moment its predecessor is taken: the
