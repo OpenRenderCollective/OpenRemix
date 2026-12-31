@@ -692,6 +692,9 @@ namespace remix {
       // remixapi_InstanceInfoWoundCutEXT (null: none): cut away for every ray
       // and raster pass, evaluated at the mesh's own (bind pose) positions.
       std::shared_ptr<const WoundCut> wound;
+      // remixapi_InstancePreviousTransformEXT (null: none): where its body was
+      // in the last frame, for a draw without history of its own.
+      std::shared_ptr<const Matrix> previousModel;
       // remixapi_InstanceInfoRasterOrderEXT: the host's place for a blended
       // raster-only draw among its layer's (0: sorted by depth).
       uint32_t rasterOrder = 0;

@@ -66,6 +66,8 @@ namespace remix::scene {
     // remixapi_InstanceInfoWoundCutEXT (null: none): its parameters and the
     // cut texture's name, which buildDraws resolves.
     std::shared_ptr<const WoundCut> wound;
+    // remixapi_InstancePreviousTransformEXT (null: none).
+    std::shared_ptr<const Matrix> previousModel;
   };
   // Throws the codes DrawInstance returns. Mesh-independent checks only.
   void describeInstance(const remixapi_InstanceInfo &info, InstanceDescription &out);

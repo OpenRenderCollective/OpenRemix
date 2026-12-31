@@ -753,6 +753,7 @@ namespace remix {
         draw.cameraOnly = d.cameraOnly;
         draw.backdrop = d.backdrop;
         draw.wound = wound;
+        draw.previousModel = d.instanced ? nullptr : d.previousModel;
         draw.rasterOrder = d.rasterOrder;
         draw.texcoord = d.texcoord;
         draw.texcoordVelocity = d.texcoordVelocity;
@@ -963,6 +964,10 @@ namespace remix::scene {
       d.classification = identity->classification;
       d.rasterVisible = identity->rasterVisible != 0;
     }
+    if (const auto *last = static_cast<const remixapi_InstancePreviousTransformEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_PREVIOUS_TRANSFORM_EXT));
+        last && d.instanceId && d.classification == REMIXAPI_INSTANCE_DYNAMIC_EXT)
+      d.previousModel = std::make_shared<const Matrix>(transform(last->transform));
     d.traceIdentity =
         identity && identity->classification != REMIXAPI_INSTANCE_RASTER_ONLY_EXT &&
         !(info.categoryFlags & (REMIXAPI_INSTANCE_CATEGORY_BIT_SKY | REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL));

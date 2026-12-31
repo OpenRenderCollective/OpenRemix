@@ -1248,8 +1248,10 @@ namespace remix::trace {
     // set's own history).
     void temporal(const Inputs &in, const scene::Draw &surface, uint64_t temporalId, TraceSurface &value,
                   const std::array<float, 4> *uv = nullptr) const {
-      value.previousVertices = 0;
-      value.previousModel = {};
+      // Without history of its own, as its body moved (the host's word).
+      const bool carried = surface.previousModel && !in.history.reset();
+      value.previousVertices = carried ? value.vertices : 0;
+      value.previousModel = carried ? *surface.previousModel : scene::Matrix{};
       value.textureState[3] = 0;
       if (const auto *previous = in.history.previousGeometry(surface, temporalId)) {
         if (in.textureMotion && uv)
