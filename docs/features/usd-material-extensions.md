@@ -36,6 +36,13 @@ and blend modulation not with a gradient map. `bloodRange` must rise.
 | `MaterialTranslucentFogEXT`: what lies behind fades into the body's colour with depth, as Source's water fog | `openremix:fog:start`, `openremix:fog:end` (world units), `openremix:fog:refractTint` | float, float, color3f | 0, —, (1, 1, 1) |
 | `MaterialTransmittanceScrollEXT`: the transmittance map scrolls, UV units per second | `openremix:transmittance:scroll` | float2 | (0, 0) |
 
+Opaque and translucent materials both read hex tiling, which hides the repetition of a
+tiled texture ([hex tiling](hex-tiling.md)):
+
+| Extension | Attribute | Type | Default |
+| --- | --- | --- | --- |
+| `MaterialHexTilingEXT` | `openremix:hexTiling:cellSize` (repeats of the texture; switches it on), `…:blendSharpness`, `…:heightInfluence`, `…:rotate` | float, float, float, bool | 0 (off), 16, 32, false |
+
 Fog needs a body: `inputs:thin_walled` off and a measurement distance above zero, no thin
 film, and `fog:end` above zero and above `fog:start`. Scrolling needs a thin wall with a
 thickness and a measurement distance above zero.

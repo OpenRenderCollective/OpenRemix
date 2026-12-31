@@ -29,6 +29,7 @@
 #include "pathtrace/tlas_policy.h"
 #include "platform/timing.h"
 #include "platform/workers.h"
+#include "scene/hex_tiling.h"
 #include "scene/static_scene.h"
 #include "scene/temporal.h"
 #include "scene/trace_frame.h"
@@ -1032,6 +1033,7 @@ namespace remix::trace {
       std::copy_n(material.albedoBias, 3, entry.pbrSurface);
       entry.pbrSurface[3] = material.normalStrength;
       detail::reliefFields(material, entry.relief);
+      entry.relief[3] = scene::hexFields(material);
       detail::layerFields(material, entry.layers);
       return entry;
     }
@@ -1134,6 +1136,7 @@ namespace remix::trace {
         value.relief[0] |= reliefMap;
       else
         std::fill_n(value.relief, 4, 0u);
+      value.relief[3] = scene::hexFields(material);
       // A gradient map's or portal rim's textures, each through its own
       // sampler (a sampler material's albedo descriptor), in the film's fields.
       auto sampled = [&](const std::shared_ptr<scene::Material> &sampler) {
@@ -1435,6 +1438,8 @@ namespace remix::trace {
                          uint32_t(surface.cameraCull & 3u) << 9 |
                          // remixapi_InstanceInfoBackdropEXT role (bits 27-28).
                          uint32_t(draw.backdrop & 3u) << 27;
+        if (!scene::hexShown(value.state[1], b.enabled, surface.decal, material.transmission))
+          value.relief[3] = 0;
 
         // remixapi_MaterialInfoViewEffectsEXT (state.w bit 29): half2(tint r, g),
         // half2(tint b, saturation), half2(contrast, chromatic aberration in
@@ -1609,7 +1614,8 @@ namespace remix::trace {
       if constexpr (requires(bool eligible) { Env::shellAddress(view, surface, eligible); }) {
         bool eligible = false;
         const uint64_t address = Env::shellAddress(view, surface, eligible);
-        if (eligible && (value.relief[1] | value.relief[2])) {
+        // (The shell's height bounds are the untiled field's.)
+        if (eligible && (value.relief[1] | value.relief[2]) && !value.relief[3]) {
           value.relief[0] |= 1u << 17;
           value.shell = address;
         }
@@ -1790,6 +1796,8 @@ namespace remix::trace {
               value.relief[0] |= shellBit;
             else
               value.shell = 0;
+            if (!scene::hexShown(value.state[1], value.state[3] & 2u, value.state[3] & 64u, value.state[3] & 8u))
+              value.relief[3] = 0;
             out[s] = value;
           }
           for (size_t d = 0; d < unit.primary.size(); ++d) {

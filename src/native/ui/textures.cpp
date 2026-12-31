@@ -504,6 +504,27 @@ namespace {
     }
 
     // 3. Normal Map
+    if (remix::ui::Panel panel{"Hex Tiling", ov.overrideHexTiling ? ImGuiTreeNodeFlags_DefaultOpen : 0}) {
+      changed |= remix::ui::Checkbox("Override hex tiling", &ov.overrideHexTiling);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hides the repetition of a tiled ground, rock or water texture.\n"
+                          "Not for bricks, planks or anything with lines that must go on.");
+      if (ov.overrideHexTiling) {
+        ImGui::Indent();
+        changed |= remix::ui::SliderFloat("Cell size", &ov.hexTiling.cellSize, 0.f, 4.f, "%.2f repeats");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Smaller hides more, larger keeps big shapes whole. 0: off.");
+        changed |= remix::ui::SliderFloat("Border sharpness", &ov.hexTiling.sharpness, 1.f, 64.f, "%.0f");
+        changed |= remix::ui::SliderFloat("Height at borders", &ov.hexTiling.heightInfluence, 0.f, 62.f, "%.0f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("How much a displaced material's height map decides which cell shows at a border.");
+        changed |= remix::ui::Checkbox("Turn cells", &ov.hexTiling.rotate);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Only for textures without a direction (no ripples, no painted shadows).");
+        ImGui::Unindent();
+      }
+    }
+
     if (remix::ui::Panel panel{"Normal Map", ImGuiTreeNodeFlags_DefaultOpen}) {
       if (baseMat && !baseMat->normalTexture)
         ImGui::TextDisabled("Base material has no normal map (settings apply if a normal map is present).");

@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix="custom-model-", dir=output) as temporar
     color = tree.parent / "pathtrace/shaders/color.glsl"
     color.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(root / "src/native/pathtrace/shaders/color.glsl", color)
+    shutil.copyfile(root / "src/native/pathtrace/shaders/hex_tiling.glsl", color.with_name("hex_tiling.glsl"))
     for source in (root / "src/native/forward").rglob("*.glsl"):
         destination = tree / source.relative_to(root / "src/native/forward")
         destination.parent.mkdir(parents=True, exist_ok=True)

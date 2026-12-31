@@ -1943,6 +1943,31 @@ typedef struct remixapi_MaterialPbrBlurEXT {
   float roughnessMinimumLod;
 } remixapi_MaterialPbrBlurEXT;
 
+// Optional pNext on opaque or translucent MaterialInfo: hides the repetition
+// of its tiled textures (docs/features/hex-tiling.md). The texture plane is
+// cut into hexagonal cells, each showing the textures from a place of its own;
+// cells mix at their borders. An opaque material's albedo, normal, roughness,
+// metallic and height maps are tiled alike, a translucent one's (water's) normal
+// map alone. For textures without lines that must go on: sand, rock, grass,
+// waves; not bricks or planks. cellSize: a cell in repeats of the texture (0:
+// off, 0.5 is a good start, at most 16; below 0.05 is taken as 0.05).
+// blendSharpness (1 to 64, 16): how narrow the borders are. heightInfluence (0
+// to 62, 32): how much a displaced material's height map decides which cell
+// shows at a border. rotate: also turns each cell by an angle of its own, for
+// textures without a direction. Without effect on surfaces that are blended or
+// alpha tested, on decals, sprite sheets, textures that are not repeated, and
+// materials with an emissive texture, a gradient map or modulation textures.
+// The method is Remix Plus's (sparkles, GitHub Kim2091; RemixProjGroup/dxvk-remix).
+#define REMIXAPI_STRUCT_TYPE_MATERIAL_HEX_TILING_EXT ((remixapi_StructType)0x7fff1081)
+typedef struct remixapi_MaterialHexTilingEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  float cellSize;
+  float blendSharpness;
+  float heightInfluence;
+  remixapi_Bool rotate;
+} remixapi_MaterialHexTilingEXT;
+
 // Optional pNext on opaque MaterialInfo: gradient-mapped albedo, as Source's
 // Infected shader (Left 4 Dead 2's common infected) composites one texture
 // set into many looks. The material's albedo texture B is then read as stored

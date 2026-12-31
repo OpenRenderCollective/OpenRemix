@@ -1097,6 +1097,8 @@ namespace remix::metal {
       frame.pathConfig[3] |= 0x2000u; // subsurface maps off (pathtrace.comp surfaceSubsurface)
     if (!options.subsurfaceTransmission)
       frame.pathConfig[3] |= 0x4000u; // a profile's far side off (subsurface.glsl)
+    if (!options.hexTiling)
+      frame.pathConfig[3] |= 0x20000u; // hex tiling off (scene.glsl hexNormals)
     frame.subsurfaceUnits = options.subsurfaceProfileScale / options.sceneScale;
     frame.subsurfaceThickness = options.subsurfaceThicknessScale;
     std::copy_n(resources.cameraMedium().data(), 4, frame.cameraMedium);

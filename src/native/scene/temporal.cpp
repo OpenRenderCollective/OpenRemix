@@ -30,6 +30,10 @@ namespace remix::scene {
     add(m.normalStrength);
     add(m.forceOpaque);
     add(m.pbrBlur);
+    add(m.hexTiling.cellSize);
+    add(m.hexTiling.sharpness);
+    add(m.hexTiling.heightInfluence);
+    add(m.hexTiling.rotate);
     add(m.metalColored);
     add(m.metalColor);
     add(m.thinWallThickness);

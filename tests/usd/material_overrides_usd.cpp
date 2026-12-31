@@ -66,6 +66,8 @@ int main() {
   op.metallicScale = 0.f;
   op.metallicBias = 0.85f;
   op.normalStrength = 2.25f;
+  op.overrideHexTiling = true;
+  op.hexTiling = {.25f, 8, 40, true};
   op.flipNormalY = true;
   op.forcePbr = true;
   op.overrideEmission = true;
@@ -118,6 +120,7 @@ int main() {
         "albedo tint/scale/bias round-trip");
   check(approx(lop.roughnessScale, 0.4f) && approx(lop.roughnessBias, 0.12f), "roughness scale/bias round-trip");
   check(approx(lop.metallicScale, 0.f) && approx(lop.metallicBias, 0.85f), "metallic scale/bias round-trip");
+  check(lop.overrideHexTiling && lop.hexTiling == op.hexTiling, "hex tiling round-trip");
   check(approx(lop.normalStrength, 2.25f) && lop.flipNormalY, "normal strength/flipY round-trip");
   check(lop.overrideEmission && approx(lop.emissiveIntensity, 3.5f) && lop.suppressEmissionLight,
         "emission round-trip");

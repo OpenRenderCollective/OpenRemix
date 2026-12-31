@@ -960,6 +960,7 @@ namespace remix::usd {
     remixapi_MaterialMetalColorEXT metal_color{};
     remixapi_MaterialPbrRemapEXT remap{};
     remixapi_MaterialPbrBlurEXT pbr_blur{};
+    remixapi_MaterialHexTilingEXT hex_tiling{};
     remixapi_MaterialOpenPbrEXT open_pbr{};
     NativePath open_pbr_texture, open_pbr_tint, open_pbr_maps[9];
     remixapi_MaterialInfoPaintFinishEXT paint_finish{};
@@ -1127,6 +1128,17 @@ namespace remix::usd {
           pair(*s, 0, 0, tint_scroll.rate);
           chain(tint_scroll, REMIXAPI_STRUCT_TYPE_MATERIAL_TRANSMITTANCE_SCROLL_EXT);
         }
+      }
+      if (const auto h = x.find("hex_tiling"); h != x.end()) {
+        const auto within = [&](const char *key, float fallback, float low, float high) {
+          const float v = h->value(key, fallback);
+          return std::isfinite(v) ? std::clamp(v, low, high) : fallback;
+        };
+        hex_tiling.cellSize = within("cell_size", 0, 0, 16);
+        hex_tiling.blendSharpness = within("blend_sharpness", 16, 1, 64);
+        hex_tiling.heightInfluence = within("height_influence", 32, 0, 62);
+        hex_tiling.rotate = h->value("rotate", false);
+        chain(hex_tiling, REMIXAPI_STRUCT_TYPE_MATERIAL_HEX_TILING_EXT);
       }
     }
     remixapi_MaterialHandle handle{};

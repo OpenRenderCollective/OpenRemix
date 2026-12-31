@@ -120,6 +120,10 @@ namespace remix::usd {
         "openremix:roughness:scale",
         "openremix:roughness:bias",
         "openremix:roughness:blurLod",
+        "openremix:hexTiling:cellSize",
+        "openremix:hexTiling:blendSharpness",
+        "openremix:hexTiling:heightInfluence",
+        "openremix:hexTiling:rotate",
         "inputs:metallic_constant",
         "openremix:metallic:scale",
         "openremix:metallic:bias",
@@ -295,6 +299,14 @@ namespace remix::usd {
       }
       if (ov.overridePbrBlur)
         setAttr(shader, "openremix:roughness:blurLod", SdfValueTypeNames->Float, VtValue(ov.pbrBlur), true);
+      if (ov.overrideHexTiling) {
+        setAttr(shader, "openremix:hexTiling:cellSize", SdfValueTypeNames->Float, VtValue(ov.hexTiling.cellSize), true);
+        setAttr(shader, "openremix:hexTiling:blendSharpness", SdfValueTypeNames->Float,
+                VtValue(ov.hexTiling.sharpness), true);
+        setAttr(shader, "openremix:hexTiling:heightInfluence", SdfValueTypeNames->Float,
+                VtValue(ov.hexTiling.heightInfluence), true);
+        setAttr(shader, "openremix:hexTiling:rotate", SdfValueTypeNames->Bool, VtValue(ov.hexTiling.rotate), true);
+      }
 
       // Metallic
       if (ov.metallicScale != 1.f || ov.metallicBias != 0.f) {
@@ -521,6 +533,12 @@ namespace remix::usd {
       }
       if (readAttr(shader, "openremix:roughness:blurLod", ov.pbrBlur))
         ov.overridePbrBlur = true;
+      if (readAttr(shader, "openremix:hexTiling:cellSize", ov.hexTiling.cellSize)) {
+        ov.overrideHexTiling = true;
+        readAttr(shader, "openremix:hexTiling:blendSharpness", ov.hexTiling.sharpness);
+        readAttr(shader, "openremix:hexTiling:heightInfluence", ov.hexTiling.heightInfluence);
+        readAttr(shader, "openremix:hexTiling:rotate", ov.hexTiling.rotate);
+      }
 
       // Metallic
       const bool gotMScale = readAttr(shader, "openremix:metallic:scale", ov.metallicScale);

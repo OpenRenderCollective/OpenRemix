@@ -341,6 +341,14 @@ namespace remix {
       float metalColor[3] = {1, 1, 1};
       // remixapi_MaterialPbrBlurEXT: the roughness map's least mip.
       float pbrBlur = 0;
+      // remixapi_MaterialHexTilingEXT (docs/features/hex-tiling.md): the cells'
+      // size in repeats of the texture (0: off), how narrow their borders are,
+      // how much the height map decides there, and cells turned at random.
+      struct HexTiling {
+        float cellSize = 0, sharpness = 16, heightInfluence = 32;
+        bool rotate = false;
+        bool operator==(const HexTiling &) const = default;
+      } hexTiling;
       // Post-evaluation PBR adjustments (Material PBR editor / overrides):
       // Albedo: clamp(albedo * tint + albedoBias, 0, 1);
       // Roughness / metallic: clamp(value * scale + bias, 0, 1);

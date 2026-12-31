@@ -1728,6 +1728,10 @@ namespace remix {
       ImGui::EndDisabled();
     }
     if (ui::Panel panel{"Iridescence and caustics", ImGuiTreeNodeFlags_DefaultOpen}) {
+      ui::Checkbox("Hex tiling", &options.hexTiling);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hides the repetition of tiled textures on materials that ask for it\n(openremix:hexTiling, "
+                          "or the Textures tab). Off: every texture repeats plainly.");
       ui::Checkbox("Iridescence", &options.iridescence);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Thin-film interference colours on materials that have a film (soap bubbles,\n"

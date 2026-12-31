@@ -593,6 +593,8 @@ namespace remix {
     float causticsDepth = .5f;
     // Thin-film iridescence of materials that have it (remixapi_MaterialIridescenceEXT).
     bool iridescence = true;
+    // Hex tiling of materials that have it (remixapi_MaterialHexTilingEXT).
+    bool hexTiling = true;
     // Subsurface scattering of materials that have it (remixapi_MaterialSubsurfaceEXT).
     bool subsurface = true;
     // RTX Remix's rtx.subsurface.* (which are their setting names): the kinds,

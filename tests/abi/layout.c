@@ -61,6 +61,9 @@ _Static_assert(sizeof(remixapi_MaterialNormalFlowEXT) == 72 && offsetof(remixapi
                    offsetof(remixapi_MaterialNormalFlowEXT, strength) == 68,
                "Normal flow ABI");
 _Static_assert(sizeof(remixapi_MaterialIridescenceEXT) == 64, "Iridescence ABI");
+_Static_assert(sizeof(remixapi_MaterialHexTilingEXT) == 32 && offsetof(remixapi_MaterialHexTilingEXT, cellSize) == 16 &&
+                   offsetof(remixapi_MaterialHexTilingEXT, rotate) == 28,
+               "Hex tiling ABI");
 _Static_assert(sizeof(remixapi_MaterialSubsurfaceWeightEXT) == 24, "Subsurface weight ABI");
 _Static_assert(offsetof(remixapi_MaterialSubsurfaceWeightEXT, weight) == 16, "Subsurface weight");
 _Static_assert(sizeof(remixapi_MaterialOpenPbrEXT) == 232, "OpenPBR ABI");
