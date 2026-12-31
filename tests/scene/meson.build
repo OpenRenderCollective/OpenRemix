@@ -88,3 +88,6 @@ test('Free camera maths: axes, horizon, smoothing and lens', free_camera_math_te
 camera_path_test = executable('remix-free-camera-path-test', 'camera_path.cpp',
   include_directories : test_includes)
 test('Camera paths, saved positions and their files', camera_path_test)
+free_camera_test = executable('remix-free-camera-test', 'free_camera.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Free camera: world and sky cameras, lens and view jumps', free_camera_test)

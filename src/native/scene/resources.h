@@ -203,7 +203,16 @@ namespace remix {
     void setBlendedCutouts(bool value) { m_blendedCutouts = value; }
     bool refreshGeometry() const { return m_refreshGeometry; }
     void setupCamera(const remixapi_CameraInfo &info);
-    void applyFreeCamera(const scene::FreeCameraState &freeCam);
+    // Before the frame is drawn or published: the world camera (and the 3D sky's
+    // direction) becomes the free camera's. authoredView() stays the host's.
+    void applyFreeCamera(const scene::FreeCameraView &freeCamera);
+    // How often the host has set its world camera, whether it has perspective,
+    // and where it last put the origin of its coordinates in the world
+    // (drawRetained): what the free camera follows.
+    uint64_t worldCameraSetups() const { return m_worldCameraSetups; }
+    bool perspectiveCamera() const { return m_cameraValid[0] && std::abs(m_authoredProjections[0][11]) > 1e-6f; }
+    const std::array<float, 3> &sceneOrigin() const { return m_sceneOrigin; }
+    const scene::Matrix &authoredProjection(uint32_t type = 0) const { return m_authoredProjections[type]; }
     // OpenXR (scene/stereo.h): after applyFreeCamera, the world and sky
     // cameras become the traced center view covering both eyes, and the eyes'
     // cameras are kept for their resolve. Inactive input restores the host's.
@@ -362,7 +371,13 @@ namespace remix {
     const scene::Matrix &projection(uint32_t type = 0) const { return m_projections[type]; }
     const std::array<float, 4> &reverseDepth(uint32_t type = 0) const { return m_reverseDepth[type]; }
     bool cameraValid() const { return m_cameraValid[0]; }
-    scene::TemporalEpoch temporalEpoch() const { return m_temporalEpoch; }
+    // Histories restart when it changes: the host's epoch, and the free camera's jumps.
+    scene::TemporalEpoch temporalEpoch() const {
+      return {m_temporalEpoch.world, m_temporalEpoch.reset + m_freeCameraCuts};
+    }
+    // The host's epoch alone, for what is kept by place in the world and stays
+    // valid when only the view jumps (the radiance cache).
+    scene::TemporalEpoch hostEpoch() const { return m_temporalEpoch; }
     const std::array<float, 3> &skyRadiance() const { return m_skyRadiance; }
     // remixapi_CameraMediumEXT: transmittance colour, measurement distance (0: in air).
     const std::array<float, 4> &cameraMedium() const { return m_cameraMedium; }
@@ -534,7 +549,9 @@ namespace remix {
     std::array<scene::Matrix, 3> m_cameras, m_views, m_projections;
     std::array<scene::Matrix, 3> m_authoredCameras, m_authoredViews;
     std::array<std::array<float, 4>, 3> m_reverseDepth, m_authoredReverseDepth;
-    bool m_freeCamActive = false;
+    bool m_freeCamActive = false, m_viewModelHidden = false;
+    uint64_t m_freeCameraCuts = 0, m_worldCameraSetups = 0;
+    std::array<float, 3> m_sceneOrigin{};
     std::array<scene::Matrix, 3> m_authoredProjections;
     scene::StereoCameras m_stereo;
     int m_stereoEye = -1; // the eye the world camera is (selectStereoEye), or -1: the center view

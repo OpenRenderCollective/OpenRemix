@@ -1,6 +1,13 @@
 ui_sources = files(
   'bake_progress.cpp',
+  'camera_files.cpp',
+  'camera_gamepad.cpp',
+  'camera_path_editor.cpp',
   'debug_ui.cpp',
+  'free_camera.cpp',
+  'free_camera_input.cpp',
+  'free_camera_overlay.cpp',
+  'free_camera_window.cpp',
   'menu_shortcut.cpp',
   'panel.cpp',
   'settings.cpp',

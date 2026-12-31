@@ -22,6 +22,8 @@
 
 #pragma once
 
+#include "platform/host_input.h"
+#include <mutex>
 #include <string>
 #include <utility>
 #include <thread>
@@ -82,6 +84,19 @@ namespace remix {
 
     void setEventHandler(EventHandler handler, void *userData);
     void setGuiCapture(bool keyboard, bool mouse);
+
+    // What the free camera (ui/free_camera.h) does with the mouse. Host: what
+    // the host asked for (setMouseGrabbed), which waits while it does not apply.
+    enum class MouseUse { Host, ShowCursor, HideCursor };
+    // Once per UI frame, on the thread that presents: the mouse's use, and
+    // whether the host gets no keyboard and mouse input. hostMessages: also
+    // the messages of a window the host made (platform/host_input.h).
+    void holdInput(MouseUse mouse, bool holdHost, bool hostMessages);
+    // How far the mouse moved while its cursor was hidden, since the last call.
+    void takeMouseMovement(double &x, double &y);
+    // Whether the host's input can be held back at all.
+    bool canHoldInput(bool hostMessages) const { return !m_embedded || (hostMessages && m_hostInput.attached()); }
+    bool inForeground() const;
 
     // The developer panel's shortcut (config::PanelState): a key and exactly the
     // modifiers held with it. A press toggles the panel (takeMenuToggle); it, its
@@ -149,6 +164,7 @@ namespace remix {
     // and the host).
     bool menuShortcut(const SDL_Event &event);
     static uint32_t toMouseButtons(SDL_MouseButtonFlags buttons);
+    void addMovement(const SDL_MouseMotionEvent &motion);
     void queueInput(const remixapi_InputEvent &event);
     void processInput(const SDL_Event &event);
 
@@ -167,6 +183,13 @@ namespace remix {
     bool m_closeRequested = false;
     bool m_guiWantsKeyboard = false;
     bool m_guiWantsMouse = false;
+    HostInput m_hostInput;
+    MouseUse m_mouseUse = MouseUse::Host;
+    bool m_holdsHost = false;
+    bool m_hostGrabbedMouse = false; // the host's last wish
+    // Filled on the thread with the events.
+    std::mutex m_movementMutex;
+    double m_movementX = 0, m_movementY = 0;
     bool m_gameWantsText = false;
     bool m_guiWantsText = false;
     // Text input this window started: a host-owned (embedded) window's own

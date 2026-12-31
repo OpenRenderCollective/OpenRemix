@@ -2,6 +2,7 @@
 // and runtime/configuration.cpp's counterparts).
 #include "metal/reconstruction.h"
 #include "metal/runtime_gpu.h"
+#include "platform/utf8_path.h"
 #include <SDL3/SDL.h>
 #include <remix/remix_editor_ext.h>
 #include "api/exports.h"
@@ -78,6 +79,9 @@ namespace remix {
       try {
         if (!m_disableProfiles)
           m_profiles.startup();
+        m_freeCamera.reset();
+        if (const char *folder = SDL_GetBasePath())
+          m_freeCamera.setBaseFolder(utf8Path(folder));
         m_profileUi = {};
         m_uiState = REMIXAPI_UI_STATE_NONE;
         if (!m_profiles.message().empty())

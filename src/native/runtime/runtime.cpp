@@ -21,6 +21,7 @@
  */
 
 #include "platform/memory_release.h"
+#include "platform/utf8_path.h"
 #include "runtime/runtime.h"
 #include "forward/bake/cache_persistence.h"
 #include "forward/probes/capture_cache.h"
@@ -111,6 +112,9 @@ namespace remix {
     try {
       if (!m_disableProfiles)
         m_profiles.startup();
+      m_freeCamera.reset();
+      if (const char *folder = SDL_GetBasePath())
+        m_freeCamera.setBaseFolder(utf8Path(folder));
       m_profileUi = {};
       m_uiState = REMIXAPI_UI_STATE_NONE;
       if (!m_profiles.message().empty())

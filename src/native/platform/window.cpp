@@ -78,6 +78,7 @@ namespace remix {
 #if defined(_WIN32)
     if (info.hwnd) {
       if (!m_window) {
+        m_hostInput.attach(info.hwnd);
         SDL_PropertiesID props = SDL_CreateProperties();
         if (props) {
           if (SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, info.hwnd) &&
@@ -149,6 +150,7 @@ namespace remix {
       if (!m_adoptedWindow) {
         SDL_DestroyWindow(m_window);
       }
+      m_hostInput.detach();
       m_window = nullptr;
     }
 
@@ -169,6 +171,9 @@ namespace remix {
     m_guiWantsText = false;
     m_startedTextInput = false;
     m_inputEvents.clear();
+    m_hostInput.detach();
+    m_mouseUse = MouseUse::Host;
+    m_holdsHost = m_hostGrabbedMouse = false;
   }
 
   bool RemixSdlWindow::hdrEnabled() const {

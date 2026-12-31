@@ -52,6 +52,8 @@ namespace remix {
     m_relativeY = 0.0f;
     m_wheelX = 0.0f;
     m_wheelY = 0.0f;
+    if (m_holdsHost)
+      state.relativeX = state.relativeY = state.wheelX = state.wheelY = 0, state.buttons = 0;
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
@@ -73,7 +75,7 @@ namespace remix {
       return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     }
 
-    isDown = keyboardState[index];
+    isDown = keyboardState[index] && !m_holdsHost;
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
@@ -83,6 +85,9 @@ namespace remix {
       return threadStatus;
     }
 
+    m_hostGrabbedMouse = grabbed;
+    if (m_mouseUse != MouseUse::Host && !m_hostInput.attached())
+      return REMIXAPI_ERROR_CODE_SUCCESS; // holdInput applies it afterwards.
     if (!SDL_SetWindowMouseGrab(m_window, grabbed) || !SDL_SetWindowRelativeMouseMode(m_window, grabbed)) {
       setSdlError("SDL_SetWindowRelativeMouseMode");
       return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
@@ -97,8 +102,65 @@ namespace remix {
       return threadStatus;
     }
 
-    SDL_WarpMouseInWindow(m_window, x, y);
+    if (m_mouseUse != MouseUse::HideCursor)
+      SDL_WarpMouseInWindow(m_window, x, y);
     return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  void RemixSdlWindow::holdInput(MouseUse mouse, bool holdHost, bool hostMessages) {
+    if (!m_window)
+      return;
+    m_holdsHost = holdHost;
+    m_hostInput.holdMessages(holdHost && hostMessages);
+    if (m_hostInput.attached()) {
+      float x = 0, y = 0;
+      m_hostInput.holdMouse(mouse == MouseUse::HideCursor, x, y);
+      std::lock_guard lock(m_movementMutex);
+      m_movementX += x;
+      m_movementY += y;
+      m_mouseUse = mouse;
+      return;
+    }
+    // SDL's relative mode belongs to the window's thread. Another program's
+    // window keeps its own state otherwise.
+    if (mouse == m_mouseUse || !onWindowThread())
+      return;
+    if (m_mouseUse == MouseUse::Host && m_embedded)
+      m_hostGrabbedMouse = SDL_GetWindowRelativeMouseMode(m_window);
+    m_mouseUse = mouse;
+    const bool grabs = mouse == MouseUse::HideCursor || (mouse == MouseUse::Host && m_hostGrabbedMouse);
+    if (!m_embedded)
+      SDL_SetWindowMouseGrab(m_window, grabs);
+    SDL_SetWindowRelativeMouseMode(m_window, grabs);
+    std::lock_guard lock(m_movementMutex);
+    m_movementX = m_movementY = 0;
+  }
+
+  void RemixSdlWindow::addMovement(const SDL_MouseMotionEvent &motion) {
+    if (m_mouseUse != MouseUse::HideCursor || m_hostInput.attached())
+      return;
+    std::lock_guard lock(m_movementMutex);
+    m_movementX += motion.xrel;
+    m_movementY += motion.yrel;
+  }
+
+  void RemixSdlWindow::takeMouseMovement(double &x, double &y) {
+    std::lock_guard lock(m_movementMutex);
+    x = std::exchange(m_movementX, 0);
+    y = std::exchange(m_movementY, 0);
+  }
+
+  bool RemixSdlWindow::inForeground() const {
+#if defined(_WIN32)
+    // SDL learns of the focus of a window it did not make only from messages.
+    if (m_embedded && m_window) {
+      const auto hwnd = static_cast<HWND>(
+          SDL_GetPointerProperty(SDL_GetWindowProperties(m_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+      const HWND front = GetForegroundWindow();
+      return hwnd && (front == hwnd || front == GetAncestor(hwnd, GA_ROOT));
+    }
+#endif
+    return m_window && (SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
   }
 
   remixapi_ErrorCode RemixSdlWindow::setTextInputEnabled(bool enabled) {
