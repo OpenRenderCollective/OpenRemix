@@ -45,6 +45,17 @@ namespace remix::pipeline {
       if (!valid)
         throw VK_ERROR_FEATURE_NOT_PRESENT;
     }
+    // Whether SPIR-V declares ray queries and subgroup operations. Its
+    // capabilities are the first instructions after the five header words.
+    bool raySubgroups(const uint32_t *code, size_t words) {
+      constexpr uint32_t capability = 17, rayQuery = 4472, groupsFirst = 61, groupsLast = 68;
+      bool rays = false, groups = false;
+      for (size_t i = 5; i + 1 < words && code[i] == (2u << 16 | capability); i += 2) {
+        rays |= code[i + 1] == rayQuery;
+        groups |= code[i + 1] >= groupsFirst && code[i + 1] <= groupsLast;
+      }
+      return rays && groups;
+    }
     struct Stage {
       VkPipelineShaderStageCreateInfo info{};
       std::string name;
@@ -236,7 +247,9 @@ namespace remix::pipeline {
     struct Module {
       VkShaderModule handle{};
       uint32_t references = 0;
+      bool raySubgroups = false;
     };
+    uint32_t raySubgroupSize = 0; // Service's
     std::map<ModuleKey, uint64_t> moduleNumbers;
     std::map<ModuleKey, Module> modules;
     std::map<uint64_t, ModuleKey> moduleKeys; // by handle
@@ -590,9 +603,11 @@ namespace remix::pipeline {
       }
     }
   };
-  Service::Service(VkDevice device, const VkPhysicalDeviceProperties &p, bool feedback, bool statistics)
+  Service::Service(VkDevice device, const VkPhysicalDeviceProperties &p, bool feedback, bool statistics,
+                   uint32_t raySubgroupSize)
       : impl(std::make_unique<Impl>(device)) {
     auto &g = *impl;
+    g.raySubgroupSize = raySubgroupSize;
     g.stats.feedback = feedback;
     if (statistics) {
       g.executableProperties = reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(
@@ -727,7 +742,7 @@ namespace remix::pipeline {
       number = ++g.interned;
     std::string definition("shader module ");
     definition.append(reinterpret_cast<const char *>(&number), sizeof(number));
-    g.modules[key] = {*out, 1};
+    g.modules[key] = {*out, 1, raySubgroups(i->pCode, i->codeSize / sizeof(uint32_t))};
     g.moduleKeys[uint64_t(*out)] = key;
     g.definitions[{uint32_t(VK_OBJECT_TYPE_SHADER_MODULE), uint64_t(*out)}] = std::move(definition);
     g.moduleNames[uint64_t(*out)] = std::move(name);
@@ -932,7 +947,14 @@ namespace remix::pipeline {
       k.add(recipe->info.flags);
       {
         std::lock_guard lock(g.mutex);
-        g.stageKey(k, recipe->stage);
+        auto &stage = recipe->stage;
+        if (const auto module = g.moduleKeys.find(uint64_t(stage.info.module));
+            g.raySubgroupSize && !stage.hasSubgroup && module != g.moduleKeys.end() &&
+            g.modules.at(module->second).raySubgroups) {
+          stage.subgroup.requiredSubgroupSize = g.raySubgroupSize;
+          stage.hasSubgroup = true;
+        }
+        g.stageKey(k, stage);
         k.add(g.definition(VK_OBJECT_TYPE_PIPELINE_LAYOUT, uint64_t(recipe->info.layout)));
       }
       std::string name;
