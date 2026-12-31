@@ -380,14 +380,19 @@ namespace remix::usd {
         scope.hostBones = true;
         scope.progress = options.progress;
         scope.meshSink = [&](ComposedMesh &&mesh) {
-          GfMatrix4d matrix(1);
-          for (int row = 0; row < 4; ++row)
-            for (int col = 0; col < 4; ++col)
-              matrix[row][col] = mesh.transform[row * 4 + col];
-          matrix *= conversion;
-          for (int row = 0; row < 4; ++row)
-            for (int col = 0; col < 4; ++col)
-              mesh.transform[row * 4 + col] = matrix[row][col];
+          const auto convert = [&](std::array<double, 16> &transform) {
+            GfMatrix4d matrix(1);
+            for (int row = 0; row < 4; ++row)
+              for (int col = 0; col < 4; ++col)
+                matrix[row][col] = transform[row * 4 + col];
+            matrix *= conversion;
+            for (int row = 0; row < 4; ++row)
+              for (int col = 0; col < 4; ++col)
+                transform[row * 4 + col] = matrix[row][col];
+          };
+          convert(mesh.transform);
+          for (auto &copy : mesh.copies)
+            convert(copy.transform);
           options.meshSink(std::move(mesh));
         };
       }

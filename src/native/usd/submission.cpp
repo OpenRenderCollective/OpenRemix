@@ -295,8 +295,22 @@ namespace remix::usd {
       }
       mesh.parts.push_back(std::move(part));
     }
+    if (composed.copies.empty()) {
+      std::lock_guard lock(mutex);
+      meshes.push_back(std::move(mesh));
+      return;
+    }
+    std::vector<PreparedMesh> placed;
+    placed.reserve(composed.copies.size());
+    for (auto &copy : composed.copies) {
+      auto &instance = placed.emplace_back(mesh);
+      instance.id = std::move(copy.id);
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+          instance.transform.matrix[r][c] = float(copy.transform[c * 4 + r]);
+    }
     std::lock_guard lock(mutex);
-    meshes.push_back(std::move(mesh));
+    meshes.insert(meshes.end(), std::make_move_iterator(placed.begin()), std::make_move_iterator(placed.end()));
   }
   PreparedMod prepareMod(const Snapshot &snapshot, PreparedMeshes &&meshes, PreparedTextures &&textures) {
     PreparedMod mod;

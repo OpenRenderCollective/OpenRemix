@@ -11,7 +11,8 @@ All of it runs off the Present thread (`usd/mods.cpp` `parse`):
 1. **Opening USD.** A mod's layers open on several threads, each with its asset paths anchored and
    its references pointed at private copies, so nothing on disk changes.
 2. **Meshes.** Every mesh composes on several threads (`ComposeScope::meshSink`), with its identical
-   corners welded and identical geometry held once (`PreparedMeshes`). Geometry goes straight to
+   corners welded and identical geometry held once (`PreparedMeshes`). A PointInstancer's prototype is
+   composed, welded and hashed once however many points it has (`ComposedMesh::copies`). Geometry goes straight to
    `scene::Surface`, never through JSON, and stays in host memory as RTX Remix keeps it; the renderer
    uploads what is drawn. The USD stage is released when the load ends.
 3. **Materials.** Replacements, lights and materials are read into small tables.
