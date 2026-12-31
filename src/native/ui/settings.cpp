@@ -1572,11 +1572,11 @@ namespace remix {
       options.subsurfaceThicknessScale = std::clamp(options.subsurfaceThicknessScale, 0.f, 1000.f);
       ImGui::EndDisabled();
     }
-    if (ui::Panel panel{"Height-map displacement", ImGuiTreeNodeFlags_DefaultOpen}) {
+    if (ui::Panel panel{"SCCR", ImGuiTreeNodeFlags_DefaultOpen}) {
       auto &d = options.displacement;
       // RTX Remix's mode numbers: 0 off, 1 the plain march, 2 and 3 SCCR.
       int mode = d.mode == 0 ? 0 : d.mode == 1 ? 1 : 2;
-      if (ui::Combo("Displacement", &mode, "Off\0Simple march (for comparison)\0Cone relief\0"))
+      if (ui::Combo("Displacement", &mode, "Off\0Simple march (for comparison)\0SCCR\0"))
         d.mode = mode == 2 ? 3u : uint32_t(mode);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Materials with a height map show real depth: bricks, cobbles and bark stand out\n"
@@ -1604,7 +1604,7 @@ namespace remix {
         ImGui::SetTooltip("The same material is as deep on a large wall as on a small crate: depth follows\n"
                           "how large the texture is drawn, not only the material's value.");
       ui::Checkbox("Relief in reflections and bounced light (slow)", &d.enableIndirectHit);
-      ui::Checkbox("Trace relief silhouettes on static meshes", &d.shell.enable);
+      ui::Checkbox("SCCR shell tracing on static meshes", &d.shell.enable);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Deep relief follows static meshes around their corners and changes their\n"
                           "outline, so edges show the bumps instead of a flat cut. Uses some memory per\n"
@@ -1615,11 +1615,11 @@ namespace remix {
         const uint32_t ready = shell.ready.load(std::memory_order_relaxed);
         const uint32_t overBudget = shell.overBudget.load(std::memory_order_relaxed);
         if (d.mode < 2)
-          ImGui::TextDisabled("Relief silhouettes need Cone relief.");
+          ImGui::TextDisabled("SCCR shell tracing needs the SCCR mode.");
         else if (!d.shellActive())
-          ImGui::TextDisabled("Relief silhouettes need a reference texture size above 0.");
+          ImGui::TextDisabled("SCCR shell tracing needs a reference texture size above 0.");
         else if (!shell.active.load(std::memory_order_relaxed))
-          ImGui::TextDisabled("Relief silhouettes start with the path tracer.");
+          ImGui::TextDisabled("SCCR shell tracing starts with the path tracer.");
         else if (!surfaces)
           ImGui::TextDisabled("No displaced static surface in view.");
         else
@@ -1690,8 +1690,8 @@ namespace remix {
           d.coneMap.cacheMaxMB = uint32_t(cacheMegabytes);
         ImGui::EndDisabled();
         ImGui::BeginDisabled(!d.shell.enable);
-        ImGui::TextDisabled("Relief silhouettes");
-        ui::DragFloat("Relief silhouettes up to (world units)", &d.shell.maxDistance, 10.f, 0.f, 1e9f, "%.0f");
+        ImGui::TextDisabled("SCCR shell tracing");
+        ui::DragFloat("SCCR shell tracing up to (world units)", &d.shell.maxDistance, 10.f, 0.f, 1e9f, "%.0f");
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Farther away the simple relief is used; it looks the same there.");
         int shellBudgets[] = {int(d.shell.maxSteps), int(d.shell.maxPrisms), int(d.shell.maxShadowPrisms)};

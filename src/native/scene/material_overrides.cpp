@@ -249,7 +249,7 @@ namespace remix::scene {
       }
     }
 
-    // --- Height-map displacement ---
+    // --- SCCR ---
     if (ov.overrideDisplacement && m->heightTexture) {
       m->displaceIn = clampFinite(ov.displaceIn, 0.f, 65504.f, 0.f);
       m->displaceOut = clampFinite(ov.displaceOut, 0.f, 65504.f, 0.f);
