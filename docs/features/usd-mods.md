@@ -19,8 +19,10 @@ All of it runs off the Present thread (`usd/mods.cpp` `parse`):
 4. **Textures.** Only each file's mips up to 128 pixels are read (`scene::loadTexturePreview`); a
    mipped block-compressed DDS needs just its end. Textures that lights use are read whole.
 
-The Present thread then creates materials and meshes for at most a few milliseconds a frame
-(`Submission::publish`), and the whole set takes effect at once.
+The instances of all replacements are laid out during the load too (`prepareMod`), as a mod can have a
+million. The Present thread then creates materials and meshes for at most a few milliseconds a frame
+(`Submission::publish`), and the whole set takes effect at once. What it replaces is taken apart in the
+same small steps (`Submission::dismantle`), and its geometry is freed on another thread.
 
 ## Height maps
 
@@ -65,10 +67,13 @@ does not report use.
 
 ## Reloading
 
-A change to a mod's files, or the Mods tab's Reload, repeats the whole load. The previous set stays
-active until the new one is ready. A mod that fails to parse keeps the previous set and reports why.
+A change to a mod's files loads that mod again. The others are kept as they are, on the graphics card
+too: a mod is kept while every file it depends on has its time and size (a small `mod.usd*` counts by
+what it says, so a game may write the same text again) and the units are the same. The Mods tab's
+Reload repeats the whole load. The previous set stays active until the new one is ready. A mod that
+fails to parse keeps the previous set and reports why.
 
-Files that changed while they were being loaded make the mods load again. A mod that only names other
+Files that changed while they were being loaded make their mod load again. A mod that only names other
 files than before does not (`usd/mod_stamps.h`).
 
 ## Measuring

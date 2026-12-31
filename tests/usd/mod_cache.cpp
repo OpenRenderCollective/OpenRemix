@@ -96,8 +96,29 @@ int main(int argc, char **argv) {
   }
   require(readModCache(file, .01, 2, progress).has_value(), "whole again");
 
+  // A loaded mod is kept while its files are as they were: a small mod.usda by
+  // what it says, the rest by time and size, a missing one by its absence.
+  const auto root = folder / "mod.usda", absent = folder / "absent.dds";
+  std::filesystem::remove(absent);
+  std::ofstream(root) << "track a";
+  const std::set<std::string> dependencies{layer.string(), root.string(), absent.string()};
+  require(!modFiles(dependencies, std::filesystem::file_time_type::clock::now()), "a file just written is in doubt");
+  const auto files = modFiles(dependencies, later);
+  require(files && files->size() == 3 && unchanged(*files), "files as they were");
+  std::ofstream(root) << "track a";
+  require(unchanged(*files), "the same text written again");
+  std::ofstream(root) << "track b";
+  require(!unchanged(*files), "another text of the same size");
+  std::ofstream(root) << "track a";
+  std::ofstream(absent) << "x";
+  require(!unchanged(*files), "a missing file that appeared");
+  std::filesystem::remove(absent);
+  require(unchanged(*files), "and went again");
+  std::filesystem::remove(root);
+
   // The layer changed: not used.
   std::ofstream(layer) << "#usda 1.0 other";
+  require(!unchanged(*files), "another size");
   require(!readModCache(file, .01, 2, progress), "not after a change");
   std::filesystem::remove(file);
   std::filesystem::remove(layer);

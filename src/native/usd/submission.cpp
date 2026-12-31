@@ -308,10 +308,9 @@ namespace remix::usd {
   }
   PreparedMod prepareMod(const Snapshot &snapshot, PreparedMeshes &&meshes, PreparedTextures &&textures) {
     PreparedMod mod;
-    mod.meshes = std::move(meshes);
     mod.textures = std::move(textures);
     // Composed in parallel: instances number the same in every load.
-    std::sort(mod.meshes.meshes.begin(), mod.meshes.meshes.end(),
+    std::sort(meshes.meshes.begin(), meshes.meshes.end(),
               [](const PreparedMesh &a, const PreparedMesh &b) { return a.id < b.id; });
     for (const auto &m : snapshot.scene["materials"])
       mod.materials.emplace(m.at("id").get<std::string>(), m);
@@ -319,7 +318,7 @@ namespace remix::usd {
       mod.groups[entry.at("path").get<std::string>()];
     for (const auto &entry : snapshot.scene["replacements"]["lights"])
       mod.groups[entry.at("path").get<std::string>()];
-    for (const auto &root : mod.meshes.failed)
+    for (const auto &root : meshes.failed)
       if (auto group = mod.groups.find(root); group != mod.groups.end())
         group->second.failed = true;
     for (const auto &l : snapshot.scene["lights"])
@@ -327,6 +326,60 @@ namespace remix::usd {
         group->second.lights.push_back(mod.lights.size());
         mod.lights.push_back(l);
       }
+    std::unordered_map<uint64_t, uint32_t> parts;
+    std::unordered_map<const Json *, uint32_t> blends;
+    std::string root;
+    PreparedMod::Group *group = nullptr;
+    auto &to = mod.instances;
+    for (const auto &mesh : meshes.meshes) {
+      if (mesh.parts.empty())
+        continue;
+      // (Sorted: those of one replacement follow each other.)
+      if (root.empty() || !mesh.id.starts_with(root) || (mesh.id.size() > root.size() && mesh.id[root.size()] != '/')) {
+        root = replacementRoot(mesh.id);
+        const auto found = mod.groups.find(root);
+        group = found == mod.groups.end() ? nullptr : &found->second;
+      }
+      if (!group)
+        continue;
+      auto blend = blends.find(mesh.alphaState.get());
+      if (blend == blends.end()) {
+        try {
+          const auto state = blend_state(*mesh.alphaState);
+          const auto same = std::find_if(mod.blends.begin(), mod.blends.end(), [&](const auto &other) {
+            return std::memcmp(&other, &state, sizeof(state)) == 0;
+          });
+          blend = blends.emplace(mesh.alphaState.get(), uint32_t(same - mod.blends.begin())).first;
+          if (same == mod.blends.end())
+            mod.blends.push_back(state);
+        } catch (...) {
+          group->failed = true; // The game's mesh keeps drawing.
+          continue;
+        }
+      }
+      const uint64_t origin = hash64(mesh.id);
+      for (const auto &source : mesh.parts) {
+        const auto [part, fresh] = parts.try_emplace(source.key, uint32_t(mod.parts.size()));
+        if (fresh) {
+          auto &[surfaces, materials] = meshes.parts.at(source.key);
+          mod.parts.push_back({source.key, std::move(surfaces), std::move(materials)});
+        }
+        const auto &materials = mod.parts[part->second].materials;
+        remixapi_InstanceInfo instance{};
+        instance.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+        instance.transform = mesh.transform;
+        instance.doubleSided = mesh.doubleSided;
+        instance.categoryFlags = source.flags;
+        group->instances.push_back(to.info.size());
+        to.info.push_back(instance);
+        to.part.push_back(part->second);
+        to.blend.push_back(blend->second);
+        to.origin.push_back(origin);
+        to.bones.push_back(mesh.bones);
+        to.unbound.push_back(
+            std::all_of(materials.begin(), materials.end(), [](const std::string &id) { return id == "default"; }));
+      }
+    }
     mod.streamed.reserve(mod.materials.size());
     for (const auto &[id, def] : mod.materials) {
       PreparedMod::Streamed stream;
@@ -341,13 +394,24 @@ namespace remix::usd {
   Submission::Submission(NativeResources &resources, PreparedMod &&mod, uint64_t namespaceId)
       : resources_(resources), namespace_(namespaceId), applyMods_(false), snapshot_({{"cameras", Json::array()}}) {
     prepared_ = true;
-    prepared_meshes_ = std::move(mod.meshes);
+    parts_ = std::move(mod.parts);
+    part_meshes_.reserve(parts_.size());
+    instances_ = std::move(mod.instances.info);
+    instance_parts_ = std::move(mod.instances.part);
+    instance_blends_ = std::move(mod.instances.blend);
+    instance_origin_hashes_ = std::move(mod.instances.origin);
+    instance_bones_ = std::move(mod.instances.bones);
+    instance_unbound_ = std::move(mod.instances.unbound);
+    blend_states_ = std::move(mod.blends);
     previews_ = std::move(mod.textures.previews);
     whole_ = std::move(mod.textures.whole);
     material_defs_ = std::move(mod.materials);
     groups_ = std::move(mod.groups);
     light_origins_ = std::move(mod.lights);
     streamed_ = std::move(mod.streamed);
+    cacheTextures();
+  }
+  void Submission::cacheTextures() {
     // Kept for the draws asking for them by path (create_light, overrideLight).
     for (const auto &[path, texture] : whole_)
       resources_.cacheTexturePath(path, texture);
@@ -355,10 +419,9 @@ namespace remix::usd {
   bool Submission::publish(std::chrono::steady_clock::time_point deadline) {
     if (published_)
       return true;
-    if (next_material_ == 0 && next_mesh_ == 0 && !materials_.contains("default"))
+    if (next_material_ == 0 && next_part_ == 0 && !materials_.contains("default"))
       material({{"id", "default"}, {"albedo", {.7, .7, .7}}});
-    int polled = 0;
-    const auto expired = [&] { return (++polled & 3) == 0 && std::chrono::steady_clock::now() >= deadline; };
+    const auto expired = [&] { return std::chrono::steady_clock::now() >= deadline; };
     for (; next_material_ < streamed_.size(); ++next_material_) {
       if (expired())
         return false;
@@ -366,60 +429,48 @@ namespace remix::usd {
       try {
         createStreamed(stream, false);
       } catch (...) {
-        // What uses it stays the game's (publishMesh; the material's replacement
+        // What uses it stays the game's (publishPart; the material's replacement
         // is left out).
       }
     }
-    auto &meshes = prepared_meshes_.meshes;
-    for (; next_mesh_ < meshes.size(); ++next_mesh_) {
+    for (; next_part_ < parts_.size(); ++next_part_) {
       if (expired())
         return false;
-      publishMesh(meshes[next_mesh_]);
+      publishPart(parts_[next_part_]);
     }
-    prepared_meshes_ = {};
+    while (next_instance_ < instances_.size()) {
+      if (expired())
+        return false;
+      const size_t end = std::min(next_instance_ + 8192, instances_.size());
+      for (; next_instance_ < end; ++next_instance_)
+        instances_[next_instance_].mesh = part_meshes_[instance_parts_[next_instance_]];
+    }
+    // A replacement with a part that could not be made stays the game's.
+    if (std::find(part_meshes_.begin(), part_meshes_.end(), nullptr) != part_meshes_.end())
+      for (auto &[root, group] : groups_)
+        group.failed |=
+            std::any_of(group.instances.begin(), group.instances.end(), [&](size_t i) { return !instances_[i].mesh; });
+    parts_ = {};
+    part_meshes_ = {};
+    instance_parts_ = {};
     published_ = true;
     return true;
   }
-  void Submission::publishMesh(PreparedMesh &mesh) {
-    auto group = groups_.find(replacementRoot(mesh.id));
-    if (group == groups_.end())
-      return;
-    if (mesh.parts.empty())
-      return;
+  void Submission::publishPart(const PreparedMod::Part &part) {
+    auto &made = part_meshes_.emplace_back(nullptr);
     try {
-      for (const auto &part : mesh.parts) {
-        const auto &[surfaces, materials] = prepared_meshes_.parts.at(part.key);
-        auto cached = mesh_cache_.find(part.key);
-        if (cached == mesh_cache_.end()) {
-          for (size_t i = 0; i < surfaces.size(); ++i) {
-            const auto handle = materialHandle(materials[i]);
-            if (!handle)
-              throw std::runtime_error("Unknown material " + materials[i]);
-            surfaces[i]->material = handle;
-          }
-          remixapi_MeshHandle handle{};
-          resources_.adoptMesh(hash64(std::to_string(namespace_) + std::to_string(part.key)), surfaces, handle);
-          meshes_.push_back(handle);
-          cached = mesh_cache_.emplace(part.key, handle).first;
-        }
-        remixapi_InstanceInfo instance{};
-        instance.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
-        instance.mesh = cached->second;
-        instance.transform = mesh.transform;
-        instance.doubleSided = mesh.doubleSided;
-        instance.categoryFlags = part.flags;
-        group->second.instances.push_back(instances_.size());
-        instances_.push_back(instance);
-        instance_hashes_.push_back(0);
-        instance_bones_.push_back(mesh.bones);
-        instance_unbound_.push_back(
-            std::all_of(materials.begin(), materials.end(), [](const std::string &id) { return id == "default"; }));
-        blend_states_.push_back(blend_state(*mesh.alphaState));
-        instance_origins_.emplace_back(mesh.id, instance.transform);
+      for (size_t i = 0; i < part.surfaces.size(); ++i) {
+        const auto handle = materialHandle(part.materials[i]);
+        if (!handle)
+          throw std::runtime_error("Unknown material " + part.materials[i]);
+        part.surfaces[i]->material = handle;
       }
+      remixapi_MeshHandle handle{};
+      resources_.adoptMesh(hash64(std::to_string(namespace_) + std::to_string(part.key)), part.surfaces, handle);
+      meshes_.push_back(handle);
+      made = handle;
     } catch (...) {
-      // The game's mesh keeps drawing.
-      group->second.failed = true;
+      // The game's meshes keep drawing where it is used (publish).
     }
   }
   void Submission::createStreamed(StreamedMaterial &stream, bool full) {
@@ -568,6 +619,28 @@ namespace remix::usd {
     for (auto [id, material] : materials_)
       resources_.destroyMaterial(material);
   }
+  bool Submission::dismantle(std::chrono::steady_clock::time_point deadline,
+                             std::vector<std::shared_ptr<const scene::Mesh>> &gone) {
+    const auto expired = [&] { return std::chrono::steady_clock::now() >= deadline; };
+    for (; !meshes_.empty(); meshes_.pop_back()) {
+      if (expired())
+        return false;
+      if (auto mesh = resources_.findMesh(uint64_t(reinterpret_cast<uintptr_t>(meshes_.back()))))
+        gone.push_back(std::move(mesh));
+      resources_.destroyMesh(meshes_.back());
+    }
+    for (; !attached_lights_.empty(); attached_lights_.erase(attached_lights_.begin()))
+      resources_.destroyLight(*attached_lights_.begin());
+    for (; !lights_.empty(); lights_.pop_back())
+      resources_.destroyLight(lights_.back());
+    while (!materials_.empty()) {
+      if (expired())
+        return false;
+      resources_.destroyMaterial(materials_.begin()->second);
+      materials_.erase(materials_.begin());
+    }
+    return true;
+  }
   void Submission::retireAttachments() {
     for (auto it = attached_lights_.begin(); it != attached_lights_.end();) {
       if (!used_attachments_.contains(*it)) {
@@ -675,7 +748,7 @@ namespace remix::usd {
           !instance_origins_[i].first.starts_with(root + "/"))
         continue;
       auto instance = instances_[i];
-      instance.pNext = &blend_states_[i];
+      instance.pNext = &blend_states_[instance_blends_[i]];
       // A replacement mesh that binds no material keeps the material of the
       // draw it replaces, as in dxvk-remix: the mod then replaces that one by
       // its hash (mat_<hash>), which is how Half-Life 2 RTX textures many of
@@ -766,8 +839,11 @@ namespace remix::usd {
       remixapi_InstanceIdentityEXT identity{};
       identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
       identity.pNext = instance.pNext;
-      identity.instanceId = hash64(std::to_string(parentId) + ":" + instance_origins_[i].first + ":" +
-                                   std::to_string(instance.categoryFlags));
+      // (Its origin's text is hashed once, not for every draw of every frame.)
+      while (instance_origin_hashes_.size() < instance_origins_.size())
+        instance_origin_hashes_.push_back(hash64(instance_origins_[instance_origin_hashes_.size()].first));
+      const uint64_t names[] = {parentId, instance_origin_hashes_[i], instance.categoryFlags};
+      identity.instanceId = scene::hashBytes(names, sizeof(names)) | 1;
       identity.classification = REMIXAPI_INSTANCE_DYNAMIC_EXT;
       identity.rasterVisible = true;
       instance.pNext = &identity;
@@ -1265,6 +1341,7 @@ namespace remix::usd {
     for (const auto &surface : data.at("surfaces"))
       unbound &= surface.value("material", std::string()) == "default";
     instance_unbound_.push_back(unbound);
+    instance_blends_.push_back(uint32_t(blend_states_.size()));
     blend_states_.push_back(blend_state(data.value("alpha_state", Json::object())));
     instance_origins_.emplace_back(data.at("id").get<std::string>(), instance.transform);
   }

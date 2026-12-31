@@ -178,6 +178,27 @@ namespace remix::usd {
     return config / "cache" / "usd" / (std::to_string(name) + ".bin");
   }
 
+  std::optional<ModFiles> modFiles(const std::set<std::string> &dependencies,
+                                   std::filesystem::file_time_type loadStarted) {
+    const auto limit = stampTime(loadStarted - std::chrono::seconds(2));
+    ModFiles files;
+    for (const auto &path : dependencies) {
+      const auto current = dependencyStamp(utf8Path(path));
+      if (writtenAfter(current, limit))
+        return std::nullopt;
+      files.emplace(path, std::pair{current[0].get<int64_t>(), current[1].get<uint64_t>()});
+    }
+    return files;
+  }
+
+  bool unchanged(const ModFiles &files) {
+    return std::all_of(files.begin(), files.end(), [](const auto &file) {
+      const auto current = dependencyStamp(utf8Path(file.first));
+      return current[0].template get<int64_t>() == file.second.first &&
+             current[1].template get<uint64_t>() == file.second.second;
+    });
+  }
+
   std::optional<CachedMod> readModCache(const std::filesystem::path &file, double meters, uint32_t axis,
                                         Progress &progress) {
     if (file.empty())
