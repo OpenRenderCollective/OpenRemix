@@ -2,6 +2,8 @@
 //!> NUMOS_HAZE_V3=0
 //!variant environment_v3.comp
 //!> NUMOS_HAZE_V3=1
+//!variant environment_v3_tables.comp
+//!> NUMOS_HAZE_V3=1 HAZE_TABLES=1
 //!end-variants
 // NUMOS's sky for rays that miss the scene, baked into the equirectangular
 // environment the path tracer samples like a dome (pathtrace/shaders/scene.glsl,
@@ -25,6 +27,11 @@
 #define NIGHT_SKY_AVAILABLE
 // ATMOSPHERE_TRANSMITTANCE_LUT_AVAILABLE stays undefined, which leaves out the
 // planet's ground on purpose: game terrain or nothing covers the lower half.
+#ifdef HAZE_TABLES
+// Filled while its setting is on; nothing reads the stand-in otherwise.
+[[vk::binding(12)]] Texture2D<float4> AtmosphereFogLightTable;
+#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE
+#endif
 
 #include "numos/host/numos_host.slangh"
 

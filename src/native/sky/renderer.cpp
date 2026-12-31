@@ -11,6 +11,7 @@
 #include <numos/shaders.h>
 #include <numos/weather.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <string_view>
@@ -89,10 +90,28 @@ namespace remix::sky {
       return geometry;
     }
 
-    // The adapters that hold the haze come once for each kind of it.
-    Stage environmentStage(bool v3) { return v3 ? Stage::environment_v3 : Stage::environment; }
-    Stage compositeStage(bool v3) { return v3 ? Stage::composite_v3 : Stage::composite; }
-    Stage rasterCompositeStage(bool v3) { return v3 ? Stage::raster_composite_v3 : Stage::raster_composite; }
+    // The adapters that hold the haze: the legacy one, v3, v3 with its tables
+    // bound and, where it lays clouds, with those and the cloud fog shortcut.
+    // Any of v3's draws v3 with any settings; the richer ones are slower to
+    // compile and quicker with the settings they are for.
+    using HazeStages = std::array<Stage, 4>;
+    constexpr HazeStages environmentStages = {Stage::environment, Stage::environment_v3, Stage::environment_v3_tables,
+                                              Stage::environment_v3_tables};
+    constexpr HazeStages compositeStages = {Stage::composite, Stage::composite_v3, Stage::composite_v3_tables,
+                                            Stage::composite_v3_cloud_fog};
+    constexpr HazeStages rasterCompositeStages = {Stage::raster_composite, Stage::raster_composite_v3,
+                                                  Stage::raster_composite_v3_tables,
+                                                  Stage::raster_composite_v3_cloud_fog};
+    // The stage to draw with for haze variant `wanted` (passes.h hazeVariant):
+    // its own, or another of the same haze that is `ready`. Count: none.
+    template <typename Ready> Stage hazeStage(const HazeStages &stages, uint32_t wanted, Ready &&ready) {
+      if (ready(stages[wanted]))
+        return stages[wanted];
+      for (uint32_t i = 1; wanted && i < stages.size(); ++i)
+        if (ready(stages[i]))
+          return stages[i];
+      return Stage::Count;
+    }
     uint32_t hostPass(Stage stage) { return numos::passCount() + uint32_t(stage); }
 
     // A world direction as NUMOS's elevation and azimuth (degrees): its Y-up
@@ -146,7 +165,9 @@ namespace remix::sky {
       if (!drawableSettings(
               applied, [&](uint32_t pass) { return !runs(pass) || bridge.fits(pass); },
               [&](bool v3) {
-                return bridge.fits(hostPass(environmentStage(v3))) && bridge.fits(hostPass(compositeStage(v3)));
+                const uint32_t variant = v3 ? std::max(hazeVariant(applied), 1u) : 0;
+                return bridge.fits(hostPass(environmentStages[variant])) &&
+                       bridge.fits(hostPass(compositeStages[variant]));
               },
               wanted))
         wanted = applied;
@@ -168,6 +189,7 @@ namespace remix::sky {
     numos::Camera camera{};
     bool zUp = true, clouds = false, rayQuery = true;
     bool v3 = false, submerged = false; // of the last recorded frame
+    Stage composite = Stage::Count;     // and the adapter that composites it
     std::chrono::steady_clock::time_point last{};
     bool begun = false;
     // The magnifier lenses of the last recorded frame, by slot, and this
@@ -237,6 +259,9 @@ namespace remix::sky {
       named["hazeVolumes"] = {.resource = out.hazeVolumes};
       named["hazeVolumeMask"] = {.resource = out.hazeVolumeMask};
       named["environmentFog"] = {.resource = environmentFog};
+      named["AtmosphereFogLightTable"] = {.resource = out.hazeFogLightTable};
+      named["AtmosphereHazeRollNoise"] = {.resource = out.hazeRollNoise};
+      named["AtmosphereHazeSkyFogLut"] = {.resource = out.hazeSkyFogLut};
     }
 
     // The composites' lens table.
@@ -316,23 +341,31 @@ namespace remix::sky {
     }
     // Only what the settings can dispatch is compiled: NUMOS's passes, and the
     // composite of the backend that draws.
-    const auto composite = [&](bool v3) { return frame.raster ? rasterCompositeStage(v3) : compositeStage(v3); };
+    const auto &composites = frame.raster ? rasterCompositeStages : compositeStages;
+    const uint32_t variant = hazeVariant(m->wanted);
     const auto needed = [&](uint32_t pass) {
       if (pass < numos::passCount())
         return m->runs(pass) && passNeeded(numos::PassId(pass), m->wanted);
       const auto stage = Stage(pass - numos::passCount());
-      const bool v3 = m->wanted.hazeMode != 0;
-      return stage == environmentStage(v3) || stage == composite(v3) || stage == Stage::cloud_shadow ||
+      return stage == environmentStages[variant] || stage == composites[variant] || stage == Stage::cloud_shadow ||
              (stage == Stage::raster_depth && frame.raster);
     };
     const auto compiled = [&](Stage stage) { return m->bridge.compiled(hostPass(stage)); };
     uint32_t ready = 0, total = 0;
     m->bridge.preparePipelines(needed, ready, total);
     numos::Settings drawn;
+    // The last answer below is for the haze that is drawn.
+    Stage environment = Stage::Count;
     if (!compiled(Stage::cloud_shadow) || (frame.raster && !compiled(Stage::raster_depth)) ||
         !drawableSettings(
             m->wanted, [&](uint32_t pass) { return !m->runs(pass) || m->bridge.compiled(pass); },
-            [&](bool v3) { return compiled(environmentStage(v3)) && compiled(composite(v3)); }, drawn)) {
+            [&](bool v3) {
+              const uint32_t wanted = v3 ? std::max(variant, 1u) : 0;
+              environment = hazeStage(environmentStages, wanted, compiled);
+              m->composite = hazeStage(composites, wanted, compiled);
+              return environment != Stage::Count && m->composite != Stage::Count;
+            },
+            drawn)) {
       m_status = "Compiling sky shaders (" + std::to_string(ready) + " of " + std::to_string(total) + ")";
       return false;
     }
@@ -510,7 +543,8 @@ namespace remix::sky {
     auto named = m->outputs();
     named["environment"] = {.resource = m->environment};
     named["environmentFog"] = {.resource = m->environmentFog};
-    m->dispatch(environmentStage(m->v3), named, &push, sizeof(push), (environmentWidth + 7) / 8,
+    named["AtmosphereFogLightTable"] = {.resource = m->numos.outputs().hazeFogLightTable};
+    m->dispatch(environment, named, &push, sizeof(push), (environmentWidth + 7) / 8,
                 (environmentHeight + 7) / 8);
 
     if (!m->cloudShadow)
@@ -715,7 +749,7 @@ namespace remix::sky {
                              .scale = scale,
                              .gameSky = uint32_t(gameSky),
                              .flags = (layered ? 1u : 0u) | (screenSky ? 2u : 0u) | (m->submerged ? 4u : 0u)};
-    m->dispatch(compositeStage(m->v3), named, &push, sizeof(push), (m->renderWidth + 7) / 8, (m->renderHeight + 7) / 8);
+    m->dispatch(m->composite, named, &push, sizeof(push), (m->renderWidth + 7) / 8, (m->renderHeight + 7) / 8);
     m->bridge.end();
     m->bridge.forget(color);
     if (layered) {
@@ -813,7 +847,7 @@ namespace remix::sky {
                                    .exposure = exposure / std::max(out.radianceScale, 1e-30f),
                                    .gameSky = uint32_t(gameSky)};
     m->bridge.barrier();
-    m->dispatch(rasterCompositeStage(m->v3), named, &push, sizeof(push), (m->renderWidth + 7) / 8,
+    m->dispatch(m->composite, named, &push, sizeof(push), (m->renderWidth + 7) / 8,
                 (m->renderHeight + 7) / 8);
     m->bridge.end();
     return true;

@@ -2,6 +2,10 @@
 //!> NUMOS_HAZE_V3=0
 //!variant composite_v3.comp
 //!> NUMOS_HAZE_V3=1
+//!variant composite_v3_tables.comp
+//!> NUMOS_HAZE_V3=1 HAZE_TABLES=1
+//!variant composite_v3_cloud_fog.comp
+//!> NUMOS_HAZE_V3=1 HAZE_TABLES=1 ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT=1
 //!end-variants
 // NUMOS over the path tracer's composed frame (render resolution, before the
 // upscaler), in place: the sky with its sun and moon disks where the camera
@@ -25,6 +29,16 @@
 #define NIGHT_SKY_AVAILABLE
 // ATMOSPHERE_TRANSMITTANCE_LUT_AVAILABLE stays undefined, which leaves out the
 // planet's ground on purpose: game terrain or nothing covers the lower half.
+#ifdef HAZE_TABLES
+// Tables NUMOS fills while their settings are on; its arguments keep the
+// readers off the stand-ins, and the sky fog's off one this small.
+[[vk::binding(39)]] Texture2D<float4> AtmosphereFogLightTable;
+#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE
+[[vk::binding(40)]] Texture3D<float> AtmosphereHazeRollNoise;
+#define ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE
+[[vk::binding(41)]] Texture2D<float4> AtmosphereHazeSkyFogLut;
+#define ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE
+#endif
 
 #include "numos/host/numos_host.slangh"
 

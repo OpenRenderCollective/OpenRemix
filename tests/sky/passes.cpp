@@ -105,6 +105,16 @@ int main() {
     expect(!featureOn(Feature(i), s), "a feature switched off is off");
   }
 
+  // The sky's own shaders follow the features that need something of them.
+  for (uint32_t i = 0; i < uint32_t(Feature::Count); ++i) {
+    auto s = v3;
+    turnOn(Feature(i), s);
+    const bool tables = s.hazeFogLightTable || s.hazeRollNoiseTexture || s.hazeSkyFogLut;
+    expect(hazeVariant(s) == (s.hazeCloudFogShortcut ? 3u : tables ? 2u : 1u), "the haze shaders' build");
+    s.hazeMode = 0;
+    expect(hazeVariant(s) == 0, "the legacy haze has one build");
+  }
+
   // Every pass is reachable: together these settings name the whole table.
   std::set<uint32_t> reached;
   for (int fast = 0; fast < 2; ++fast)

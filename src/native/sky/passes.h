@@ -274,6 +274,19 @@ namespace remix::sky {
     }
   }
 
+  // The build of the sky's own haze shaders the settings call for: 0 the
+  // legacy haze, 1 v3, 2 v3 that reads the fog light table, the rolling fog's
+  // noise volume and the sky fog table, 3 those and the cloud fog shortcut.
+  inline uint32_t hazeVariant(const numos::Settings &s) {
+    if (s.hazeMode == 0)
+      return 0;
+    if (featureOn(Feature::CloudFogShortcut, s))
+      return 3;
+    return featureOn(Feature::FogLightTable, s) || featureOn(Feature::RollNoise, s) || featureOn(Feature::SkyFogLut, s)
+               ? 2
+               : 1;
+  }
+
   // Whether the pass traces the scene: it never runs without ray queries.
   inline bool tracesScene(uint32_t pass) {
     const auto &info = numos::passInfo(pass);

@@ -60,6 +60,27 @@ it on a device whose limits do not hold v3's bindings. What each path sees:
 Without ray queries, and on the raster backend, sun and sky light in the haze
 is not shadowed by the scene. The Metal backend keeps the older haze.
 
+What makes v3 faster, each off until its setting is on (`rtx.atmosphere.*`).
+The first six read tables, maps or coarser grids; the rest spread work over
+frames. The differences are NUMOS's own figures.
+
+| Setting | Try | What changes in the picture |
+|---|---|---|
+| `hazeFogLightTable` | 1 | The fog's sky light comes from a table by height, within about half a percent. |
+| `hazeSkyFogLut` | 1 | The fog in front of the open sky comes from a table by direction, within about half a percent; the glow around the sun stays exact. |
+| `hazeCloudFogShortcut` | 1 | Fog in front of high clouds is the sky's beside them: less than a rounding step. |
+| `hazeRollNoiseTexture` | 1 | Rolling fog only: like wisps, not the same ones; they repeat. 16 MB. |
+| `hazeSunShadowMap` | 1 | The sun's shadows in the haze come from a map: moving things a few frames late, thin poles and branches may lose theirs far away. |
+| `hazeSkyVisibilityCellPixels` (with `hazeSkyVisibilityCellFilter` 1) | 12 | Sky light in the air is measured on a coarser grid; above 16 it reaches a little past doorways. |
+| `hazeFarSunInterval` | 2 to 4 | Shadows of distant ridges in the far haze follow a few frames late. |
+| `hazeFarSunHalfRays` | 1 | The same shadows have coarser steps along the view. |
+| `hazeLitMediumInterval` | 2 | Every other slice keeps last frame's light: wisps and shaft edges a little softer in motion. |
+| `aerialPerspectiveFarLutInterval` | 2 to 4 | Changes of the sun and clouds reach the distant air that many frames late. |
+| `hazeSkipEmptyInterior` | 1 | None: a room without fog is left out. |
+
+The first four need shaders of the sky's own that read the tables, compiled
+when one of them is turned on.
+
 ## Raster
 
 With the raster backend, NUMOS's sky and clouds replace the game's sky (or
