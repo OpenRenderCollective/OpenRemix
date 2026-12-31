@@ -1330,6 +1330,15 @@ typedef struct remixapi_HostPassListEXT {
 // In the statistics' passFlags only, likewise: draws may target
 // REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT.
 #define REMIXAPI_HOST_PASS_SURFACE_PAINT_EXT 16u
+// The pass belongs to the host's HUD: it runs after every pass without the
+// flag, over the frame's effects, particles and the runtime's own HUD layer,
+// under the developer UI, at the window's size. Frame generation is given the
+// frame as it was before, so it holds these pixels instead of moving them with
+// the scene; HDR10 output shows them at the UI brightness. OpenXR's UI quad
+// does not have them. Set it only where the statistics' passFlags name it: a
+// runtime without it runs the pass with the others, before frame generation
+// takes its frame.
+#define REMIXAPI_HOST_PASS_HUD_EXT 32u
 #define REMIXAPI_STRUCT_TYPE_HOST_PASS_LIST_FLAGS_EXT ((remixapi_StructType)0x7fff1032)
 typedef struct remixapi_HostPassListFlagsEXT {
   remixapi_StructType sType;
@@ -1339,9 +1348,23 @@ typedef struct remixapi_HostPassListFlagsEXT {
 } remixapi_HostPassListFlagsEXT;
 // The passes of the next presented frame, in order (replacing any submitted
 // before it this frame). Pipelines compile on first use in the background: a
-// pass whose pipeline is not ready yet is skipped that frame.
+// pass whose pipeline is not ready yet is skipped that frame (see
+// PrepareHostPassesEXT).
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SubmitHostPassesEXT)(const remixapi_HostPassListEXT *list);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SubmitHostPassesEXT(const remixapi_HostPassListEXT *list);
+// Compiles the pipelines of draws a host is going to submit, ahead of them and
+// without waiting; nothing is drawn. The list is as SubmitHostPassesEXT takes
+// it, flags included, of draws on the frame (target 0) only: their shaders,
+// vertex layout, blending, depth and flags count, their data does not. It adds
+// to what was prepared before (up to 1024 draws). *ready says whether every
+// pipeline prepared so far is there; with a null list the call only asks. The
+// work is done by the frames presented meanwhile. A host that must not show a
+// part of its picture (a menu, a HUD) submits its passes once ready is 1. It
+// turns 0 again while the frame's format changes (HDR switched on or off).
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_PrepareHostPassesEXT)(const remixapi_HostPassListEXT *list,
+                                                                            remixapi_Bool *ready);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_PrepareHostPassesEXT(const remixapi_HostPassListEXT *list,
+                                                                        remixapi_Bool *ready);
 
 // A host target's contents from the host's memory: a texture an effect
 // samples (RGBA or BGRA, 8 bits a channel, or RGBA half floats,

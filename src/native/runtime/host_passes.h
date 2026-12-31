@@ -35,6 +35,8 @@ namespace remix {
     remixapi_ErrorCode registerShader(const remixapi_HostShaderInfoEXT &info, remixapi_HostShaderHandleEXT &out);
     remixapi_ErrorCode destroyShader(remixapi_HostShaderHandleEXT shader);
     remixapi_ErrorCode submit(const remixapi_HostPassListEXT &list);
+    // For remixapi_PrepareHostPassesEXT; preparePipelines does the work.
+    remixapi_ErrorCode prepare(const remixapi_HostPassListEXT *list, remixapi_Bool &ready);
     // `depth` above 1: a volume, sampled only.
     remixapi_ErrorCode updateTarget(remixapi_HostTargetHandleEXT target, uint32_t width, uint32_t height,
                                     uint32_t format, const void *pixels, uint64_t bytes, uint32_t depth = 1);
@@ -69,9 +71,14 @@ namespace remix {
     // `sceneDepthTerms`: the two floats (a, b) of `sceneDepth`'s projection,
     // view depth = b / (d - a), for the passes that ask for them
     // (REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT); null on a frame without.
+    // Twice a frame: first without `hud`, then the REMIXAPI_HOST_PASS_HUD_EXT
+    // passes, which end the frame's list.
     void record(VkCommandBuffer command, uint32_t slot, VkImage image, VkFormat format, VkExtent2D extent,
-                VkImageLayout imageLayout, const ViewImages &view, VkDescriptorImageInfo sceneDepth = {},
-                const float *sceneDepthTerms = nullptr);
+                VkImageLayout imageLayout, const ViewImages &view, VkDescriptorImageInfo sceneDepth,
+                const float *sceneDepthTerms, bool hud);
+    // Every frame, with its format: requests the pipelines of the prepared
+    // draws until all are compiled.
+    void preparePipelines(VkFormat format);
     // The passes on REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT, which run within
     // the tracer's frame. beginPaint, before the tracer prepares its frame:
     // the paint image at its render extent (GENERAL layout, sampled in the
@@ -123,10 +130,13 @@ namespace remix {
       bool sceneDepthTerms = false;
       // REMIXAPI_HOST_PASS_SRGB_WRITE_EXT: drawn through the target's sRGB views.
       bool srgbWrite = false;
+      bool hud = false; // REMIXAPI_HOST_PASS_HUD_EXT
       // A pass of the runtime's own, added in record around a run of the
       // host's depth-tested draws on the frame (edge smoothing): kEdge*.
       uint8_t edge = 0;
     };
+    // Checks a host's pass and copies it with its data (m_mutex held).
+    remixapi_ErrorCode copyPass(const remixapi_HostPassEXT &info, uint32_t flags, Pass &pass) const;
     // A target's contents from the host, uploaded before the frame's passes.
     struct Upload {
       remixapi_HostTargetHandleEXT target;
@@ -186,6 +196,11 @@ namespace remix {
     // A target replaced (resized, reformatted) while frames in flight may
     // still sample or write it: destroyed once they have finished.
     void retireTarget(Target &target);
+    // A render pass that loads and keeps its attachments, GENERAL throughout
+    // (interned: the same formats give the same pass). `depth` UNDEFINED: none.
+    VkRenderPass renderPass(VkFormat color, VkFormat depth);
+    // The shaders of a host's draw; null once the host destroyed one.
+    std::pair<std::shared_ptr<Shader>, std::shared_ptr<Shader>> shaders(const Pass &pass) const;
     const Layout &layout(const Shader &vertex, const Shader &fragment);
     VkPipeline pipeline(const Pass &pass, const Shader &vertex, const Shader &fragment, const Layout &layout,
                         VkRenderPass renderPass, bool depthOnly);
@@ -193,7 +208,8 @@ namespace remix {
     // recorded and the slot's staging and descriptors made ready for them.
     struct Frame {
       uint32_t slot = 0;
-      std::vector<Pass> passes; // without those that paint
+      std::vector<Pass> passes; // without the following
+      std::vector<Pass> hud;    // REMIXAPI_HOST_PASS_HUD_EXT
       std::vector<Pass> paint;  // on REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT
     };
     Frame begin(VkCommandBuffer command, uint32_t slot);
@@ -232,7 +248,7 @@ namespace remix {
     std::map<std::string, VkPipeline> m_pipelines;
     Slot m_slots[gpuFrameCount];
     std::vector<std::pair<uint64_t, Target>> m_retired; // the frame each was replaced in
-    std::optional<Frame> m_begun;                       // by beginPaint, for this frame's record
+    std::optional<Frame> m_begun;                       // by beginPaint or record, until the HUD's record
     // Edge smoothing's stages (the upscaler's fullscreen triangle, the mask
     // and the resolve), made on first use; m_edgeFailed if they could not be.
     std::shared_ptr<Shader> m_edgeVertex, m_edgeMask, m_edgeResolve;
@@ -247,9 +263,14 @@ namespace remix {
     // submission keeps its passes into host targets (REMIXAPI_HOST_PASS_KEPT_EXT).
     bool m_pendingRecorded = true;
     std::vector<Upload> m_uploads;
+    // The draws of prepare(), and whether each has its pipeline for a frame of
+    // m_preparedFormat (a VkFormat).
+    std::vector<Pass> m_prepared;
+    bool m_preparedReady = true;
+    uint32_t m_preparedFormat = 0;
     uint64_t m_frame = 0;
     std::atomic<bool> m_enabled{false}, m_asked{false}, m_edgeSmoothing{true};
-    mutable std::mutex m_mutex; // m_pending, m_uploads, m_shaders, m_stats (API thread vs render thread)
+    mutable std::mutex m_mutex; // m_pending, m_prepared, m_uploads, m_shaders, m_stats (API thread vs render thread)
     remixapi_HostPassStatisticsEXT m_stats{.structSize = sizeof(remixapi_HostPassStatisticsEXT)};
   };
 } // namespace remix
