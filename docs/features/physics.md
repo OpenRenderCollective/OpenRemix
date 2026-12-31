@@ -148,7 +148,7 @@ switches itself off and says why in the log; rendering goes on.
 | Setting | Default | |
 |---|---|---|
 | `vapour.enabled` | 1 | Simulate steam and light smoke (the `VAPOUR_SOURCES` capability). |
-| `vapour.cellSize`, `vapour.maxBlocks` | 0.05, 768 | Metres a cell (wider for a tall column, as a large fire's), Flow's sparse blocks at most. |
+| `vapour.cellSize`, `vapour.maxBlocks` | 0.0625, 1024 | Metres a cell (wider for a tall column, as a large fire's), Flow's sparse blocks at most. |
 | `vapour.smoke`, `vapour.density`, `vapour.color` | 1.8, 3, white | A source's smoke at density 1, its extinction per metre, its albedo. |
 | `vapour.fade`, `vapour.coolingRate`, `vapour.buoyancy`, `vapour.vorticity`, `vapour.turbulence` | 0.75, 0.8, 2.2, 4, 7 | As the explosions'; `fade` is a share a second. |
 | `push` | 1 | How firmly things push smoke and fire; 0: nothing does. |

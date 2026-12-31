@@ -20,9 +20,12 @@ namespace remix::config {
       uint32_t marchSteps;
     };
     // (A blast in finer cells crosses several in a step, and its smoke is striped.)
-    static constexpr Level levels[] = {{{.06f, .03f, .075f}, {768, 512, 384}, 30, 64},
-                                       {{.04f, .02f, .05f}, {1536, 1024, 768}, 60, 128},
-                                       {{.04f, .016f, .04f}, {2560, 1536, 1024}, 60, 192}};
+    // (A tall plume's steam has to fit well within its blocks: past three
+    // quarters of them Flow refuses what is new, and smoke that was thrown aside
+    // ended in flat faces.)
+    static constexpr Level levels[] = {{{.06f, .03f, .08f}, {768, 512, 512}, 30, 64},
+                                       {{.04f, .02f, .0625f}, {1536, 1024, 1024}, 60, 128},
+                                       {{.04f, .016f, .05f}, {2560, 1536, 1536}, 60, 192}};
     if (settings.quality < std::size(levels)) {
       const auto &level = levels[settings.quality];
       settings.cellSize = level.cells[0], settings.maxBlocks = level.blocks[0];
