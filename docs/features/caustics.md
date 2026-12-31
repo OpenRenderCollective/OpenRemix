@@ -69,8 +69,14 @@ the light they throw on what is around them.
 4. **Light** (causticSplat). Each landing is projected into the view and added to
    the pixels under its patch that show that surface. A patch over more than 64
    pixels lights a random 64 of them for all.
+   What is seen through water or glass does not lie where the straight line of
+   sight leads: from there the splat follows what the pixels do show to the one
+   that shows the place (causticFind).
+   For mirrors, whose pixels no landing can be projected to, the same light is
+   gathered by place in a hash table of this frame alone, in squares five to ten
+   pixels wide. It is softer there.
 5. The opaque pass adds it, times the surface's diffuse colour. Glossy surfaces
-   show no sharp reflection of it.
+   show no sharp reflection of it, and bounced light does not carry it on.
 
 Rays start within 40 m of the camera, the denser the nearer. Glass outside passes
 the sun as any sheet does, and the two blend at the edge.

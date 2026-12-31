@@ -11,11 +11,12 @@ namespace remix {
       uint32_t counts[4]; // casters, rays, flags, the most pixels a landing visits
       float u[4], v[4];
       float window[4]; // near, half, dispersion, a pixel's size over the camera's w
-      uint64_t casters = 0, landings = 0, receivers = 0, light = 0;
+      uint64_t casters = 0, landings = 0, receivers = 0, light = 0, cells = 0, reserved = 0;
     };
-    static_assert(sizeof(Header) == 96);
+    static_assert(sizeof(Header) == 112);
     constexpr VkDeviceSize landingBytes = 48;
     constexpr uint32_t splatVisits = 64;
+    constexpr VkDeviceSize cellBytes = VkDeviceSize(16) << 18; // caustics.glsl causticCellCount
   } // namespace
 
   // The sun's light that glass and water bend and metal and glass reflect
@@ -100,6 +101,7 @@ namespace remix {
       need(c.landings, VkDeviceSize(std::max(c.rays, budget)) * landingBytes);
       need(c.receivers, pixels * 16);
       need(c.light, pixels * 12);
+      need(c.cells, cellBytes);
     } catch (VkResult error) {
       if (error == VK_ERROR_DEVICE_LOST)
         throw;
@@ -123,6 +125,7 @@ namespace remix {
     header.landings = c.landings->address;
     header.receivers = c.receivers->address;
     header.light = c.light->address;
+    header.cells = c.cells->address;
     c.upload.resize(sizeof(header) + c.casters.size() * sizeof(trace::CausticCaster));
     std::memcpy(c.upload.data(), &header, sizeof(header));
     std::memcpy(c.upload.data() + sizeof(header), c.casters.data(), c.casters.size() * sizeof(trace::CausticCaster));
@@ -144,8 +147,9 @@ namespace remix {
     for (size_t done = 0; done < c.upload.size(); done += 65536) // (the most one update takes)
       vkCmdUpdateBuffer(command, c.frame->handle, done, std::min<size_t>(c.upload.size() - done, 65536),
                         c.upload.data() + done);
+    vkCmdFillBuffer(command, c.cells->handle, 0, cellBytes, 0);
     barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_READ_BIT);
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
     bindTrace(command, c.trace, layout, defaultFeatures);
     vkCmdDispatch(command, (c.rays + 63) / 64, 1, 1);

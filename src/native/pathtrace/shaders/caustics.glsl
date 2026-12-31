@@ -22,11 +22,34 @@ layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Causti
   vec4 u,v;      // across the sun's light; w: the window's centre along them
   vec4 window;   // how near its middle is dense, its half side, dispersion, a pixel's size over the camera's w
   uint64_t casters,landings,receivers,light;
+  uint64_t cells; // CausticCells, for mirrors
 };
 layout(buffer_reference,std430,buffer_reference_align=4) buffer CausticLight { uint data[]; }; // a pixel: red, green, blue, fixed point
+layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticReceivers { uvec4 data[]; }; // position (x all ones: none), normal (its lowest bit: not on the pixel's line of sight)
 const float causticLightUnit=2048;
+// The same light by place, for the pixels that see it in a mirror, where no
+// landing can be projected to: squares of a surface five to ten pixels wide as
+// the camera sees them straight, in a hash table of this frame alone.
+layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticCells { uvec4 data[]; }; // key (0: free), light in fixed point
+const uint causticCellCount=1u<<18;
+uint causticHash(uint x) { x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;return x^(x>>16); }
 // What a pixel spans at p.
 float causticPixelSize(vec3 p) { return CausticFrame(frame.causticMap).window.w*max(abs((frame.camera*vec4(p,1)).w),1e-6); }
+// The square p is in, on a surface with that face normal: its key, and the light's unit there.
+uint causticCell(vec3 p,vec3 n,out float area) {
+  vec3 a=abs(n);
+  uint axis=a.x>a.y&&a.x>a.z?0u:a.y>a.z?1u:2u;
+  // (By the distance: beside the camera nothing is ahead of it, yet a mirror shows what is there.)
+  float turned=length(vec3(frame.camera[0].w,frame.camera[1].w,frame.camera[2].w))*distance(p,frame.eye.xyz);
+  float pixel=CausticFrame(frame.causticMap).window.w*max(abs((frame.camera*vec4(p,1)).w),turned);
+  float level=floor(log2(max(10*pixel,1e-6))),size=exp2(level);
+  area=size*size/a[axis];
+  // (Moved off the surface a little: one along a boundary is not split by rounding.)
+  vec3 q=(p+.37*size*sign(n[axis])*vec3(equal(uvec3(axis),uvec3(0u,1u,2u))))/size;
+  ivec3 i=ivec3(floor(q*mix(vec3(1),vec3(.25),equal(uvec3(axis),uvec3(0u,1u,2u)))));
+  uint key=causticHash(uint(i.x)+causticHash(uint(i.y)+causticHash(uint(i.z)+causticHash(axis*2u+uint(n[axis]>0)+uint(int(level)+64)*8u))));
+  return key==0u?1u:key;
+}
 bool causticActive() { return frame.causticMap!=0; }
 // The rays start in a window across the light around the camera: 1 inside, 0
 // from its edge on. The sun passes glass outside as it passes any sheet.

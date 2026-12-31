@@ -7,7 +7,6 @@
 // the ellipse q' M^-1 q = 1 it covers, along the normal's basis (shadingBasis).
 struct CausticLanding { uvec4 place; vec4 light; vec4 spread; }; // light.w, spread: M's xx, yy, xy
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticLandings { CausticLanding data[]; };
-layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticReceivers { uvec4 data[]; }; // position (x all ones: none), normal (its lowest bit: not on the pixel's line of sight)
 #ifdef CAUSTIC_TRACE_PASS
 const float causticReach=1e5;
 // A ray with the two beside it in its grid (ray differentials, Igehy 1999): how
@@ -340,13 +339,34 @@ void causticSplat(uint index) {
   CausticLanding l=CausticLandings(c.landings).data[index];
   if(all(equal(l.light.rgb,vec3(0))))return;
   vec3 place=uintBitsToFloat(l.place.xyz),at=causticPixel(place);
-  if(at.z<=1e-4)return;
   vec3 n=unpackOctahedral(l.place.w);
   mat3 basis=shadingBasis(n);
   mat2 m=mat2(l.light.w,l.spread.y,l.spread.y,l.spread.x);
   float determinant=max(m[0][0]*m[1][1]-m[0][1]*m[1][0],1e-30);
   // How far the ellipse reaches over the pixels.
   float h=sqrt(max(m[0][0],m[1][1]));
+  {
+    // For mirrors: places spread over it, about two for each square it covers.
+    rng=hash(index^hash(frame.config.z^0x6d697272u));
+    float along=sqrt(m[0][0]),skew=m[0][1]/max(along,1e-20),turn=6.28318530718*random(),square;
+    causticCell(place,n,square);
+    uint places=uint(clamp(2*3.14159265*sqrt(determinant)/square,1.,24.));
+    CausticCells cells=CausticCells(c.cells);
+    for(uint k=0u;k<places;++k) {
+      float r=sqrt((float(k)+random())/float(places)),angle=turn+float(k)*2.39996323;
+      vec2 q=r*vec2(cos(angle),sin(angle));
+      vec3 p=place+basis[0]*(along*q.x)+basis[1]*(skew*q.x+sqrt(max(m[1][1]-skew*skew,0.))*q.y);
+      float area;uint key=causticCell(p,n,area),slot=key&(causticCellCount-1u);
+      for(uint i=0u;i<4u;++i,slot=(slot+1u)&(causticCellCount-1u)) {
+        uint held=atomicCompSwap(cells.data[slot].x,0u,key);
+        if(held!=0u&&held!=key)continue;
+        uvec3 add=uvec3(min(l.light.rgb/(area*float(places))*causticLightUnit,vec3(1e8))+random());
+        atomicAdd(cells.data[slot].y,add.r);atomicAdd(cells.data[slot].z,add.g);atomicAdd(cells.data[slot].w,add.b);
+        break;
+      }
+    }
+  }
+  if(at.z<=1e-4)return;
   vec3 a=causticPixel(place+basis[0]*h*.25),b=causticPixel(place+basis[1]*h*.25);
   if(a.z<=1e-4||b.z<=1e-4)return;
   mat2 slope=mat2(a.xy-at.xy,b.xy-at.xy)/(h*.25);

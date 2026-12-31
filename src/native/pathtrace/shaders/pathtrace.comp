@@ -2188,6 +2188,30 @@ vec3 causticPixelIrradiance(ivec2 pixel) {
 }
 vec3 causticPixelLight(ivec2 pixel,Hit hit) {
   vec3 light=causticPixelIrradiance(pixel);
+#if defined(TEMPORAL) && !defined(PSR_PASS)
+  // (Not behind water or glass, whose pixels causticFind reaches.)
+  Mirror mirror=loadMirror(pixel);
+  if(mirror.replaced&&mirror.planar) {
+    light=vec3(0); // (what strayed there by causticFind)
+    // In a mirror, by place: a square near it, another each frame, so that their edges do not show.
+    CausticFrame c=CausticFrame(frame.causticMap);
+    uvec4 seen=CausticReceivers(c.receivers).data[uint(pixel.x)+uint(pixel.y)*frame.target.x];
+    if(seen.x!=~0u&&(seen.w&1u)!=0u) {
+      vec3 n=dot(hit.ng,hit.ng)>.5?hit.ng:hit.n;
+      mat3 basis=shadingBasis(n);
+      uint state=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x63656c6cu));
+      vec2 jitter=vec2(state>>16,state&0xffffu)/65535-.5;
+      float area;causticCell(hit.p,n,area);
+      vec3 p=hit.p+sqrt(area)*(jitter.x*basis[0]+jitter.y*basis[1]);
+      uint key=causticCell(p,n,area),slot=key&(causticCellCount-1u);
+      for(uint i=0u;i<4u;++i,slot=(slot+1u)&(causticCellCount-1u)) {
+        uvec4 cell=CausticCells(c.cells).data[slot];
+        if(cell.x==0u)break;
+        if(cell.x==key){light=vec3(cell.yzw)*(1/causticLightUnit)*float(uint(frame.caustics)&0xffffu)/4096;break;}
+      }
+    }
+  }
+#endif
   if(all(equal(light,vec3(0))))return vec3(0);
   // (From about where the sun is, as most of it is bent little, if that is in front of the surface.)
   vec3 from=-frame.lightDirection.xyz,diffuse,specular;
