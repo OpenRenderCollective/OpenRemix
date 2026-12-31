@@ -74,6 +74,9 @@ test('Stereo center camera, eyes and head look', stereo_test)
 packages_test = executable('remix-packages-test', 'packages.cpp',
   include_directories : test_includes, link_with : scene_library, dependencies : gdeflate_encoder_dep)
 test('Remix asset packages and GDeflate blobs', packages_test, args : [meson.current_build_dir() / 'packages'], timeout : 120)
+dds_formats_test = executable('remix-dds-formats-test', 'dds_formats.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('DDS formats read from files', dds_formats_test)
 relief_cones_test = executable('remix-relief-cones-test', 'relief_cones.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR cone maps against brute-force cones', relief_cones_test, timeout : 120)

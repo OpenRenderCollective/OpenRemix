@@ -813,6 +813,16 @@ namespace remix::scene {
             floatChannels = 1;
             floatHalf = true;
             break;
+          case 61: {
+            // R8_UNORM: one value in every colour channel, as BC4 decodes.
+            const uint64_t texels = uint64_t(width) * height;
+            if (texels > 128u * 1024 * 1024)
+              throw invalid;
+            std::vector<uint8_t> grey(size_t(std::min<uint64_t>(data.size() - offset, texels * 2)) * 4, 255);
+            for (size_t i = 0; i < grey.size(); i += 4)
+              grey[i] = grey[i + 1] = grey[i + 2] = data[offset + i / 4];
+            return decode(width, height, word(data, 28), false, 0, false, grey.data(), grey.size());
+          }
           case 28:
           case 29:
             break;
