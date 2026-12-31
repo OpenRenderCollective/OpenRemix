@@ -125,10 +125,11 @@ int main() try {
   require(next == rays, "Rays without a body");
   // Its rays do not depend on which bodies come before it.
   const auto count = [&](uint64_t id) {
+    uint32_t rays = 0;
     for (const auto &c : casters)
       if (c.range[0] == id * 10)
-        return c.rays[1] * c.rays[2];
-    return 0u;
+        rays += c.rays[1] * c.rays[2];
+    return rays;
   };
   const uint32_t alone = count(7);
   std::reverse(inputs.begin(), inputs.end());
@@ -137,9 +138,32 @@ int main() try {
   // A pool leaves a bottle enough.
   inputs = {body(1, 4, .05f), body(2, 10, 20)};
   rays = share(inputs, false, true, casters);
-  require(count(1) >= 256 && count(2) > 100000 && rays <= trace::causticRays(1), "A pool takes the bottle's rays");
+  require(count(1) >= 256 && count(2) > 60000 && rays <= trace::causticRays(1), "A pool takes the bottle's rays");
+  // Of a lake most rays go where its light lands in view: x from the eye on, 45 degrees to each side.
+  {
+    auto facing = window;
+    const float clip[16] = {0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+    facing.view(clip);
+    InstanceInput lake = body(3, 0, 30);
+    lake.causticBounds = {-30, -30, -2, 30, 30, -2};
+    const std::vector<trace::CausticBody> bodies = {trace::causticBounds(lake)};
+    const auto front = [&](const trace::CausticWindow &from) {
+      trace::causticCasters(bodies, from, trace::causticRays(1), false, false, casters);
+      double seen = 0, all = 0;
+      for (const auto &c : casters) {
+        const float x = from.closeUp * std::tan(c.area[0] + .5f * c.area[2]) * from.u[0] +
+                        from.closeUp * std::tan(c.area[1] + .5f * c.area[3]) * from.v[0] + 4;
+        const double rays = c.rays[1] * c.rays[2];
+        all += rays;
+        seen += x > 0 ? rays : 0;
+      }
+      return seen / all;
+    };
+    const double blind = front(window), looking = front(facing);
+    require(casters.size() > 16 && looking > blind + .02, "A lake's rays go where nobody looks");
+  }
   // Kinds: colours apart, reflections off, metal.
-  inputs = {body(1, 4)};
+  inputs = {body(1, 4, .3f)}; // (one tile)
   share(inputs, true, true, casters);
   require(casters.size() == 4 && casters[0].rays[3] == 0 && casters[2].rays[3] == 2 && casters[3].rays[3] == 7,
           "The colours and the reflection have no grids of their own");

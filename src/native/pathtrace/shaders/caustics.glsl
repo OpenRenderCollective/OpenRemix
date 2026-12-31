@@ -26,29 +26,60 @@ layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Causti
 };
 layout(buffer_reference,std430,buffer_reference_align=4) buffer CausticLight { uint data[]; }; // a pixel: red, green, blue, fixed point
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticReceivers { uvec4 data[]; }; // position (x all ones: none), normal (its lowest bit: not on the pixel's line of sight)
+// The light is gathered in pictures of falling size, the view's and of a half, a
+// quarter and an eighth of its sides, by how wide a landing is (causticMerge).
+const uint causticLevels=4u;
+uint causticLevelSide(uint level) { return 1u<<level; }
+uvec2 causticLevelSize(uint level) { return (frame.target.xy+causticLevelSide(level)-1u)/causticLevelSide(level); }
+uint causticTexel(uint level,uvec2 texel) {
+  uint first=0u;
+  for(uint i=0u;i<level;++i){uvec2 size=causticLevelSize(i);first+=size.x*size.y;}
+  return first+texel.x+texel.y*causticLevelSize(level).x;
+}
+// What a texel shows: its middle pixel's.
+uvec4 causticReceiver(CausticFrame c,uint level,uvec2 texel) {
+  uvec2 pixel=min(texel*causticLevelSide(level)+causticLevelSide(level)/2u,frame.target.xy-1u);
+  return CausticReceivers(c.receivers).data[pixel.x+pixel.y*frame.target.x];
+}
 const float causticLightUnit=2048;
-// The same light by place, for the pixels that see it in a mirror, where no
-// landing can be projected to: squares of a surface five to ten pixels wide as
-// the camera sees them straight, in a hash table of this frame alone.
+// The same light by place, for the pixels that see it in a mirror or through
+// water or glass, to which no landing can be projected: squares of a surface
+// three to six pixels wide as the camera sees them straight, and two sizes up
+// for wide landings, in a hash table of this frame alone. After the last: whether
+// any pixel looks there, and the sizes that hold any light (bits).
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticCells { uvec4 data[]; }; // key (0: free), light in fixed point
 const uint causticCellCount=1u<<18;
 uint causticHash(uint x) { x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;return x^(x>>16); }
-// What a pixel spans at p.
-float causticPixelSize(vec3 p) { return CausticFrame(frame.causticMap).window.w*max(abs((frame.camera*vec4(p,1)).w),1e-6); }
-// The square p is in, on a surface with that face normal: its key, and the light's unit there.
-uint causticCell(vec3 p,vec3 n,out float area) {
+// What a pixel spans at p, were the camera turned to it: beside the camera
+// nothing is ahead of it, yet a mirror shows what is there.
+float causticPixelSize(vec3 p) {
+  float turned=length(vec3(frame.camera[0].w,frame.camera[1].w,frame.camera[2].w))*distance(p,frame.eye.xyz);
+  return CausticFrame(frame.causticMap).window.w*max(max(abs((frame.camera*vec4(p,1)).w),turned),1e-6);
+}
+// The plane of a surface the squares lie over: the axis it faces most.
+struct CausticGrid { uint axis; vec3 n; ivec3 order; };
+CausticGrid causticGrid(vec3 n) {
   vec3 a=abs(n);
   uint axis=a.x>a.y&&a.x>a.z?0u:a.y>a.z?1u:2u;
-  // (By the distance: beside the camera nothing is ahead of it, yet a mirror shows what is there.)
-  float turned=length(vec3(frame.camera[0].w,frame.camera[1].w,frame.camera[2].w))*distance(p,frame.eye.xyz);
-  float pixel=CausticFrame(frame.causticMap).window.w*max(abs((frame.camera*vec4(p,1)).w),turned);
-  float level=floor(log2(max(10*pixel,1e-6))),size=exp2(level);
-  area=size*size/a[axis];
-  // (Moved off the surface a little: one along a boundary is not split by rounding.)
-  vec3 q=(p+.37*size*sign(n[axis])*vec3(equal(uvec3(axis),uvec3(0u,1u,2u))))/size;
-  ivec3 i=ivec3(floor(q*mix(vec3(1),vec3(.25),equal(uvec3(axis),uvec3(0u,1u,2u)))));
-  uint key=causticHash(uint(i.x)+causticHash(uint(i.y)+causticHash(uint(i.z)+causticHash(axis*2u+uint(n[axis]>0)+uint(int(level)+64)*8u))));
-  return key==0u?1u:key;
+  return CausticGrid(axis,n,ivec3((axis+1u)%3u,(axis+2u)%3u,axis));
+}
+// The finest squares at p, their side a power of two.
+int causticFinest(vec3 p) { return int(floor(log2(max(6*causticPixelSize(p),1e-6)))); }
+// A square's middle, on the plane through p.
+vec3 causticMiddle(CausticGrid g,vec3 p,ivec2 cell,float size) {
+  vec3 m;
+  m[g.order.x]=(float(cell.x)+.5)*size;m[g.order.y]=(float(cell.y)+.5)*size;
+  m[g.axis]=p[g.axis]-((m[g.order.x]-p[g.order.x])*g.n[g.order.x]+(m[g.order.y]-p[g.order.y])*g.n[g.order.y])/g.n[g.axis];
+  return m;
+}
+// Its key and its first slot, each by a hash of its own: a key alone is another
+// square's a few times a frame, which showed as bright dots.
+uvec2 causticKey(CausticGrid g,vec3 middle,ivec2 cell,int level) {
+  // (Four sides deep, and moved off the surface: one along a boundary is not split by rounding.)
+  int deep=int(floor((middle[g.axis]*exp2(-float(level))+(g.n[g.axis]>0?.37:-.37))*.25));
+  uint key=causticHash(uint(cell.x)+causticHash(uint(cell.y)+causticHash(uint(deep)+causticHash(g.axis*2u+uint(g.n[g.axis]>0)+uint(level+64)*8u))));
+  uint slot=causticHash(uint(cell.x)*0x9e3779b1u^uint(cell.y)*0x85ebca77u^uint(deep)*0xc2b2ae3du^uint(level+64)*0x27d4eb2fu^g.axis);
+  return uvec2(key==0u?1u:key,slot&(causticCellCount-1u));
 }
 bool causticActive() { return frame.causticMap!=0; }
 // The rays start in a window across the light around the camera: 1 inside, 0

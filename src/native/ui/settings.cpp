@@ -1744,7 +1744,7 @@ namespace remix {
       if (ui::Combo("Caustics quality", &quality, "Low\0Medium\0High\0"))
         options.causticsQuality = uint32_t(quality);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Rays a frame (130, 390 or 1050 thousand), shared by all the glass, water and\n"
+        ImGui::SetTooltip("Rays a frame (130, 260 or 790 thousand), shared by all the glass, water and\n"
                           "metal within 40 m. More are sharper and cost more.");
       ui::SliderFloat("Caustics dispersion", &options.causticsDispersion, 0.f, 1.f, "%.2f");
       if (ImGui::IsItemHovered())

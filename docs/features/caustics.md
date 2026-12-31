@@ -44,7 +44,7 @@ material's off.
 |---|---|---|
 | Caustics | `caustics` | on |
 | Brightness; 1 is physical | `causticsBrightness` | 1 |
-| Quality 0-2: 131, 393 or 1049 thousand rays a frame | `causticsQuality` | 1 |
+| Quality 0-2: 131, 262 or 786 thousand rays a frame | `causticsQuality` | 1 |
 | Dispersion 0-1: colour fringes; about 0.1 is real glass | `causticsDispersion` | 0 |
 | Reflected sunlight | `causticsMirrors` | on |
 
@@ -56,25 +56,26 @@ the light they throw on what is around them.
 1. **Rays** (`caustic_trace.glsl` causticTrace). Each body gets a grid of rays
    across the sun's light, its part of the frame's rays by the square root of the
    angle it takes up around the camera. What it bends and what it reflects have
-   a grid each, and with dispersion each colour. The rays refract by Snell's
+   a grid each, and with dispersion each colour. Wide water is cut into tiles, and
+   most rays go where the light lands in view. The rays refract by Snell's
    law, lose what Fresnel's reflection and the glass's colour take, and go on
    through whatever else they meet. A roughness spreads them by the GGX lobe.
 2. **Footprints.** Each ray carries how its point and direction differ from its
    neighbours' in the grid (ray differentials), through every surface, bumps
    included. Where it lands that is the patch it lights: rays side by side cover
    a surface without gaps where the light spreads, and make it sharp where it is
-   focused.
+   focused. The sun's own size, the width of a colour's band and a gloss widen the
+   patch as well, rather than turn each ray by chance.
 3. **Receivers** (causticReceive). The place and direction of what each pixel
    shows, behind the glass in front of it.
-4. **Light** (causticSplat). Each landing is projected into the view and added to
-   the pixels under its patch that show that surface. A patch over more than 64
-   pixels lights a random 64 of them for all.
-   What is seen through water or glass does not lie where the straight line of
-   sight leads: from there the splat follows what the pixels do show to the one
-   that shows the place (causticFind).
-   For mirrors, whose pixels no landing can be projected to, the same light is
-   gathered by place in a hash table of this frame alone, in squares five to ten
-   pixels wide. It is softer there.
+4. **Light** (causticSplat, causticMerge). Each landing is projected into the view
+   and added to the pixels under its patch that show that surface. A wide patch
+   goes into a picture of a half, a quarter or an eighth of the size, which is
+   blended back smoothly: nothing is left to chance, which would show as static.
+   A mirror's pixels, and those that show something through water or glass, do not
+   lie where the straight line of sight leads. For them the same light is added
+   to squares of the surfaces themselves, three to six pixels wide, in a hash
+   table of this frame alone.
 5. The opaque pass adds it, times the surface's diffuse colour. Glossy surfaces
    show no sharp reflection of it, and bounced light does not carry it on.
 

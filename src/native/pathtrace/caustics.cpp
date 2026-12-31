@@ -15,8 +15,8 @@ namespace remix {
     };
     static_assert(sizeof(Header) == 112);
     constexpr VkDeviceSize landingBytes = 48;
-    constexpr uint32_t splatVisits = 64;
-    constexpr VkDeviceSize cellBytes = VkDeviceSize(16) << 18; // caustics.glsl causticCellCount
+    constexpr uint32_t splatVisits = 192;
+    constexpr VkDeviceSize cellBytes = (VkDeviceSize(16) << 18) + 16; // caustics.glsl causticCellCount, and one
   } // namespace
 
   // The sun's light that glass and water bend and metal and glass reflect
@@ -50,11 +50,12 @@ namespace remix {
         c.bodies.push_back(trace::causticBounds(input));
     if (c.bodies.empty())
       return;
-    if ((!c.trace || !c.receive || !c.splat) && !c.pipelineFailed) {
+    if ((!c.trace || !c.receive || !c.splat || !c.merge) && !c.pipelineFailed) {
       try {
         createLightingPipelines({{trace::Stage::causticTrace, layout, &c.trace, false, false, false, false},
                                  {trace::Stage::causticReceive, layout, &c.receive, false, false, false, false},
-                                 {trace::Stage::causticSplat, layout, &c.splat, false, false, false, false}});
+                                 {trace::Stage::causticSplat, layout, &c.splat, false, false, false, false},
+                                 {trace::Stage::causticMerge, layout, &c.merge, false, false, false, false}});
       } catch (VkResult error) {
         // Still compiling in the background: retry on a later frame.
         if (error == VK_ERROR_DEVICE_LOST)
@@ -63,7 +64,7 @@ namespace remix {
           c.pipelineFailed = true;
       }
     }
-    if (!c.trace || !c.receive || !c.splat) {
+    if (!c.trace || !c.receive || !c.splat || !c.merge) {
       c.pending = !c.pipelineFailed; // (until then glass passes the sun as any sheet does)
       return;
     }
@@ -81,7 +82,8 @@ namespace remix {
     const auto forward = at(0, 0);
     const auto &view = frame.camera;
     const float pixel = 2 / (float(extent.height) * std::max(std::hypot(view[1], view[5], view[9]), 1e-20f));
-    const trace::CausticWindow window(d, frame.eye, forward.data(), 1 / options.sceneScale);
+    trace::CausticWindow window(d, frame.eye, forward.data(), 1 / options.sceneScale);
+    window.view(&frame.camera[0]);
     const uint32_t budget = trace::causticRays(options.causticsQuality);
     const float dispersion = std::clamp(options.causticsDispersion, 0.f, 1.f);
     c.rays = trace::causticCasters(c.bodies, window, budget, dispersion > 0, options.causticsMirrors, c.casters);
@@ -100,7 +102,12 @@ namespace remix {
       need(c.frame, sizeof(Header) + trace::causticCasterLimit * sizeof(trace::CausticCaster));
       need(c.landings, VkDeviceSize(std::max(c.rays, budget)) * landingBytes);
       need(c.receivers, pixels * 16);
-      need(c.light, pixels * 12);
+      VkDeviceSize texels = 0; // of the view's picture and the smaller ones (caustics.glsl causticLevels)
+      for (uint32_t level = 0; level < 4; ++level) {
+        const uint32_t past = (1u << level) - 1;
+        texels += VkDeviceSize((extent.width + past) >> level) * ((extent.height + past) >> level);
+      }
+      need(c.light, texels * 12);
       need(c.cells, cellBytes);
     } catch (VkResult error) {
       if (error == VK_ERROR_DEVICE_LOST)
@@ -173,6 +180,9 @@ namespace remix {
     between();
     bindTrace(command, c.splat, layout, defaultFeatures);
     vkCmdDispatch(command, (c.rays + 63) / 64, 1, 1);
+    between();
+    bindTrace(command, c.merge, layout, defaultFeatures);
+    vkCmdDispatch(command, (c.pixels[0] + 7) / 8, (c.pixels[1] + 7) / 8, 1);
     between();
   }
 } // namespace remix

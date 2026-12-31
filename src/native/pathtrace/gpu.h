@@ -990,7 +990,7 @@ namespace remix {
     void configureRegir(Frame &frame, const TraceOptions &options);
     // The sun's light through and off glass, water and metal (caustics.cpp, caustics.glsl).
     struct Caustics {
-      VkPipeline trace = VK_NULL_HANDLE, receive = VK_NULL_HANDLE, splat = VK_NULL_HANDLE;
+      VkPipeline trace = VK_NULL_HANDLE, receive = VK_NULL_HANDLE, splat = VK_NULL_HANDLE, merge = VK_NULL_HANDLE;
       std::unique_ptr<Buffer> frame, landings, receivers, light, cells;
       std::vector<trace::InstanceInput> statics; // the static set's bodies
       std::vector<trace::CausticBody> bodies;
