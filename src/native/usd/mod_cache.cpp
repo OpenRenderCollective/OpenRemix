@@ -18,7 +18,7 @@ namespace remix::usd {
   namespace {
     // Bump when what a mod's load makes changes in a way a new build's file stamp
     // would not show (it always does in a release).
-    constexpr uint32_t format = 1;
+    constexpr uint32_t format = 2;
     constexpr uint32_t magic = 0x434d524f; // "ORMC"
     constexpr uint32_t endMagic = 0x444e4543;
     // Keep this much of a disk free: a cache is never worth filling one.
@@ -35,6 +35,32 @@ namespace remix::usd {
       const auto time = std::filesystem::last_write_time(path, timeError);
       const auto size = std::filesystem::file_size(path, sizeError);
       return Json::array({timeError ? int64_t(0) : stampTime(time), sizeError ? uint64_t(0) : uint64_t(size)});
+    }
+    // A mod's root layer counts by what it says, not by when it was written:
+    // games choose a set of layers by rewriting a small mod.usda (one per
+    // track, say), and each choice keeps a cache of its own.
+    constexpr uint64_t smallRoot = 64 << 10;
+    std::optional<uint64_t> rootContent(const std::filesystem::path &path) {
+      std::error_code error;
+      const auto size = std::filesystem::file_size(path, error);
+      if (error || size > smallRoot || !path.filename().string().starts_with("mod.usd"))
+        return std::nullopt;
+      std::ifstream in(path, std::ios::binary);
+      std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      if (in.bad())
+        return std::nullopt;
+      return scene::hashBytes(text.data(), text.size());
+    }
+    Json dependencyStamp(const std::filesystem::path &path) {
+      if (const auto content = rootContent(path))
+        return Json::array({int64_t(0), *content});
+      return stamp(path);
+    }
+    // (Without a time it is absent or counts by what it says; Linux's file times
+    // are below zero.)
+    bool writtenAfter(const Json &stamp, int64_t limit) {
+      const auto time = stamp[0].get<int64_t>();
+      return time && time > limit;
     }
     // This runtime's file: another build may compose differently.
     Json runtimeStamp() {
@@ -79,7 +105,9 @@ namespace remix::usd {
     const char *directory = std::getenv("REMIX_CONFIG_DIR");
     const auto config =
         directory && *directory ? utf8Path(directory) : (error ? std::filesystem::path(".") : working) / "openremix";
-    const auto name = scene::hashBytes(modPath.data(), modPath.size());
+    auto name = scene::hashBytes(modPath.data(), modPath.size());
+    if (const auto content = rootContent(utf8Path(modPath)))
+      name = scene::hashBytes(&*content, sizeof(*content), name);
     return config / "cache" / "usd" / (std::to_string(name) + ".bin");
   }
 
@@ -116,7 +144,7 @@ namespace remix::usd {
       CachedMod mod;
       for (const auto &entry : tables.at("stamps")) {
         const auto path = entry.at(0).get<std::string>();
-        if (stamp(utf8Path(path)) != entry.at(1))
+        if (dependencyStamp(utf8Path(path)) != entry.at(1))
           return std::nullopt;
         mod.snapshot.dependencies.insert(path);
       }
@@ -234,8 +262,8 @@ namespace remix::usd {
     const auto limit = stampTime(loadStarted - std::chrono::seconds(2));
     auto &stamps = tables["stamps"];
     for (const auto &path : snapshot.dependencies) {
-      auto current = stamp(utf8Path(path));
-      if (current[0].get<int64_t>() > limit)
+      auto current = dependencyStamp(utf8Path(path));
+      if (writtenAfter(current, limit))
         return std::nullopt;
       stamps.push_back(Json::array({path, std::move(current)}));
     }

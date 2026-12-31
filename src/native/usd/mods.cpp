@@ -2,6 +2,7 @@
 #include "platform/utf8_path.h"
 #include "usd/material_overrides_usd.h"
 #include "usd/mod_cache.h"
+#include "usd/mod_stamps.h"
 #include "usd/submission.h"
 #include <pxr/usd/sdf/layer.h>
 #include <algorithm>
@@ -19,9 +20,10 @@
 namespace remix::usd {
   namespace {
     using Clock = std::chrono::steady_clock;
-    using Stamps = std::map<std::string, std::pair<std::filesystem::file_time_type, uintmax_t>>;
     struct Set {
       Stamps stamps; // of the mods' files as this load ended
+      std::filesystem::file_time_type began{}; // when it began, as the files' times count
+      bool modsChanged = false;                // a mod came or went meanwhile
       std::vector<Snapshot> snapshots;
       std::vector<ModInfo> mods;                                 // per snapshot
       std::vector<scene::MaterialOverrideMap> materialOverrides; // per snapshot
@@ -278,9 +280,11 @@ namespace remix::usd {
       bool modsEnabled = true;
       uint64_t version = 0;
     };
-    Set parse(std::string directory, Options options, std::shared_ptr<Progress> progress, Toggles toggles, bool edited,
+    Set parse(std::string directory, Options options, std::shared_ptr<Progress> progress, Toggles toggles,
               std::shared_ptr<std::atomic<bool>> cacheCancel) {
       Set result;
+      result.began = std::filesystem::file_time_type::clock::now();
+      const auto files = paths(directory);
       result.fromCache = true;
       const char *cacheSetting = std::getenv("OPENREMIX_USD_CACHE");
       const bool cacheAlways = cacheSetting && std::strcmp(cacheSetting, "always") == 0;
@@ -292,7 +296,7 @@ namespace remix::usd {
       // One missing texture in a large mod must not cost every replacement.
       options.strictAssets = false;
       options.progress = progress.get();
-      for (const auto &path : paths(directory)) {
+      for (const auto &path : files) {
         options.path = path;
         Snapshot snapshot;
         PreparedMeshes prepared;
@@ -321,9 +325,10 @@ namespace remix::usd {
             result.dependencies.insert(error.dependencies.begin(), error.dependencies.end());
             throw LoadError(error.what(), std::move(result.dependencies));
           }
-          // Worth a file when it saves a wait, and not at every save while a mod is
-          // being edited.
-          if (cacheAlways || (!edited && Clock::now() - loadStarted >= std::chrono::seconds(2)))
+          // Worth a file when it saves a wait. Under a running game too: one that
+          // chooses its layers by rewriting mod.usda comes back to each choice.
+          // (Files just edited are left out: prepareModCacheWrite's time limit.)
+          if (cacheAlways || Clock::now() - loadStarted >= std::chrono::seconds(2))
             if (auto write =
                     prepareModCacheWrite(cacheFile, snapshot, prepared, options.meters, options.axis, fileLoadStarted))
               result.cacheWrites.push_back(
@@ -363,6 +368,7 @@ namespace remix::usd {
       }
       index(result, toggles.modParts, toggles.modsEnabled, toggles.version);
       result.stamps = scanStamps(directory, result.dependencies);
+      result.modsChanged = paths(directory) != files;
       return result;
     }
     std::set<std::string> watchedDependencies() {
@@ -394,18 +400,17 @@ namespace remix::usd {
         state.changed = Clock::now();
       state.stamps = std::move(current);
     }
-    // edited: the mods' files changed under a running game.
-    void launch(bool edited = false) {
+    void launch() {
       if (!state.hostAxis)
         state.options.axis = scene::sceneUpAxis.load();
       state.progress = std::make_shared<Progress>();
       state.loadStarted = Clock::now();
       state.pending = std::async(std::launch::async,
                                  [directory = state.directory, options = state.options, progress = state.progress,
-                                  toggles = Toggles{state.modParts, state.modsEnabled, state.partsVersion}, edited,
+                                  toggles = Toggles{state.modParts, state.modsEnabled, state.partsVersion},
                                   cancel = state.cacheCancel] {
                                    try {
-                                     return parse(directory, options, progress, toggles, edited, cancel);
+                                     return parse(directory, options, progress, toggles, cancel);
                                    } catch (const LoadError &e) {
                                      Set failed;
                                      failed.error = e.what();
@@ -463,11 +468,12 @@ namespace remix::usd {
         state.submissions[i]->setLightScale(lightScale(i));
       state.diagnostic = state.active.undecodable;
       state.failedDependencies.clear();
-      // Do not swallow edits made while the load was in flight.
+      // Do not swallow edits made while the load was in flight. Only those: a mod
+      // that now names other layers than before would load whole a second time.
       ++state.scanEpoch;
-      if (state.active.stamps != state.stamps)
+      if (state.active.modsChanged || changedDuringLoad(state.stamps, state.active.stamps, state.active.began))
         state.changed = Clock::now();
-      state.stamps = state.active.stamps;
+      state.stamps = std::move(state.active.stamps);
     }
     // What the lights mod `index` authors are scaled by.
     float lightScale(size_t index) {
@@ -724,7 +730,7 @@ namespace remix::usd {
     }
     if (state.changed != Clock::time_point{} && now - state.changed >= std::chrono::milliseconds(250)) {
       state.changed = {};
-      launch(true);
+      launch();
     }
   }
   bool modNamesMesh(uint64_t key, const uint64_t *alternates, uint32_t alternateCount) {
