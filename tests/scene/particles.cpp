@@ -1,4 +1,6 @@
+#include "scene/particle_systems.h"
 #include "scene/particles.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -227,5 +229,92 @@ int main() {
     require(registry.create(info, other) == REMIXAPI_ERROR_CODE_GENERAL_FAILURE, "The emitter limit was exceeded");
   }
   std::puts("Particle registry checks passed");
+  {
+    // Particle systems attached to instances (scene/particle_systems.h).
+    ParticleSystemRegistry registry;
+    auto surface = std::make_shared<Surface>();
+    surface->vertices = {{{0, 0, 0}}, {{.01f, 0, 0}}, {{0, .01f, 0}}};
+    surface->indices = {0, 1, 2};
+    auto material = std::make_shared<Material>();
+    material->rows = material->columns = 4;
+    remixapi_Float2D small[] = {{50, 50}, {100, 100}}, large[] = {{100, 100}, {200, 200}};
+    remixapi_Float4D dark[] = {{.5f, .5f, .5f, 1}, {.5f, .5f, .5f, 0}}, pale[] = {{1, 1, 1, 1}, {1, 1, 1, 0}};
+    remixapi_InstanceInfoParticleSystemEXT info{};
+    info.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_PARTICLE_SYSTEM_EXT;
+    info.maxNumParticles = 1000;
+    info.minSize = {small, 2};
+    info.maxSize = {large, 2};
+    info.minColor = {dark, 2};
+    info.maxColor = {pale, 2};
+    info.minTimeToLive = 1;
+    info.maxTimeToLive = 2;
+    info.initialVelocityFromNormal = 300;
+    info.gravityForce = -100;
+    info.spawnRatePerSecond = 60;
+    info.spriteSheetMode = 2;
+    Matrix model = identity();
+    model[12] = 7;
+    ParticleSystemRegistry::PublishSettings settings;
+    settings.seconds = 1.0 / 60;
+    settings.upAxis = 1;
+    registry.submit(info, model, surface, material, false);
+    require(!registry.enabled(), "Particle systems were on by themselves");
+    require(!registry.publish(settings).enabled, "A disabled frame has systems");
+    settings.enabled = true;
+    registry.publish(settings);
+    require(registry.enabled(), "The setting did not reach DrawInstance");
+    // Speed and scale are the particle's own: one system for all.
+    size_t born = 0;
+    float largest = 0;
+    ParticleSystemFrame frame;
+    for (int i = 0; i < 100; ++i) {
+      for (int n = 0; n < 10; ++n) {
+        auto one = info;
+        remixapi_Float2D half[] = {{25, 25}, {50, 50}}, whole[] = {{50, 50}, {100, 100}};
+        if (n & 1) {
+          one.minSize = {half, 2};
+          one.maxSize = {whole, 2};
+          one.initialVelocityFromNormal = 100;
+        }
+        registry.submit(one, model, surface, material, false);
+      }
+      frame = registry.publish(settings);
+      born += frame.births.size();
+      for (const auto &p : frame.births) {
+        largest = std::max(largest, p.data[0]);
+        require(std::abs(p.position[0] - 7) < .1f && p.velocity[2] > .9f, "A particle was born elsewhere");
+        require(p.velocity[3] >= 1 && p.velocity[3] <= 2 && p.light[2] == 0, "A birth's life or system is wrong");
+      }
+    }
+    require(frame.live == 1 && frame.systems.size() == 1, "Emitters of one look are several systems");
+    require(born == 1000, "The rate was not kept");
+    require(approx(largest, 2) && approx(frame.systems[0].size[15][2], 1) && approx(frame.systems[0].size[0][0], .25f),
+            "Sizes are not shares of the scale");
+    require(approx(frame.systems[0].acceleration[1], -1) && frame.systems[0].sheet[0] == 4, "Constants are wrong");
+    require((frame.systems[0].look[0][0] & 0xff) == 128 && (frame.systems[0].look[15][1] >> 24) == 0,
+            "The colour curve is wrong");
+    // Adding ones are a system of their own; the clock stands still with the
+    // particles, and the place is free once the last is gone.
+    registry.submit(info, model, surface, material, true);
+    frame = registry.publish(settings);
+    require(frame.live == 2 && frame.systems[1].tint[3] == 0, "Blending was not told apart");
+    settings.timeScale = 0;
+    for (int i = 0; i < 600; ++i)
+      frame = registry.publish(settings);
+    require(frame.live == 2 && frame.systems[0].emission[3] == 0, "Time went on with a time scale of zero");
+    settings.timeScale = 1;
+    for (int i = 0; i < 600; ++i)
+      frame = registry.publish(settings);
+    require(frame.live == 0, "An idle system stayed");
+    settings.spawnBudget = 64;
+    info.spawnRatePerSecond = 60000;
+    registry.submit(info, model, surface, material, false);
+    frame = registry.publish(settings);
+    require(frame.births.size() <= 64 && frame.dropped >= 900, "The spawn budget was passed");
+    info.maxTimeToLive = 0;
+    ParticleSystem system;
+    float scale;
+    require(!resolveParticleSystem(info, material.get(), false, .01f, 1, system, scale), "A lifeless system was taken");
+  }
   return 0;
 }

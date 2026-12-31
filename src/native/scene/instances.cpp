@@ -2,6 +2,7 @@
 #include <set>
 #include "scene/images.h"
 #include "scene/bake_material.h"
+#include "scene/particle_systems.h"
 #include "scene/resources.h"
 #include "scene/validation.h"
 #include <remix/remix_native_ext.h>
@@ -380,6 +381,20 @@ namespace remix {
       m_modelScratch[i] = description.instanced ? multiply(description.model, transform(description.instanceValues[i]))
                                                 : description.model;
       finite(m_modelScratch[i].data(), 16);
+    }
+    // An emitter (scene/particle_systems.h): its surfaces give off particles.
+    if (const auto *system = static_cast<const remixapi_InstanceInfoParticleSystemEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_PARTICLE_SYSTEM_EXT));
+        system && particleSystems().enabled()) {
+      const bool additive = description.blend.enabled && description.blend.dst == 1;
+      for (const auto &surface : mesh->second->surfaces) {
+        const auto own = m_materials.find(key(surface->material));
+        const auto material = override ? override : own != m_materials.end() ? own->second : defaultMaterial();
+        for (uint32_t i = 0; i < count; ++i)
+          particleSystems().submit(*system, m_modelScratch[i], surface, material, additive);
+      }
+      if (system->hideEmitter)
+        return;
     }
     std::vector<Draw> pending;
     buildDraws(description, mesh->second, m_modelScratch.data(), count, override, true, pending, nullptr);
