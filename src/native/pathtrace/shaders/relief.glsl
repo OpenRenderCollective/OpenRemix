@@ -41,6 +41,7 @@ vec2 reliefDepths(Surface s) {
 // leaves it flat. The offset's slope narrows the cone: c' = c / (1 + c |grad|).
 struct ReliefField {
   uint slot;
+  uint hex; // hex tiling (hex_tiling.glsl; 0: off): the cells' heights mixed as their colours are
   bool cones;
   float lod;
   vec2 origin;
@@ -50,6 +51,7 @@ struct ReliefField {
 ReliefField reliefField(Surface s) {
   ReliefField f;
   f.slot=(s.relief.x&reliefSlotMask)-1u;
+  f.hex=hexTiled(s)?s.relief.w:0u;
   f.cones=(s.relief.x&reliefConeBit)!=0u&&(frame.reliefConfig.x&reliefFlagIgnoreCones)==0u;
   f.lod=0;
   f.origin=vec2(0);
@@ -59,7 +61,19 @@ ReliefField reliefField(Surface s) {
 }
 // (depth, cone ratio in UV per unit of depth, 0 when unknown).
 vec2 reliefSample(ReliefField f,vec2 uv) {
-  vec2 hc=textureLod(textures[nonuniformEXT(f.slot)],uv,f.lod).rg;
+  vec2 hc;
+  [[dont_flatten]] if(f.hex!=0u) {
+    HexCells h=hexCells(f.hex,uv);
+    vec3 heights=vec3(0);
+    [[dont_unroll]] for(int i=0;i<3;++i)if(h.weight[i]>0) {
+      hc=textureLod(textures[nonuniformEXT(f.slot)],hexCell(f.hex,h,uv,i).uv,f.lod).rg;
+      heights[i]=hc.x;
+    }
+    float influence=hexHeights(f.hex);
+    if(influence>0)h.weight=hexHigher(h.weight,heights,influence);
+    // A cone holds within its cell: no step reaches past where another shows.
+    hc=vec2(dot(h.weight,heights),h.margin>0?min(hc.y,sqrt(h.margin)):0);
+  } else hc=textureLod(textures[nonuniformEXT(f.slot)],uv,f.lod).rg;
   vec2 dc=vec2(1-hc.x,f.cones?hc.y*hc.y:0);
   if(f.limit<=0)return dc;
   vec2 d=uv-f.origin;

@@ -101,6 +101,9 @@ int main(int argc, char **argv) {
                               "\nint openremix:remap:roughness:channel = 3"
                               "\nbool openremix:remap:roughness:invert = true"
                               "\nfloat openremix:roughness:blurLod = 3"
+                              "\nfloat openremix:hexTiling:cellSize = 0.75"
+                              "\nfloat openremix:hexTiling:blendSharpness = 900"
+                              "\nbool openremix:hexTiling:rotate = true"
                               "\nbool openremix:paint:finish = true"
                               "\nbool openremix:directSpecular = false");
       const auto &extensions = loaded.scene["materials"].at(0).at("extensions");
@@ -114,7 +117,9 @@ int main(int argc, char **argv) {
       require(!resources.draws().empty(), "extended material submission");
       const auto &drawn = *resources.draws()[0].material;
       require(drawn.metalColored && std::abs(drawn.metalColor[2] - .5f) < 1e-6f && drawn.remap[0].channel == 3 &&
-                  drawn.remap[0].invert && drawn.pbrBlur == 3 && drawn.paintFinish && drawn.suppressDirectSpecular,
+                  drawn.remap[0].invert && drawn.pbrBlur == 3 &&
+                  drawn.hexTiling == scene::Material::HexTiling{.75f, 64, 32, true} && drawn.paintFinish &&
+                  drawn.suppressDirectSpecular,
               "extensions submitted to the material");
       resources.finishFrame();
       // OpenPBR's layers as openremix:openpbr:* on an AperturePBR shader:

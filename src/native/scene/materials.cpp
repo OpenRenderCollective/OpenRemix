@@ -320,6 +320,14 @@ namespace remix {
     material->rows = std::max(uint8_t(1), info.spriteSheetRow);
     material->columns = std::max(uint8_t(1), info.spriteSheetCol);
     material->fps = info.spriteSheetFps;
+    if (const auto *hex = static_cast<const remixapi_MaterialHexTilingEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_HEX_TILING_EXT))) {
+      finite(&hex->cellSize, 3);
+      if (hex->cellSize < 0 || hex->cellSize > 16 || hex->blendSharpness < 1 || hex->blendSharpness > 64 ||
+          hex->heightInfluence < 0 || hex->heightInfluence > 62 || hex->rotate > 1)
+        throw invalid;
+      material->hexTiling = {hex->cellSize, hex->blendSharpness, hex->heightInfluence, hex->rotate != 0};
+    }
     const auto *gradient = static_cast<const remixapi_MaterialGradientMapEXT *>(
         extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_GRADIENT_MAP_EXT));
     const auto *rim = static_cast<const remixapi_MaterialPortalRimEXT *>(
@@ -735,6 +743,7 @@ namespace remix {
              a.bakeTintAxes == b.bakeTintAxes && a.iridescence == b.iridescence &&
              a.subsurface == b.subsurface && a.openPbr == b.openPbr && a.metalColored == b.metalColored &&
              std::equal(a.metalColor, a.metalColor + 3, b.metalColor) && a.pbrBlur == b.pbrBlur &&
+             a.hexTiling == b.hexTiling &&
              std::equal(a.albedoBias, a.albedoBias + 3, b.albedoBias) &&
              a.roughnessScale == b.roughnessScale && a.roughnessBias == b.roughnessBias &&
              a.metallicScale == b.metallicScale && a.metallicBias == b.metallicBias &&

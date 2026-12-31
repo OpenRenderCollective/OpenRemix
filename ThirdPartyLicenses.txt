@@ -104,6 +104,10 @@ MIT license; full notice: src/native/scene/LICENSE-sccr.txt.
 Source: Remix Plus (RemixProjGroup/dxvk-remix) at commit 8086a7a1528.
 Packages include SCCR.txt.
 
+Hex tiling (pathtrace/shaders/hex_tiling.glsl)
+From Remix Plus (RemixProjGroup/dxvk-remix #114, commit ce6552b78) by sparkles/kim2091, used with permission.
+Copyright (c) 2026, NVIDIA CORPORATION; MIT license, full notice in the file.
+
 NVIDIA DLSS SDK 310.9.1 (optional native Vulkan SR and Ray Reconstruction)
 Copyright NVIDIA Corporation and affiliates; NVIDIA SDK license.
 License: third_party/dlss/LICENSE.txt; provenance: third_party/dlss/README.remix.md.

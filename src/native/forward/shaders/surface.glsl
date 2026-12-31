@@ -30,9 +30,9 @@ Surface evaluateStandardSurface(Material material, vec4 color, vec4 albedo, vec2
     surface.metallic = 0;
   } else {
     surface.roughness = (material.maps.x & 1u) != 0u
-        ? mapValue(texture(roughnessMap, texcoord), material.remap[0], material.maps.z) : material.pbr.x;
+        ? mapValue(TILED_TEXTURE(roughnessMap, material, texcoord), material.remap[0], material.maps.z) : material.pbr.x;
     surface.metallic = (material.maps.x & 2u) != 0u
-        ? mapValue(texture(metallicMap, texcoord), material.remap[1], material.maps.w) : material.pbr.y;
+        ? mapValue(TILED_TEXTURE(metallicMap, material, texcoord), material.remap[1], material.maps.w) : material.pbr.y;
     surface.roughness = clamp(surface.roughness * material.pbrScaleBias.x + material.pbrScaleBias.y, 0.0, 1.0);
     surface.metallic = clamp(surface.metallic * material.pbrScaleBias.z + material.pbrScaleBias.w, 0.0, 1.0);
     // Filter specular at normal-map frequencies MSAA alone cannot sample.

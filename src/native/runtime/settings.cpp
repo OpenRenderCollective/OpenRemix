@@ -518,6 +518,7 @@ namespace remix::config {
         TRACE(causticsContrast, 0, 7.96875);
         TRACE(causticsDepth, 0, 100);
         TRACE(iridescence, 0, 1);
+        TRACE(hexTiling, 0, 1);
         TRACE(subsurface, 0, 1);
         result.push_back(
             scalar("rtx.subsurface.enableDiffusionProfile", FIELD(trace.subsurfaceDiffusionProfile), 0, 1));

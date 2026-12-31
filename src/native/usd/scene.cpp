@@ -604,6 +604,12 @@ namespace remix::usd {
                 vec2(attribute(shader, "openremix:transmittance:scroll", GfVec2f(0.f)));
         }
       }
+      if (authored("openremix:hexTiling:cellSize"))
+        extensions["hex_tiling"] = {
+            {"cell_size", attribute(shader, "openremix:hexTiling:cellSize", 0.0f)},
+            {"blend_sharpness", attribute(shader, "openremix:hexTiling:blendSharpness", 16.0f)},
+            {"height_influence", attribute(shader, "openremix:hexTiling:heightInfluence", 32.0f)},
+            {"rotate", attribute(shader, "openremix:hexTiling:rotate", false)}};
       if (!extensions.empty())
         result["extensions"] = extensions;
       return result;

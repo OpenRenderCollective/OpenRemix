@@ -26,6 +26,10 @@ namespace remix::scene {
     bool overridePbrBlur = false;
     float pbrBlur = 0.f;
 
+    // Hex tiling (scene::Material::hexTiling)
+    bool overrideHexTiling = false;
+    Material::HexTiling hexTiling{.5f};
+
     // Metallic (post-evaluation scale + bias; set scale=0 for constant = bias)
     float metallicScale = 1.f;
     float metallicBias = 0.f;

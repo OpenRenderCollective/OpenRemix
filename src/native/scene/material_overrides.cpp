@@ -133,6 +133,10 @@ namespace remix::scene {
 
     if (ov.overridePbrBlur)
       m->pbrBlur = clampFinite(ov.pbrBlur, 0.f, 15.f, 0.f);
+    if (ov.overrideHexTiling)
+      m->hexTiling = {clampFinite(ov.hexTiling.cellSize, 0.f, 16.f, 0.f),
+                      clampFinite(ov.hexTiling.sharpness, 1.f, 64.f, 16.f),
+                      clampFinite(ov.hexTiling.heightInfluence, 0.f, 62.f, 32.f), ov.hexTiling.rotate};
 
     if (ov.overrideMetalColor) {
       m->metalColored = true;

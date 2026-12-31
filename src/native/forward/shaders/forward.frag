@@ -110,7 +110,7 @@ void main() {
   if (m.state.y == 0u) discard;
   if (m.state.y != 7u) alphaTest(m, surfaceAlpha(m, uv, vertexColor.a));
 #else
-  vec4 albedo = texture(albedoMap, uv);
+  vec4 albedo = TILED_TEXTURE(albedoMap, m, uv);
   vec4 surface = surfaceColor(m, albedo, vertexColor);
 #ifndef EARLY_OPAQUE
   alphaTest(m, surface.a);

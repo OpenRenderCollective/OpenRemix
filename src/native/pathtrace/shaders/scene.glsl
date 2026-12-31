@@ -51,7 +51,8 @@ struct Surface {
   vec4 pbrSurface;
   // SCCR displacement (frame_tables.h reliefFields): x the relief field's
   // slot + 1 (bits 0-15) | cones in G (bit 16) | shell eligible (bit 17)
-  // (0: not displaced); y, z float bits of displace in and out; w reserved.
+  // (0: not displaced); y, z float bits of displace in and out; w the hex
+  // tiling (hex_tiling.glsl; 0: off).
   // shell: the mesh's shell data (relief_shell.glsl; 0: none).
   uvec4 relief;
   uint64_t shell, shellReserved;
@@ -297,6 +298,45 @@ vec4 slotTexel(uint index,vec4 texel) {
 vec4 materialTexel(Surface s,uint index,vec2 uv) {
   return slotTexel(index,textureGrad(textures[nonuniformEXT(index)],uv*s.uv.xy+s.uv.zw,uvGradX*s.uv.xy,uvGradY*s.uv.xy));
 }
+#include "hex_tiling.glsl"
+// remixapi_MaterialHexTilingEXT: whether the material's colour, roughness and
+// metallic maps are read through hexagonal cells; its normal map alone.
+// (frame.pathConfig.w bit 17: hex tiling off, rtx.native.pathtrace.hexTiling.)
+bool hexTiled(Surface s) { return s.relief.w!=0u&&(s.relief.w&hexNormalsAlone)==0u&&(frame.pathConfig.w&0x20000u)==0u; }
+#if defined(INDIRECT_PASS) || defined(SHARC_UPDATE_PASS) || defined(ORCA_SPARSE_PASS)
+// A bounce nearly always passes straight through water, where its normal counts
+// for nothing: it reads the map untiled.
+bool hexNormals(Surface s) { return hexTiled(s); }
+#else
+bool hexNormals(Surface s) { return s.relief.w!=0u&&(frame.pathConfig.w&0x20000u)==0u; }
+#endif
+// One cell's read of texture slot `index`, k the footprint's scale: as stored.
+vec4 hexRead(Surface s,uint index,HexCell c,float k) {
+  return textureGrad(textures[nonuniformEXT(index)],c.uv,hexTurn(c.turn,uvGradX*s.uv.xy*k),hexTurn(c.turn,uvGradY*s.uv.xy*k));
+}
+// The cells at the texture coordinates `at` (mesh UV through s.uv). Where the
+// material has a relief field (displacement), the higher cell wins a border.
+HexCells hexAt(Surface s,vec2 at) {
+  HexCells h=hexCells(s.relief.w,at);
+  float influence=hexHeights(s.relief.w);
+  uint field=s.relief.x&0xffffu;
+  if(influence>0&&field!=0u&&h.margin<=0) {
+    vec3 heights=vec3(0);
+    [[dont_unroll]] for(int i=0;i<3;++i)if(h.weight[i]>0)heights[i]=hexRead(s,field-1u,hexCell(s.relief.w,h,at,i),1).r;
+    h.weight=hexHigher(h.weight,heights,influence);
+  }
+  return h;
+}
+// materialTexel through the cells: mixed by weight as a filter mixes texels.
+vec4 hexTexel(Surface s,uint index,vec2 uv) {
+  vec2 at=uv*s.uv.xy+s.uv.zw;
+  HexCells h=hexAt(s,at);
+  vec4 sum=vec4(0);
+  [[dont_unroll]] for(int i=0;i<3;++i)if(h.weight[i]>0)sum+=h.weight[i]*hexRead(s,index,hexCell(s.relief.w,h,at,i),1);
+  return slotTexel(index,sum);
+}
+// A map of the material that hex tiling covers.
+vec4 tiledTexel(Surface s,uint index,vec2 uv) { return hexTiled(s)?hexTexel(s,index,uv):materialTexel(s,index,uv); }
 vec2 intersectionUV(Surface s, uint triangle, vec2 bary) {
   uint base = triangle * 3;
   return s.vertices.v[s.indices.i[base]].uv.xy * (1 - bary.x - bary.y) +
@@ -344,14 +384,14 @@ vec4 materialMetal(Surface s) {
 // The roughness map's texel at uv: with a blur (remixapi_MaterialPbrBlurEXT,
 // 1/16 mips in pbr.w's high byte) no sharper than that mip.
 vec4 materialRoughnessTexel(Surface s,uint index,vec2 uv) {
-  if((s.material.x&512u)==0)return materialTexel(s,index,uv);
+  if((s.material.x&512u)==0||hexTiled(s))return tiledTexel(s,index,uv);
   vec2 size=vec2(textureSize(textures[nonuniformEXT(index)],0));
   vec2 gx=uvGradX*s.uv.xy*size,gy=uvGradY*s.uv.xy*size;
   float lod=max(.5*log2(max(max(dot(gx,gx),dot(gy,gy)),1e-12)),float(floatBitsToUint(s.pbr.w)>>24)/16);
   return slotTexel(index,textureLod(textures[nonuniformEXT(index)],uv*s.uv.xy+s.uv.zw,lod));
 }
 vec2 materialParameters(Surface s,vec2 uv,inout vec3 albedo) {
-  float metallic=s.pbrTextures.y==0?s.pbr.y:materialMapValue(s,1,materialTexel(s,s.pbrTextures.y-1,uv));
+  float metallic=s.pbrTextures.y==0?s.pbr.y:materialMapValue(s,1,tiledTexel(s,s.pbrTextures.y-1,uv));
   float roughness=s.pbrTextures.x==0?s.pbr.x:materialMapValue(s,0,materialRoughnessTexel(s,s.pbrTextures.x-1,uv));
   roughness=roughness*s.pbrScaleBias.x+s.pbrScaleBias.y;
   metallic=metallic*s.pbrScaleBias.z+s.pbrScaleBias.w;
@@ -496,7 +536,7 @@ float solidEnergy(Surface s,vec2 uv,out vec3 colour) {
 // The albedo texel at uv: the albedo texture's, or a gradient map's composite.
 vec4 albedoTexel(Surface s,vec2 uv) {
   [[dont_flatten]] if((s.material.x&1024u)!=0u)return gradientAlbedo(s,uv);
-  return materialTexel(s,s.textureState.x,uv);
+  return tiledTexel(s,s.textureState.x,uv);
 }
 mat3 materialBasis(vec3 n,vec3 e1,vec3 e2,vec2 u1,vec2 u2) {
   float det=u1.x*u2.y-u1.y*u2.x;
@@ -526,30 +566,58 @@ vec3 flowLocalNormal(Surface s,vec2 uv) {
   const vec2 n=(mix(n0,n1,abs(2*fract(phase0)-1))*2-1)*s.subsurfaceColor.w*(dot(flow,flow)+.1);
   return vec3(n,sqrt(max(0,1-dot(n,n))));
 }
-// A material's normal map at uv in tangent space, before normalizing (z at
-// least .001); zero without a map or where it holds no direction.
-vec3 materialLocalNormal(Surface s,vec2 uv) {
-  if(s.pbrTextures.z==0)return vec3(0);
-  vec3 local;
-  if((s.pbrTextures.w&64)!=0)local=flowLocalNormal(s,uv);
-  else if((s.pbrTextures.w&16)!=0) {
-    // Source's water (normal encoding 5; frame_tables.h materialFields): the
-    // map at the UVs its $bumptransform scrolls to, and with multi-texture
-    // layers the Water shader's two more samples, averaged.
-    uint map=s.pbrTextures.z-1;
-    float t=frame.animationTime;
-    local=materialTexel(s,map,uv+unpackHalf2x16(s.material.y)*t).xyz;
-    if((s.pbrTextures.w&32)!=0)
-      local=(local+materialTexelScaled(s,map,vec2(uv.x+uv.y,uv.y-uv.x)*.1+unpackHalf2x16(s.material.z)*t,.14142136).xyz+
-             materialTexelScaled(s,map,uv.yx*.45+unpackHalf2x16(s.material.w)*t,.45).xyz)/3;
-    local=local*2-1;
-  } else local=materialTexel(s,s.pbrTextures.z-1,uv).xyz;
+// A normal map's texel as a tangent-space direction (z may be 0 or less).
+// Source's water (normal encoding 5) comes here as a direction already.
+vec3 decodedNormal(Surface s,vec3 local) {
   // Source's $ssbump: weights of its bump basis directions (bumpBasis[3]).
   if(s.pbrTextures.w==8)local=mat3(.81649658,0,.57735027,-.40824829,.70710678,.57735027,-.40824829,-.70710678,.57735027)*local;
   else if((s.pbrTextures.w&16)==0)local=local*2-1;
   if((s.pbrTextures.w&1)!=0)local.z=sqrt(max(0,1-dot(local.xy,local.xy)));
   if(s.pbrTextures.w==2) { local.xy=vec2(local.x+local.y,local.x-local.y)*.5; local.z=1-abs(local.x)-abs(local.y); }
   if((s.pbrTextures.w&4)!=0)local.y=-local.y;
+  return local;
+}
+// The normal map through hexagonal cells (hexNormals): every cell's normal
+// turned back into the surface's tangent frame, mixed by weight. One layer of
+// Source's water (uv its coordinates, k its scale) moves together with its
+// cells: a wave keeps its way whatever its cell's angle. Such a layer is
+// returned as its texels are stored, around 1/2.
+vec3 hexNormal(Surface s,vec2 uv,float k,bool water) {
+  vec2 at=uv*s.uv.xy+s.uv.zw;
+  HexCells h=hexAt(s,at);
+  vec3 sum=vec3(0);
+  [[dont_unroll]] for(int i=0;i<3;++i)if(h.weight[i]>0) {
+    HexCell c=hexCell(s.relief.w,h,at,i);
+    vec3 n=hexRead(s,s.pbrTextures.z-1,c,k).xyz;
+    n=water?n-.5:decodedNormal(s,n);
+    sum+=h.weight[i]*vec3(hexTurnBack(c.turn,n.xy),n.z);
+  }
+  // Unrelated waves mixed by weight come out flatter: by the length of the
+  // weights, their slopes' spread stays what it is within one cell.
+  return water?vec3(sum.xy/length(h.weight),sum.z)+.5:sum;
+}
+// A layer of Source's water: the normal map as stored.
+vec3 waterTexel(Surface s,vec2 uv,float k) {
+  return hexNormals(s)?hexNormal(s,uv,k,true):materialTexelScaled(s,s.pbrTextures.z-1,uv,k).xyz;
+}
+// A material's normal map at uv in tangent space, before normalizing (z at
+// least .001); zero without a map or where it holds no direction.
+vec3 materialLocalNormal(Surface s,vec2 uv) {
+  if(s.pbrTextures.z==0)return vec3(0);
+  vec3 local;
+  if((s.pbrTextures.w&64)!=0)local=decodedNormal(s,flowLocalNormal(s,uv));
+  else if((s.pbrTextures.w&16)!=0) {
+    // Source's water (normal encoding 5; frame_tables.h materialFields): the
+    // map at the UVs its $bumptransform scrolls to, and with multi-texture
+    // layers the Water shader's two more samples, averaged.
+    float t=frame.animationTime;
+    local=waterTexel(s,uv+unpackHalf2x16(s.material.y)*t,1);
+    if((s.pbrTextures.w&32)!=0)
+      local=(local+waterTexel(s,vec2(uv.x+uv.y,uv.y-uv.x)*.1+unpackHalf2x16(s.material.z)*t,.14142136)+
+             waterTexel(s,uv.yx*.45+unpackHalf2x16(s.material.w)*t,.45))/3;
+    local=decodedNormal(s,local*2-1);
+  } else if(hexNormals(s))local=hexNormal(s,uv,1,false);
+  else local=decodedNormal(s,materialTexel(s,s.pbrTextures.z-1,uv).xyz);
   if(dot(local,local)<1e-8)return vec3(0);
   local.xy*=s.pbrSurface.w;
   return vec3(local.xy,max(local.z,.001));

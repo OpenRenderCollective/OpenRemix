@@ -1545,6 +1545,55 @@ namespace {
     require(m->heightTexture && m->displaceIn == .05f && scene::displacedMaterial(*m),
             "A partial mod authoring displacement brings its height map");
   }
+  // remixapi_MaterialHexTilingEXT: kept, on water too, and refused out of range.
+  void hexTiling() {
+    remix::NativeResources r;
+    remixapi_MaterialHexTilingEXT hex{};
+    hex.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_HEX_TILING_EXT;
+    hex.cellSize = .5f;
+    hex.blendSharpness = 16;
+    hex.heightInfluence = 32;
+    hex.rotate = 1;
+    remixapi_MaterialInfoOpaqueEXT opaque{};
+    opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
+    opaque.pNext = &hex;
+    opaque.albedoConstant = {1, 1, 1};
+    opaque.opacityConstant = 1;
+    opaque.alphaTestType = 7;
+    remixapi_MaterialInfo info{};
+    info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+    info.pNext = &opaque;
+    info.hash = 0xb1;
+    info.wrapModeU = info.wrapModeV = 1;
+    remixapi_MaterialHandle handle;
+    r.createMaterial(info, handle);
+    auto m = drawn(r, quad(r, 0xb2, handle));
+    require(m->hexTiling == scene::Material::HexTiling{.5f, 16, 32, true}, "Hex tiling reaches the material");
+    remixapi_MaterialInfoTranslucentEXT water{};
+    water.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
+    water.pNext = &hex;
+    water.refractiveIndex = 1.33f;
+    water.transmittanceColor = {.5f, .7f, .8f};
+    water.transmittanceMeasurementDistance = 10;
+    info.pNext = &water;
+    info.hash = 0xb3;
+    r.createMaterial(info, handle);
+    m = drawn(r, quad(r, 0xb4, handle));
+    require(m->transmission && m->hexTiling.cellSize == .5f, "Hex tiling on a translucent body");
+    for (float *value : {&hex.cellSize, &hex.blendSharpness, &hex.heightInfluence}) {
+      const float before = *value;
+      *value = 100;
+      bool refused = false;
+      try {
+        info.hash++;
+        r.createMaterial(info, handle);
+      } catch (...) {
+        refused = true;
+      }
+      require(refused, "Hex tiling out of range is refused");
+      *value = before;
+    }
+  }
 } // namespace
 
 int main() {
@@ -1564,6 +1613,7 @@ int main() {
   openPbr();
   materialBlendType();
   displacement();
+  hexTiling();
   std::puts("Instance material and dynamic textures passed");
   return 0;
 }
