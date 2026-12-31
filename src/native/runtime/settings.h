@@ -174,6 +174,8 @@ namespace remix::config {
   SetResult set(Settings &settings, std::string_view key, std::string_view value);
   // A NUMOS setting key (rtx.atmosphere.*).
   bool isAtmosphereKey(std::string_view key);
+  // Whether a setting of this name exists (NUMOS's included).
+  bool known(std::string_view key);
   bool validate(const Settings &settings, std::string &error);
   std::string serialize(const Settings &settings, const UnknownSettings &unknown = {});
   // Transactional: all output arguments stay untouched on failure.

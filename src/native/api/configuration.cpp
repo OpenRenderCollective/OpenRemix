@@ -22,17 +22,28 @@
 
 #include "api/state.h"
 #include "api/entrypoints.h"
+#include "runtime/settings.h"
+#include <SDL3/SDL.h>
 #include <cstring>
+#include <set>
+#include <string>
 
 namespace remix::api {
-  remixapi_ErrorCode REMIXAPI_CALL setConfigVariable(const char *key, const char *value) {
-    if (!key || !*key || !value) {
-      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-    }
-    std::lock_guard lock(g_apiMutex);
-    if (!g_runtime.isInitialized()) {
-      return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
-    }
+  // A setting that has no effect is named in the log, once: legacy names
+  // answer success, so a host cannot tell from the result. (Under g_apiMutex.)
+  static void reportUnused(const char *key, const char *value) {
+    static std::set<std::string> reported;
+    if (reported.size() >= 4096 || !reported.emplace(key).second)
+      return;
+    if (!config::known(key))
+      SDL_Log("OpenRemix setting unknown, it does nothing: %s = %.120s", key, value);
+    else
+      SDL_Log("OpenRemix setting not taken, the value or this way of setting it is not accepted: %s = %.120s", key,
+              value);
+  }
+
+  // unused: accepted for compatibility, but nothing reads it.
+  static remixapi_ErrorCode setVariable(const char *key, const char *value, bool &unused) {
     if (std::strcmp(key, "rtx.native.backend") == 0)
       return g_runtime.selectBackend(value);
     if (std::strncmp(key, "rtx.native.pathtrace.", 21) == 0)
@@ -64,7 +75,23 @@ namespace remix::api {
         std::strncmp(key, "rtx.native.particles.", 21) == 0 || std::strncmp(key, "rtx.atmosphere.", 15) == 0)
       return g_runtime.configureSetting(key, value);
     // Recognized legacy renderer namespace: accepted but ignored by the unlit renderer.
+    unused = true;
     return std::strncmp(key, "rtx.", 4) == 0 ? REMIXAPI_ERROR_CODE_SUCCESS : REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
+  }
+
+  remixapi_ErrorCode REMIXAPI_CALL setConfigVariable(const char *key, const char *value) {
+    if (!key || !*key || !value) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    std::lock_guard lock(g_apiMutex);
+    if (!g_runtime.isInitialized()) {
+      return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
+    }
+    bool unused = false;
+    const auto result = setVariable(key, value, unused);
+    if (unused || result == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS)
+      reportUnused(key, value);
+    return result;
   }
 
 } // namespace remix::api
@@ -77,8 +104,13 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetConfigDefaultEXT(const cha
   std::lock_guard lock(g_apiMutex);
   if (!g_runtime.isInitialized())
     return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
-  if (std::strncmp(key, "rtx.native.", 11) != 0)
+  if (std::strncmp(key, "rtx.native.", 11) != 0) {
     // Legacy renderer namespaces: accepted and ignored, as SetConfigVariable.
+    reportUnused(key, value);
     return std::strncmp(key, "rtx.", 4) == 0 ? REMIXAPI_ERROR_CODE_SUCCESS : REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
-  return g_runtime.configureDefault(key, value);
+  }
+  const auto result = g_runtime.configureDefault(key, value);
+  if (result == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS)
+    reportUnused(key, value);
+  return result;
 }

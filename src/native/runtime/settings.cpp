@@ -30,11 +30,12 @@ namespace remix::config {
     template <typename T> bool readNumber(std::string_view text, T &value) {
       if constexpr (std::is_unsigned_v<T>) {
         // Retain the configuration API's historical integer/boolean aliases.
-        if (text == "true") {
+        // (True and False: as rtx.conf files and Remix hosts write them.)
+        if (text == "true" || text == "True") {
           value = 1;
           return true;
         }
-        if (text == "false") {
+        if (text == "false" || text == "False") {
           value = 0;
           return true;
         }
@@ -790,6 +791,15 @@ namespace remix::config {
   } // namespace
 
   bool isAtmosphereKey(std::string_view key) { return key.starts_with("rtx.atmosphere."); }
+
+  bool known(std::string_view key) {
+#if REMIX_HAS_NUMOS
+    if (isAtmosphereKey(key))
+      return numos::findSetting(key) != nullptr;
+#endif
+    return isAtmosphereKey(key) ||
+           std::any_of(registry().begin(), registry().end(), [&](const Entry &entry) { return entry.key == key; });
+  }
 
   SetResult set(Settings &settings, std::string_view key, std::string_view value) {
     for (const auto &entry : registry())
