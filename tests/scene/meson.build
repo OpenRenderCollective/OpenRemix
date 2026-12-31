@@ -83,3 +83,8 @@ test('SCCR fields, background cones and their disk cache', relief_maps_test, tim
 relief_shell_test = executable('remix-relief-shell-test', 'relief_shell.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR shell data: neighbours, welded directions and fold limits', relief_shell_test, timeout : 120)
+free_camera_math_test = executable('remix-free-camera-math-test', 'free_camera_math.cpp', include_directories : test_includes)
+test('Free camera maths: axes, horizon, smoothing and lens', free_camera_math_test)
+camera_path_test = executable('remix-free-camera-path-test', 'camera_path.cpp',
+  include_directories : test_includes)
+test('Camera paths, saved positions and their files', camera_path_test)
