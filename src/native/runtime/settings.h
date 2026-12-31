@@ -18,6 +18,10 @@ namespace remix::config {
     GameSky gameSky = GameSky::Hide;
     // Scale from NUMOS radiance to the renderer's linear scene radiance.
     float radianceScale = 1;
+    // The sun and moons light surfaces with their whole irradiance. NUMOS hands
+    // them over as irradiance / pi; off, that number is taken as the
+    // irradiance, which leaves them pi times too weak beside the sky.
+    bool fullSunlight = true;
     // Exposure of the sky in the raster backend, which has no tonemapper.
     float rasterExposure = 1;
     // The Sky tab's time and weather win over the game's API calls.

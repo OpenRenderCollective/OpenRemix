@@ -18,6 +18,9 @@ int main() {
   require(set(settings, "rtx.native.sky.enabled", "1") == SetResult::Success, "enable sky");
   require(set(settings, "rtx.native.sky.gameSky", "under") == SetResult::Success, "game sky mode");
   require(set(settings, "rtx.native.sky.gameSky", "sideways") == SetResult::Invalid, "invalid game sky mode");
+  require(settings.sky.fullSunlight, "full sunlight by default");
+  require(set(settings, "rtx.native.sky.fullSunlight", "0") == SetResult::Success && !settings.sky.fullSunlight,
+          "full sunlight off");
   // NUMOS settings are validated and stored in NUMOS's own format.
   require(set(settings, "rtx.atmosphere.sunSize", " 1.25 ") == SetResult::Success, "NUMOS float");
   require(settings.sky.atmosphere.at("rtx.atmosphere.sunSize") == "1.25", "NUMOS value normalised");

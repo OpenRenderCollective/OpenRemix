@@ -523,7 +523,9 @@ namespace remix::sky {
       const auto &light = out.lights[index];
       if (!light.active)
         continue;
-      Sun candidate{.active = true, .cloudShadowed = light.cloudShadowed};
+      Sun candidate{.active = true,
+                    .overPi = light.type == numos::EmittedLight::Type::Distant,
+                    .cloudShadowed = light.cloudShadowed};
       float halfAngle = light.halfAngle;
       numos::Vector3 direction = light.direction;
       if (light.type == numos::EmittedLight::Type::Sphere) {

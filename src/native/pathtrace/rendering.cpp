@@ -721,6 +721,7 @@ namespace remix {
     // The NUMOS sky's sun and sky come from its previous frame: its work for
     // this one is recorded once the camera's jitter is known.
     skyApplied = false;
+    float mediumSun = 1; // the light in volumetric media, of frame.radiance
 #if REMIX_HAS_NUMOS
     // A sky failure must not take the frame with it: the sky stays off until
     // its settings change.
@@ -742,10 +743,14 @@ namespace remix {
         numosSky && skyReady && skySettings.enabled && skyUnavailable.empty() && skyFailure.empty();
     if (numosActive && numosSky->sun().active) {
       const auto &sun = numosSky->sun();
+      // Surfaces take the light as an irradiance, the media as one over pi
+      // (volume.glsl): mediumSun keeps theirs.
+      const float irradiance = sun.overPi && skySettings.fullSunlight ? 3.14159265359f : 1.f;
       for (int i = 0; i < 3; ++i) {
         light.direction[i] = sun.direction[i];
-        light.radiance[i] = sun.radiance[i] * skySettings.radianceScale;
+        light.radiance[i] = sun.radiance[i] * skySettings.radianceScale * irradiance;
       }
+      mediumSun = 1 / irradiance;
       light.angularDiameterDegrees = sun.angularDiameterDegrees;
     } else if (numosActive) {
       // No NUMOS light is above the horizon.
@@ -759,6 +764,7 @@ namespace remix {
           light.direction[i] = options.lightDirection[i] / norm;
       for (int i = 0; i < 3; ++i)
         light.radiance[i] = options.lightColor[i] * options.lightIntensity;
+      mediumSun = 1;
     }
     const float diameter = options.sunAngularDiameter >= 0 ? options.sunAngularDiameter : light.angularDiameterDegrees;
     frame.sun[0] = std::tan(diameter * (3.14159265359f / 360.f));
@@ -769,7 +775,7 @@ namespace remix {
     frame.sun[3] = localDebug ? (std::strcmp(localDebug, "budget") == 0 ? 2.f : 1.f) : 0.f;
     std::copy_n(light.direction, 3, frame.direction);
     std::copy_n(light.radiance, 3, frame.radiance);
-    frame.radiance[3] = light.volumetric; // the sun's scale in volumetric media (volume.glsl)
+    frame.radiance[3] = light.volumetric * mediumSun; // the sun's scale in volumetric media (volume.glsl)
     if (options.sky)
       std::copy_n(resources.skyRadiance().data(), 3, frame.skyRadiance);
     if (options.sky && resources.dome().enabled) {

@@ -457,7 +457,7 @@ void volumeUpdate(uint index) {
   uint state=hash(index^hash(frame.volumeFrame.x^0x766f6c75u));
   vec3 p=(vec3(cell)+vec3(lightRandom(state),lightRandom(state),lightRandom(state)))*size;
   vec3 light=vec3(0),sky=vec3(0);
-  // The sun: lightRadiance is its irradiance over pi (see direct()).
+  // The sun: lightRadiance times its w is taken as the irradiance over pi.
   if(any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
     vec3 centre=-frame.lightDirection.xyz,direction=centre;
     if(frame.sun.x>0) {

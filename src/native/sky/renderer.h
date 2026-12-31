@@ -28,6 +28,9 @@ namespace remix::sky {
   // flash): its propagation direction and radiance in the renderer's units.
   struct Sun {
     bool active = false;
+    // Radiance is irradiance / pi (NUMOS's distant lights: the sun and the
+    // moons); a lightning flash's is that of its sphere.
+    bool overPi = false;
     // The clouds' shadow (Renderer::cloudShadow) applies to it.
     bool cloudShadowed = false;
     float direction[3] = {0, 0, -1};
