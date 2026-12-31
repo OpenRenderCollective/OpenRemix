@@ -90,3 +90,6 @@ if get_option('gpu_tests') and system == 'linux'
     args : [meson.current_build_dir() / 'retained-frame-images'],
     env : ['REMIX_TEST_LAST_FRAME=1'], timeout : 180, is_parallel : false)
 endif
+test('Free camera settings and key names', executable('remix-free-camera-settings-test', 'free_camera_settings.cpp',
+  '../../src/native/runtime/settings.cpp',
+  include_directories : [remix_public_include, native_include], dependencies : filesystem_dep))

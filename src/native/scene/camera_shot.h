@@ -30,6 +30,7 @@
 #include <string_view>
 #include <vector>
 
+#include "runtime/float_chars.h"
 #include "scene/free_camera_math.h"
 
 // A place of the camera with its lens, and the text files that hold them. Nothing here needs a device, options or
@@ -83,11 +84,15 @@ namespace remix::scene::free_camera {
     constexpr double kMaxNumber = 1e15;
 
     inline void addNumber(std::string &text, double value) {
+      text.push_back(' ');
+#if defined(__APPLE__)
+      text.append(formatFloat(value));
+#else
       // This is the shortest text that reads back as the same number, whatever the language of the system is.
       char buffer[64];
       const std::to_chars_result result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-      text.push_back(' ');
       text.append(buffer, result.ptr);
+#endif
     }
 
     inline void addQuoted(std::string &text, std::string_view key, std::string_view value) {
@@ -106,9 +111,7 @@ namespace remix::scene::free_camera {
 
     inline bool readNumber(std::string_view token, double &value) {
       double result = 0.0;
-      const char *pEnd = token.data() + token.size();
-      const std::from_chars_result parsed = std::from_chars(token.data(), pEnd, result);
-      if (parsed.ec != std::errc() || parsed.ptr != pEnd || !std::isfinite(result) || std::abs(result) > kMaxNumber) {
+      if (!parseFloat(token, result) || !std::isfinite(result) || std::abs(result) > kMaxNumber) {
         return false;
       }
       value = result;

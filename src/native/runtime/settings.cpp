@@ -30,11 +30,12 @@ namespace remix::config {
     template <typename T> bool readNumber(std::string_view text, T &value) {
       if constexpr (std::is_unsigned_v<T>) {
         // Retain the configuration API's historical integer/boolean aliases.
-        if (text == "true") {
+        // (True and False: as rtx.conf files and Remix hosts write them.)
+        if (text == "true" || text == "True") {
           value = 1;
           return true;
         }
-        if (text == "false") {
+        if (text == "false" || text == "False") {
           value = 0;
           return true;
         }
@@ -73,6 +74,21 @@ namespace remix::config {
                 if (found == values.end())
                   return false;
                 access(s) = std::remove_cvref_t<decltype(access(s))>(found - values.begin());
+                return true;
+              }};
+    }
+    template <typename Access> Entry keys(std::string key, Access access) {
+      return {std::move(key), [=](const Settings &s) { return formatKeys(access(s)); },
+              [=](Settings &s, std::string_view text) { return parseKeys(text, access(s)); }};
+    }
+    // A choice under its number, as rtx.conf files write it.
+    template <typename Access> Entry numbered(std::string key, Access access, uint32_t last) {
+      return {std::move(key), [=](const Settings &s) { return number(uint32_t(access(s))); },
+              [=](Settings &s, std::string_view text) {
+                uint32_t value = 0;
+                if (!readNumber(text, value) || value > last)
+                  return false;
+                access(s) = std::remove_cvref_t<decltype(access(s))>(value);
                 return true;
               }};
     }
@@ -696,6 +712,84 @@ namespace remix::config {
               0, 1));
         result.push_back(scalar("rtx.native.textures.keepCompressed", FIELD(compressedTextures), 0, 1));
         result.push_back(scalar("rtx.native.capture.retainTextureData", FIELD(captureRetainTextureData), 0, 1));
+        // The free camera, under Remix Plus's names (runtime/free_camera_settings.h).
+        result.push_back(scalar("rtx.camera.enableFreeCamera", FIELD(freeCamera.enabled), 0, 1));
+        result.push_back(scalar("rtx.camera.lockFreeCamera", FIELD(freeCamera.locked), 0, 1));
+        result.push_back({"rtx.camera.freeCameraPosition",
+                          [](const Settings &s) {
+                            const auto &p = s.freeCamera.startPosition;
+                            return number(p[0]) + ", " + number(p[1]) + ", " + number(p[2]);
+                          },
+                          [](Settings &s, std::string_view text) {
+                            std::array<float, 3> position;
+                            for (int i = 0; i < 3; ++i) {
+                              const auto comma = text.find(',');
+                              if ((comma == text.npos) != (i == 2) ||
+                                  !readNumber(trim(text.substr(0, comma)), position[i]) || !std::isfinite(position[i]))
+                                return false;
+                              text = comma == text.npos ? std::string_view{} : text.substr(comma + 1);
+                            }
+                            s.freeCamera.startPosition = position;
+                            return true;
+                          }});
+        result.push_back(scalar("rtx.camera.freeCameraYaw", FIELD(freeCamera.startYaw), -1e4, 1e4));
+        result.push_back(scalar("rtx.camera.freeCameraPitch", FIELD(freeCamera.startPitch), -1e4, 1e4));
+        result.push_back(scalar("rtx.freeCameraSpeed", FIELD(freeCamera.speed), 0, 1e9));
+        result.push_back(scalar("rtx.freeCameraTurningSpeed", FIELD(freeCamera.turningSpeed), 0, 1000));
+        result.push_back(scalar("rtx.freeCameraInvertY", FIELD(freeCamera.invertY), 0, 1));
+        result.push_back(scalar("rtx.holdGameInputInNativeHosts", FIELD(freeCamera.holdInputInNativeHosts), 0, 1));
+#define FREECAM(member, low, high)                                                                           \
+  result.push_back(scalar("rtx.freeCam." #member, FIELD(freeCamera.member), low, high))
+        FREECAM(mouseSensitivity, 0, 100);
+        FREECAM(keepHorizonLevel, 0, 1);
+        FREECAM(moveForwardLevel, 0, 1);
+        FREECAM(movementSmoothing, 0, 60);
+        FREECAM(turnSmoothing, 0, 60);
+        FREECAM(followGameCamera, 0, 1);
+        FREECAM(blendBackSeconds, 0, 3);
+        FREECAM(glideSeconds, 0, 60);
+        FREECAM(hideViewModel, 0, 1);
+        FREECAM(holdGameInput, 0, 1);
+        FREECAM(secondsBetweenKeys, .1f, 60);
+        FREECAM(showPathInWorld, 0, 1);
+        FREECAM(guideThirds, 0, 1);
+        FREECAM(guideCenter, 0, 1);
+        FREECAM(guideSafeArea, 0, 1);
+        FREECAM(useGamepad, 0, 1);
+#undef FREECAM
+        result.push_back(numbered("rtx.freeCam.worldUp", FIELD(freeCamera.worldUp), 2));
+        result.push_back(numbered("rtx.freeCam.guideFrameShape", FIELD(freeCamera.guideFrameShape), 6));
+        result.push_back({"rtx.freeCam.folder", [](const Settings &s) { return s.freeCamera.folder; },
+                          [](Settings &s, std::string_view text) {
+                            if (text.find_first_of("\r\n") != text.npos)
+                              return false;
+                            s.freeCamera.folder = std::string(text);
+                            return true;
+                          }});
+#define FREECAM_KEY(member) result.push_back(keys("rtx.freeCam." #member, FIELD(freeCamera.member)))
+        FREECAM_KEY(keyMoveForward);
+        FREECAM_KEY(keyMoveBack);
+        FREECAM_KEY(keyMoveLeft);
+        FREECAM_KEY(keyMoveRight);
+        FREECAM_KEY(keyMoveUp);
+        FREECAM_KEY(keyMoveDown);
+        FREECAM_KEY(keyMoveFaster);
+        FREECAM_KEY(keyMoveSlower);
+        FREECAM_KEY(keyPitchDown);
+        FREECAM_KEY(keyPitchUp);
+        FREECAM_KEY(keyYawLeft);
+        FREECAM_KEY(keyYawRight);
+        FREECAM_KEY(keyRollLeft);
+        FREECAM_KEY(keyRollRight);
+        FREECAM_KEY(keyLevelHorizon);
+        FREECAM_KEY(keyJumpToGameCamera);
+        FREECAM_KEY(keySwitchControls);
+        FREECAM_KEY(keyToggleWindow);
+        FREECAM_KEY(keyPlayPath);
+        FREECAM_KEY(keyAddPathKey);
+        FREECAM_KEY(keyRecordPath);
+        FREECAM_KEY(keyHideInterface);
+#undef FREECAM_KEY
         result.push_back(scalar("rtx.zUp", FIELD(zUp), 0, 1));
         result.push_back(scalar("rtx.native.vramStatistics", FIELD(vramStatistics), 0, 1));
         result.push_back(scalar("rtx.native.meshes.refreshInPlace", FIELD(refreshGeometry), 0, 1));
@@ -790,6 +884,15 @@ namespace remix::config {
   } // namespace
 
   bool isAtmosphereKey(std::string_view key) { return key.starts_with("rtx.atmosphere."); }
+
+  bool known(std::string_view key) {
+#if REMIX_HAS_NUMOS
+    if (isAtmosphereKey(key))
+      return numos::findSetting(key) != nullptr;
+#endif
+    return isAtmosphereKey(key) ||
+           std::any_of(registry().begin(), registry().end(), [&](const Entry &entry) { return entry.key == key; });
+  }
 
   SetResult set(Settings &settings, std::string_view key, std::string_view value) {
     for (const auto &entry : registry())
