@@ -134,6 +134,8 @@ namespace remix::sky {
     // The game's control (remix_sky_ext.h) and what of it is applied.
     config::SkyControl control;
     bool game = true, timeOverride = false;
+    std::vector<numos::FogVolume> volumes; // FrameInputs::fogVolumes
+    uint64_t worldGeneration = 0;
     // The profile's settings with the game's time; the game's sun and moon go
     // over them for the world's up axis (lightsZUp) in `wanted`. NUMOS gets
     // what of it is compiled (drawableSettings).
@@ -441,6 +443,34 @@ namespace remix::sky {
         inputs.hostFogVisibilityWorldUnits = 3.912f / m->fogExtinction; // 2 % contrast
       inputs.hostFogColor = vector(m->fogColor);
     }
+    // Where the camera is, and the scene's own fog. (The blend of a volume has
+    // NUMOS's order: add, subtract, replace.)
+    inputs.interior = m->control.interior;
+    inputs.sealed = m->control.sealed;
+    inputs.worldChanged = std::exchange(m->worldGeneration, m->control.worldGeneration) != m->control.worldGeneration;
+    m->volumes.clear();
+    if (m->v3)
+      for (const auto &set : m->control.fogVolumes) {
+        const float physical = 1 / std::max(frame.radianceScale, 1e-30f);
+        const auto light = [&](const float *v) {
+          return numos::Vector3{v[0] * physical, v[1] * physical, v[2] * physical};
+        };
+        m->volumes.push_back({.center = vector(set.center),
+                              .halfAxisX = vector(set.halfAxes[0]),
+                              .halfAxisY = vector(set.halfAxes[1]),
+                              .halfAxisZ = vector(set.halfAxes[2]),
+                              .shape = set.ellipsoid ? numos::FogVolume::Ellipsoid : numos::FogVolume::Box,
+                              .blend = set.blend,
+                              .softness = set.softness,
+                              .visibilityMeters = set.visibilityMeters,
+                              .subtractShare = set.subtractShare,
+                              .albedo = vector(set.albedo),
+                              .anisotropy = set.anisotropy,
+                              .emission = light(set.emission),
+                              .ambient = light(set.ambient)});
+      }
+    inputs.fogVolumes = m->volumes.data();
+    inputs.fogVolumeCount = uint32_t(m->volumes.size());
 
     // The game's weather eases in from the weather in force; cleared, it
     // eases back to the profile's and then lets go.

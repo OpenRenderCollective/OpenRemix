@@ -33,6 +33,7 @@ namespace remix::sky {
     float fogColor[3] = {1, 1, 1};
     // The camera is inside water or another medium: no haze in front of it.
     bool submerged = false;
+    float radianceScale = 1; // config::SkySettings::radianceScale
   };
 
   // The distant light NUMOS puts in the scene (its sun, a moon or a lightning

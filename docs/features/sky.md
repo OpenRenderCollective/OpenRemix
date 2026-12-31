@@ -60,6 +60,15 @@ it on a device whose limits do not hold v3's bindings. What each path sees:
 Without ray queries, and on the raster backend, sun and sky light in the haze
 is not shadowed by the scene. The Metal backend keeps the older haze.
 
+What a game can tell it (API below): that the camera is in a room, whether that
+room is sealed, its fog volumes, and through `remixapi_SetFogState` its fog
+(with volumetrics on). In a room the fog is `hazeInteriorFogVisibilityMeters`
+or the game's, whichever is denser, and the open air's height fog is left out
+everywhere: in the view through a window too. Nothing is guessed: a game that
+says nothing is in the open air, where roofs and walls still shadow the haze.
+The ground NUMOS measures for the fog is that of opaque surfaces, so by a lake
+it is the bed: no instance mask bit holds water alone.
+
 What makes v3 faster, each off until its setting is on (`rtx.atmosphere.*`).
 The first six read tables, maps or coarser grids; the rest spread work over
 frames. The differences are NUMOS's own figures.
@@ -138,6 +147,8 @@ lightning, never saved, applied over the profile unless it sets
 | `remixapi_ClearSkyWeatherEXT` | Eases back to the profile's weather. |
 | `remixapi_TriggerSkyLightningEXT` | A strike, at a position or placed automatically. |
 | `remixapi_SetSkyLensEXT` | A magnifier lens (a telescopic sight) in one of 4 slots: eyepiece, objective, axis and magnification, set each frame it moves; null removes it. The sky seen through it (clouds, sun, moons, stars) is magnified; the game supplies the magnified scene. |
+| `remixapi_SetSkyPlaceEXT` | The camera is in a room (it gets air of its own), in one that lets no daylight in, or in another world than before; null is the open air. |
+| `remixapi_SetSkyFogVolumesEXT` | The scene's own fog places: boxes and ellipsoids that add fog, take it away or replace it, up to 256 (v3 draws the 64 nearest in view). |
 | `remixapi_GetSkyStateEXT` | Last frame: active, the distant light's kind and direction, time of day, weather transition, cloud coverage, precipitation. |
 
 ## How it runs

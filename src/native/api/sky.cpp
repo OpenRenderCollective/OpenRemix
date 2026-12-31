@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <utility>
+#include <vector>
 #if REMIX_HAS_NUMOS
 #include <numos/weather.h>
 #endif
@@ -185,6 +187,70 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyLensEXT(uint32_t slot, 
     stored = next;
     return REMIXAPI_ERROR_CODE_SUCCESS;
   });
+}
+
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyPlaceEXT(const remixapi_SkyPlaceEXT *place) {
+  constexpr uint32_t known = REMIXAPI_SKY_PLACE_INTERIOR_EXT | REMIXAPI_SKY_PLACE_SEALED_EXT |
+                             REMIXAPI_SKY_PLACE_WORLD_CHANGED_EXT;
+  if (place && (place->structSize != sizeof(*place) || (place->flags & ~known) ||
+                ((place->flags & REMIXAPI_SKY_PLACE_SEALED_EXT) && !(place->flags & REMIXAPI_SKY_PLACE_INTERIOR_EXT))))
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  return withControl([&](remix::config::SkyControl &control) {
+    const uint32_t flags = place ? place->flags : 0;
+    control.interior = (flags & REMIXAPI_SKY_PLACE_INTERIOR_EXT) != 0;
+    control.sealed = (flags & REMIXAPI_SKY_PLACE_SEALED_EXT) != 0;
+    control.worldGeneration += (flags & REMIXAPI_SKY_PLACE_WORLD_CHANGED_EXT) != 0;
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  });
+}
+
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyFogVolumesEXT(const remixapi_SkyFogVolumeEXT *volumes,
+                                                                       uint32_t count) {
+  if (count > REMIXAPI_SKY_FOG_VOLUME_COUNT_EXT || (count && !volumes))
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  const auto share = [](float value) { return value >= 0 && value <= 1; };
+  const auto light = [](const float *v) { return finite(v) && v[0] >= 0 && v[1] >= 0 && v[2] >= 0; };
+  try {
+    std::vector<remix::config::SkyFogVolume> next;
+    next.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto &volume = volumes[i];
+      if (volume.structSize != sizeof(volume) || volume.shape > REMIXAPI_SKY_FOG_VOLUME_ELLIPSOID_EXT ||
+          volume.blend > REMIXAPI_SKY_FOG_VOLUME_REPLACE_EXT || !finite(volume.center) ||
+          !finite(volume.halfAxes[0]) || !finite(volume.halfAxes[1]) || !finite(volume.halfAxes[2]) ||
+          !share(volume.softness) || !finite(volume.visibilityMeters) || !share(volume.subtractShare) ||
+          !share(volume.albedo[0]) || !share(volume.albedo[1]) || !share(volume.albedo[2]) ||
+          !(std::abs(volume.anisotropy) <= .95f) || !light(volume.emission) || !light(volume.ambient) ||
+          (volume.blend != REMIXAPI_SKY_FOG_VOLUME_SUBTRACT_EXT && !(volume.visibilityMeters > 0)))
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      // The axes span a volume, whatever their lengths.
+      float axes[3][3], side[3];
+      std::memcpy(axes, volume.halfAxes, sizeof(axes));
+      if (!normalize(axes[0]) || !normalize(axes[1]) || !normalize(axes[2]))
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      cross(axes[0], axes[1], side);
+      if (!(std::abs(side[0] * axes[2][0] + side[1] * axes[2][1] + side[2] * axes[2][2]) > 1e-4f))
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      auto &stored = next.emplace_back();
+      stored.ellipsoid = volume.shape == REMIXAPI_SKY_FOG_VOLUME_ELLIPSOID_EXT;
+      stored.blend = volume.blend;
+      std::copy_n(volume.center, 3, stored.center);
+      std::memcpy(stored.halfAxes, volume.halfAxes, sizeof(stored.halfAxes));
+      stored.softness = volume.softness;
+      stored.visibilityMeters = volume.visibilityMeters;
+      stored.subtractShare = volume.subtractShare;
+      stored.anisotropy = volume.anisotropy;
+      std::copy_n(volume.albedo, 3, stored.albedo);
+      std::copy_n(volume.emission, 3, stored.emission);
+      std::copy_n(volume.ambient, 3, stored.ambient);
+    }
+    return withControl([&](remix::config::SkyControl &control) {
+      control.fogVolumes = std::move(next);
+      return REMIXAPI_ERROR_CODE_SUCCESS;
+    });
+  } catch (...) {
+    return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+  }
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSkyStateEXT(remixapi_SkyStateEXT *out) {

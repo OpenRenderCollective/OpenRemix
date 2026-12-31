@@ -1247,7 +1247,8 @@ namespace remix {
                                           .metersPerUnit = options.sceneScale,
                                           .upAxis = options.volumetricUpAxis,
                                           .cameraCut = history.reset() || !skyReady,
-                                          .submerged = resources.cameraMedium()[3] > 0};
+                                          .submerged = resources.cameraMedium()[3] > 0,
+                                          .radianceScale = skySettings.radianceScale};
         // The volumetrics' medium (the game's fog or their own) goes into the
         // v3 haze, which then takes their place (configureVolume below).
         if (const auto medium = trace::volumeMedium(options, trace::gameFog()); medium.active) {

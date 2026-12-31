@@ -47,7 +47,11 @@ int main(int argc, char **argv) {
       reinterpret_cast<PFN_remixapi_TriggerSkyLightningEXT>(symbol("remixapi_TriggerSkyLightningEXT"));
   const auto getState = reinterpret_cast<PFN_remixapi_GetSkyStateEXT>(symbol("remixapi_GetSkyStateEXT"));
   const auto setLens = reinterpret_cast<PFN_remixapi_SetSkyLensEXT>(symbol("remixapi_SetSkyLensEXT"));
-  require(setTime && setLights && setPreset && setField && clearWeather && lightning && getState && setLens, "Sky exports");
+  const auto setPlace = reinterpret_cast<PFN_remixapi_SetSkyPlaceEXT>(symbol("remixapi_SetSkyPlaceEXT"));
+  const auto setVolumes = reinterpret_cast<PFN_remixapi_SetSkyFogVolumesEXT>(symbol("remixapi_SetSkyFogVolumesEXT"));
+  require(setTime && setLights && setPreset && setField && clearWeather && lightning && getState && setLens &&
+              setPlace && setVolumes,
+          "Sky exports");
 
   constexpr auto invalid = REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS, early = REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
   remixapi_SkyTimeEXT time{
@@ -121,6 +125,46 @@ int main(int argc, char **argv) {
   lens.up[1] = 1;
   lens.flags = REMIXAPI_SKY_LENS_FLAG_CUT_EXT;
   require(setLens(1, &lens) == early, "Rectangular lens before startup");
+
+  remixapi_SkyPlaceEXT place{.structSize = sizeof(place), .version = 1, .flags = REMIXAPI_SKY_PLACE_INTERIOR_EXT};
+  require(setPlace(&place) == early && setPlace(nullptr) == early, "Place before startup");
+  place.flags = REMIXAPI_SKY_PLACE_SEALED_EXT;
+  require(setPlace(&place) == invalid, "Only a room can be sealed");
+  place.flags = 8;
+  require(setPlace(&place) == invalid, "Place flags");
+  place = {.structSize = 4, .version = 1, .flags = 0};
+  require(setPlace(&place) == invalid, "Place struct size");
+
+  remixapi_SkyFogVolumeEXT volume{};
+  volume.structSize = sizeof(volume);
+  volume.version = 1;
+  volume.shape = REMIXAPI_SKY_FOG_VOLUME_ELLIPSOID_EXT;
+  volume.halfAxes[0][0] = volume.halfAxes[1][1] = volume.halfAxes[2][2] = 200;
+  volume.softness = .3f;
+  volume.visibilityMeters = 20;
+  volume.albedo[0] = volume.albedo[1] = volume.albedo[2] = .9f;
+  require(setVolumes(&volume, 1) == early && setVolumes(nullptr, 0) == early, "Fog volumes before startup");
+  require(setVolumes(nullptr, 1) == invalid && setVolumes(&volume, REMIXAPI_SKY_FOG_VOLUME_COUNT_EXT + 1) == invalid,
+          "Fog volume count");
+  const auto refused = [&](auto &&change) {
+    remixapi_SkyFogVolumeEXT pair[2] = {volume, volume};
+    change(pair[1]);
+    return setVolumes(pair, 2) == invalid;
+  };
+  require(refused([](auto &v) { v.structSize = 8; }), "Fog volume struct size");
+  require(refused([](auto &v) { v.shape = 2; }) && refused([](auto &v) { v.blend = 3; }), "Fog volume kind");
+  require(refused([](auto &v) { v.halfAxes[2][2] = 0; }) && refused([](auto &v) {
+            v.halfAxes[2][0] = 1;
+            v.halfAxes[2][2] = 0;
+          }),
+          "Fog volume axes");
+  require(refused([](auto &v) { v.visibilityMeters = 0; }) && refused([](auto &v) { v.albedo[1] = 2; }) &&
+              refused([](auto &v) { v.anisotropy = NAN; }) && refused([](auto &v) { v.emission[0] = -1; }),
+          "Fog volume values");
+  volume.blend = REMIXAPI_SKY_FOG_VOLUME_SUBTRACT_EXT;
+  volume.visibilityMeters = 0;
+  volume.subtractShare = 1;
+  require(setVolumes(&volume, 1) == early, "A clearing needs no visibility");
 
   remixapi_SkyStateEXT state{};
   require(getState(nullptr) == invalid, "State output");
