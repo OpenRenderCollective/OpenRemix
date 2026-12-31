@@ -1264,6 +1264,11 @@ namespace remix::trace {
             value.previousModel = previous->draw.model;
           }
         }
+      } else if (const auto *placed = in.history.previousPlacement(surface, temporalId)) {
+        // Another mesh than in the last frame: this one's vertices, moved as the
+        // object did. What bent in between is missing from the motion.
+        value.previousVertices = value.vertices;
+        value.previousModel = placed->draw.model;
       }
     }
 

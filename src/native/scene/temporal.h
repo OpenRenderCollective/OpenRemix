@@ -121,6 +121,10 @@ namespace remix::scene {
     const SurfaceHistory *previousGeometry(const Draw &draw) const { return previousGeometry(draw, draw.instanceId); }
     // As above, with the draw's temporal identity replaced by instanceId.
     const SurfaceHistory *previousGeometry(const Draw &draw, uint64_t instanceId) const;
+    // Where a moving named object was, when its mesh is another one than in
+    // the last frame (another level of detail, a dented panel's first mesh):
+    // its vertices have no counterparts, but the object still moved as a whole.
+    const SurfaceHistory *previousPlacement(const Draw &draw, uint64_t instanceId) const;
     void stage(const Draw &draw, uint32_t textureFrame = 0) { stage(Draw(draw), textureFrame); }
     // Stores the draw under instanceId (default: its own), consuming it.
     void stage(Draw &&draw, uint32_t textureFrame = 0);

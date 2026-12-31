@@ -187,6 +187,16 @@ namespace remix::scene {
       return nullptr;
     return &p;
   }
+  const TemporalHistory::SurfaceHistory *TemporalHistory::previousPlacement(const Draw &draw,
+                                                                            uint64_t instanceId) const {
+    if (m_reset || !instanceId || draw.classification != 1)
+      return nullptr;
+    const auto *found = m_previous.find({instanceId, draw.instanceIndex, draw.surfaceIndex});
+    // A mesh with more surfaces than the last one: they all share its place.
+    if (!found && draw.surfaceIndex)
+      found = m_previous.find({instanceId, draw.instanceIndex, 0});
+    return found && found->draw.classification == 1 ? found : nullptr;
+  }
   void TemporalHistory::stage(Draw &&draw, uint32_t textureFrame) {
     const uint64_t instanceId = draw.instanceId;
     stage(std::move(draw), instanceId, textureFrame);
