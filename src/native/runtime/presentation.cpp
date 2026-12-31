@@ -450,7 +450,15 @@ namespace remix {
   // Present, then the driver's pacing of the host (NVIDIA Reflex).
   remixapi_ErrorCode RemixNativeRuntime::present(const remixapi_PresentInfo *info) {
     latencyMarker(VK_LATENCY_MARKER_SIMULATION_END_NV, m_latencyFrame);
-    const auto status = presentUnpaced(info);
+    // A raw light frame that no part of Present took up (runtime/raw_light.cpp).
+    struct Unused {
+      RemixNativeRuntime &runtime;
+      ~Unused() { runtime.releasePendingRawFrame(); }
+    };
+    const auto status = [&] {
+      Unused unused{*this};
+      return presentUnpaced(info);
+    }();
     logFrameGenerationState();
     latencySleep();
     return status;
@@ -662,6 +670,7 @@ namespace remix {
       queueLock.unlock();
       m_handoff = {.callerMilliseconds = m_asyncCaller.setupMilliseconds + m_asyncCaller.captureMilliseconds,
                    .memoryStatistics = m_profiles.current().vramStatistics};
+      m_rawFrame = std::exchange(m_rawPending, std::nullopt);
       m_renderThread.submit([this] { renderFrame(); });
       // From here the render thread owns the published frame.
       unsent.handedOff = true;
@@ -682,6 +691,11 @@ namespace remix {
     m_asyncRender.renderMilliseconds = 0;
     m_queueLockMilliseconds = 0;
     ScopedMilliseconds renderTime{m_asyncRender.renderMilliseconds};
+    // The raw light output's fence is signalled on every way out.
+    struct RawEnd {
+      RemixNativeRuntime &runtime;
+      ~RawEnd() { runtime.finishRawFrame(); }
+    } rawEnd{*this};
     auto &frame = *m_frameScene;
     // GetVramStats' raster figures walk every cached texture and mesh: taken
     // here, off the caller's thread, for the next handoff to publish.
@@ -817,8 +831,7 @@ namespace remix {
           .signalSemaphoreCount = 1 + generated.count,
           .pSignalSemaphores = signals,
       };
-      result = measured(p.submitMilliseconds,
-                        [&] { return vkQueueSubmit(m_queue, 1, &submit, m_frames[m_frameIndex].fence); });
+      result = measured(p.submitMilliseconds, [&] { return submitFrame(submit, m_frames[m_frameIndex].fence); });
       if (result != VK_SUCCESS) {
         fail(result);
         return;
@@ -860,6 +873,12 @@ namespace remix {
     if (!isInitialized()) {
       return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
     }
+    // The raw light output's fence is signalled on every way out.
+    struct RawEnd {
+      RemixNativeRuntime &runtime;
+      ~RawEnd() { runtime.finishRawFrame(); }
+    } rawEnd{*this};
+    m_rawFrame = std::exchange(m_rawPending, std::nullopt);
     auto &p = m_framePerformance;
     m_previousPerformance = p;
     m_previousBreakdown = m_frameBreakdown;
@@ -926,7 +945,7 @@ namespace remix {
           return fail();
         }
       }
-      if (!m_swapchain && !m_sharedImage) {
+      if (!m_swapchain && !m_sharedImage && !m_rawTargetImage) {
         return REMIXAPI_ERROR_CODE_SUCCESS;
       }
       // OpenXR: xrWaitFrame paces this frame to the headset, outside the lock.
@@ -999,7 +1018,7 @@ namespace remix {
       });
       if (result == VK_TIMEOUT) {
         logStall();
-        return m_headless ? fail(result) : REMIXAPI_ERROR_CODE_SUCCESS;
+        return m_sharedImage ? fail(result) : REMIXAPI_ERROR_CODE_SUCCESS;
       }
       if (result != VK_SUCCESS) {
         return fail(result);
@@ -1072,11 +1091,11 @@ namespace remix {
           .pWaitDstStageMask = waitStages,
           .commandBufferCount = 1,
           .pCommandBuffers = &m_commandBuffers[m_frameIndex],
-          .signalSemaphoreCount = 1 + generated.count,
+          // Headless, only an editor's shared frame has semaphores of its own.
+          .signalSemaphoreCount = m_headless ? uint32_t(m_sharedImage != VK_NULL_HANDLE) : 1 + generated.count,
           .pSignalSemaphores = signals,
       };
-      result = measured(p.submitMilliseconds,
-                        [&] { return vkQueueSubmit(m_queue, 1, &submit, m_frames[m_frameIndex].fence); });
+      result = measured(p.submitMilliseconds, [&] { return submitFrame(submit, m_frames[m_frameIndex].fence); });
       if (result != VK_SUCCESS) {
         return fail(result);
       }
@@ -1085,6 +1104,12 @@ namespace remix {
       m_screenshot.submitted(m_frames[m_frameIndex].fence);
       if (m_pathTracer && !m_loading)
         measured(m_frameBreakdown.presentReleaseMilliseconds, [&] { m_pathTracer->submitted(); });
+      if (m_headless && !m_sharedImage) {
+        // Windowless raw light: the host's fence tells when it is written.
+        presented();
+        m_frameIndex = (m_frameIndex + 1) % m_frameCount;
+        return REMIXAPI_ERROR_CODE_SUCCESS;
+      }
       if (m_headless) {
         // Do not acknowledge until ready is actually signaled. A worker crash
         // after the response cannot leave Godot waiting for an unsubmitted frame.
@@ -1547,8 +1572,10 @@ namespace remix {
         stamps.abandon();
       }
     } abandonTimers{m_gpuTimers, m_frameStamps};
-    if (m_headless)
+    m_rawRecorded = false;
+    if (m_headless && m_sharedImage)
       sharedBarrier(buffer, true);
+    prepareRawTarget(buffer);
     // GPU-only targets, histories and acceleration structures stay ordered on
     // the queue. The CPU may record ahead using its completed submission slot.
     const VkMemoryBarrier previousFrame{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -1605,6 +1632,8 @@ namespace remix {
         };
       m_pathTracer->setSurfacePaint(std::move(paint));
       m_pathTracer->prepare(buffer, raster, m_traceOptions, *traceScene);
+      if (m_rawFrame && m_rawLight)
+        recordRawLight(buffer, raster);
     }
     if (m_forward && !m_loading && sceneEnabled) {
       gpu::GpuScope scope(buffer, "Forward+ lighting and shadows", m_swapchainExtent);
@@ -1976,7 +2005,7 @@ namespace remix {
                             m_swapchainFormat, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
     xrBlitToWindow(buffer, imageIndex); // XR's target, as the desktop mirror
-    if (m_headless)
+    if (m_headless && m_sharedImage)
       sharedBarrier(buffer, false);
     m_gpuTimers.endFrame(buffer);
     m_frameStamps.end(buffer);

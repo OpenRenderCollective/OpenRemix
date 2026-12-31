@@ -177,6 +177,7 @@ namespace remix {
     // Versions 2 and 3 export depth and may be configured again; 3 the UI too.
     const bool second = frame.version == 2 || frame.version == 3;
     if (!m_initialized || !m_headless || (frame.version != 1 && !second) || (m_sharedImage && !second) ||
+        m_rawTargetImage || // the windowless raw light output's (remix_raw_light_ext.h)
         frame.width < 16 || frame.height < 16 || frame.width > 8192 || frame.height > 8192)
       return -1;
     auto *withDepth = second ? reinterpret_cast<remixapi_EditorSharedFrame2 *>(&frame) : nullptr;

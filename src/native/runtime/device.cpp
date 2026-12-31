@@ -126,6 +126,7 @@ namespace remix {
     // OpenXR: the headset's GPU only.
     const VkPhysicalDevice xrDevice = m_xr && m_xr->hasInstance() ? m_xr->physicalDevice(m_instance) : VK_NULL_HANDLE;
     int bestScore = std::numeric_limits<int>::min();
+    bool adapterFound = !m_adapterWanted;
     for (VkPhysicalDevice device : devices) {
       if (!m_headless && !supportsDeviceExtension(device, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
         continue;
@@ -151,6 +152,11 @@ namespace remix {
         vkGetPhysicalDeviceProperties(device, &properties);
         int score = (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 100 : 0) +
                     ((families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ? 1 : 0);
+        // The host's card (remixapi_RawLightStartupEXT) before any other.
+        if (uint8_t luid[8]; m_adapterWanted && deviceLuid(device, luid) && std::equal(luid, luid + 8, m_adapterLuid)) {
+          adapterFound = true;
+          score += 1000;
+        }
         if (score > bestScore) {
           bestScore = score;
           selection.physicalDevice = device;
@@ -159,6 +165,8 @@ namespace remix {
       }
     }
 
+    if (!adapterFound)
+      SDL_Log("OpenRemix raw light: the host's graphics card was not found among the usable ones; the best is used");
     return selection.physicalDevice != VK_NULL_HANDLE ? REMIXAPI_ERROR_CODE_SUCCESS
                                                       : REMIXAPI_ERROR_CODE_HRESULT_GRAPHICS_QUEUE_FAMILY_MISSING;
   }
@@ -449,6 +457,11 @@ namespace remix {
                        [](auto p) { return std::strcmp(p, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) == 0; }))
         extensions.push_back(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
     }
+    // Raw light output (remix_raw_light_ext.h): a host may ask for it at any
+    // time, so what it needs is enabled wherever supported. Alone it changes nothing.
+    m_rawLightUnavailable = enableRawLight(selection.physicalDevice, extensions);
+    if (m_rawLightUnavailable.empty())
+      vulkan12.timelineSemaphore = VK_TRUE;
     // AMD Anti-Lag (VK_AMD_anti_lag): the same low latency setting as Reflex,
     // on AMD drivers. Needs only its feature; no swapchain or semaphore state.
     VkPhysicalDeviceAntiLagFeaturesAMD antiLag = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD};

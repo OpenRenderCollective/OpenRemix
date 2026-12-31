@@ -38,6 +38,7 @@
 #include "runtime/host_passes.h"
 #include "runtime/pipelines.h"
 #include "runtime/profiles.h"
+#include "runtime/raw_light.h"
 #include "runtime/screenshot.h"
 #include "runtime/xr_resolve.h"
 #include "runtime/xr_session.h"
@@ -51,6 +52,7 @@
 #include <remix/remix_xr_ext.h>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 #include <vulkan/vulkan.h>
@@ -109,6 +111,10 @@ namespace remix {
     remixapi_ErrorCode readPresentedImage(remixapi_PresentedImageEXT &image);
     const PresentedScreenshot &screenshot() const { return m_screenshot; }
     int configureSharedFrame(remixapi_EditorSharedFrame &frame);
+    // Raw light output into a Direct3D 11 host's textures (runtime/raw_light.cpp).
+    remixapi_ErrorCode configureRawLight(const remixapi_RawLightOutputEXT *output);
+    remixapi_ErrorCode setRawLightFrame(const remixapi_RawLightFrameEXT &frame);
+    remixapi_ErrorCode rawLightStatus(remixapi_RawLightStatusEXT &status);
     bool modsDisabled() const { return m_disableMods; }
     bool isHeadless() const { return m_headless; }
     // Diagnostics' text input test field (ui/diagnostics.cpp), as on Metal.
@@ -330,6 +336,25 @@ namespace remix {
     void sharedBarrier(VkCommandBuffer command, bool acquire);
     // Outside a render pass, after the composite wrote the target's depth.
     void copySharedDepth(VkCommandBuffer command);
+    // Raw light output (runtime/raw_light.cpp). enableRawLight: device
+    // creation. submitFrame: the frame's vkQueueSubmit, under m_queueMutex;
+    // adds the host's fence to a frame that has an output. A frame that ends
+    // without it signals the fence on its own (finishRawFrame on the thread
+    // that renders, releasePendingRawFrame for one Present never took up), so
+    // that the host never waits for nothing.
+    bool deviceLuid(VkPhysicalDevice device, uint8_t *luid) const;
+    std::string enableRawLight(VkPhysicalDevice device, std::vector<const char *> &extensions) const;
+    void rawLightMessage(const std::string &message);
+    void recordRawLight(VkCommandBuffer command, const RasterRenderer &raster);
+    VkResult submitFrame(const VkSubmitInfo &submit, VkFence fence);
+    void releaseRawFrame(const raw::Frame &frame);
+    void finishRawFrame();
+    void releasePendingRawFrame();
+    bool drainRawLight(bool ending);
+    void createRawTarget(VkExtent2D extent);
+    void prepareRawTarget(VkCommandBuffer command);
+    void destroyRawTarget();
+    void destroyRawLight();
     void destroySwapchain();
     void destroyVulkan();
     bool supportsDeviceExtension(VkPhysicalDevice device, const char *name) const;
@@ -842,6 +867,21 @@ namespace remix {
     VkRenderPass m_sharedUiPass = VK_NULL_HANDLE;
     VkFramebuffer m_sharedUiFramebuffer = VK_NULL_HANDLE;
     bool m_sharedPresented = false;
+    // Raw light output. m_rawPending: the next Present's frame (the caller's);
+    // m_rawFrame: the one being rendered (render-owned, set while the render
+    // thread is idle), empty once submitted. m_rawTarget: the image a
+    // windowless frame is composited into. m_rawDrain: drainRawLight.
+    std::string m_rawLightUnavailable = "not started";
+    uint8_t m_adapterLuid[8] = {}; // remixapi_RawLightStartupEXT
+    bool m_adapterWanted = false;
+    std::unique_ptr<raw::Output> m_rawLight;
+    std::optional<raw::Frame> m_rawPending, m_rawFrame;
+    raw::Status m_rawStatus;
+    bool m_rawRecorded = false, m_rawTargetReady = false, m_rawDrainPending = false;
+    uint64_t m_rawLastWait = 0;
+    VkFence m_rawDrain = VK_NULL_HANDLE;
+    VkImage m_rawTargetImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_rawTargetMemory = VK_NULL_HANDLE;
     VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
     VkFormat m_swapchainFormat = VK_FORMAT_UNDEFINED;
     // HDR10 output (runtime/hdr_output.h): active while the swapchain is
