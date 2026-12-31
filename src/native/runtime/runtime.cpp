@@ -31,6 +31,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 
 namespace remix {
@@ -108,6 +109,7 @@ namespace remix {
     m_frameCount = frames && std::strcmp(frames, "1") == 0 ? 1u : gpuFrameCount;
     // info.disableSrgbConversionForOutput is accepted but ignored: the output
     // is always gamma 2.2 encoded (UNORM swapchain).
+    const char *step = "the window"; // named in the log when startup fails there
     try {
       if (!m_disableProfiles)
         m_profiles.startup();
@@ -120,10 +122,12 @@ namespace remix {
                     : hostWindow ? m_window.adopt(hostWindow)
                                  : REMIXAPI_ERROR_CODE_SUCCESS;
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
+        SDL_Log("OpenRemix startup failed at %s (%d)", step, static_cast<int>(status));
         return status;
       }
       auto finish = [&](remixapi_ErrorCode error) {
         if (error != REMIXAPI_ERROR_CODE_SUCCESS) {
+          SDL_Log("OpenRemix startup failed at %s (%d)", step, static_cast<int>(error));
           shutdown();
         }
         return error;
@@ -139,19 +143,23 @@ namespace remix {
             m_xr.reset();
         }
       }
+      step = "the Vulkan instance";
       status = createInstance();
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
         return finish(status);
       }
+      step = "the window's surface";
       status = m_headless ? REMIXAPI_ERROR_CODE_SUCCESS : m_window.createVulkanSurface(m_instance, nullptr, m_surface);
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
         return finish(status);
       }
+      step = "choosing the device";
       QueueSelection selection;
       status = selectPhysicalDevice(selection);
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
         return finish(status);
       }
+      step = "the Vulkan device";
       status = createDevice(selection);
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
         return finish(status);
@@ -163,22 +171,36 @@ namespace remix {
       }
       m_xrDriverSeen = false;
       m_xrUnitsPerMeter = 0;
+      step = "the settings";
       applySettings();
+      step = "the raster renderer";
       m_raster.initializeGpu(m_physicalDevice, m_device, m_textureCompression, m_memoryBudget);
+      step = "the frame resources";
       status = createFrameResources();
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
         return finish(status);
       }
+      step = "the UI";
       if ((!m_headless || hostWindow) && !initializeUi()) {
         return finish(REMIXAPI_ERROR_CODE_GENERAL_FAILURE);
       }
+      step = "the swapchain";
       status = m_headless ? REMIXAPI_ERROR_CODE_SUCCESS : recreateSwapchain();
       if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
         return finish(status);
       }
       m_initialized = true;
       return REMIXAPI_ERROR_CODE_SUCCESS;
+    } catch (VkResult result) {
+      SDL_Log("OpenRemix startup failed at %s: Vulkan error %d", step, static_cast<int>(result));
+      shutdown();
+      return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+    } catch (const std::exception &error) {
+      SDL_Log("OpenRemix startup failed at %s: %s", step, error.what());
+      shutdown();
+      return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     } catch (...) {
+      SDL_Log("OpenRemix startup failed at %s", step);
       shutdown();
       return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     }
