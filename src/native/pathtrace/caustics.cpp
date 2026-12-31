@@ -10,13 +10,13 @@ namespace remix {
     struct Header {
       uint32_t counts[4]; // casters, rays, flags, the most pixels a landing visits
       float u[4], v[4];
-      float window[4]; // near, half, dispersion, a pixel's size over the camera's w
+      float window[4]; // a metre, half, dispersion, a pixel's size over the camera's w
       uint64_t casters = 0, landings = 0, receivers = 0, light = 0, cells = 0, reserved = 0;
     };
     static_assert(sizeof(Header) == 112);
     constexpr VkDeviceSize landingBytes = 48;
     constexpr uint32_t splatVisits = 192;
-    constexpr VkDeviceSize cellBytes = (VkDeviceSize(16) << 18) + 16; // caustics.glsl causticCellCount, and one
+    constexpr VkDeviceSize cellBytes = (VkDeviceSize(16) << 20) + 16; // caustics.glsl causticCellCount, and one
   } // namespace
 
   // The sun's light that glass and water bend and metal and glass reflect
@@ -86,7 +86,8 @@ namespace remix {
     window.view(&frame.camera[0]);
     const uint32_t budget = trace::causticRays(options.causticsQuality);
     const float dispersion = std::clamp(options.causticsDispersion, 0.f, 1.f);
-    c.rays = trace::causticCasters(c.bodies, window, budget, dispersion > 0, options.causticsMirrors, c.casters);
+    c.rays =
+        trace::causticCasters(c.bodies, window, budget, dispersion > 0, options.causticsMirrors, c.casters, c.sides);
     if (!c.rays)
       return;
     const auto need = [&](std::unique_ptr<Buffer> &held, VkDeviceSize bytes) {
@@ -100,7 +101,7 @@ namespace remix {
     const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
     try {
       need(c.frame, sizeof(Header) + trace::causticCasterLimit * sizeof(trace::CausticCaster));
-      need(c.landings, VkDeviceSize(std::max(c.rays, budget)) * landingBytes);
+      need(c.landings, VkDeviceSize(std::max(c.rays, budget + budget / 2)) * landingBytes);
       need(c.receivers, pixels * 16);
       VkDeviceSize texels = 0; // of the view's picture and the smaller ones (caustics.glsl causticLevels)
       for (uint32_t level = 0; level < 4; ++level) {
@@ -122,9 +123,9 @@ namespace remix {
     header.counts[3] = splatVisits;
     std::copy(window.u.begin(), window.u.end(), header.u);
     std::copy(window.v.begin(), window.v.end(), header.v);
-    header.u[3] = window.center[0];
-    header.v[3] = window.center[1];
-    header.window[0] = window.closeUp;
+    header.u[3] = float(window.center[0]);
+    header.v[3] = float(window.center[1]);
+    header.window[0] = window.metre;
     header.window[1] = window.reach;
     header.window[2] = dispersion;
     header.window[3] = pixel;

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 // The sun's light through and off glass, water and metal (caustics.cpp): where
@@ -12,20 +13,20 @@ namespace remix::trace {
   // As the shaders read it (caustics.glsl CausticCaster).
   struct CausticCaster {
     float center[4] = {};
-    float area[4] = {};     // corner and size in the window's angles
+    float area[4] = {};     // corner and size over the window, from its centre
     uint32_t rays[4] = {};  // first, across, down, colour | 4 reflected | 8 where first met
-    uint32_t range[4] = {}; // first surface, surfaces
+    uint32_t range[4] = {}; // first surface, surfaces, the tile's own number
   };
   static_assert(sizeof(CausticCaster) == 64);
-  // The rays start in a window across the light, around what the camera has in
-  // front of it: evenly over the angle atan(distance / closeUp), so they are dense
-  // close by and go `reach` to each side.
+  // The rays start in a window across the light around what the camera has in
+  // front of it, `reach` to each side.
   struct CausticWindow {
-    static constexpr float nearMetres = 4, halfMetres = 40, aheadMetres = 4;
+    static constexpr float halfMetres = 40, aheadMetres = 3;
     std::array<float, 3> sun{}, u{}, v{};
-    float center[2] = {}, closeUp = 1, reach = 1;
-    float eye[3] = {}, ahead[3] = {}, metre = 1;
-    std::array<std::array<float, 4>, 5> planes{}; // of the view, facing in; zero ones hold everything
+    double center[2] = {};
+    float reach = 1, metre = 1;
+    float eye[3] = {}, ahead[3] = {}, focus[3] = {}; // focus: the rays are the denser the nearer to it
+    std::array<std::array<float, 4>, 5> planes{};    // of the view, facing in; zero ones hold everything
     // units: world units a metre.
     CausticWindow(const float direction[3], const float from[3], const float forward[3], float units) {
       const float length = std::hypot(direction[0], direction[1], direction[2]);
@@ -42,12 +43,11 @@ namespace remix::trace {
         x *= scale;
       v = cross(sun, u);
       metre = units;
-      closeUp = nearMetres * units;
       reach = halfMetres * units;
       for (int c = 0; c < 3; ++c) {
-        const float at = eye[c] + ahead[c] * aheadMetres * units;
-        center[0] += at * u[c];
-        center[1] += at * v[c];
+        focus[c] = eye[c] + ahead[c] * aheadMetres * units;
+        center[0] += double(focus[c]) * u[c];
+        center[1] += double(focus[c]) * v[c];
       }
     }
     // The planes of a view: clip space from the world, column by column.
@@ -99,170 +99,190 @@ namespace remix::trace {
   constexpr uint32_t causticRays(uint32_t quality) {
     return quality == 0 ? 1u << 17 : quality == 1 ? 1u << 18 : 3u << 18;
   }
-  constexpr size_t causticCasterLimit = 4096;
+  constexpr size_t causticCasterLimit = 8192;
+
+  // The rays a side each body's tiles had, kept while about as many are due.
+  using CausticSides = std::unordered_map<uint64_t, uint32_t>;
 
   // Every body within the window gets its rays: in grids of their own those it
   // bends (one for each colour where they part) and those it reflects, which are
   // few, as that light is faint off glass and water. A body's part goes by the
-  // square root of its share of the window, so that a bottle beside a pool still
-  // has enough. A wide one is cut into tiles, and most rays go where the light
-  // lands in view; some go everywhere, for mirrors. No body is left out for
-  // another: more bodies mean fewer rays for each. Returns the rays used.
+  // square root of the view it takes up, so that a bottle beside a pool still
+  // has enough. No body is left out for another: more bodies mean fewer rays for
+  // each. Returns the rays used.
+  //
+  // The rays belong to the world, not to the camera, or all of them would land
+  // elsewhere whenever it moves, and their grain shimmer: they start in tiles
+  // of a power of two a side, at whole multiples of it across the light, the
+  // smaller the nearer the camera. Tiles whose light lands out of view have a
+  // sixteenth of the rays (for mirrors).
   inline uint32_t causticCasters(const std::vector<CausticBody> &bodies, const CausticWindow &window, uint32_t budget,
-                                 bool parted, bool reflected, std::vector<CausticCaster> &casters) {
-    constexpr uint32_t least = 8, most = 1024;
-    constexpr float unseen = .08f, tileAngle = .2f;
+                                 bool parted, bool reflected, std::vector<CausticCaster> &casters,
+                                 CausticSides &sides) {
     casters.clear();
-    std::vector<float> weights;
-    struct Tile {
-      float area[4], bent, mirrored; // how much of each light lands in view
-    };
-    std::vector<Tile> tiles;
-    const float edge = std::atan(window.reach / window.closeUp);
     const auto dot = [](const auto &a, const auto &b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    struct Tile {
+      int x, y;
+      float size;
+      bool bent, mirrored; // whether each light lands in view
+      float view;          // how large it looks
+    };
+    struct Grid {
+      size_t first, tiles; // of `placed`
+      uint32_t kind;
+      float weight;
+      bool mirrored;
+      const CausticBody *body;
+    };
+    std::vector<Tile> placed;
+    std::vector<Grid> grids;
     for (const auto &body : bodies) {
       if (!(body.radius > 0))
         continue;
-      const auto &in = *body.input;
-      CausticCaster c;
+      double low[2], high[2];
+      float extent = 0;
+      bool within = true;
       for (int k = 0; k < 2; ++k) {
         const auto &axis = k ? window.v : window.u;
-        const float at = dot(body.center, axis) - window.center[k];
-        float reach = 0; // of its box, or of its sphere where that is less
+        double at = 0;
+        for (size_t c = 0; c < 3; ++c)
+          at += double(body.center[c]) * axis[c];
+        float half = 0; // of its box, or of its sphere where that is less
         for (const auto &side : body.half)
-          reach += std::abs(dot(side, axis));
-        reach = std::min(reach, body.radius) * 1.001f + 1e-4f * window.closeUp;
-        const float low = std::max(std::atan((at - reach) / window.closeUp), -edge);
-        const float high = std::min(std::atan((at + reach) / window.closeUp), edge);
-        c.area[k] = low;
-        c.area[2 + k] = high - low;
+          half += std::abs(dot(side, axis));
+        half = std::min(half, body.radius) * 1.001f + 1e-4f * window.metre;
+        low[k] = std::max(at - half, window.center[k] - window.reach);
+        high[k] = std::min(at + half, window.center[k] + window.reach);
+        within &= low[k] < high[k];
+        extent = std::max(extent, 2 * half);
       }
-      if (!(c.area[2] > 0 && c.area[3] > 0))
+      if (!within)
         continue;
-      std::copy(body.center.begin(), body.center.end(), c.center);
-      c.center[3] = body.radius;
-      c.range[0] = in.customIndex;
-      c.range[1] = in.causticSurfaces;
-      // Its tiles, those the light meets it in.
-      tiles.clear();
-      const int across = std::clamp(int(std::ceil(c.area[2] / tileAngle)), 1, 10);
-      const int down = std::clamp(int(std::ceil(c.area[3] / tileAngle)), 1, 10);
-      for (int y = 0; y < down; ++y)
-        for (int x = 0; x < across; ++x) {
-          Tile tile;
-          tile.area[2] = c.area[2] / float(across);
-          tile.area[3] = c.area[3] / float(down);
-          tile.area[0] = c.area[0] + float(x) * tile.area[2];
-          tile.area[1] = c.area[1] + float(y) * tile.area[3];
-          // Its middle and size over the window, and where the sun's ray there passes the body's box.
-          const auto place = [&](int k, float part) {
-            return window.center[k] + window.closeUp * std::tan(tile.area[k] + part * tile.area[2 + k]);
-          };
-          const float q[2] = {place(0, .5f), place(1, .5f)};
-          const float size = .5f * std::hypot(place(0, 1) - place(0, 0), place(1, 1) - place(1, 0));
-          float from = -body.radius, to = body.radius;
-          const float along = dot(body.center, window.sun);
-          std::array<float, 3> p{};
-          for (int k = 0; k < 3; ++k)
-            p[size_t(k)] = q[0] * window.u[size_t(k)] + q[1] * window.v[size_t(k)] + along * window.sun[size_t(k)];
-          bool meets = true;
-          if (across * down > 1)
-            for (const auto &side : body.half) {
-              const float length = std::hypot(side[0], side[1], side[2]);
-              if (!(length > 0))
-                continue; // (a flat body: the other two sides' box holds it)
-              const float axis[3] = {side[0] / length, side[1] / length, side[2] / length};
-              const float offset = dot(p, axis) - dot(body.center, axis), speed = dot(window.sun, axis);
-              const float wide = length + size;
-              if (std::abs(speed) < 1e-4f) {
-                meets &= std::abs(offset) <= wide;
-                continue;
-              }
-              const float a = (-wide - offset) / speed, b = (wide - offset) / speed;
-              from = std::max(from, std::min(a, b));
-              to = std::min(to, std::max(a, b));
-            }
-          if (!meets || from > to)
+      const size_t first = placed.size();
+      const float along = dot(body.center, window.sun);
+      const auto visit = [&](const auto &self, int x, int y, float size) -> void {
+        const double corner[2] = {double(x) * size, double(y) * size};
+        for (int k = 0; k < 2; ++k)
+          if (corner[k] >= high[k] || corner[k] + size <= low[k])
+            return;
+        // Where the sun's ray through its middle passes the body's box.
+        const double q[2] = {corner[0] + .5 * size, corner[1] + .5 * size};
+        std::array<float, 3> p{};
+        for (size_t k = 0; k < 3; ++k)
+          p[k] = float(q[0] * window.u[k] + q[1] * window.v[k] + double(along) * window.sun[k]);
+        float from = -body.radius, to = body.radius;
+        for (const auto &side : body.half) {
+          const float length = std::hypot(side[0], side[1], side[2]);
+          if (!(length > 0))
+            continue; // (a flat body: the other two sides' box holds it)
+          const float axis[3] = {side[0] / length, side[1] / length, side[2] / length};
+          const float offset = dot(p, axis) - dot(body.center, axis), speed = dot(window.sun, axis);
+          const float wide = length + .71f * size;
+          if (std::abs(speed) < 1e-4f) {
+            if (std::abs(offset) > wide)
+              return;
             continue;
-          // Bent light goes on about as the sun shines, reflected light anywhere
-          // near: how many of nine places in the tile have theirs in view.
-          const float middle = .5f * (from + to), depth = .5f * (to - from);
-          const float around = size / 3 + std::min(depth, size) + .5f * window.metre;
-          int bent = 0, mirrored = 0;
-          for (int place9 = 0; place9 < 9; ++place9) {
-            const float across9 = place(0, (float(place9 % 3) + .5f) / 3) - q[0];
-            const float down9 = place(1, (float(place9 / 3) + .5f) / 3) - q[1];
-            const auto after = [&](float metres) {
-              std::array<float, 3> at = p;
-              for (size_t k = 0; k < 3; ++k)
-                at[k] += across9 * window.u[k] + down9 * window.v[k] + (middle + metres * window.metre) * window.sun[k];
-              return at;
-            };
-            bool seen = false;
-            for (int step = 0; step <= 6 && !seen; ++step)
-              seen = window.sees(after(1.5f * float(step)), around + .25f * float(step) * window.metre);
-            bent += seen;
-            mirrored += window.sees(after(0), around + 5 * window.metre);
           }
-          tile.bent = std::max(unseen, float(bent) / 9);
-          tile.mirrored = std::max(unseen, float(mirrored) / 9);
-          tiles.push_back(tile);
+          const float a = (-wide - offset) / speed, b = (wide - offset) / speed;
+          from = std::max(from, std::min(a, b));
+          to = std::min(to, std::max(a, b));
         }
-      const auto add = [&](uint32_t kind, float share, float Tile::*view) {
-        float covered = 0;
-        for (const auto &tile : tiles)
-          covered += tile.area[2] * tile.area[3] * tile.*view;
-        for (const auto &tile : tiles) {
-          std::copy(tile.area, tile.area + 4, c.area);
-          c.rays[3] = kind;
-          casters.push_back(c);
-          weights.push_back(share * std::sqrt(covered) * tile.area[2] * tile.area[3] * tile.*view / covered);
+        if (from > to)
+          return;
+        const auto after = [&](float metres) {
+          std::array<float, 3> at = p;
+          for (size_t k = 0; k < 3; ++k)
+            at[k] += (.5f * (from + to) + metres * window.metre) * window.sun[k];
+          return at;
+        };
+        const auto middle = after(0);
+        const float distance =
+            std::hypot(middle[0] - window.focus[0], middle[1] - window.focus[1], middle[2] - window.focus[2]);
+        const float nearest = std::max(distance - .71f * size, window.metre);
+        if (size > .5f * nearest || size > .7f * extent) {
+          for (int k = 0; k < 4; ++k)
+            self(self, 2 * x + (k & 1), 2 * y + (k >> 1), .5f * size);
+          return;
         }
+        // Bent light goes on about as the sun shines, reflected light anywhere near.
+        const float around = .71f * size + std::min(.5f * (to - from), size) + window.metre;
+        Tile tile{x, y, size, false, window.sees(middle, around + 5 * window.metre), 0};
+        // (Not quite: water turns it by up to a third of the way it goes, glass's edges anywhere near.)
+        for (int step = 0; step <= 8 && !tile.bent; ++step)
+          tile.bent = window.sees(after(1.5f * float(step)), around + .6f * float(step) * window.metre);
+        tile.view = size * size / (distance * distance + window.metre * window.metre);
+        placed.push_back(tile);
       };
-      if (in.causticKinds & InstanceInput::causticBends) {
+      const float root = std::exp2(std::ceil(std::log2(extent)));
+      for (int y = int(std::floor(low[1] / root)); y <= int(std::floor(high[1] / root)); ++y)
+        for (int x = int(std::floor(low[0] / root)); x <= int(std::floor(high[0] / root)); ++x)
+          visit(visit, x, y, root);
+      if (placed.size() == first)
+        continue;
+      const uint8_t kinds = body.input->causticKinds;
+      const auto add = [&](uint32_t kind, float share, bool mirrored) {
+        float view = 0;
+        for (size_t i = first; i < placed.size(); ++i)
+          view += placed[i].view * ((mirrored ? placed[i].mirrored : placed[i].bent) ? 1.f : 1.f / 16);
+        grids.push_back({first, placed.size() - first, kind, share * std::sqrt(view), mirrored, &body});
+      };
+      if (kinds & InstanceInput::causticBends) {
         if (parted)
           for (uint32_t colour = 0; colour < 3; ++colour)
-            add(colour, .45f, &Tile::bent);
+            add(colour, .45f, false);
         else
-          add(3, 1, &Tile::bent);
+          add(3, 1, false);
       }
-      if (reflected && (in.causticKinds & InstanceInput::causticReflects))
-        add(3 | 4 | (in.causticKinds & InstanceInput::causticOnce ? 8 : 0),
-            in.causticKinds & InstanceInput::causticBends ? .2f : 1.f, &Tile::mirrored);
-    }
-    if (casters.size() > causticCasterLimit) {
-      // (The smallest of more bodies than that are far or tiny.)
-      std::vector<size_t> order(casters.size());
-      for (size_t i = 0; i < order.size(); ++i)
-        order[i] = i;
-      std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return weights[a] > weights[b]; });
-      std::vector<CausticCaster> kept;
-      std::vector<float> keptWeights;
-      for (size_t i = 0; i < causticCasterLimit; ++i)
-        kept.push_back(casters[order[i]]), keptWeights.push_back(weights[order[i]]);
-      casters = std::move(kept);
-      weights = std::move(keptWeights);
+      if (reflected && (kinds & InstanceInput::causticReflects))
+        add(3 | 4 | (kinds & InstanceInput::causticOnce ? 8 : 0), kinds & InstanceInput::causticBends ? .3f : 1.f,
+            true);
     }
     float total = 0;
-    for (const float w : weights)
-      total += w;
+    size_t count = 0;
+    for (const auto &grid : grids)
+      total += grid.weight, count += grid.tiles;
+    // (More tiles than there is room for: the grids of the smallest weight go without.)
+    if (count > causticCasterLimit)
+      std::stable_sort(grids.begin(), grids.end(), [](const Grid &a, const Grid &b) { return a.weight > b.weight; });
+    CausticSides used;
     uint32_t first = 0;
-    const float free = float(budget) - float(casters.size()) * least * least * 2;
-    for (size_t i = 0; i < casters.size(); ++i) {
-      auto &c = casters[i];
-      const float count = std::max(free * weights[i] / total, float(least * least));
-      const float shape = std::sqrt(std::clamp(c.area[2] / c.area[3], 1.f / 16, 16.f));
-      const float side = std::sqrt(count);
-      // No closer than a millimetre and a half in the middle of the window: finer is no longer seen.
-      const auto across = [&](float part, float size) {
-        const float finest = size * CausticWindow::nearMetres / .0015f;
-        return uint32_t(std::clamp(std::min(part, finest), float(least), float(most)));
-      };
-      c.rays[0] = first;
-      c.rays[1] = across(side * shape, c.area[2]);
-      c.rays[2] = across(side / shape, c.area[3]);
-      first += c.rays[1] * c.rays[2];
+    for (const auto &grid : grids) {
+      if (casters.size() + grid.tiles > causticCasterLimit)
+        continue;
+      float full = 0;
+      for (size_t i = grid.first; i < grid.first + grid.tiles; ++i)
+        full += (grid.mirrored ? placed[i].mirrored : placed[i].bent) ? 1.f : 1.f / 16;
+      const auto &in = *grid.body->input;
+      const uint64_t key = (in.id * 0x9e3779b97f4a7c15ull ^ in.sub) * 16 + (grid.kind & 15);
+      const float due = std::sqrt(.8f * float(budget) * grid.weight / total / full);
+      auto held = sides.find(key);
+      uint32_t side = held == sides.end() ? 0 : held->second;
+      if (std::abs(due - float(side)) > .15f * float(side))
+        side = uint32_t(std::clamp(due, 4.f, 512.f)) / 4 * 4;
+      used[key] = side;
+      for (size_t i = grid.first; i < grid.first + grid.tiles; ++i) {
+        const auto &tile = placed[i];
+        CausticCaster c;
+        std::copy(grid.body->center.begin(), grid.body->center.end(), c.center);
+        c.center[3] = grid.body->radius;
+        c.area[0] = float(double(tile.x) * tile.size - window.center[0]);
+        c.area[1] = float(double(tile.y) * tile.size - window.center[1]);
+        c.area[2] = c.area[3] = tile.size;
+        // No closer than a millimetre and a half: finer is no longer seen.
+        const uint32_t finest = std::max(4u, uint32_t(tile.size / (.0015f * window.metre)) / 4 * 4);
+        const bool seen = grid.mirrored ? tile.mirrored : tile.bent;
+        const uint32_t rays = std::min(seen ? side : std::max(side / 16 * 4, 4u), finest);
+        c.rays[0] = first;
+        c.rays[1] = c.rays[2] = rays;
+        c.rays[3] = grid.kind;
+        c.range[0] = in.customIndex;
+        c.range[1] = in.causticSurfaces;
+        c.range[2] = uint32_t(tile.x) * 0x9e3779b1u ^ uint32_t(tile.y) * 0x85ebca77u ^ uint32_t(key);
+        first += rays * rays;
+        casters.push_back(c);
+      }
     }
+    sides = std::move(used);
     return first;
   }
 } // namespace remix::trace

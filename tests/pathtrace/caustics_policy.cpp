@@ -3,6 +3,7 @@
 #include "scene/caustic_body.h"
 
 #include <cstdio>
+#include <set>
 #include <stdexcept>
 
 using namespace remix;
@@ -103,27 +104,15 @@ int main() try {
   using trace::InstanceInput;
   const float down[3] = {0, 0, -1}, eye[3] = {}, ahead[3] = {1, 0, 0};
   const trace::CausticWindow window(down, eye, ahead, 1);
+  trace::CausticSides sides;
+  std::vector<trace::CausticCaster> casters;
   const auto share = [&](const std::vector<InstanceInput> &inputs, bool parted, bool reflected,
-                         std::vector<trace::CausticCaster> &casters) {
+                         const trace::CausticWindow &from) {
     std::vector<trace::CausticBody> bodies;
     for (const auto &in : inputs)
       bodies.push_back(trace::causticBounds(in));
-    return trace::causticCasters(bodies, window, trace::causticRays(1), parted, reflected, casters);
+    return trace::causticCasters(bodies, from, trace::causticRays(1), parted, reflected, casters, sides);
   };
-  std::vector<trace::CausticCaster> casters;
-  std::vector<InstanceInput> inputs;
-  for (uint64_t i = 1; i <= 300; ++i)
-    inputs.push_back(body(i, .1f * float(i), .1f));
-  uint32_t rays = share(inputs, false, true, casters);
-  require(casters.size() == 600, "A body among many is left out");
-  require(rays <= trace::causticRays(1), "More rays than the budget");
-  uint32_t next = 0;
-  for (const auto &c : casters) {
-    require(c.rays[0] == next && c.rays[1] >= 8 && c.rays[2] >= 8, "The bodies' rays do not follow one another");
-    next += c.rays[1] * c.rays[2];
-  }
-  require(next == rays, "Rays without a body");
-  // Its rays do not depend on which bodies come before it.
   const auto count = [&](uint64_t id) {
     uint32_t rays = 0;
     for (const auto &c : casters)
@@ -131,49 +120,96 @@ int main() try {
         rays += c.rays[1] * c.rays[2];
     return rays;
   };
+  std::vector<InstanceInput> inputs;
+  for (uint64_t i = 1; i <= 300; ++i)
+    inputs.push_back(body(i, .1f * float(i), .1f));
+  uint32_t rays = share(inputs, false, true, window);
+  for (uint64_t i = 1; i <= 300; ++i)
+    require(count(i) >= 32, "A body among many is left out");
+  require(rays <= trace::causticRays(1) * 3 / 2, "More rays than there is room for");
+  uint32_t next = 0;
+  for (const auto &c : casters) {
+    require(c.rays[0] == next && c.rays[1] >= 4 && c.rays[2] >= 4, "The bodies' rays do not follow one another");
+    next += c.rays[1] * c.rays[2];
+  }
+  require(next == rays, "Rays without a body");
+  // Its rays do not depend on which bodies come before it.
   const uint32_t alone = count(7);
   std::reverse(inputs.begin(), inputs.end());
-  share(inputs, false, true, casters);
+  share(inputs, false, true, window);
   require(count(7) == alone, "A body's rays depend on its place in the list");
   // A pool leaves a bottle enough.
   inputs = {body(1, 4, .05f), body(2, 10, 20)};
-  rays = share(inputs, false, true, casters);
-  require(count(1) >= 256 && count(2) > 60000 && rays <= trace::causticRays(1), "A pool takes the bottle's rays");
-  // Of a lake most rays go where its light lands in view: x from the eye on, 45 degrees to each side.
-  {
-    auto facing = window;
-    const float clip[16] = {0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
-    facing.view(clip);
-    InstanceInput lake = body(3, 0, 30);
-    lake.causticBounds = {-30, -30, -2, 30, 30, -2};
-    const std::vector<trace::CausticBody> bodies = {trace::causticBounds(lake)};
-    const auto front = [&](const trace::CausticWindow &from) {
-      trace::causticCasters(bodies, from, trace::causticRays(1), false, false, casters);
-      double seen = 0, all = 0;
-      for (const auto &c : casters) {
-        const float x = from.closeUp * std::tan(c.area[0] + .5f * c.area[2]) * from.u[0] +
-                        from.closeUp * std::tan(c.area[1] + .5f * c.area[3]) * from.v[0] + 4;
-        const double rays = c.rays[1] * c.rays[2];
-        all += rays;
-        seen += x > 0 ? rays : 0;
-      }
-      return seen / all;
-    };
-    const double blind = front(window), looking = front(facing);
-    require(casters.size() > 16 && looking > blind + .02, "A lake's rays go where nobody looks");
-  }
+  sides.clear();
+  share(inputs, false, true, window);
+  require(count(1) >= 256 && count(2) > 60000, "A pool takes the bottle's rays");
   // Kinds: colours apart, reflections off, metal.
-  inputs = {body(1, 4, .3f)}; // (one tile)
-  share(inputs, true, true, casters);
-  require(casters.size() == 4 && casters[0].rays[3] == 0 && casters[2].rays[3] == 2 && casters[3].rays[3] == 7,
+  const auto kinds = [&] {
+    uint32_t found = 0;
+    for (const auto &c : casters)
+      found |= 1u << c.rays[3];
+    return found;
+  };
+  inputs = {body(1, 4)};
+  share(inputs, true, true, window);
+  require(kinds() == (1u << 0 | 1u << 1 | 1u << 2 | 1u << 7),
           "The colours and the reflection have no grids of their own");
-  share(inputs, false, false, casters);
-  require(casters.size() == 1 && casters[0].rays[3] == 3, "Reflections are traced while off");
+  share(inputs, false, false, window);
+  require(kinds() == 1u << 3, "Reflections are traced while off");
   inputs[0].causticKinds = InstanceInput::causticReflects | InstanceInput::causticOnce;
-  share(inputs, true, true, casters);
-  require(casters.size() == 1 && casters[0].rays[3] == 15, "Metal is traced as glass");
+  share(inputs, true, true, window);
+  require(kinds() == 1u << 15, "Metal is traced as glass");
   inputs = {body(1, 500)};
-  require(share(inputs, false, true, casters) == 0 && casters.empty(), "A body outside the window has rays");
+  require(share(inputs, false, true, window) == 0 && casters.empty(), "A body outside the window has rays");
+
+  // A lake: most rays go where its light lands in view, 45 degrees to each side of x, ...
+  InstanceInput lake = body(3, 0, 30);
+  lake.causticBounds = {-30, -30, -2, 30, 30, -2};
+  inputs = {lake};
+  const float clip[16] = {0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+  auto facing = window;
+  facing.view(clip);
+  sides.clear();
+  share(inputs, false, false, facing);
+  double seen = 0, all = 0;
+  // ... and stay where they are in the world while the camera moves on.
+  using Place = std::array<double, 3>;
+  const auto places = [&](const trace::CausticWindow &from) {
+    std::set<Place> found;
+    for (const auto &c : casters)
+      if (c.rays[1] > 8)
+        found.insert({std::round((c.area[0] + from.center[0]) * 1024), std::round((c.area[1] + from.center[1]) * 1024),
+                      double(c.rays[1])});
+    return found;
+  };
+  for (const auto &c : casters) {
+    const double u = c.area[0] + .5 * c.area[2] + facing.center[0], v = c.area[1] + .5 * c.area[3] + facing.center[1];
+    const double x = u * facing.u[0] + v * facing.v[0];
+    all += c.rays[1] * c.rays[2];
+    seen += x > -1 ? c.rays[1] * c.rays[2] : 0;
+  }
+  require(seen > .9 * all, "A lake's rays go where nobody looks");
+  auto before = places(facing);
+  require(before.size() > 20, "A lake is not cut into tiles");
+  double kept = 0, total = 0;
+  for (int step = 1; step <= 40; ++step) {
+    const float moved[3] = {.02f * float(step), .01f * float(step), 0};
+    trace::CausticWindow there(down, moved, ahead, 1);
+    float shifted[16];
+    std::copy_n(clip, 16, shifted);
+    shifted[15] = -moved[0]; // w = x - the eye's
+    shifted[12] = -moved[1];
+    there.view(shifted);
+    share(inputs, false, false, there);
+    const auto now = places(there);
+    for (const auto &place : now)
+      kept += before.count(place);
+    total += double(now.size());
+    before = now;
+  }
+  std::printf("lake: %.3f of the rays in front, %.3f of the tiles stay from frame to frame\n", seen / all,
+              kept / total);
+  require(kept > .95 * total, "The rays move with the camera");
   std::puts("Caustic rays passed");
   return 0;
 } catch (const std::exception &error) {

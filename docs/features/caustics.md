@@ -53,13 +53,18 @@ the light they throw on what is around them.
 
 ## How it works
 
-1. **Rays** (`caustic_trace.glsl` causticTrace). Each body gets a grid of rays
-   across the sun's light, its part of the frame's rays by the square root of the
-   angle it takes up around the camera. What it bends and what it reflects have
-   a grid each, and with dispersion each colour. Wide water is cut into tiles, and
-   most rays go where the light lands in view. The rays refract by Snell's
-   law, lose what Fresnel's reflection and the glass's colour take, and go on
-   through whatever else they meet. A roughness spreads them by the GGX lobe.
+1. **Rays** (`caustics_policy.h` causticCasters, `caustic_trace.glsl`
+   causticTrace). Each body gets grids of rays across the sun's light, its part of
+   the frame's rays by the square root of the view it takes up. What it bends and
+   what it reflects have grids of their own, and with dispersion each colour. The
+   rays start in tiles of a power of two a side, at whole multiples of it: they
+   belong to the world, so their light holds still while the camera moves. Tiles
+   are smaller nearer the camera, and those whose light lands out of view have a
+   sixteenth of the rays. The rays refract by Snell's law, lose what Fresnel's
+   reflection and the glass's colour take, and go on through whatever else they
+   meet. A roughness past what widens a patch (below) turns them by the GGX lobe.
+   Which way a ray goes, or which colour it is, where it could be either, is
+   spread evenly over those beside it, the same every frame.
 2. **Footprints.** Each ray carries how its point and direction differ from its
    neighbours' in the grid (ray differentials), through every surface, bumps
    included. Where it lands that is the patch it lights: rays side by side cover
@@ -79,7 +84,7 @@ the light they throw on what is around them.
 5. The opaque pass adds it, times the surface's diffuse colour. Glossy surfaces
    show no sharp reflection of it, and bounced light does not carry it on.
 
-Rays start within 40 m of the camera, the denser the nearer. Glass outside passes
+Rays start within 40 m of the camera. Glass outside passes
 the sun as any sheet does, and the two blend at the edge.
 
 ## No light twice

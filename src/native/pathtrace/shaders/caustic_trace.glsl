@@ -146,13 +146,13 @@ void causticTrace(uint index) {
   uint own=index-source.rays.x;
   if(own>=source.rays.y*source.rays.z)return;
   // (The same for each colour's ray through a place: what chance decides is not coloured.)
-  rng=hash(own^hash(source.range.x)^hash(frame.config.z^0x63617573u));
+  // Nor does it change from frame to frame: the light holds still where all does.
+  rng=hash(own^hash(source.range.z));
   uvec2 cell=uvec2(own%source.rays.y,own/source.rays.y);
-  // The grid moves as a whole from frame to frame (R2): its rays stay evenly apart.
-  vec2 at=(vec2(cell)+fract(.5+float(frame.config.z&0xffffu)*vec2(.7548776662,.5698402910)))/vec2(source.rays.yz);
-  // Over the window the rays are the denser the nearer to the camera: evenly over the angle.
-  vec2 angle=source.area.xy+at*source.area.zw,stretch=c.window.x/(cos(angle)*cos(angle))*source.area.zw/vec2(source.rays.yz);
-  vec2 q=vec2(c.u.w,c.v.w)+c.window.x*tan(angle);
+  vec2 stretch=source.area.zw/vec2(source.rays.yz);
+  vec2 q=vec2(c.u.w,c.v.w)+source.area.xy+(vec2(cell)+.5)*stretch;
+  // Which way a ray goes where it could go two is spread evenly over those beside it, not by chance.
+  float choice=fract(dot(vec2(cell),vec2(.7548776662,.5698402910))+.5);
   vec3 sun=frame.lightDirection.xyz;
   float radius=source.center.w;
   CausticBeam b;
@@ -171,7 +171,7 @@ void causticTrace(uint index) {
   float traveled=0; // the blur's spread so far
   for(uint step=0u;step<20u;++step) {
     Intersection x;
-    if(inside)x=causticInside(b.o,b.d,min(1e-3*radius,2.5e-4*c.window.x));
+    if(inside)x=causticInside(b.o,b.d,min(1e-3*radius,1e-3*c.window.x));
     else x=nearest(b.o,b.d,started?causticReach:2.05*radius,0.);
     if(x.surface==~0u) {
       if(!inside)return;
@@ -211,9 +211,9 @@ void causticTrace(uint index) {
       if(additiveSurface(s)){b.o=offsetRay(m.p,-m.face);continue;}
       float ior=causticIndex(s),spread=bends?causticSpread(s,ior,c.window.z):0;
       if(spread>0) {
-        // The setting's colours have a grid each; where a material alone parts them a ray takes one.
+        // The setting's colours have a grid each; in others one ray in three is each, and as much wider.
         vec3 only;
-        if(colour>2u){colour=min(uint(random()*3),2u);b.light*=3;}
+        if(colour>2u){colour=(cell.x+2u*cell.y)%3u;b.light*=3;b.p*=1.7320508;b.q*=1.7320508;}
         float low=dispersedIndex(ior,spread,colour,0,only),high=dispersedIndex(ior,spread,colour,1,only);
         ior=dispersedIndex(ior,spread,colour,.5,only);
         b.light*=vec3(equal(uvec3(0u,1u,2u),uvec3(colour)));
@@ -234,7 +234,8 @@ void causticTrace(uint index) {
         tint=f0+(1-f0)*pow(1-cosine,5);
       }
     }
-    if(chance>0&&(chance>=1||random()<chance)) {
+    choice=fract(choice+.6180339887);
+    if(chance>0&&(chance>=1||choice<chance)) {
       const bool total=through&&reflected>=1;
       b.light*=reflected/chance*tint;
       // (Fewer rays of the grid go this way: each stands for more of what lies between.)

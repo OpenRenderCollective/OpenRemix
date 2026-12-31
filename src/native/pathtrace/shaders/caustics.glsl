@@ -12,15 +12,15 @@
 const uint causticRefracts=2048u,causticReflects=0x80000000u;
 struct CausticCaster {
   vec4 center; // its bounding sphere
-  vec4 area;   // the part of the window its rays start over (angles, causticTrace): corner, size
+  vec4 area;   // the tile of the window its rays start over, from the window's centre: corner, size
   uvec4 rays;  // the first one's index, across, down; the colour they stand for (3: all), 4 those it reflects, 8 where it first meets them
-  uvec4 range; // first surface, surfaces
+  uvec4 range; // first surface, surfaces, the tile's own number
 };
 layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer CausticCasters { CausticCaster data[]; };
 layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer CausticFrame {
   uvec4 counts;  // casters, rays, flags (1 the sun is reflected), the most pixels a landing visits
   vec4 u,v;      // across the sun's light; w: the window's centre along them
-  vec4 window;   // how near its middle is dense, its half side, dispersion, a pixel's size over the camera's w
+  vec4 window;   // a metre, its half side, dispersion, a pixel's size over the camera's w
   uint64_t casters,landings,receivers,light;
   uint64_t cells; // CausticCells, for mirrors
 };
@@ -48,7 +48,7 @@ const float causticLightUnit=2048;
 // for wide landings, in a hash table of this frame alone. After the last: whether
 // any pixel looks there, and the sizes that hold any light (bits).
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticCells { uvec4 data[]; }; // key (0: free), light in fixed point
-const uint causticCellCount=1u<<18;
+const uint causticCellCount=1u<<20;
 uint causticHash(uint x) { x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;return x^(x>>16); }
 // What a pixel spans at p, were the camera turned to it: beside the camera
 // nothing is ahead of it, yet a mirror shows what is there.
