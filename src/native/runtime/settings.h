@@ -116,8 +116,8 @@ namespace remix::config {
     // the first comes.
     struct Vapour {
       bool enabled = true;
-      float cellSize = .05f;    // metres
-      uint32_t maxBlocks = 768; // Flow's sparse blocks
+      float cellSize = .0625f;  // metres
+      uint32_t maxBlocks = 1024; // Flow's sparse blocks
       float coolingRate = .8f, buoyancy = 2.2f, vorticity = 4, turbulence = 7, fade = .75f;
       float smoke = 1.8f, density = 3; // a source's, of density 1; extinction per metre
       float color[3] = {.86f, .88f, .9f};
