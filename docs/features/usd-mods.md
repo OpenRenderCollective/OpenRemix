@@ -40,9 +40,12 @@ A `mod.usda` of up to 64 KiB counts by what it says, not by when it was written,
 it has a cache file of its own. So a game or a tool can choose a mod's layers by rewriting a small
 `mod.usda` that only lists them, and coming back to an earlier choice reads that choice's cache.
 
-A file is used only while the runtime's file, the units and every file the mod depends on, absent ones
-included, have the times and sizes it recorded. Anything else, a damaged file included, means loading
+A file is used only while the units are the same and every file the mod depends on, absent ones
+included, has the time and size it recorded. Anything else, a damaged file included, means loading
 from USD as if it were not there.
+
+It also stays valid across builds of the runtime. So a change to how a mod is read, or to what is
+stored of it, must raise `format` in `usd/mod_cache.cpp`, or old files go on being used.
 
 It is written in the background, after a reload under a running game too, unless one of the mod's
 files changed in the two seconds before that load began.

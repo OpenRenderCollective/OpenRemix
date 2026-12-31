@@ -16,20 +16,19 @@ namespace remix::usd {
     std::string id;
     remixapi_Transform transform{};
     bool doubleSided = false;
-    Json alphaState;
+    std::shared_ptr<const Json> alphaState; // held once by copies and by what the cache read
     uint32_t bones = 0; // the most a surface's joints name
     // One draw per run of surfaces with the same category flags.
     struct Part {
       uint32_t flags = 0;
-      uint64_t key = 0; // the same in a mod: the same geometry
-      std::vector<std::shared_ptr<scene::Surface>> surfaces;
-      std::vector<std::string> materials; // per surface
+      uint64_t key = 0; // of PreparedMeshes::parts; the same in a mod: the same geometry
     };
     std::vector<Part> parts;
   };
   // A mod's load: what was made ready, shared between its meshes.
   struct PreparedMeshes {
     std::vector<PreparedMesh> meshes;
+    // Surfaces, and each one's material.
     std::map<uint64_t, std::pair<std::vector<std::shared_ptr<scene::Surface>>, std::vector<std::string>>> parts;
     std::set<std::string> failed; // replacements with a mesh that could not be made
     uint64_t bytes = 0;           // of the geometry

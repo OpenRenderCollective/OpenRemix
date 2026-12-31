@@ -2,23 +2,22 @@
 #include "platform/utf8_path.h"
 #include "scene/packages.h"
 #include "scene/types.h"
+#include "usd/cbor_reader.h"
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <string_view>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
+#include <unordered_map>
 
 namespace remix::usd {
   namespace {
-    // Bump when what a mod's load makes changes in a way a new build's file stamp
-    // would not show (it always does in a release).
-    constexpr uint32_t format = 2;
+    // Bump when what a mod's load makes of the same USD changes, or how it is
+    // stored: a file from an older build is used as long as this is the same.
+    constexpr uint32_t format = 3;
     constexpr uint32_t magic = 0x434d524f; // "ORMC"
     constexpr uint32_t endMagic = 0x444e4543;
     // Keep this much of a disk free: a cache is never worth filling one.
@@ -62,36 +61,104 @@ namespace remix::usd {
       const auto time = stamp[0].get<int64_t>();
       return time && time > limit;
     }
-    // This runtime's file: another build may compose differently.
-    Json runtimeStamp() {
-      static const int anchor = 0;
-#ifdef _WIN32
-      HMODULE module{};
-      std::wstring file(32768, L'\0');
-      if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                             reinterpret_cast<LPCWSTR>(&anchor), &module)) {
-        const auto size = GetModuleFileNameW(module, file.data(), DWORD(file.size()));
-        if (size && size < file.size()) {
-          file.resize(size);
-          return stamp(std::filesystem::path(file));
-        }
-      }
-#else
-      Dl_info info{};
-      if (dladdr(&anchor, &info) && info.dli_fname)
-        return stamp(std::filesystem::path(info.dli_fname));
-#endif
-      return Json::array({0, 0});
-    }
+    // What a file depends on besides the mod: not the runtime's own build, which
+    // made every new one load each mod from its USD again (minutes, for a large
+    // one under a running game). A change to what is stored, or to how a mod is
+    // read into it, raises `format`.
     Json identity(double meters, uint32_t axis) {
       Json key = {{"format", format},
                   {"vertex", sizeof(scene::Vertex)},
-                  {"runtime", runtimeStamp()},
                   {"meters", meters},
                   {"axis", axis}};
       if (const auto reader = scene::textureReaderKey())
         key["textureReader"] = reader;
       return key;
+    }
+    // The tables as CBOR, written as they are gone through. Built as a Json
+    // tree first, a large mod's took millions of small allocations (minutes
+    // under Wine, whose heap has one lock, while every thread of a running game
+    // waited for it).
+    struct Cbor {
+      std::vector<uint8_t> &out;
+      void head(uint8_t major, uint64_t n) {
+        const int bytes = n < 24 ? 0 : n <= 0xff ? 1 : n <= 0xffff ? 2 : n <= 0xffffffff ? 4 : 8;
+        out.push_back(uint8_t(major << 5 | (bytes == 0   ? n
+                                            : bytes == 1 ? 24
+                                            : bytes == 2 ? 25
+                                            : bytes == 4 ? 26
+                                                         : 27)));
+        for (int i = bytes; i-- > 0;)
+          out.push_back(uint8_t(n >> (8 * i)));
+      }
+      void map(uint64_t n) { head(5, n); }
+      void array(uint64_t n) { head(4, n); }
+      void number(uint64_t n) { head(0, n); }
+      void text(std::string_view value) {
+        head(3, value.size());
+        out.insert(out.end(), value.begin(), value.end());
+      }
+      void boolean(bool value) { out.push_back(value ? 0xf5 : 0xf4); }
+      void real(float value) {
+        const auto bits = std::bit_cast<uint32_t>(value);
+        out.push_back(0xfa);
+        for (int i = 4; i-- > 0;)
+          out.push_back(uint8_t(bits >> (8 * i)));
+      }
+      void json(const Json &value) { Json::to_cbor(value, nlohmann::detail::output_adapter<uint8_t>(out)); }
+    };
+    // The table of meshes into `meshes`, whose parts are known. The states that
+    // are the same are held once, as a mod's million instances have a handful.
+    void readMeshes(CborReader in, PreparedMeshes &meshes) {
+      std::unordered_map<std::string_view, std::shared_ptr<const Json>> states;
+      const uint64_t count = in.array();
+      // (No more than the file can hold: its count is not proven yet.)
+      meshes.meshes.reserve(size_t(std::min<uint64_t>(count, 1u << 24)));
+      for (uint64_t n = 0; n < count; ++n) {
+        PreparedMesh mesh;
+        bool transform = false, parts = false;
+        for (uint64_t fields = in.map(); fields--;) {
+          const auto name = in.text();
+          if (name == "id")
+            mesh.id = in.text();
+          else if (name == "transform") {
+            transform = in.array() == 12;
+            if (!transform)
+              throw std::runtime_error("Invalid mesh transform");
+            for (auto &row : mesh.transform.matrix)
+              for (float &value : row)
+                value = in.real();
+          } else if (name == "doubleSided")
+            mesh.doubleSided = in.boolean();
+          else if (name == "alphaState") {
+            const auto *begin = in.position();
+            in.skip();
+            const auto *end = in.position();
+            auto &state = states[{reinterpret_cast<const char *>(begin), size_t(end - begin)}];
+            if (!state)
+              state = std::make_shared<const Json>(Json::from_cbor(begin, end));
+            mesh.alphaState = state;
+          } else if (name == "bones")
+            mesh.bones = uint32_t(in.number());
+          else if (name == "parts") {
+            parts = true;
+            const uint64_t size = in.array();
+            for (uint64_t i = 0; i < size; ++i) {
+              if (in.array() != 2)
+                throw std::runtime_error("Invalid mesh part");
+              PreparedMesh::Part part;
+              part.key = in.number();
+              part.flags = uint32_t(in.number());
+              if (!meshes.parts.contains(part.key))
+                throw std::runtime_error("Unknown mesh part");
+              mesh.parts.push_back(part);
+            }
+          } else
+            in.skip();
+        }
+        if (mesh.id.empty() || !transform || !parts || !mesh.alphaState)
+          throw std::runtime_error("Incomplete mesh");
+        meshes.meshes.push_back(std::move(mesh));
+      }
     }
     template <class T> uint64_t arrayBytes(const std::vector<T> &values) { return values.size() * sizeof(T); }
   } // namespace
@@ -137,8 +204,21 @@ namespace remix::usd {
       if (!in.read(reinterpret_cast<char *>(bytes.data()), std::streamsize(bytes.size())))
         return std::nullopt;
       progress.enter(LoadStage::Cache, 0);
-      const Json tables = Json::from_cbor(bytes);
-      std::vector<uint8_t>().swap(bytes);
+      // All but the meshes, which can be a million, as Json.
+      Json tables = Json::object();
+      std::optional<CborReader> meshes;
+      CborReader reader(bytes.data(), bytes.data() + bytes.size());
+      for (uint64_t fields = reader.map(); fields--;) {
+        const std::string name(reader.text());
+        const auto *begin = reader.position();
+        reader.skip();
+        if (name == "meshes")
+          meshes.emplace(begin, reader.position());
+        else
+          tables[name] = Json::from_cbor(begin, reader.position());
+      }
+      if (!meshes)
+        return std::nullopt;
       if (tables.at("identity") != identity(meters, axis))
         return std::nullopt;
       CachedMod mod;
@@ -148,7 +228,7 @@ namespace remix::usd {
           return std::nullopt;
         mod.snapshot.dependencies.insert(path);
       }
-      mod.snapshot.scene = tables.at("scene");
+      mod.snapshot.scene = std::move(tables.at("scene"));
       const uint64_t blobStart = sizeof(header) + header.tables;
       struct Job {
         std::shared_ptr<scene::Surface> surface;
@@ -177,6 +257,8 @@ namespace remix::usd {
         }
         mod.meshes.parts.emplace(part.at("key").get<uint64_t>(), std::pair{std::move(surfaces), std::move(materials)});
       }
+      readMeshes(*meshes, mod.meshes);
+      std::vector<uint8_t>().swap(bytes);
       // In parallel: geometry is nearly all of the time here.
       progress.enter(LoadStage::Cache, uint32_t(jobs.size()));
       std::atomic<size_t> next{0};
@@ -210,27 +292,6 @@ namespace remix::usd {
         thread.join();
       if (bad)
         return std::nullopt;
-      for (const auto &source : tables.at("meshes")) {
-        PreparedMesh mesh;
-        mesh.id = source.at("id").get<std::string>();
-        const auto transform = source.at("transform").get<std::vector<float>>();
-        if (transform.size() != 12)
-          return std::nullopt;
-        std::memcpy(mesh.transform.matrix, transform.data(), sizeof(mesh.transform.matrix));
-        mesh.doubleSided = source.at("doubleSided").get<bool>();
-        mesh.alphaState = source.at("alphaState");
-        mesh.bones = source.at("bones").get<uint32_t>();
-        for (const auto &part : source.at("parts")) {
-          PreparedMesh::Part out;
-          out.key = part.at(0).get<uint64_t>();
-          out.flags = part.at(1).get<uint32_t>();
-          const auto &known = mod.meshes.parts.at(out.key);
-          out.surfaces = known.first;
-          out.materials = known.second;
-          mesh.parts.push_back(std::move(out));
-        }
-        mod.meshes.meshes.push_back(std::move(mesh));
-      }
       mod.meshes.failed = tables.at("failed").get<std::set<std::string>>();
       mod.meshes.bytes = tables.at("bytes").get<uint64_t>();
       return mod;
@@ -251,57 +312,88 @@ namespace remix::usd {
       for (const auto &warning : snapshot.scene["warnings"])
         if (warning.is_string() && warning.get_ref<const std::string &>().starts_with("Unresolved texture "))
           return std::nullopt;
-    Json tables = {{"identity", identity(meters, axis)},
-                   {"scene", snapshot.scene},
-                   {"stamps", Json::array()},
-                   {"meshes", Json::array()},
-                   {"parts", Json::array()},
-                   {"failed", meshes.failed},
-                   {"bytes", meshes.bytes}};
+    ModCacheWrite write;
+    Cbor to{write.tables};
     // A change in the moments before the load counts too: file times are coarse.
     const auto limit = stampTime(loadStarted - std::chrono::seconds(2));
-    auto &stamps = tables["stamps"];
+    to.map(7);
+    to.text("identity");
+    to.json(identity(meters, axis));
+    to.text("stamps");
+    to.array(snapshot.dependencies.size());
     for (const auto &path : snapshot.dependencies) {
-      auto current = dependencyStamp(utf8Path(path));
+      const auto current = dependencyStamp(utf8Path(path));
       if (writtenAfter(current, limit))
         return std::nullopt;
-      stamps.push_back(Json::array({path, std::move(current)}));
+      to.array(2);
+      to.text(path);
+      to.json(current);
     }
-    ModCacheWrite write;
+    to.text("scene");
+    to.json(snapshot.scene);
+    to.text("failed");
+    to.array(meshes.failed.size());
+    for (const auto &id : meshes.failed)
+      to.text(id);
+    to.text("bytes");
+    to.number(meshes.bytes);
     write.file = file;
     uint64_t offset = 0;
+    to.text("parts");
+    to.array(meshes.parts.size());
     for (const auto &[key, part] : meshes.parts) {
-      Json surfaces = Json::array();
+      to.map(2);
+      to.text("key");
+      to.number(key);
+      to.text("surfaces");
+      to.array(part.first.size());
       for (size_t i = 0; i < part.first.size(); ++i) {
         const auto &surface = part.first[i];
-        surfaces.push_back({{"material", part.second[i]},
-                            {"vertices", surface->vertices.size()},
-                            {"indices", surface->indices.size()},
-                            {"weights", surface->weights.size()},
-                            {"bones", surface->bones.size()},
-                            {"bonesPerVertex", surface->bonesPerVertex},
-                            {"center", surface->center},
-                            {"offset", offset}});
+        to.map(8);
+        to.text("material");
+        to.text(part.second[i]);
+        const std::pair<const char *, uint64_t> counts[] = {
+            {"vertices", surface->vertices.size()},      {"indices", surface->indices.size()},
+            {"weights", surface->weights.size()},        {"bones", surface->bones.size()},
+            {"bonesPerVertex", surface->bonesPerVertex}, {"offset", offset}};
+        for (const auto &[name, count] : counts) {
+          to.text(name);
+          to.number(count);
+        }
+        to.text("center");
+        to.array(3);
+        for (const float value : surface->center)
+          to.real(value);
         offset += arrayBytes(surface->vertices) + arrayBytes(surface->indices) + arrayBytes(surface->weights) +
                   arrayBytes(surface->bones);
         write.surfaces.push_back(surface);
       }
-      tables["parts"].push_back({{"key", key}, {"surfaces", std::move(surfaces)}});
     }
+    to.text("meshes");
+    to.array(meshes.meshes.size());
     for (const auto &mesh : meshes.meshes) {
-      Json parts = Json::array();
-      for (const auto &part : mesh.parts)
-        parts.push_back(Json::array({part.key, part.flags}));
-      std::vector<float> transform(12);
-      std::memcpy(transform.data(), mesh.transform.matrix, sizeof(mesh.transform.matrix));
-      tables["meshes"].push_back({{"id", mesh.id},
-                                  {"transform", std::move(transform)},
-                                  {"doubleSided", mesh.doubleSided},
-                                  {"alphaState", mesh.alphaState},
-                                  {"bones", mesh.bones},
-                                  {"parts", std::move(parts)}});
+      to.map(6);
+      to.text("id");
+      to.text(mesh.id);
+      to.text("transform");
+      to.array(12);
+      for (const auto &row : mesh.transform.matrix)
+        for (const float value : row)
+          to.real(value);
+      to.text("doubleSided");
+      to.boolean(mesh.doubleSided);
+      to.text("alphaState");
+      to.json(*mesh.alphaState);
+      to.text("bones");
+      to.number(mesh.bones);
+      to.text("parts");
+      to.array(mesh.parts.size());
+      for (const auto &part : mesh.parts) {
+        to.array(2);
+        to.number(part.key);
+        to.number(part.flags);
+      }
     }
-    write.tables = Json::to_cbor(tables);
     write.bytes = offset;
     return write;
   }

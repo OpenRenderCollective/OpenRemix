@@ -435,7 +435,9 @@ namespace remix::usd {
       state.overriddenLights.clear();
       state.submissions = std::move(published->submissions);
       // A set's tables and JSON are large: the Present thread does not free them.
-      state.retiring = std::async(std::launch::async, [old = std::move(state.active)] {});
+      // (Moved out as it runs: what a job captures lives as long as its future.)
+      state.retiring = std::async(std::launch::async,
+                                  [old = std::move(state.active)]() mutable { const Set gone = std::move(old); });
       state.active = std::move(published->set);
       ++meshGeneration;
       state.generation = published->generation;

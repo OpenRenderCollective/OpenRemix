@@ -158,7 +158,7 @@ namespace remix::usd {
       for (int c = 0; c < 4; ++c)
         mesh.transform.matrix[r][c] = float(composed.transform[c * 4 + r]);
     mesh.doubleSided = composed.doubleSided;
-    mesh.alphaState = std::move(composed.alphaState);
+    mesh.alphaState = std::make_shared<const Json>(std::move(composed.alphaState));
     // The surfaces of each category flags, as Submission::mesh groups them.
     std::map<uint32_t, std::vector<size_t>> groups;
     for (size_t i = 0; i < composed.surfaces.size(); ++i)
@@ -287,13 +287,7 @@ namespace remix::usd {
         if (parts.emplace(part.key, std::pair{std::move(surfaces), std::move(materials)}).second)
           bytes += size;
       }
-      {
-        std::lock_guard lock(mutex);
-        const auto &known = parts.at(part.key);
-        part.surfaces = known.first;
-        part.materials = known.second;
-      }
-      mesh.parts.push_back(std::move(part));
+      mesh.parts.push_back(part);
     }
     if (composed.copies.empty()) {
       std::lock_guard lock(mutex);
@@ -393,17 +387,18 @@ namespace remix::usd {
     if (mesh.parts.empty())
       return;
     try {
-      for (auto &part : mesh.parts) {
+      for (const auto &part : mesh.parts) {
+        const auto &[surfaces, materials] = prepared_meshes_.parts.at(part.key);
         auto cached = mesh_cache_.find(part.key);
         if (cached == mesh_cache_.end()) {
-          for (size_t i = 0; i < part.surfaces.size(); ++i) {
-            const auto handle = materialHandle(part.materials[i]);
+          for (size_t i = 0; i < surfaces.size(); ++i) {
+            const auto handle = materialHandle(materials[i]);
             if (!handle)
-              throw std::runtime_error("Unknown material " + part.materials[i]);
-            part.surfaces[i]->material = handle;
+              throw std::runtime_error("Unknown material " + materials[i]);
+            surfaces[i]->material = handle;
           }
           remixapi_MeshHandle handle{};
-          resources_.adoptMesh(hash64(std::to_string(namespace_) + std::to_string(part.key)), part.surfaces, handle);
+          resources_.adoptMesh(hash64(std::to_string(namespace_) + std::to_string(part.key)), surfaces, handle);
           meshes_.push_back(handle);
           cached = mesh_cache_.emplace(part.key, handle).first;
         }
@@ -417,9 +412,9 @@ namespace remix::usd {
         instances_.push_back(instance);
         instance_hashes_.push_back(0);
         instance_bones_.push_back(mesh.bones);
-        instance_unbound_.push_back(std::all_of(part.materials.begin(), part.materials.end(),
-                                                [](const std::string &id) { return id == "default"; }));
-        blend_states_.push_back(blend_state(mesh.alphaState));
+        instance_unbound_.push_back(
+            std::all_of(materials.begin(), materials.end(), [](const std::string &id) { return id == "default"; }));
+        blend_states_.push_back(blend_state(*mesh.alphaState));
         instance_origins_.emplace_back(mesh.id, instance.transform);
       }
     } catch (...) {
