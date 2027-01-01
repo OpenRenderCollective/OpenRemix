@@ -243,6 +243,18 @@ int main(int argc, char **argv) {
       require(createShaderModule(fakeDevice, &shaderInfo, nullptr, &shader) == VK_SUCCESS, "shader creation");
       require(createShaderModule(fakeDevice, &shaderInfo, nullptr, &sameShader) == VK_SUCCESS && shader == sameShader,
               "shader content identity");
+      // Permanent code is known by its place: the same module as its content's.
+      static const uint32_t namedCode[]{0x07230203, 1, 2, 3};
+      nameCode(namedCode, "named", true);
+      VkShaderModuleCreateInfo namedInfo = shaderInfo;
+      namedInfo.pCode = namedCode;
+      for (int again = 0; again < 2; ++again) {
+        VkShaderModule namedShader{};
+        require(createShaderModule(fakeDevice, &namedInfo, nullptr, &namedShader) == VK_SUCCESS &&
+                    namedShader == shader,
+                "named shader content identity");
+        destroyShaderModule(fakeDevice, namedShader, nullptr);
+      }
       VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT};
       VkDescriptorSetLayoutCreateInfo setInfo{
           .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding};

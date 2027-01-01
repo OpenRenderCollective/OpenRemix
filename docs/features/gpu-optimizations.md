@@ -225,6 +225,11 @@ runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
 noise.
 
+When a scene brings or loses paint, subsurface scattering or displacement, the
+lighting kernels' other variants are asked for ahead of need over several
+frames (about 2 ms a frame), not in the frame of the change. What a frame needs
+itself is still asked for at once.
+
 ## Tests
 
 - `remix-micromap-test`: hardware-measured order anchors, table nesting, and a

@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -32,6 +34,11 @@ namespace remix::pipeline {
     std::map<VkDevice, Service::Impl *> registry;
     std::mutex nameMutex;
     std::map<const void *, std::string> codeNames;
+    std::set<const void *> permanentCode;
+    bool permanent(const void *code) {
+      std::lock_guard lock(nameMutex);
+      return permanentCode.contains(code);
+    }
     std::string codeName(const void *code, size_t bytes) {
       std::lock_guard lock(nameMutex);
       const auto found = codeNames.find(code);
@@ -240,6 +247,10 @@ namespace remix::pipeline {
     std::map<ModuleKey, uint64_t> moduleNumbers;
     std::map<ModuleKey, Module> modules;
     std::map<uint64_t, ModuleKey> moduleKeys; // by handle
+    // The keys of permanent code (nameCode), which neither moves nor changes:
+    // hashing takes about 0.6 ms a megabyte, and a scene that wants other
+    // lighting variants asks for some 25 modules of nearly one in a frame.
+    std::map<std::pair<const uint32_t *, size_t>, ModuleKey> permanentKeys; // guarded by mutex
     std::mutex releaseMutex;
     static inline thread_local bool enqueuing = false; // this thread is inside enqueue's locked part
     std::vector<uint64_t> released;                    // holds dropped while the mutex was taken (releaseMutex)
@@ -701,18 +712,29 @@ namespace remix::pipeline {
     }
     return text;
   }
-  void nameCode(const void *code, const char *name) {
+  void nameCode(const void *code, const char *name, bool permanent) {
     std::lock_guard lock(nameMutex);
     codeNames[code] = name;
+    if (permanent)
+      permanentCode.insert(code);
   }
 
   VKAPI_ATTR VkResult VKAPI_CALL createShaderModule(VkDevice d, const VkShaderModuleCreateInfo *i,
                                                     const VkAllocationCallbacks *a, VkShaderModule *out) {
     require(!a && !i->pNext && i->codeSize % sizeof(uint32_t) == 0);
     auto &g = service(d);
-    const auto key = Service::Impl::moduleKey(*i);
+    const bool keep = !i->flags && permanent(i->pCode);
+    std::optional<Service::Impl::ModuleKey> known;
+    if (keep) {
+      std::lock_guard lock(g.mutex);
+      if (const auto found = g.permanentKeys.find({i->pCode, i->codeSize}); found != g.permanentKeys.end())
+        known = found->second;
+    }
+    const auto key = known ? *known : Service::Impl::moduleKey(*i);
     auto name = codeName(i->pCode, i->codeSize);
     std::lock_guard lock(g.mutex);
+    if (keep && !known)
+      g.permanentKeys.emplace(std::make_pair(i->pCode, i->codeSize), key);
     g.releaseDeferred();
     if (const auto found = g.modules.find(key); found != g.modules.end()) {
       ++found->second.references;

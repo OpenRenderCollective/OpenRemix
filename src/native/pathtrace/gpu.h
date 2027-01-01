@@ -600,6 +600,7 @@ namespace remix {
     // (beginFrame): the settings the scene variants are prewarmed for.
     TraceOptions lightingOptions{};
     bool prewarmPending = false;               // a variant setting changed: prewarm after the frame's requests
+    std::vector<VkPipeline> prewarmQueue;      // sources whose variants are still to be prewarmed
     bool prewarmConfigurationsPending = false; // defer cross-configuration prewarm until after first frame
     // On a SHARC-capable device the cache-querying stages are the only
     // lighting family (lightingStage): the query is gated per frame, the
