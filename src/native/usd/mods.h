@@ -69,6 +69,11 @@ namespace remix::usd {
   std::string modLoadText();
   // Whether video memory is short: streamed mod textures not in use go.
   void setModMemoryPressure(bool pressure);
+  // What the prepared mods on disk may take together (rtx.native.scene.modCacheMaxMB).
+  // Any thread; the next modBoundary has them trimmed in the background.
+  void setModCacheLimit(uint64_t bytes);
+  // A line for the log on what was removed from there and why, or nothing.
+  std::string takeModCacheNote();
   void setModsEnabled(bool enabled);
   void setModEnabled(const std::string &name, bool enabled);
   void setModParts(const std::string &name, const ModParts &parts);

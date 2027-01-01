@@ -24,6 +24,9 @@
 #include "runtime/runtime.h"
 #include "upscale/camera.h"
 #include "upscale/ngx.h"
+#if REMIX_HAS_USD
+#include "usd/mods.h"
+#endif
 
 #include <cstdio>
 #include <algorithm>
@@ -158,6 +161,9 @@ namespace remix {
     const auto &settings = m_profiles.current();
     m_requestedBackend = settings.backend;
     m_raster.setKeepCompressedTextures(settings.compressedTextures);
+#if REMIX_HAS_USD
+    usd::setModCacheLimit(uint64_t(settings.modCacheMaxMB) << 20);
+#endif
     {
       const auto &d = settings.trace.displacement;
       scene::relief::Settings relief;

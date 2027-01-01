@@ -726,6 +726,8 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_Presen
         remix::usd::captureBoundary(g_runtime.raster());
         remix::usd::setModMemoryPressure(g_runtime.videoMemoryShort());
         remix::usd::modBoundary(g_runtime.raster());
+        if (const auto note = remix::usd::takeModCacheNote(); !note.empty())
+          std::fprintf(stderr, "OpenRemix: the cache of mods: %s\n", note.c_str());
       }
 #endif
       call.mods = ms(presented, Clock::now());
