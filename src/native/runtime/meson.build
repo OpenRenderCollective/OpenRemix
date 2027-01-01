@@ -13,6 +13,7 @@ runtime_sources = files(
   'particles.cpp',
   'presentation.cpp',
   'raster_sky.cpp',
+  'raw_light.cpp',
   'runtime.cpp',
   'jxr_writer.cpp',
   'screenshot.cpp',

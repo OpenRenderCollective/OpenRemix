@@ -56,6 +56,8 @@ namespace remix {
     forward::probes::capture_cache::persistence().stop();
     forward::probes::capture_cache::sharedPersistence().stop();
 #endif
+    releasePendingRawFrame();
+    drainRawLight(true);
     if (m_device && !m_deviceLost) {
       vkDeviceWaitIdle(m_device);
     }
@@ -73,7 +75,7 @@ namespace remix {
       return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
     }
 #endif
-    m_headless = m_disableProfiles = m_disableMods = false;
+    m_headless = m_disableProfiles = m_disableMods = m_adapterWanted = false;
     SDL_Window *hostWindow = nullptr;
     struct Extension {
       remixapi_StructType type;
@@ -82,6 +84,12 @@ namespace remix {
     for (auto p = static_cast<const Extension *>(info.pNext); p; p = static_cast<const Extension *>(p->next)) {
       if (p->type == REMIXAPI_STRUCT_TYPE_EDITOR_HOST_WINDOW_EXT) {
         hostWindow = static_cast<SDL_Window *>(reinterpret_cast<const remixapi_EditorHostWindowEXT *>(p)->sdlWindow);
+        continue;
+      }
+      if (p->type == REMIXAPI_STRUCT_TYPE_RAW_LIGHT_STARTUP_EXT) {
+        const auto &rawLight = *reinterpret_cast<const remixapi_RawLightStartupEXT *>(p);
+        std::copy_n(rawLight.adapterLuid, 8, m_adapterLuid);
+        m_adapterWanted = true;
         continue;
       }
       if (p->type != REMIXAPI_STRUCT_TYPE_EDITOR_STARTUP_EXT)
@@ -206,6 +214,8 @@ namespace remix {
     m_frameScene.reset();
     m_asyncCaller = m_previousAsyncCaller = m_asyncRender = {};
     m_renderedMemory = {};
+    releasePendingRawFrame();
+    drainRawLight(true);
     if (m_device && !m_deviceLost) {
       vkDeviceWaitIdle(m_device);
     }
@@ -297,6 +307,7 @@ namespace remix {
     m_obsoleteFrameGeneration.clear();
     destroySwapchain();
     destroySharedFrame();
+    destroyRawLight();
     // The XR session before the device it renders with.
     m_xrResolve.destroy();
     xrDestroyUi();

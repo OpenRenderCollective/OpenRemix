@@ -141,6 +141,13 @@ namespace remix {
   VkImageView PathTracer::viewTransmittance() const {
     return m_gpu->denoiser ? m_gpu->denoiser->image(denoise::SheetTransmittance).view : VK_NULL_HANDLE;
   }
+  PathTracer::LinearFrame PathTracer::linearFrame() const {
+    // The images record()'s composite reads.
+    const auto &g = *m_gpu;
+    if (g.upscaler && !g.debugView && g.primary[4])
+      return {g.upscaler->output().view, g.primary[4]->view};
+    return {g.world ? g.world->view : VK_NULL_HANDLE, VK_NULL_HANDLE};
+  }
   void PathTracer::setSurfacePaint(SurfacePaint paint) { m_gpu->surfacePaint = std::move(paint); }
   PathTracer::OverlayLighting PathTracer::overlayLighting() const {
     auto out = m_gpu->overlay;

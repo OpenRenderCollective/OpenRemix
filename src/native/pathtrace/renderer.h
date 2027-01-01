@@ -124,6 +124,14 @@ namespace remix {
     // REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT and _VIEW_TRANSMITTANCE_EXT.
     VkImageView viewOpaqueDepth() const;
     VkImageView viewTransmittance() const;
+    // The frame last prepared as linear light: after denoising, upscaling and
+    // motion blur (when on), before exposure, bloom and tone mapping. Sampled
+    // images in GENERAL. `depth`: the device depth the composite writes (0
+    // near, 1 nothing hit; the world camera's); null: in the colour's alpha.
+    struct LinearFrame {
+      VkImageView color = VK_NULL_HANDLE, depth = VK_NULL_HANDLE;
+    };
+    LinearFrame linearFrame() const;
     // Paint on the next prepared frame's surfaces
     // (REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT): an image of renderExtent()
     // (GENERAL layout) whose rgb multiplies each pixel's first surface that is

@@ -3,6 +3,8 @@ runtime_test = executable('remix-runtime-test', 'lifecycle.cpp',
 test('API stubs and failed startup cleanup', runtime_test, args : [remix.full_path()], timeout : 30)
 test('Sky API before startup', executable('remix-sky-api-test', 'sky_api.cpp',
   include_directories : test_includes, dependencies : [dl_dep]), args : [remix.full_path()], timeout : 30)
+test('Raw light depth conversions and API before startup', executable('remix-raw-light-api-test', 'raw_light_api.cpp',
+  include_directories : test_includes, dependencies : [dl_dep]), args : [remix.full_path()], timeout : 30)
 host_pass_test = executable('remix-host-pass-test', 'host_passes.cpp',
   include_directories : test_includes, dependencies : [dl_dep, threads_dep])
 if get_option('gpu_tests')
@@ -89,4 +91,14 @@ if get_option('gpu_tests') and system == 'linux'
   test('Preparation retains last game frame through resize and VSync', preparation_gpu_test,
     args : [meson.current_build_dir() / 'retained-frame-images'],
     env : ['REMIX_TEST_LAST_FRAME=1'], timeout : 180, is_parallel : false)
+endif
+if get_option('gpu_tests') and system == 'windows'
+  # The host side of remix_raw_light_ext.h: Direct3D 11 textures and fence.
+  raw_light_test = executable('remix-raw-light-test', 'raw_light_d3d11.cpp', include_directories : test_includes,
+    dependencies : [cpp.find_library('d3d11'), cpp.find_library('dxgi'), cpp.find_library('dxguid'),
+                    cpp.find_library('user32')])
+  foreach mode : ['windowless', 'window']
+    test('Raw light into Direct3D 11 textures, ' + mode, raw_light_test, args : [remix.full_path(), mode],
+      timeout : 1200, is_parallel : false)
+  endforeach
 endif
