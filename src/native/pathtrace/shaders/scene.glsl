@@ -168,7 +168,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 reliefDepth, reliefParams, reliefShell;
   // Compacted fallback pixel list written by INDIRECT_FAST_PASS and
   // indirect-dispatched by INDIRECT_PASS (0: single-launch indirect pass).
-  uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
+  uint64_t indirectFallback; float skySeen; uint indirectFallbackPad;
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;

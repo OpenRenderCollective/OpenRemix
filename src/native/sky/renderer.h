@@ -102,6 +102,9 @@ namespace remix::sky {
     // map's Y-up frame, rows).
     SampledImage environment() const;
     float environmentScale() const { return m_environmentScale; }
+    // rtx.atmosphere.skyIndirectRadianceScale, which environment() has in it:
+    // the sky as it is seen, in mirrors and through glass, is without.
+    float indirectScale() const { return m_indirectScale; }
     const float (&domeTransform() const)[3][3] { return m_domeTransform; }
     const Sun &sun() const { return m_sun; }
     // The clouds' transmittance toward the sun around the camera: one R16
@@ -116,7 +119,7 @@ namespace remix::sky {
   private:
     struct State;
     std::unique_ptr<State> m;
-    float m_environmentScale = 1;
+    float m_environmentScale = 1, m_indirectScale = 1;
     float m_domeTransform[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     float m_cloudShadowTransform[3][4] = {};
     Sun m_sun;

@@ -339,7 +339,9 @@ namespace remix::trace::detail {
     // Compacted fallback pixel list written by sharcIndirectFastTemporal and
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
-    uint32_t indirectFallbackPad[2] = {};
+    // The sky as mirrors and glass show it, over the dome that lights surfaces.
+    float skySeen = 1;
+    uint32_t indirectFallbackPad = 0;
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&

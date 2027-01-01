@@ -149,7 +149,8 @@ namespace remix::metal::trace {
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
     uint64_t indirectFallback = 0; // Vulkan fast-path indirect fallback list (0 here)
-    uint32_t indirectFallbackPad[2] = {};
+    float skySeen = 1;             // the sky in mirrors over the dome that lights surfaces (pathtrace/gpu.h)
+    uint32_t indirectFallbackPad = 0;
   };
   static_assert(offsetof(Frame, volumeShafts) == 3456 && offsetof(Frame, volumeShaftConfig) == 3456 + 32 * 80 &&
                 offsetof(Frame, reliefConfig) == 6096 && offsetof(Frame, indirectFallback) == 6160);
