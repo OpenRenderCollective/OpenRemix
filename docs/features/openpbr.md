@@ -190,7 +190,8 @@ base's diffuse roughness, specular fields and anisotropy are not read.
   one colour's index and passes that colour alone. The camera's rays take
   the colours in turn by pixel and frame; a bounce path (a dispersive body
   seen in a mirror, or lighting a wall through it) takes one by chance and
-  keeps it. Over three frames a pixel has all three, so the image needs
+  keeps it, is bent back on its way out and reflects inside the body past
+  the critical angle. Over three frames a pixel has all three, so the image needs
   temporal accumulation (TAA, DLSS) and shows colour noise where it has none
   or the view moves fast.
 - **Subsurface.** `remixapi_MaterialInfoOpaqueSubsurfaceEXT` beside the
@@ -212,7 +213,9 @@ The limits:
   parts is a fit, not a simulation. Layers behind the front one, and the
   body seen from inside, are lit at the surface alone.
 - A dispersive body bends a bounce path where a body without dispersion lets
-  it pass straight; rays toward lights are never bent, so a body's shadow
+  it pass straight; every second dispersive surface on the path counts as a
+  way out, which is wrong for a path that starts inside a body or meets an
+  open sheet; rays toward lights are never bent, so a body's shadow
   and caustics have no colour fringes.
 - Shadows through a glass are by the transmission weight, the coat's
   constant tint and the body's scattering; they read no layer maps.

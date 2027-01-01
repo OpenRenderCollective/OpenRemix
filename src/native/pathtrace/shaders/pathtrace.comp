@@ -2418,6 +2418,7 @@ struct PathState {
   uint rouletteState,bounce,layers;
   bool atPrimary,dead,shortPath,going;
   bool dispersed; // the path passes one colour alone (dispersedIndex)
+  bool inBody; // and is inside the dispersive body it last met
   bool deferFirstSky,firstSkyBlocked;
 };
 // The path's first direction (firstDirection), its sky rays (the extra ones
@@ -2561,7 +2562,7 @@ PathState pathStart(Hit primary,inout int lobe,inout float probability,bool ligh
 #endif
   s.footprint=0;
   s.diffuseMotion=0;
-  s.bounce=0;s.layers=0;s.dispersed=false;
+  s.bounce=0;s.layers=0;s.dispersed=false;s.inBody=false;
   s.atPrimary=lightPrimary;
   // A translucent layer's path (rtx.native.pathtrace.shortSheetPaths) ends
   // at its first hit: the radiance cache's light there however narrow the
@@ -2646,15 +2647,25 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
       s.throughput*=passed;s.emissiveWeight*=passed;
       s.origin=offsetRay(hit.p,-hit.ng);leavingNormal=vec3(0);
       // transmission_dispersion on a path: a dispersive body bends it as it bends the camera's ray, by one
-      // colour's index, the path then that colour's alone.
+      // colour's index, the path then that colour's alone. Every second surface is a way out of the body
+      // (winding is not trusted), where it bends the other way or, past the critical angle, stays inside.
       if(hit.optic.x>0&&hit.thick.x>=1&&hit.thick.y>0) {
         uint colour=!s.dispersed?min(uint(random()*3),2u):
                     s.throughput.g>=max(s.throughput.r,s.throughput.b)?1u:s.throughput.r>=s.throughput.b?0u:2u;
         vec3 only;float index=dispersedIndex(hit.thick.x,hit.optic.x,colour,only);
         if(!s.dispersed){s.dispersed=true;s.throughput*=only;s.emissiveWeight*=only;}
         vec3 inward=dot(hit.n,s.direction)<0?hit.n:-hit.n;
-        vec3 bent=refract(s.direction,inward,1/index);
-        if(dot(bent,bent)>0)s.direction=normalize(bent);
+        vec3 bent=refract(s.direction,inward,s.inBody?index:1/index);
+        if(dot(bent,bent)>0){s.direction=normalize(bent);s.inBody=!s.inBody;}
+        else {
+          // All of it reflects, without the share the surface reflects head on.
+          float f0=(hit.thick.x-1)/(hit.thick.x+1);
+          s.throughput/=1-f0*f0;s.emissiveWeight/=1-f0*f0;
+          vec3 face=dot(hit.ng,s.direction)<0?hit.ng:-hit.ng;
+          bent=reflect(s.direction,inward);
+          s.direction=normalize(dot(bent,face)>0?bent:reflect(s.direction,face));
+          s.origin=offsetRay(hit.p,face);
+        }
       }
 #if WAVEFRONT_PASS==3
       // The next layer's query may meet paint: a shade kernel leaves it to
@@ -3383,13 +3394,14 @@ uvec4 wavefrontPack(vec3 v,uint w) { return uvec4(floatBitsToUint(v),w); }
 uint packHalves(float a,float b) { return packHalf2x16(clamp(vec2(a,b),vec2(-65504),vec2(65504))); }
 // Plane 0's w: 1 going, 2 dead at the primary, 4 short path, 8 a view model
 // path, 16 the pixel has a path, 32 a leaving normal; the bounce << 6, the
-// layers << 11; the first direction's specular share (bounce 0's motion,
-// 11 bits) << 17; from the start kernel to the sky kernel, a path training
-// the sky guide << 28 and the guide's face << 29.
+// layers << 11 (the 32nd ends it); 1 << 16 inside a dispersive body; the first
+// direction's specular share (bounce 0's motion, 10 bits) << 17, 1 << 27 one
+// colour alone; from the start kernel to the sky kernel, a path training the
+// sky guide << 28 and the guide's face << 29.
 void storePath(uint index,PathState s) {
   bool leaving=dot(leavingNormal,leavingNormal)>0;
   uint flags=(s.going?1u:0u)|(s.dead?2u:0u)|(s.shortPath?4u:0u)|(viewModelPath?8u:0u)|16u|(leaving?32u:0u)|
-             min(s.bounce,31u)<<6|min(s.layers,63u)<<11|uint(round(clamp(s.specularShare,0.,1.)*1023.))<<17|(s.dispersed?1u<<27:0u);
+             min(s.bounce,31u)<<6|min(s.layers,31u)<<11|(s.inBody?1u<<16:0u)|uint(round(clamp(s.specularShare,0.,1.)*1023.))<<17|(s.dispersed?1u<<27:0u);
 #if WAVEFRONT_PASS==1
   flags|=(wavefrontSkyTraining?1u<<28:0u)|wavefrontSkyFace<<29;
 #endif
@@ -3411,7 +3423,7 @@ PathState loadPath(uint index,out bool traced) {
   traced=(flags&16u)!=0u;
   rng=b.w;
   s.going=(flags&1u)!=0u;s.dead=(flags&2u)!=0u;s.shortPath=(flags&4u)!=0u;viewModelPath=(flags&8u)!=0u;
-  s.bounce=(flags>>6)&31u;s.layers=(flags>>11)&63u;s.specularShare=float((flags>>17)&1023u)/1023.;s.dispersed=(flags&(1u<<27))!=0u;s.atPrimary=false;
+  s.bounce=(flags>>6)&31u;s.layers=(flags>>11)&31u;s.inBody=(flags&(1u<<16))!=0u;s.specularShare=float((flags>>17)&1023u)/1023.;s.dispersed=(flags&(1u<<27))!=0u;s.atPrimary=false;
   if(!traced)return s;
   s.origin=uintBitsToFloat(a.xyz);s.direction=uintBitsToFloat(b.xyz);
   uvec4 c=wavefrontLoad(2u,index);s.throughput=uintBitsToFloat(c.xyz);s.rouletteState=c.w;
