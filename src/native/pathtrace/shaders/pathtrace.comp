@@ -5375,6 +5375,12 @@ void replaceMirror(ivec2 pixel) {
         // A delta lobe reflects exactly the Fresnel term (GGX shadowing -> 1).
         vec3 reflectance=surfaceFresnel(mirror,materialF0(mirror),max(0,dot(mirror.n,mirror.wo)));
         packed=packMirror(mirror.n,mirror.p,reflectance);
+        // A mirror that moved along its normal showed this surface by twice
+        // that less last frame: added to the previous position, which the
+        // opaque pass mirrors in this frame's plane (guidePrevious). (A turn
+        // of the mirror is not in it: the G-buffer holds no normal of last frame.)
+        const float shift=dot(mirror.n,mirror.p-mirror.previousPosition);
+        if(mirror.historyValid&&abs(shift)>1e-5*mirror.t)hit.previousPosition+=2*shift*mirror.n;
         hit.color.a=1;storePrimary(pixel,hit,1);
       }
     }
