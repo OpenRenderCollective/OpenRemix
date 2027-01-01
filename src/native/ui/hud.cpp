@@ -292,14 +292,14 @@ namespace remix::ui {
       list->AddRectFilled(ImVec2(left, sixty), ImVec2(left + width, sixty + std::max(1.f, std::round(em))),
                           colors.normal);
       char note[48];
-      const float small = std::round(size * .85f);
+      const float fine = std::round(size * .85f);
       int length = std::snprintf(note, sizeof(note), "16.7 ms");
-      shadowed(list, small, ImVec2(left + 3 * em, sixty - small - em), colors.normal, colors.shadow, note,
+      shadowed(list, fine, ImVec2(left + 3 * em, sixty - fine - em), colors.normal, colors.shadow, note,
                note + length);
       if (count) {
         length = std::snprintf(note, sizeof(note), "highest %.1f ms", double(most));
-        const float wide = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0, note, note + length).x;
-        shadowed(list, small, ImVec2(left + width - wide - 3 * em, at.y), colors.normal, colors.shadow, note,
+        const float wide = ImGui::GetFont()->CalcTextSizeA(fine, FLT_MAX, 0, note, note + length).x;
+        shadowed(list, fine, ImVec2(left + width - wide - 3 * em, at.y), colors.normal, colors.shadow, note,
                  note + length);
       }
       at.y += graphHeight + step * .5f;
