@@ -519,6 +519,53 @@ vec2 peelParameters=vec2(0);float peelRemaining=1;
 vec2 peelFinish=vec2(-1,0);vec4 peelFilm=vec4(0);
 Intersection peelFirst;
 #endif
+// The triangle of a surface that primary surface replacement put in a pixel
+// (a mirror's reflection, what is behind glass or on a screen), where its
+// material has parts the G-buffer cannot hold (tracedMaterial; the kind plus
+// 16). The camera's ray does not lead to it, so it is not traced again for
+// them: closest() takes the recorded triangle in place of its first query and
+// builds the Hit of it, and replacedMaterial() puts the missing parts into the
+// pixel's surface. The record takes the place of the displacement record
+// (primaryRelief), which the Hit built again has of its own. In reliefPack's
+// layout: x, y the barycentrics; z bit 25 without bit 24, which no displaced
+// pixel has, marks it; w bits 16-23 how much paint covers the surface, bit 24
+// the ray that found it met displaced surfaces (reliefRay).
+bool replacedRecord(uvec4 r) { return (r.z&(3u<<24))==2u<<24; }
+#if defined(TEMPORAL) && !defined(PSR_PASS) && !defined(PSR_SHADE_PASS) && !defined(CONFIDENCE_PASS) && \
+    (WAVEFRONT_PASS==0 || WAVEFRONT_PASS==1)
+#define PRIMARY_HIT_REUSE
+#endif
+#if defined(PRIMARY_HIT_REUSE) || defined(PSR_SHADE_PASS)
+// A recorded triangle as the query that met it had it.
+Intersection recordedHit(uint surface,uint triangle,vec2 bary,vec3 origin,vec3 direction) {
+  Intersection x;
+  x.surface=surface;x.primitive=triangle;x.bary=bary;x.wound=0;
+  Surface s=surfaces[x.surface];
+  s.indices=s.traceIndices;
+  x.model=mat4x3(s.model);
+  const uint tri=x.primitive*3u;
+  const vec3 a=s.vertices.v[s.indices.i[tri]].position.xyz;
+  const vec3 point=x.model*vec4(a+x.bary.x*(s.vertices.v[s.indices.i[tri+1u]].position.xyz-a)+
+                                  x.bary.y*(s.vertices.v[s.indices.i[tri+2u]].position.xyz-a),1);
+  x.t=dot(point-origin,direction);
+  if(s.textureState.y!=0u)woundAt(s,x.primitive,x.bary,x.wound);
+  return x;
+}
+#endif
+#ifdef PRIMARY_HIT_REUSE
+// Set for the one cameraHit() that takes the record.
+bool primaryHitKnown=false;
+uvec4 primaryHitRecord=uvec4(0);
+Intersection primaryHit(vec3 origin,vec3 direction) {
+  return recordedHit(reliefRecordSurface(primaryHitRecord),reliefTriangle(primaryHitRecord),
+                     uintBitsToFloat(primaryHitRecord.xy),origin,direction);
+}
+#endif
+#ifdef PSR_PASS
+// What closest() leaves for the record: its Hit's barycentrics, and how much
+// of it paint covers.
+vec2 hitBary=vec2(0);float hitCovered=0;
+#endif
 // The receiver query of closest() limited to one triangle (layerOnly:
 // its (surface, triangle) key): the coplanar layer tieSearch chose.
 bool layerOnly=false;
@@ -1005,6 +1052,9 @@ float rayMinimum=0;
 bool rayOnly=false;
 Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   Hit hit;
+#ifdef PSR_PASS
+  hitBary=vec2(0);hitCovered=0;
+#endif
   Intersection receiver,x;
   vec3 firstNg=vec3(0);float firstT=0;
   vec3 color=vec3(0),normal=vec3(0),emission=vec3(0),self=vec3(0);
@@ -1053,6 +1103,9 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
       // A shade kernel's one closest() (it stops at a blended layer): its
       // bounce ray's receiver, found by the trace kernel. (The peel kernel's too.)
       if(phase==0u)x=wavefrontReceiver;
+      else
+#elif defined(PRIMARY_HIT_REUSE)
+      if(phase==0u&&primaryHitKnown){x=primaryHit(origin,direction);primaryHitKnown=false;}
       else
 #endif
       {
@@ -1106,6 +1159,9 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
     }
     hit=missedHit(direction,phase==1u?end:maximum);
     if(x.surface!=~0u)surfaceHit(x,direction,hit,motion);
+#ifdef PSR_PASS
+    if(phase!=1u)hitBary=x.bary;
+#endif
     if(phase==1u) {
       // Keep the ray origin fixed. The normal-offset used for lighting rays can
       // jump through a decal's close receiver at large world coordinates.
@@ -1190,6 +1246,9 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   parameters+=remaining*(finish.x>=0?finish:vec2(hit.rm.x*hit.rm.x,hit.rm.y));
   hit.rm=vec2(sqrt(max(parameters.x,0)),parameters.y);
   paintedReceiver(hit,remaining);
+#ifdef PSR_PASS
+  hitCovered=1-remaining;
+#endif
   // A finish is a reflection even on a receiver without PBR (Lambert).
   if(finish.x>=0)hit.pbr=true;
   if(finishFilm.x>0)hit.film=vec4(finishFilm.xyz,0);
@@ -1209,7 +1268,12 @@ Hit closest(vec3 origin,vec3 direction) { return closest(origin,direction,1e30,t
 Hit cameraHit(vec3 origin,vec3 direction) {
   cameraCut=pixelCut;cameraRay=frame.cameraCull.x!=0u&&!screenSheets;passOriginPaint=false;reliefRay=true;
   Hit hit;backdropPortal=1e30;
-  for(uint pass=(frame.pathConfig.w&0x100u)!=0u&&!screenSheets?0u:1u;pass<3u;++pass) {
+  uint first=(frame.pathConfig.w&0x100u)!=0u&&!screenSheets?0u:1u;
+#ifdef PRIMARY_HIT_REUSE
+  // (A recorded surface needs no pass of its own; displaced only if the ray that found it marched.)
+  if(primaryHitKnown){first=1u;reliefRay=(primaryHitRecord.w&(1u<<24))!=0u;}
+#endif
+  for(uint pass=first;pass<3u;++pass) {
     if(pass==2u) {
       if(screenSheets||!(backdropPortal<hit.t))break;
       backdropQuery=true;
@@ -1412,7 +1476,7 @@ Hit rasterSurface(ivec2 pixel, vec3 origin, bool traceCamera) {
   // The kind plus 8: a view model, plus 16: a thin film, a metal colour or
   // subsurface scattering,
   // which the G-buffer does not hold: film.x -1 has its ray traced again
-  // (gbuffer.frag); plus 32: a screen camera's surface (the PSR pass
+  // (gbuffer.frag), or its record read (replacedRecord); plus 32: a screen camera's surface (the PSR pass
   // replaces it; replaceMirror).
   Hit hit;hit.film=vec4(0);hit.metal=vec4(0);hit.layers=0u;hit.coat=vec4(0);hit.coatN=vec3(0);hit.specularColor=vec3(1);hit.shape=vec3(0);hit.sheen=vec3(0);hit.tangent=vec3(0);hit.glass=vec4(0,0,0,1);hit.under=vec3(1);hit.optic=vec2(0,1);hit.scatter=vec4(0);hit.coatT=vec3(0);hit.sss=vec4(0);hit.surface=-1;hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   if(normal.w>=32)normal.w-=32;
@@ -1460,6 +1524,26 @@ Hit rasterSurface(ivec2 pixel, vec3 origin, bool traceCamera) {
 #endif
   return hit;
 }
+#if defined(PRIMARY_HIT_REUSE) || defined(PSR_SHADE_PASS)
+// The parts of a replaced surface's material that its pixel (or its place in
+// the queue of reflections) cannot hold, from the Hit built again of its record.
+void recordedMaterial(inout Hit hit,Hit whole) {
+  hit.film=whole.film;hit.metal=whole.metal;hit.sss=whole.sss;
+  hit.layers=whole.layers;hit.coat=whole.coat;hit.coatN=whole.coatN;hit.coatT=whole.coatT;
+  hit.specularColor=whole.specularColor;hit.shape=whole.shape;hit.sheen=whole.sheen;hit.tangent=whole.tangent;
+  hit.surface=whole.surface;hit.primitive=whole.primitive;
+  hit.reliefUv=whole.reliefUv;hit.relief=whole.relief;
+}
+#endif
+#ifdef PRIMARY_HIT_REUSE
+// Paint over it is in the G-buffer's colour and roughness already; here it
+// covers the rest (paintedReceiver).
+void replacedMaterial(inout Hit hit,Hit whole) {
+  const float covered=float((hit.relief.y>>16)&255u)/255;
+  recordedMaterial(hit,whole);
+  if(covered>0)paintedReceiver(hit,1-covered);
+}
+#endif
 Hit rasterPrimary(ivec2 pixel, vec3 origin) {
   Hit hit=rasterSurface(pixel,origin,true);
   // Re-query painted pixels to obtain the ray traversal's exact intersection
@@ -1874,6 +1958,7 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
   front=vec3(0);layers=0;
   bool raster=frame.target.w!=0,bent=false,body=false,trace=!raster,first=true,record=false;
   vec3 traceOrigin=origin,traceDirection=direction;
+  bool replaced=false; // the next trace is a replaced surface's record (replacedRecord)
   bool tieNext=false; // the next trace is the layer behind `hit` (beginNextLayer)
   uint portals=0u,chain=0u;
   float seen=1; // what the coverage layers passed so far leave of the surface behind
@@ -1885,7 +1970,14 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
     // Behind its sheets, as the front guides pass left it (sheet resolve):
     // no walk. (The ray stays the camera's: only a surface is recorded.)
     if(sheets&&loadBehind(pixel,hit,layers))return hit;
-    if(hit.decal||hit.film.x<0){trace=true;record=!hit.decal;traceDirection=normalize(hit.p-origin);}
+    if(hit.decal||hit.film.x<0) {
+      trace=true;record=!hit.decal;traceDirection=normalize(hit.p-origin);
+#ifdef PRIMARY_HIT_REUSE
+      // A replaced surface: its record, along the line it is seen on.
+      replaced=record&&replacedRecord(uvec4(0u,0u,hit.relief));
+      if(replaced){traceDirection=-hit.wo;traceOrigin=hit.p+hit.wo*hit.t;}
+#endif
+    }
     // A blended raster layer is traced for its triangle: the layers behind it
     // are found in order after it (beginNextLayer), coplanar ones included.
     // (Measured sheets and retraced materials are traced by rasterSurface:
@@ -1917,6 +2009,9 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
     if(trace) {
       primaryTraced=true;
       if(tieNext)beginNextLayer(hit,traceOrigin,traceDirection);
+#ifdef PRIMARY_HIT_REUSE
+      if(replaced){primaryHitKnown=true;primaryHitRecord=uvec4(floatBitsToUint(hit.reliefUv),hit.relief);}
+#endif
       Hit traced=cameraHit(traceOrigin,traceDirection);trace=false;
       endNextLayer();tieNext=false;
       if(noteBehind&&!body){noteBehind=false;storeSheetBody(pixel,noteBody,noteSurface,traced.t);}
@@ -1929,6 +2024,10 @@ Hit primarySurface(ivec2 pixel,inout vec3 origin,inout vec3 direction,bool sheet
         continue;
       }
       // A material re-query that finds nothing keeps the raster surface (rasterPrimary).
+#ifdef PRIMARY_HIT_REUSE
+      if(replaced){replaced=false;replacedMaterial(hit,traced);}
+      else
+#endif
       if(record&&traced.t==1e30)hit.film.x=0;
       else hit=traced;
       record=false;
@@ -4371,7 +4470,10 @@ struct PsrShadeItem {
   uvec4 pPixel;      // xyz: hit.p bits, w: pixel.x | (pixel.y << 16)
   uvec4 normals;     // oct(n), oct(ng), oct(wo), oct(horizon)
   uvec4 colorRm;     // half2(color.rg), half2(color.b, rm.x), half2(rm.y, lift), flags
-  uvec4 weightMetal; // half2(weight.rg), half2(weight.b, metal.r), half2(metal.gb), reserved
+  // half2(weight.rg), half2(weight.b, metal.r), half2(metal.gb), 0; with flag 8
+  // (the whole material is read again) after the weight: unorm16 barycentrics,
+  // surface bits 0-15 in y's high half, z; w the triangle | surface bits 16-23 << 24.
+  uvec4 weightMetal;
 };
 layout(buffer_reference,std430,buffer_reference_align=16) buffer PsrShadeQueue {
   uint count,groupsX,groupsY,groupsZ;
@@ -4405,7 +4507,16 @@ void psrShadeReflection(uint id) {
   hit.cacheable=(flags&2u)!=0u;
   vec2 wrg=unpackHalf2x16(item.weightMetal.x),wbm=unpackHalf2x16(item.weightMetal.y),mgb=unpackHalf2x16(item.weightMetal.z);
   vec3 weight=vec3(wrg,wbm.x);
-  hit.metal=(flags&4u)!=0u?vec4(wbm.y,mgb,1.):vec4(0);
+  hit.metal=(flags&4u)!=0u?vec4(wbm.y,mgb,(flags&16u)!=0u?2.:1.):vec4(0);
+  if((flags&8u)!=0u) {
+    // (Texture detail by the straight distance to the camera: the way over the glass is a little longer.)
+    const float far=length(hit.p-frame.eye.xyz);
+    Hit whole=missedHit(-wo,far);
+    surfaceHit(recordedHit((item.weightMetal.z>>16)|(item.weightMetal.w>>24)<<16,item.weightMetal.w&0xffffffu,
+                           vec2(item.weightMetal.y>>16,item.weightMetal.z&0xffffu)/65535.,hit.p+wo*far,-wo),
+               -wo,whole,false);
+    recordedMaterial(hit,whole);
+  }
 
   const bool follow=frame.config.y>0u;
   skyFromPath=follow;
@@ -4460,8 +4571,7 @@ bool deltaSurface(Hit hit) {
   return hit.pbr&&hit.rm.x<.041&&(hit.rm.y>.941||dot(hit.color.rgb,vec3(.2126,.7152,.0722))<.005);
 }
 // A material the G-buffer cannot hold (a thin film, a metal colour, subsurface
-// scattering or OpenPBR layers, as gbuffer.frag marks them). Only for a surface
-// on the camera's own ray: that is the ray traced again for it.
+// scattering or OpenPBR layers, as gbuffer.frag marks them).
 bool tracedMaterial(Hit hit) { return hit.film.x>0||hit.metal.w>0||hit.sss.w!=0||hit.layers!=0u; }
 // A surface written over this pixel's raster G-buffer entry. kind: as
 // gbuffer.frag writes it (0 sky, 1 opaque, 2 blended, 3 tinted; plus 8 for a
@@ -4475,6 +4585,23 @@ void storePrimary(ivec2 pixel,Hit hit,float kind) {
   imageStore(primaryEmission,pixel,vec4(hit.emission,hit.identity>0?hit.identity:-selfShare(hit.color.rgb,hit.self)));
   imageStore(primaryPbr,pixel,vec4(hit.pbr?hit.rm.x:-1,hit.rm.y,encodeGeometricNormal(hit.ng)));
   imageStore(primaryRelief,pixel,uvec4(floatBitsToUint(hit.reliefUv),hit.relief));
+}
+// A surface the camera's own ray does not meet, as closest() just returned it
+// (kind: without the 16): with a record of its triangle where its material
+// needs one (replacedRecord). Without the record's image (translucency.z bit 3)
+// or room for the triangle in it (relief.glsl reliefPack) it keeps what the
+// G-buffer holds. marched: its ray was a reliefRay.
+void storeReplaced(ivec2 pixel,Hit hit,float kind,bool marched) {
+  uvec4 record=uvec4(0);
+  // (Paint standing on nothing would be taken for paint to peel.)
+  if((temporal.translucency.z&8u)!=0u&&tracedMaterial(hit)&&hit.surface>=0&&
+     !(enableDecals&&decalSurface(surfaces[hit.surface])))
+    record=reliefPack(hitBary,hit.primitive,uint(hit.surface),false,true,0);
+  const bool recorded=record!=uvec4(0);
+  storePrimary(pixel,hit,kind+(recorded?16:0));
+  if(!recorded)return;
+  record.w|=uint(clamp(hitCovered,0.,1.)*255+.5)<<16|(marched?1u<<24:0u);
+  imageStore(primaryRelief,pixel,record);
 }
 // Primary surface replacement (dxvk-remix PSR, NRD sample's delta event):
 // a mirror's reflection is deterministic, so the surface it shows replaces
@@ -4603,7 +4730,9 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
     imageStore(viewEffects,pixel,effects);
     return packScreen(slot,x.t,portals,chain,tint);
   }
-  storePrimary(pixel,hit,hit.t==1e30?0:sheet&&hit.tinted?3:hit.blended?2:1);
+  // (A sheet is traced again along the line it is seen on: primarySurface.)
+  if(hit.blended)storePrimary(pixel,hit,sheet&&hit.tinted?3:2);
+  else storeReplaced(pixel,hit,1,false);
   imageStore(viewEffects,pixel,effects);
   return packScreen(slot,x.t,portals,chain,tint);
 }
@@ -4682,13 +4811,24 @@ uvec4 psrShadeWeight(Hit hit,vec3 weight) {
   return uvec4(behindHalves(weight.r,weight.g),behindHalves(weight.b,hit.metal.r),behindHalves(hit.metal.g,hit.metal.b),0u);
 }
 void storePsrShade(PsrShadeQueue q,uint slot,ivec2 pixel,Hit hit,vec3 weight) {
-  uint flags=(hit.pbr?1u:0u)|(hit.cacheable?2u:0u)|(hit.metal.w>0.?4u:0u);
+  uint flags=(hit.pbr?1u:0u)|(hit.cacheable?2u:0u)|(hit.metal.w>0.?4u:0u)|(hit.metal.w>1.?16u:0u);
   PsrShadeItem item;
   item.pPixel=uvec4(floatBitsToUint(hit.p),uint(pixel.x)|(uint(pixel.y)<<16));
   item.normals=uvec4(packOctahedral(hit.n),packOctahedral(hit.ng),packOctahedral(hit.wo),packOctahedral(hit.horizon));
+  item.weightMetal=psrShadeWeight(hit,weight);
+  // A material the item has no room for: its triangle instead, for the shading
+  // to read it again (the Hit is closest()'s last: hitBary). Not under paint.
+  if(!hit.blended&&tracedMaterial(hit)&&hit.surface>=0&&hitCovered==0&&hit.primitive<0x1000000u&&
+     uint(hit.surface)<0x1000000u) {
+    const uvec2 bary=uvec2(clamp(hitBary,0.,1.)*65535.+.5);
+    const uint surface=uint(hit.surface);
+    flags|=8u;
+    item.weightMetal.y=(item.weightMetal.y&0xffffu)|bary.x<<16;
+    item.weightMetal.z=bary.y|(surface&0xffffu)<<16;
+    item.weightMetal.w=hit.primitive|(surface>>16)<<24;
+  }
   item.colorRm=uvec4(behindHalves(hit.color.r,hit.color.g),behindHalves(hit.color.b,hit.rm.x),
                      behindHalves(hit.rm.y,hit.lift),flags);
-  item.weightMetal=psrShadeWeight(hit,weight);
   q.items[slot]=item;
 }
 void enqueuePsrShade(uint64_t qAddr,ivec2 pixel,Hit hit,vec3 weight) {
@@ -5091,7 +5231,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       if(hit.t<1e30&&!hit.blended) {
         totalDist+=hit.t;
         hit.color.a=1;
-        storePrimary(pixel,hit,viewModelOnly?9:1);
+        storeReplaced(pixel,hit,viewModelOnly?9:1,false);
         psrResult=planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
       } else {
         Hit skyHit;
@@ -5254,7 +5394,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       // Opaque frame/mullion texel on a translucent glass texture: resolve directly
       // as primary opaque so it gets full primary lighting and zero sheet passes.
       hit.color.a=1;
-      storePrimary(pixel,hit,viewModelOnly?9:1);
+      storeReplaced(pixel,hit,viewModelOnly?9:1,false);
       psrResult=(step==0u&&!hasSecondary&&!tintFront)?uvec4(0):planarValid?packMirror(planarN,planarP,throughput):packPsrTransport(qDir,totalDist,throughput);
       primaryStored=true;
       if(hasSecRay){phase=1u;qOrigin=secOrigin;qDir=secDir;continue;}
@@ -5398,7 +5538,7 @@ void replaceMirror(ivec2 pixel) {
         // A delta lobe reflects exactly the Fresnel term (GGX shadowing -> 1).
         vec3 reflectance=surfaceFresnel(mirror,materialF0(mirror),max(0,dot(mirror.n,mirror.wo)));
         packed=packMirror(mirror.n,mirror.p,reflectance);
-        hit.color.a=1;storePrimary(pixel,hit,1);
+        hit.color.a=1;storeReplaced(pixel,hit,1,true);
       }
     }
   }

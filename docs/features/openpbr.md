@@ -341,6 +341,19 @@ G-buffer holds none of these fields, so a painted pixel whose surface has any
 of them is traced again wherever it is read, as an unpainted one is
 (`replaceMirror`, `tracedMaterial`).
 
+A surface seen in a mirror, through glass or on a screen takes the pixel over
+(primary surface replacement), and the camera's own ray does not lead to it.
+For one with such fields the replacement leaves its triangle, its barycentrics
+and how much paint covers it in the pixel's displacement record
+(`storeReplaced`, `primaryRelief`: no new memory). Where the pixel is read,
+`closest()` takes that triangle in place of its query, and `replacedMaterial`
+adds the missing fields to what the G-buffer holds; no ray is traced. An item
+of the queue of reflections off glass (`PsrShadeItem`) carries the triangle in
+the place of the metal colour. Not kept: the thin film of paint on such a
+surface, and in a reflection off glass the material under paint and
+subsurface scattering. The Metal backend has no displacement record and keeps
+what its G-buffer holds.
+
 `brdf.glsl` `materialLobes` then adds only the diffuse roughness, the grazing
 tint and the coat's lobe (in the coat's own frame, `coatBasis`), without
 reading the record; `coatShare` splits the specular samples between the
