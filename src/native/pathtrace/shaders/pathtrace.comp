@@ -3922,9 +3922,10 @@ bool wavefrontTrace(uint id,uint index) {
     wavefrontStore(1u,index,uvec4(floatBitsToUint(direction),wavefrontLoad(1u,index).w));
   }
   bool painted=false;
-  if(hitDecal&&portals==0u) {
+  // (Past a portal no query has looked for paint yet, and nothing is left behind.)
+  if(hitDecal||(paint&&portals!=0u)) {
     // The leaving normal as the shade kernel loads it (loadPath).
-    vec3 leaving=(a.w&32u)!=0u?decodeGeometricNormal(unpackSnorm2x16(wavefrontLoad(4u,index).w)):vec3(0);
+    vec3 leaving=portals==0u&&(a.w&32u)!=0u?decodeGeometricNormal(unpackSnorm2x16(wavefrontLoad(4u,index).w)):vec3(0);
     const float attach=frame.visibilityProbe.y;
     float minimum=dot(leaving,leaving)>0?attach/max(abs(dot(direction,leaving)),.05):0;
     if(minimum<x.t) {
