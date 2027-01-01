@@ -550,8 +550,9 @@ namespace remix {
           "zero bounces is black.",
           "Opaque motion guides: red/green = horizontal/vertical pixels, gray = zero, full range = +/-16 "
           "pixels. Magenta = invalid motion.",
-          "Opaque motion correspondence: green = available, red = invalid/reset. This precedes per-pixel "
-          "depth/normal history rejection.",
+          "Opaque motion correspondence: green = available, yellow = the surface has no previous position (new, or "
+          "its history was lost), so only the camera's motion is known, red = invalid/reset. This precedes "
+          "per-pixel depth/normal history rejection.",
           "REBLUR indirect confidence: white = high trust, black = low. This is not the local-light "
           "denoiser's history.",
           "Actual native TAA blend weight: white = current frame only; darker = more history. Unavailable "
@@ -561,7 +562,8 @@ namespace remix {
           "Local-light denoiser history confidence: white = history kept, black = dropped (moved lights, "
           "moved occluders, moving surfaces). Indexed as NRD reads it.",
           "Translucent layers each camera ray passes: black none, blue 1, green 2, yellow 3, red 4, white 5 "
-          "or more. Pixels with two or more are lit layer by layer in the multi-sheet pass.",
+          "or more. Pixels with two or more are lit layer by layer in the multi-sheet pass. Smooth glass that "
+          "was replaced by what it shows is not counted.",
           "Shadow-ray lift off smooth-shaded triangles: red = lifted (full red at the longest offset allowed), "
           "grey = the sun's shading cosine, blue = sun-lit by the shading normal but past the lighting horizon "
           "(the triangle's, or with the offset the smooth surface's), where sun light is cut off. No red with "
@@ -602,11 +604,17 @@ namespace remix {
             "requested settings keep running. FSR pixels are enlarged without filtering.");
         ImGui::TextWrapped("Purple checkerboard means the selected signal is unavailable. Normal subpixel "
                            "jitter remains visible at edges.");
+        ImGui::TextWrapped("With the Rasterized G-buffer, mirrors and smooth glass are replaced by the surface "
+                           "they show: \"first visible surface\" is then that surface. Overlays drawn by the "
+                           "game test depth at render resolution while a view is on, so their edges differ.");
       }
     }
     int shadowView = int(options.shadowDebug);
     if (ui::Combo("Shadow view", &shadowView, "Final lighting\0Raw visibility\0SIGMA visibility\0"))
       options.shadowDebug = uint32_t(shadowView);
+    if (options.shadowDebug)
+      ImGui::TextWrapped("%s", "Needs the SIGMA shadow denoiser. Without it, as with Ray Reconstruction, the final "
+                               "lighting is shown.");
     ImGui::BeginDisabled(rrActive);
     ui::Checkbox("NRD validation", &options.validation);
     ImGui::EndDisabled();

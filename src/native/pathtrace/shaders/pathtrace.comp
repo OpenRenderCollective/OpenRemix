@@ -7303,13 +7303,15 @@ void main() {
     screenChanged=screenMoved(screen);
   }
   // Surface motion of its own (a door, a character), in pixels this frame:
-  // stored as motion w = 1 + pixels (w > 0 stays the validity test).
+  // stored as motion w = 1 + pixels (w > 0 stays the validity test). A surface
+  // without a previous position (new, or its history lost) has the camera's
+  // motion only: w = .5, for the Motion validity view.
   float objectPixels=0;
   if(opaque&&temporal.flags.x==0&&!screenChanged) {
     vec4 clip=frame.camera*vec4(guidePosition,1),prev=temporal.previousCamera*vec4(guidePrevious,1);
     vec4 moved=frame.camera*vec4(guidePrevious,1);
     if(moved.w>0&&clip.w>0)objectPixels=length((moved.xy/moved.w-clip.xy/clip.w)*.5*vec2(frame.target.xy));
-    if(prev.w>0&&clip.w>0)mv=vec4((prev.xy/prev.w-clip.xy/clip.w)*.5*vec2(frame.target.xy),abs((temporal.previousView*vec4(guidePrevious,1)).z)-z,1+objectPixels);
+    if(prev.w>0&&clip.w>0)mv=vec4((prev.xy/prev.w-clip.xy/clip.w)*.5*vec2(frame.target.xy),abs((temporal.previousView*vec4(guidePrevious,1)).z)-z,primary.historyValid||screen.shown||objectPixels>0?1+objectPixels:.5);
   }
   if(!opaque&&!primary.blended&&temporal.flags.x==0) {
     // (Past a sheet seen through portals, the direction is the teleported
