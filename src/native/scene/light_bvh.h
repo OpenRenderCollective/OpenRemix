@@ -3,6 +3,8 @@
 #include "scene/types.h"
 #include <array>
 #include <atomic>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string>
@@ -122,6 +124,12 @@ namespace remix::scene {
     using Ranges = std::vector<std::pair<uint32_t, uint32_t>>;
     bool changedSince(uint64_t instance, uint64_t generation, Ranges &emitters, Ranges &nodes) const;
     uint64_t instance() const { return m_instance; }
+    // While on, updates put off the builds that only tidy the hierarchy
+    // (lights at rest into the static part, slots of lights long gone); it is
+    // right without them, and LightTreeBuilds makes them on another thread.
+    void deferBuilds(bool defer) { m_deferBuilds = defer; }
+    // Such a build is wanted by the next update.
+    bool buildDue() const { return !m_nodes.empty() && m_update + 1 >= std::min(m_due, m_nextStale); }
     // Emitters a leaf holds at most (1: a leaf per emitter). A change makes
     // the next update build the hierarchy anew.
     void setClusterSize(uint32_t size);
@@ -207,6 +215,14 @@ namespace remix::scene {
     // flickered, its light sampled with some 60 times the variance.
     static constexpr uint32_t kDisplacedShare = 8;
 
+    // Updates between groupings of the dynamic part's units anew when lights of
+    // it moved and none arrived (an arrival groups them): the tree over them
+    // is by where they were. One in kRegroupShare of its lights when more.
+    static constexpr uint64_t kRegroup = 64, kRegroupShare = 64;
+    // Absent dynamic lights go at once when they are more than this and than
+    // the input (all of a level's glowing surfaces switched off).
+    static constexpr uint32_t kCrowded = 1024;
+
   private:
     std::vector<MovedLight> m_moved;
     std::vector<std::tuple<uint32_t, uint64_t, uint32_t, uint64_t>> m_movedKeys;
@@ -230,6 +246,9 @@ namespace remix::scene {
     // triangles stay as they are to each other, and refits keep its bounds):
     // a rebuild over every dynamic leaf took 8 ms with 95,000 dynamic
     // emitters, each time one more panel came into view. In emitter order.
+    void regroup();              // when due: see kRegroup
+    bool m_dynamicMoved = false; // since the units were last grouped
+    uint64_t m_groupedAt = 0;
     struct Unit {
       uint32_t triangle = 0;
       uint64_t group = 0;
@@ -365,10 +384,41 @@ namespace remix::scene {
     std::vector<uint64_t> m_mergeStamps, m_mergeSeen;
     std::vector<uint32_t> m_mergeOrigin; // per merged dynamic light: its dynamic slot before, ~0u: none
     bool m_split = false; // root -> static part, dynamic part
+    bool m_deferBuilds = false, m_forceBuild = false;
+    friend class LightTreeBuilds;
     // Static and dynamic emitters; a part without lights keeps one unlit slot.
     uint32_t m_staticReal = 0, m_dynamicReal = 0;
     uint32_t m_staticCount = 0, m_staticNodes = 0, m_staticDepth = 0;
     uint32_t m_splitDepthLimit = 0; // buildInto: cost-chosen splits above this level
     uint64_t m_update = kSettle, m_builtAt = 0, m_due = ~0ull;
+  };
+  // Updates a light tree and makes its due builds on another thread, for trees
+  // whose build would hold up the frame (125,000 lights: 65 ms). The build
+  // starts from a copy of what it needs of the tree; the tree goes on being
+  // updated meanwhile, and the built one takes its place, brought up to date
+  // by the changes since, when it is ready. A tree of at most
+  // LightBvh::kSmallBuild lights is built in place, as is the first one.
+  class LightTreeBuilds {
+  public:
+    void update(LightBvh &tree, std::span<const SphereLight> lights, const LightBvh::InputChanges &changes);
+    // Waits for the build in progress, if any (tests).
+    void wait() const {
+      if (m_work && m_work->running.valid())
+        m_work->running.wait();
+    }
+    uint64_t started = 0, taken = 0, dropped = 0; // builds
+
+  private:
+    struct Work {
+      LightBvh tree; // kept from build to build, for its storage
+      std::vector<SphereLight> input;
+      uint64_t serial = 0, builds = 0, dynamicBuilds = 0;
+      size_t lights = 0;
+      std::vector<std::pair<uint32_t, uint32_t>> ranges; // changed since, of the first `lights`
+      bool dropped = false;                              // the input's layout changed: what is being built fits no more
+      std::future<void> running;                         // last: waits for the thread before the rest goes
+    };
+    void start(LightBvh &tree, size_t lights, uint64_t serial);
+    std::unique_ptr<Work> m_work;
   };
 } // namespace remix::scene

@@ -19,7 +19,8 @@ namespace remix::scene {
   // The mean linear colour of a texture's texels (a compressed texture's
   // preview level); zero when it keeps none to read, or is dynamic.
   std::array<float, 3> textureMeanColor(const Texture &texture);
-  SphereLight triangleEmitter(const Draw &draw, uint32_t triangle, const std::array<float, 3> &radiance);
+  SphereLight triangleEmitter(const Draw &draw, uint32_t triangle, const std::array<float, 3> &radiance,
+                              const std::array<std::array<float, 3>, 3> *merged = nullptr);
   // Excludes texture contents and sprite frame: only animation may be smoothed.
   uint64_t emissionHistoryKey(const Draw &draw, uint32_t triangle);
   // Reduce immutable geometry once per emission/UV snapshot. Keep only luminous
@@ -37,6 +38,10 @@ namespace remix::scene {
       uint32_t index = 0;
       std::array<float, 3> radiance{};
       uint64_t layout = 0;
+      // A lamp that stands for several triangles (mergeDistance) has corners of
+      // its own, in the surface's space; index is then the strongest of them.
+      bool merged = false;
+      std::array<std::array<float, 3>, 3> corners{};
     };
     using Reduction = std::vector<Triangle>;
     std::shared_ptr<const Reduction> reduce(const Draw &draw, const std::array<float, 4> &uv);
@@ -50,7 +55,29 @@ namespace remix::scene {
                                                              const std::shared_ptr<const Reduction> &reduction);
     // Also drops the emitters no draw asked for since the last prune.
     void prune();
+    // Scenes with very many glowing triangles (0: off, every triangle is its
+    // own light and is estimated at once). Above 0, in scene units:
+    // - triangles of a surface nearer to each other than this that lie in one
+    //   patch become one light at their centre of light, as wide as they
+    //   spread: the sum stays as it was, colour by colour;
+    // - larger surfaces are estimated on a thread of the cache's own and give
+    //   light by a part of their triangles until that is done, instead of
+    //   holding up the frame.
+    float mergeDistance = 0;
+    // Triangles a joined patch's light has at most, 1 or 2: a rectangle or
+    // strip is covered whole only by two.
+    uint32_t lampsPerPatch = 2;
+    // Counts surfaces finished in the background. What reduce() returned
+    // while `pending` changed is to be asked for again after it moved on.
+    uint64_t finished() const;
+    uint64_t pending = 0;
+    ~SurfaceEmissionCache();
+    // Waits for the surfaces being estimated (tests).
+    void wait() const;
     size_t emitterHint = 0; // prepareTraceFrame's emitters last time
+    bool enabled = true;    // off: no surface's triangles become lights
+    void enable(bool on);   // off: forgets every surface as well
+    size_t cachedSurfaces() const { return surfaces.size(); }
 
   private:
     struct Emitters {
@@ -67,7 +94,13 @@ namespace remix::scene {
     uint64_t emitterFrame = 1;
     // ..., the coverage the estimate weighs by (1 texture alpha, 2 vertex alpha).
     using Key = std::tuple<std::array<float, 3>, std::array<float, 4>, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t,
-                           uint8_t, std::array<float, 4>, uint8_t>;
+                           uint8_t, std::array<float, 4>, uint8_t, int8_t, uint8_t>;
+    // Last: the merge cell's power of two, lampsPerPatch.
+    struct Estimate; // being made in the background
+    struct Background;
+    std::shared_ptr<Background> background;
+    size_t estimatedNow = 0; // triangles reduced in place since the last prune
+    size_t quickNow = 0;     // and those read for surfaces whose estimate is being made
     struct Entry {
       std::weak_ptr<Texture> texture;
       bool textured = false;
@@ -76,10 +109,14 @@ namespace remix::scene {
       bool colored = false;
       // Material::emissionSerial the reduction was made from (dynamic textures).
       uint64_t serial = 0;
+      std::shared_ptr<Estimate> estimate; // reduction is null until it is done
     };
     struct SurfaceEntries {
       std::weak_ptr<Surface> owner;
       std::map<Key, Entry> entries;
+      // The last estimate finished in the background: shown while the next one
+      // is made (a glow that changes its colour).
+      std::shared_ptr<const Reduction> latest;
     };
     std::unordered_map<const Surface *, SurfaceEntries> surfaces;
   };

@@ -374,6 +374,8 @@ namespace remix::config {
         TRACE(localLights, 0, 1);
         TRACE(torchLights, 0, 1);
         TRACE(emissiveLights, 0, 1);
+        TRACE(emissiveMergeDistance, 0, 100);
+        TRACE(emissiveLampsPerPatch, 1, 2);
         TRACE(emissiveClusterSize, 1, 64);
         TRACE(lightPowerExponent, .25, 1);
         TRACE(rayOffset, 4, 1024);

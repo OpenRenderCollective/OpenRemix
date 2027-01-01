@@ -24,6 +24,7 @@ namespace remix::scene {
     uint64_t handle = 0, id = 0;
     uint32_t index = 0;                        // instanceIndex
     uint64_t generation = 0;                   // changes whenever the unit is (re)built; unique in the process
+    uint64_t lights = 0;                       // changes whenever its emitters are made; unique in the process
     bool live = false;                         // the slot holds a unit
     bool singular = false;                     // dropped from tracing, as prepareTraceFrame drops it
     bool pending = false;                      // listed in rebuilt()
@@ -90,6 +91,10 @@ namespace remix::scene {
     // The next sync rebuilds every unit, as for a new set, keeping history:
     // their opacity partitions depend on a changed OpacityCache setting.
     void invalidate() { m_epoch = ~0ull; }
+    // The next sync makes every unit's emitters again and nothing else (lights
+    // from glowing surfaces switched on or off, another merge distance): what
+    // the units draw stays as it is.
+    void relight() { m_relight = true; }
     const Statistics &statistics() const { return m_statistics; }
     void resetStatistics() { m_statistics = {}; }
 
@@ -120,6 +125,7 @@ namespace remix::scene {
     };
     void build(const struct RetainedInstance &entry, SurfaceEmissionCache &emission,
                const class NativeResources *resources = nullptr);
+    void light(StaticUnit &unit, SurfaceEmissionCache &emission); // unit.emitters, from its surfaces
     void remove(uint64_t handle);
     void removeUnit(uint32_t slot);
     uint32_t allocate();
@@ -137,6 +143,11 @@ namespace remix::scene {
     size_t m_tracedUnits = 0, m_tracedSurfaces = 0, m_liveSurfaces = 0, m_livePbr = 0;
     bool m_orderChanged = false, m_orderDirty = false, m_emittingDirty = false;
     std::vector<uint64_t> m_changes;
+    // Handles built while a surface of theirs was being estimated in the
+    // background (SurfaceEmissionCache::pending): built again when more are done.
+    std::vector<uint64_t> m_awaited;
+    bool m_relight = false;
+    uint64_t m_estimated = 0; // SurfaceEmissionCache::finished() last seen
     std::vector<uint32_t> m_partitionPending;
     uint64_t m_micromapInstalls = 0; // OpacityCache::micromapInstallCount() last seen
     Statistics m_statistics;

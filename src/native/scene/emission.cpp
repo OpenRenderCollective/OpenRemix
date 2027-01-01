@@ -2,8 +2,13 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <functional>
 #include <mutex>
+#include <span>
+#include <thread>
 
 namespace remix::scene {
   namespace {
@@ -140,10 +145,538 @@ namespace remix::scene {
     reduction.resize(kept);
   }
 
+  // Merging (below) works on these: a luminous triangle's power (radiance
+  // times area, by channel), its corners and where it faces.
+  namespace {
+    using Double3 = std::array<double, 3>;
+    double dot(const Double3 &a, const Double3 &b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+    Double3 cross(const Double3 &a, const Double3 &b) {
+      return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    }
+    Double3 unit(const Double3 &a) {
+      const double length = std::sqrt(dot(a, a));
+      return length > 0 ? Double3{a[0] / length, a[1] / length, a[2] / length} : Double3{0, 0, 1};
+    }
+    struct Glowing {
+      std::array<int32_t, 4> key; // its cell and the axis it faces
+      Double3 power, center, normal;
+      std::array<Double3, 3> corners;
+      double area, luminous;
+      uint32_t index; // in the reduction
+    };
+    // The plane a group of them lies in, and how its light spreads there.
+    struct Spread {
+      Double3 center{}, normal{}, along{}, across{};
+      double major = 0, minor = 0; // variances
+    };
+    Spread spreadOf(std::span<const Glowing> parts) {
+      Spread s;
+      double sum = 0;
+      for (const auto &part : parts) {
+        sum += part.luminous;
+        for (unsigned c = 0; c < 3; ++c) {
+          s.center[c] += part.luminous * part.center[c];
+          s.normal[c] += part.area * part.normal[c];
+        }
+      }
+      for (auto &c : s.center)
+        c /= sum;
+      s.normal = unit(s.normal);
+      const auto &n = s.normal;
+      const Double3 u = unit(cross(std::abs(n[0]) < .7 ? Double3{1, 0, 0} : Double3{0, 1, 0}, n)), v = cross(n, u);
+      double uu = 0, uv = 0, vv = 0;
+      for (const auto &part : parts) {
+        const auto add = [&](const Double3 &p, const Double3 &from, double weight) {
+          const Double3 d{p[0] - from[0], p[1] - from[1], p[2] - from[2]};
+          const double x = dot(d, u), y = dot(d, v);
+          uu += weight * x * x, uv += weight * x * y, vv += weight * y * y;
+        };
+        add(part.center, s.center, part.luminous / sum);
+        for (const auto &corner : part.corners)
+          add(corner, part.center, part.luminous / sum / 12);
+      }
+      const double mean = (uu + vv) / 2, apart = std::hypot((uu - vv) / 2, uv);
+      s.major = mean + apart, s.minor = std::max(mean - apart, 0.);
+      const double angle = .5 * std::atan2(2 * uv, uu - vv), c = std::cos(angle), d = std::sin(angle);
+      for (unsigned k = 0; k < 3; ++k)
+        s.along[k] = c * u[k] + d * v[k];
+      s.across = cross(n, s.along);
+      return s;
+    }
+    // Splits a group until one flat lamp can stand for each part: what faces
+    // more than 40 degrees away from the rest (a corner), lies in another plane
+    // (the other side of a wall, a shelf behind) or apart from it (a car's two
+    // tail lights) is a part of its own. A lamp between them would stand in a
+    // wall or where nothing glows. Appends each part's end to `ends`.
+    void split(std::span<Glowing> all, size_t first, size_t end, double cell, unsigned level,
+               std::vector<size_t> &ends) {
+      const auto parts = all.subspan(first, end - first);
+      size_t cut = 0;
+      if (parts.size() > 1 && level < 24) {
+        const auto s = spreadOf(parts);
+        const auto farthest = [&](const Double3 &from) {
+          return *std::min_element(parts.begin(), parts.end(), [&](const Glowing &a, const Glowing &b) {
+            return dot(a.normal, from) < dot(b.normal, from);
+          });
+        };
+        if (const auto a = farthest(s.normal).normal; dot(a, s.normal) < .766) {
+          const auto b = farthest(a).normal;
+          cut = size_t(std::stable_partition(parts.begin(), parts.end(),
+                                             [&](const Glowing &p) { return dot(p.normal, a) >= dot(p.normal, b); }) -
+                       parts.begin());
+        }
+        const auto apart = [&](const Double3 &axis, double gap, double range) {
+          const auto low = [&](const Glowing &p) {
+            return std::min({dot(p.corners[0], axis), dot(p.corners[1], axis), dot(p.corners[2], axis)});
+          };
+          const auto high = [&](const Glowing &p) {
+            return std::max({dot(p.corners[0], axis), dot(p.corners[1], axis), dot(p.corners[2], axis)});
+          };
+          std::vector<std::pair<double, double>> spans;
+          spans.reserve(parts.size());
+          for (const auto &p : parts)
+            spans.emplace_back(low(p), high(p));
+          std::sort(spans.begin(), spans.end());
+          double reached = spans[0].second, widest = gap, at = 0;
+          for (const auto &[from, to] : spans) {
+            if (from - reached > widest)
+              widest = from - reached, at = (from + reached) / 2, cut = 1;
+            reached = std::max(reached, to);
+          }
+          if (!cut && reached - spans[0].first > range)
+            at = (reached + spans[0].first) / 2, cut = 1;
+          if (cut)
+            cut = size_t(std::stable_partition(parts.begin(), parts.end(),
+                                               [&](const Glowing &p) { return dot(p.center, axis) < at; }) -
+                         parts.begin());
+          if (cut == parts.size())
+            cut = 0;
+        };
+        constexpr double any = std::numeric_limits<double>::max();
+        if (!cut)
+          apart(s.normal, cell / 16, cell / 4);
+        if (!cut)
+          apart(s.along, cell / 4, any);
+        if (!cut)
+          apart(s.across, cell / 4, any);
+      }
+      if (!cut) {
+        ends.push_back(end);
+        return;
+      }
+      split(all, first, first + cut, cell, level + 1, ends);
+      split(all, first + cut, end, cell, level + 1, ends);
+    }
+    using Corners = std::array<std::array<float, 3>, 3>;
+    struct Shape {
+      Corners one{}, two[2]{};
+      double area = 0, pairArea = 0; // 0: there is none
+    };
+    // The lamp of one part, in its plane at its centre of light, with the
+    // light's extent along and across it (a tube's is as long and thin as the
+    // tube): one triangle, and with `perPatch` 2 also two that make a
+    // parallelogram, where that covers the part clearly better (a rectangle, a
+    // strip; not a triangle) and the part is not tiny. It touches the frontmost
+    // point, so what it stands for does not shade it, and is made smaller where
+    // it would reach past what glows: into the frame or wall beside a sign, or
+    // through it.
+    Shape shape(std::span<const Glowing> parts, double cell, unsigned perPatch) {
+      Shape result;
+      const auto s = spreadOf(parts);
+      if (!(s.major > 0))
+        return result;
+      const double along = std::sqrt(8 * s.major), across = std::max(std::sqrt(8 * s.minor), 1e-3 * along);
+      // The outline (convex) of what glows, about the centre, in units of the
+      // extent, counterclockwise.
+      using Point = std::array<double, 2>;
+      std::vector<Point> points, outline;
+      points.reserve(parts.size() * 3);
+      double front = 0;
+      for (const auto &part : parts)
+        for (const auto &corner : part.corners) {
+          const Double3 d{corner[0] - s.center[0], corner[1] - s.center[1], corner[2] - s.center[2]};
+          points.push_back({dot(d, s.along) / along, dot(d, s.across) / across});
+          front = std::max(front, dot(d, s.normal));
+        }
+      std::sort(points.begin(), points.end());
+      const auto outside = [](const Point &a, const Point &b, const Point &p) {
+        return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+      };
+      for (unsigned half = 0; half < 2; ++half) {
+        const size_t base = outline.size();
+        for (const auto &p : points) {
+          while (outline.size() >= base + 2 && outside(outline[outline.size() - 2], outline.back(), p) <= 0)
+            outline.pop_back();
+          outline.push_back(p);
+        }
+        outline.pop_back();
+        std::reverse(points.begin(), points.end());
+      }
+      // A regular triangle or square in these units, at the turn that lets it
+      // be largest. At scale 1 it spreads its light as wide as the part does.
+      struct Fit {
+        unsigned count;
+        double radius, scale = 0, angle = 0;
+        Point corner(unsigned v) const {
+          const double turned = angle + 6.283185307179586 * v / count;
+          return {radius * std::cos(turned), radius * std::sin(turned)};
+        }
+      };
+      const auto attempt = [&](Fit &best, double angle) {
+        Fit fit{best.count, best.radius, 1, angle};
+        for (unsigned v = 0; v < fit.count; ++v) {
+          const auto corner = fit.corner(v);
+          for (size_t i = 0; i < outline.size(); ++i) {
+            const auto &p = outline[i], &q = outline[(i + 1) % outline.size()];
+            const double nx = q[1] - p[1], ny = p[0] - q[0], reach = nx * corner[0] + ny * corner[1];
+            if (reach > 0)
+              fit.scale = std::min(fit.scale, std::max(nx * p[0] + ny * p[1], 0.) / reach);
+          }
+        }
+        if (fit.scale > best.scale)
+          best = fit;
+      };
+      const auto largest = [&](unsigned count, double radius) {
+        Fit best{count, radius};
+        const double step = 6.283185307179586 / (24 * count);
+        for (unsigned turn = 0; turn < 24; ++turn)
+          attempt(best, turn * step);
+        // (A square patch's axes lie anywhere: between two steps, too.)
+        if (const double around = best.angle; count == 4 && best.scale < 1)
+          for (int turn = -7; turn <= 7; ++turn)
+            attempt(best, around + turn * step / 8);
+        return best;
+      };
+      const auto place = [&](const Fit &fit, unsigned triangle, Corners &corners) {
+        for (unsigned v = 0; v < 3; ++v) {
+          const auto p = fit.corner(v ? v + triangle : 0);
+          for (unsigned c = 0; c < 3; ++c)
+            corners[v][c] = float(s.center[c] + front * s.normal[c] +
+                                  fit.scale * (p[0] * along * s.along[c] + p[1] * across * s.across[c]));
+        }
+      };
+      const auto fit = largest(3, 1);
+      place(fit, 0, result.one);
+      result.area = .75 * std::sqrt(3.) * fit.scale * fit.scale * along * across;
+      if (!(result.area > 1e-12))
+        return {};
+      constexpr double kBetter = 1.1; // the pair's extent against the triangle's
+      if (perPatch > 1 && std::sqrt(12 * s.major) > cell / 4)
+        if (const auto pair = largest(4, std::sqrt(.75)); pair.scale > kBetter * fit.scale) {
+          place(pair, 0, result.two[0]);
+          place(pair, 1, result.two[1]);
+          result.pairArea = 1.5 * pair.scale * pair.scale * along * across;
+        }
+      return result;
+    }
+  } // namespace
+
+  // SurfaceEmissionCache::mergeDistance, in the surface's own space: what glows
+  // in one cell of `cell` size and faces one of six directions becomes one
+  // lamp, or a few where it is not one flat patch (split), with the power of
+  // all of it (radiance times area, by channel) at its centre of light, as
+  // wide as it spreads (shape: up to `perPatch` triangles; one where it has
+  // under a twentieth of the strongest's light nearby). A triangle as large as a cell stays itself: it
+  // is where its light is. Then the faint ones (under a hundredth of the
+  // strongest within eight cells that faces the same way) give their light to
+  // that one.
+  static void mergeEmitters(const Surface &s, float cell, unsigned perPatch,
+                            SurfaceEmissionCache::Reduction &reduction) {
+    const size_t count = reduction.size();
+    if (count <= 8 || !(cell > 0))
+      return;
+    const auto coordinate = [](double x) { return int32_t(std::floor(std::clamp(x, -1e9, 1e9))); };
+    std::vector<Glowing> parts;
+    parts.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto &t = reduction[i];
+      Glowing part;
+      part.index = i;
+      part.center = {};
+      for (unsigned v = 0; v < 3; ++v)
+        for (unsigned c = 0; c < 3; ++c) {
+          part.corners[v][c] = s.vertices[s.indices[t.index * 3 + v]].position[c];
+          part.center[c] += part.corners[v][c] / 3;
+        }
+      const auto &p = part.corners;
+      const Double3 n = cross({p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]},
+                              {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]});
+      part.area = .5 * std::sqrt(dot(n, n));
+      if (!(part.area > 0))
+        continue;
+      part.normal = unit(n);
+      for (unsigned c = 0; c < 3; ++c) {
+        part.power[c] = part.area * t.radiance[c];
+        part.key[c] = coordinate(part.center[c] / cell);
+      }
+      part.luminous = .2126 * part.power[0] + .7152 * part.power[1] + .0722 * part.power[2];
+      const unsigned axis = std::abs(n[0]) >= std::abs(n[1]) ? (std::abs(n[0]) >= std::abs(n[2]) ? 0 : 2)
+                                                             : (std::abs(n[1]) >= std::abs(n[2]) ? 1 : 2);
+      part.key[3] = 2 * axis + (n[axis] < 0);
+      if (part.area > .5 * double(cell) * cell)
+        part.key[3] = int32_t(6 + i); // itself
+      parts.push_back(part);
+    }
+    std::sort(parts.begin(), parts.end(),
+              [](const Glowing &a, const Glowing &b) { return a.key != b.key ? a.key < b.key : a.index < b.index; });
+    std::vector<size_t> ends;
+    for (size_t first = 0, end; first < parts.size(); first = end) {
+      for (end = first + 1; end < parts.size() && parts[end].key == parts[first].key;)
+        ++end;
+      split(parts, first, end, cell, 0, ends);
+    }
+    struct Lamp {
+      std::array<int32_t, 4> key;
+      SurfaceEmissionCache::Triangle light; // named by its strongest triangle
+      Double3 power;
+      double area, luminous;
+      // As two triangles, where that is better: the other is named by the
+      // group's second strongest.
+      SurfaceEmissionCache::Triangle pair[2];
+      double pairArea = 0;
+    };
+    std::vector<Lamp> lamps;
+    lamps.reserve(ends.size());
+    size_t first = 0;
+    for (const size_t end : ends) {
+      const auto group = std::span<const Glowing>(parts).subspan(first, end - first);
+      first = end;
+      const auto stronger = [](const Glowing &a, const Glowing &b) {
+        return a.luminous != b.luminous ? a.luminous > b.luminous : a.index < b.index;
+      };
+      const auto &strongest = *std::min_element(group.begin(), group.end(), stronger);
+      Lamp lamp{{}, reduction[strongest.index], {}, strongest.area, 0};
+      for (const auto &part : group) {
+        lamp.luminous += part.luminous;
+        for (unsigned c = 0; c < 3; ++c)
+          lamp.power[c] += part.power[c];
+      }
+      if (const auto made = group.size() > 1 ? shape(group, cell, perPatch) : Shape{}; made.area > 0) {
+        lamp.light.merged = true;
+        lamp.light.corners = made.one;
+        lamp.area = made.area;
+        if (made.pairArea > 0) {
+          const auto &second = *std::min_element(group.begin(), group.end(), [&](const Glowing &a, const Glowing &b) {
+            return &a != &strongest && (&b == &strongest || stronger(a, b));
+          });
+          lamp.pair[0] = lamp.light;
+          lamp.pair[1] = reduction[second.index];
+          lamp.pair[1].merged = true;
+          for (unsigned i = 0; i < 2; ++i)
+            lamp.pair[i].corners = made.two[i];
+          lamp.pairArea = made.pairArea;
+        }
+      }
+      for (unsigned c = 0; c < 3; ++c)
+        lamp.key[c] = coordinate(strongest.center[c] / (8 * double(cell)));
+      const auto &n = strongest.normal;
+      const unsigned axis = std::abs(n[0]) >= std::abs(n[1]) ? (std::abs(n[0]) >= std::abs(n[2]) ? 0 : 2)
+                                                             : (std::abs(n[1]) >= std::abs(n[2]) ? 1 : 2);
+      lamp.key[3] = 2 * axis + (n[axis] < 0);
+      lamps.push_back(lamp);
+    }
+    std::sort(lamps.begin(), lamps.end(), [](const Lamp &a, const Lamp &b) {
+      return a.key != b.key             ? a.key < b.key
+             : a.luminous != b.luminous ? a.luminous > b.luminous
+                                        : a.light.index < b.light.index;
+    });
+    size_t kept = 0, strongest = 0;
+    double most = 0;
+    for (size_t i = 0; i < lamps.size(); ++i) {
+      if (!i || lamps[i].key != lamps[strongest].key) {
+        strongest = kept;
+        most = lamps[i].luminous;
+      } else if (lamps[i].luminous < .01 * most) {
+        for (unsigned c = 0; c < 3; ++c)
+          lamps[strongest].power[c] += lamps[i].power[c];
+        continue;
+      } else if (lamps[i].luminous < .05 * most)
+        lamps[i].pairArea = 0;
+      lamps[kept++] = lamps[i];
+    }
+    lamps.resize(kept);
+    reduction.clear();
+    for (auto &lamp : lamps) {
+      const bool two = lamp.pairArea > 0;
+      for (unsigned i = 0; i < (two ? 2u : 1u); ++i) {
+        reduction.push_back(two ? lamp.pair[i] : lamp.light);
+        for (unsigned c = 0; c < 3; ++c)
+          reduction.back().radiance[c] = float(lamp.power[c] / (two ? lamp.pairArea : lamp.area));
+      }
+    }
+    std::sort(reduction.begin(), reduction.end(), [](const auto &a, const auto &b) { return a.index < b.index; });
+  }
+
+  // A surface's luminous triangles. `cached`: through the material's cache of
+  // estimates, on the thread that owns the scene. Of a surface with more than
+  // `most` triangles that many are read, spread over it, and stand for all.
+  static SurfaceEmissionCache::Reduction estimate(const Draw &draw, const std::array<float, 4> &uv,
+                                                  const EmissionCoverage &coverage, bool cached, float cell,
+                                                  unsigned perPatch, uint32_t most = ~0u) {
+    SurfaceEmissionCache::Reduction result;
+    const auto &m = *draw.material;
+    const auto &s = *draw.surface;
+    const auto triangles = uint32_t(s.indices.size() / 3), read = std::min(triangles, most);
+    float share = 1; // the surface's area for that of the triangles read
+    if (read < triangles) {
+      const auto area = [&](uint32_t triangle) {
+        const float *p[3];
+        for (unsigned v = 0; v < 3; ++v)
+          p[v] = s.vertices[s.indices[triangle * 3 + v]].position;
+        const Double3 n = cross({p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]},
+                                {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]});
+        return std::sqrt(dot(n, n));
+      };
+      double all = 0, of = 0;
+      for (uint32_t triangle = 0; triangle < triangles; ++triangle)
+        all += area(triangle);
+      for (uint32_t i = 0; i < read; ++i)
+        of += area(uint32_t(uint64_t(i) * triangles / read));
+      share = of > 0 ? float(all / of) : 0;
+    }
+    for (uint32_t i = 0; i < read; ++i) {
+      const auto triangle = uint32_t(uint64_t(i) * triangles / read);
+      auto radiance = emission(draw, triangle, uv.data(), coverage.texture, cached);
+      for (auto &channel : radiance)
+        channel *= share;
+      if (coverage.vertex) {
+        float alpha = 0;
+        for (unsigned v = 0; v < 3; ++v)
+          alpha += s.vertices[s.indices[triangle * 3 + v]].color[3] / 3;
+        for (auto &channel : radiance)
+          channel *= std::clamp(alpha, 0.f, 1.f);
+      }
+      if (radiance[0] > 0 || radiance[1] > 0 || radiance[2] > 0)
+        result.push_back({triangle, radiance, m.emissionTexture ? emissionHistoryKey(draw, triangle) : 0});
+    }
+    if (s.bonesPerVertex) {
+      if (result.size() > skinnedEmitterBudget)
+        thinEmitters(s, result);
+    } else if (!m.portalRim)
+      mergeEmitters(s, cell, perPatch, result);
+    return result;
+  }
+
+  struct SurfaceEmissionCache::Estimate {
+    Draw draw; // its surface only while it is worked on
+    // Not held: the cache entry that owns this estimate goes when its surface
+    // is gone. Held here, the surfaces of a mesh made anew every frame kept
+    // themselves alive, none was asked for again, and every cache by surface
+    // grew for as long as the game ran.
+    std::weak_ptr<Surface> surface;
+    std::array<float, 4> uv{};
+    EmissionCoverage coverage;
+    float cell = 0;
+    uint8_t perPatch = 0;
+    std::shared_ptr<const Reduction> result;
+    std::atomic<bool> done{false};
+  };
+  struct SurfaceEmissionCache::Background {
+    std::mutex mutex;
+    std::condition_variable wake, rest;
+    std::deque<std::weak_ptr<Estimate>> jobs; // gone with its cache entry: nothing to do it for
+    bool stop = false, busy = false;
+    std::atomic<uint64_t> finished{0};
+    std::thread thread; // last: it uses the others
+    Background() : thread([this] { work(); }) {}
+    ~Background() {
+      {
+        std::lock_guard lock(mutex);
+        stop = true;
+      }
+      wake.notify_all();
+      thread.join();
+    }
+    void work() {
+      std::unique_lock lock(mutex);
+      for (;;) {
+        wake.wait(lock, [&] { return stop || !jobs.empty(); });
+        if (stop)
+          return;
+        const auto job = jobs.front().lock();
+        jobs.pop_front();
+        if (job) {
+          busy = true;
+          lock.unlock();
+          try {
+            job->draw.surface = job->surface.lock();
+            job->result = job->draw.surface ? std::make_shared<const Reduction>(estimate(
+                                                  job->draw, job->uv, job->coverage, false, job->cell, job->perPatch))
+                                            : std::make_shared<const Reduction>();
+          } catch (...) {
+            job->result = std::make_shared<const Reduction>(); // out of memory: it gives no light
+          }
+          job->draw = {}; // the texels too
+          job->done.store(true, std::memory_order_release);
+          finished.fetch_add(1, std::memory_order_release);
+          lock.lock();
+          busy = false;
+        }
+        if (jobs.empty())
+          rest.notify_all();
+      }
+    }
+  };
+  SurfaceEmissionCache::~SurfaceEmissionCache() = default;
+  uint64_t SurfaceEmissionCache::finished() const {
+    return background ? background->finished.load(std::memory_order_acquire) : 0;
+  }
+  void SurfaceEmissionCache::wait() const {
+    if (!background)
+      return;
+    std::unique_lock lock(background->mutex);
+    background->rest.wait(lock, [&] { return background->jobs.empty() && !background->busy; });
+  }
+  // The texels emission() reads, for another thread: the renderer frees a
+  // texture's own once they are on the graphics card. Of a large one the level
+  // of at most 256 x 256.
+  static std::shared_ptr<Texture> emissionTexels(const std::shared_ptr<Texture> &source) {
+    if (!source)
+      return nullptr;
+    const Texture *texture = source.get();
+    if (texture->encodedSource && !texture->pixels.compressed && texture->pixels.mips.empty() &&
+        texture->pixels.preview.empty())
+      texture = texture->encodedSource.get();
+    const auto &p = texture->pixels;
+    auto copy = std::make_shared<Texture>();
+    auto &to = copy->pixels;
+    to.srgb = p.srgb;
+    if (const auto *c = p.compressed.get()) {
+      to.width = to.previewWidth = c->previewWidth;
+      to.height = to.previewHeight = c->previewHeight;
+      to.preview = c->preview;
+      to.hdrPreview = c->hdrPreview;
+    } else if (p.mips.empty()) {
+      to.width = to.previewWidth = p.previewWidth;
+      to.height = to.previewHeight = p.previewHeight;
+      to.preview = p.preview;
+      to.hdrPreview = p.hdrPreview;
+    } else {
+      size_t level = 0;
+      const auto edge = [&](size_t l) { return std::max(p.width, p.height) >> l; };
+      while (level + 1 < p.mips.size() && edge(level) > 256 && (p.hdrMips.empty() || level + 1 < p.hdrMips.size()))
+        ++level;
+      to.width = std::max(p.width >> level, 1u);
+      to.height = std::max(p.height >> level, 1u);
+      to.mips = {p.mips[level]};
+      if (!p.hdrMips.empty())
+        to.hdrMips = {p.hdrMips[level]};
+    }
+    return copy;
+  }
+
   std::shared_ptr<const SurfaceEmissionCache::Reduction> SurfaceEmissionCache::reduce(const Draw &draw,
                                                                                       const std::array<float, 4> &uv) {
     const auto &m = *draw.material;
     const auto coverage = emissionCoverage(draw);
+    // The merge cell in the surface's own space, to a power of two: draws of
+    // about one size share their estimate.
+    int8_t size = INT8_MIN;
+    if (mergeDistance > 0 && !draw.surface->bonesPerVertex)
+      if (const float scale = std::hypot(draw.model[0], draw.model[1], draw.model[2]); scale > 0)
+        size = int8_t(std::clamp(std::round(std::log2(mergeDistance / scale)), -100.f, 100.f));
+    const float cell = size == INT8_MIN ? 0 : std::exp2(float(size));
+    const auto perPatch = uint8_t(cell > 0 ? std::clamp(lampsPerPatch, 1u, 2u) : 0);
     // Self-illumination also reads the albedo: its texture and tint are part
     // of the entry (the scale is positive, so zero means "off"), as is the
     // albedo when coverage weighs by its alpha.
@@ -157,7 +690,9 @@ namespace remix::scene {
                   m.selfIllumination,
                   {m.selfIllumination ? m.selfIlluminationScale : 0, m.selfIllumination ? m.tint[0] : 0,
                    m.selfIllumination ? m.tint[1] : 0, m.selfIllumination ? m.tint[2] : 0},
-                  uint8_t(coverage.texture | coverage.vertex << 1)};
+                  uint8_t(coverage.texture | coverage.vertex << 1),
+                  size,
+                  perPatch};
     const std::shared_ptr<Texture> albedo = m.selfIllumination || coverage.texture ? m.texture : nullptr;
     // Dynamic textures: the material's estimates (Material::emissionCache)
     // belong to one image. Once the pixels changed and those estimates are old
@@ -173,35 +708,95 @@ namespace remix::scene {
       m.emissionKeepSeconds = dynamicEmissionSeconds;
       ++m.emissionSerial;
     }
+    static const auto nothing = std::make_shared<const Reduction>();
     auto &cache = surfaces[draw.surface.get()];
     if (cache.owner.lock() != draw.surface)
       cache = {draw.surface, {}};
+    const auto latest = [&]() -> std::shared_ptr<const Reduction> {
+      for (auto &[other, entry] : cache.entries)
+        if (entry.estimate && entry.estimate->done.load(std::memory_order_acquire)) {
+          entry.reduction = cache.latest = entry.estimate->result;
+          entry.estimate = nullptr;
+        }
+      return cache.latest ? cache.latest : nothing;
+    };
     bool refresh = false;
     if (const auto found = cache.entries.find(key); found != cache.entries.end()) {
       const auto &entry = found->second;
       if (entry.textured == bool(m.emissionTexture) && entry.texture.lock() == m.emissionTexture &&
           entry.colored == bool(albedo) && entry.albedo.lock() == albedo) {
+        if (entry.estimate && entry.estimate->done.load(std::memory_order_acquire)) {
+          found->second.reduction = cache.latest = entry.estimate->result;
+          found->second.estimate = nullptr;
+        }
+        if (entry.estimate) {
+          ++pending;
+          return latest();
+        }
         if (!dynamic.any || entry.serial == m.emissionSerial)
           return entry.reduction;
         refresh = true;
       }
     }
-    auto result = std::make_shared<Reduction>();
-    const auto &s = *draw.surface;
-    for (uint32_t triangle = 0; triangle < s.indices.size() / 3; ++triangle) {
-      auto radiance = emission(draw, triangle, uv.data(), coverage.texture);
-      if (coverage.vertex) {
-        float alpha = 0;
-        for (unsigned v = 0; v < 3; ++v)
-          alpha += s.vertices[s.indices[triangle * 3 + v]].color[3] / 3;
-        for (auto &channel : radiance)
-          channel *= std::clamp(alpha, 0.f, 1.f);
+    const auto shown = latest();
+    // Bound sprite/setting variants without retaining old surfaces or textures.
+    if (cache.entries.size() >= 8)
+      cache.entries.clear();
+    // A few triangles are estimated here, up to a frame's worth of them. (A
+    // dynamic texture's texels are only read under its lock, and a portal
+    // rim's or a light bridge's estimate is cheap.)
+    const size_t triangles = draw.surface->indices.size() / 3;
+    constexpr size_t kInPlace = 64, kInPlacePerFrame = 512;
+    constexpr size_t kQuick = 128, kQuickLeast = 8, kQuickPerFrame = 512;
+    if (mergeDistance > 0 && !dynamic.any && !m.portalRim && !m.solidEnergy &&
+        (triangles > kInPlace || estimatedNow + triangles > kInPlacePerFrame)) {
+      if (!background)
+        background = std::make_shared<Background>();
+      auto job = std::make_shared<Estimate>();
+      // Only what an estimate reads (emission, emissionHistoryKey): the
+      // material may change meanwhile, the surface does not.
+      auto material = std::make_shared<Material>();
+      material->emissionTexture = emissionTexels(m.emissionTexture);
+      material->texture = emissionTexels(albedo);
+      std::copy_n(m.emission, 3, material->emission);
+      std::copy_n(m.tint, 4, material->tint);
+      material->wrapU = m.wrapU;
+      material->wrapV = m.wrapV;
+      material->rows = m.rows;
+      material->columns = m.columns;
+      material->fps = m.fps;
+      material->selfIllumination = m.selfIllumination;
+      material->selfIlluminationScale = m.selfIlluminationScale;
+      job->surface = draw.surface;
+      job->draw.material = std::move(material);
+      job->uv = uv;
+      job->coverage = coverage;
+      job->cell = cell;
+      job->perPatch = perPatch;
+      cache.entries.insert_or_assign(
+          key, Entry{m.emissionTexture, bool(m.emissionTexture), nullptr, albedo, bool(albedo), m.emissionSerial, job});
+      {
+        std::lock_guard lock(background->mutex);
+        background->jobs.push_back(job);
       }
-      if (radiance[0] > 0 || radiance[1] > 0 || radiance[2] > 0)
-        result->push_back({triangle, radiance, m.emissionTexture ? emissionHistoryKey(draw, triangle) : 0});
+      background->wake.notify_one();
+      ++pending;
+      // Until it is done a new surface shines by an estimate from a part of its
+      // triangles: a mesh made anew every frame (flames, sparks) is gone before
+      // its own is ready, and never gave light. As many as the frame has left.
+      if (!cache.latest) {
+        const size_t left = kQuickPerFrame - std::min(kQuickPerFrame, quickNow);
+        const auto read = uint32_t(std::min(triangles, std::min(kQuick, std::max(left / 4, kQuickLeast))));
+        if (read <= left) {
+          quickNow += read;
+          cache.latest = std::make_shared<const Reduction>(estimate(draw, uv, coverage, true, cell, perPatch, read));
+          return cache.latest;
+        }
+      }
+      return shown;
     }
-    if (s.bonesPerVertex && result->size() > skinnedEmitterBudget)
-      thinEmitters(s, *result);
+    estimatedNow += triangles;
+    const auto result = std::make_shared<const Reduction>(estimate(draw, uv, coverage, true, cell, perPatch));
     if (dynamic.any) {
       // What this cost bounds how soon the material's estimates are remade.
       const auto spent = std::chrono::steady_clock::now() - now;
@@ -212,18 +807,25 @@ namespace remix::scene {
             uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(spent).count()), std::memory_order_relaxed);
       }
     }
-    // Bound sprite/setting variants without retaining old surfaces or textures.
-    if (cache.entries.size() >= 8)
-      cache.entries.clear();
-    cache.entries.insert_or_assign(
-        key, Entry{m.emissionTexture, bool(m.emissionTexture), result, albedo, bool(albedo), m.emissionSerial});
+    cache.entries.insert_or_assign(key, Entry{m.emissionTexture, bool(m.emissionTexture), result, albedo, bool(albedo),
+                                              m.emissionSerial, nullptr});
     return result;
+  }
+
+  void SurfaceEmissionCache::enable(bool on) {
+    enabled = on;
+    if (!on) {
+      surfaces.clear();
+      emitterEntries.clear();
+      emitterHint = 0;
+    }
   }
 
   void SurfaceEmissionCache::prune() {
     std::erase_if(surfaces, [](const auto &entry) { return entry.second.owner.expired(); });
     std::erase_if(emitterEntries, [&](const auto &entry) { return entry.second.used != emitterFrame; });
     ++emitterFrame;
+    estimatedNow = quickNow = 0;
   }
 
   void triangleEmitters(const Draw &draw, const SurfaceEmissionCache::Reduction &reduction,
@@ -235,7 +837,7 @@ namespace remix::scene {
       auto radiance = triangle.radiance;
       for (auto &channel : radiance)
         channel *= scale;
-      out.push_back(triangleEmitter(draw, triangle.index, radiance));
+      out.push_back(triangleEmitter(draw, triangle.index, radiance, triangle.merged ? &triangle.corners : nullptr));
     }
     // A portal's rim is a new mesh at every step of its animation, of a
     // number of triangles that changes with it (384 to 1200 in Portal 2): as
@@ -298,7 +900,8 @@ namespace remix::scene {
       auto &center = centers[i];
       center = {};
       for (unsigned v = 0; v < 3; ++v) {
-        const auto &p = s.vertices[s.indices[reduction[i].index * 3 + v]].position;
+        const auto &t = reduction[i];
+        const float *p = t.merged ? t.corners[v].data() : s.vertices[s.indices[t.index * 3 + v]].position;
         for (unsigned c = 0; c < 3; ++c)
           center[c] += p[c] / 3;
       }
@@ -677,7 +1280,8 @@ namespace remix::scene {
     }
   } // namespace
 
-  SphereLight triangleEmitter(const Draw &draw, uint32_t triangle, const std::array<float, 3> &radiance) {
+  SphereLight triangleEmitter(const Draw &draw, uint32_t triangle, const std::array<float, 3> &radiance,
+                              const std::array<std::array<float, 3>, 3> *merged) {
     SphereLight light;
     const uint64_t identity[] = {draw.instanceId ? draw.instanceId
                                                  : uint64_t(reinterpret_cast<uintptr_t>(draw.mesh.get())),
@@ -690,6 +1294,8 @@ namespace remix::scene {
     for (unsigned i = 0; i < 3; ++i) {
       auto index = s.indices[triangle * 3 + i];
       auto vertex = s.vertices[index];
+      if (merged)
+        std::copy_n((*merged)[i].begin(), 3, vertex.position);
       if (s.bonesPerVertex && draw.bones) {
         auto original = vertex;
         std::fill_n(vertex.position, 3, 0.f);

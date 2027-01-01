@@ -493,7 +493,7 @@ namespace remix::scene {
     }
     const bool unchanged = lights == m_sorted;
     mark(2);
-    if (unchanged && m_update < m_due) {
+    if (unchanged && !m_forceBuild && (m_deferBuilds || m_update < m_due)) {
       finish();
       return false;
     }
@@ -664,6 +664,13 @@ namespace remix::scene {
         }
       }
       mark(4);
+      if (unlitDynamic > std::max<size_t>(kCrowded, lights.size())) {
+        staleSlots.clear();
+        for (uint32_t k = 0; k < source.size(); ++k)
+          if (source[k] & kHeld)
+            staleSlots.push_back(k);
+        sameKeys = false;
+      }
       if (!sameKeys || 4 * staleDynamic > source.size()) {
         // Rebuilding: drop the stale slots with it.
         g_lightChurn.removed += staleSlots.size();
@@ -695,10 +702,14 @@ namespace remix::scene {
         }
       if (!source.empty() && !m_split)
         reason = FirstDynamic; // the hierarchy gains its dynamic part
+      else if (m_deferBuilds)
+        reason = None;
       else if (m_update >= due(oldest, newest, stale, waiting, settled))
         reason = oldest != ~0ull && m_update >= due(oldest, newest, 0, waiting, settled) ? Settled : Retired;
       else if (m_update >= displacedDue())
         reason = Settled; // (elsewhere than the static part has them)
+      if (reason == None && m_forceBuild)
+        reason = Settled;
       if (reason == None && unchanged) {
         m_due = std::min({due(oldest, newest, stale, waiting, settled), displacedDue(), nextStale});
         finish();
@@ -721,7 +732,8 @@ namespace remix::scene {
             const auto &light = lights[source[k]];
             if (light == kept)
               continue;
-            geometryChanged |= extraStamps[k] != m_stamps[slot];
+            if (extraStamps[k] != m_stamps[slot])
+              geometryChanged = m_dynamicMoved = true;
             kept = light;
             m_stamps[slot] = extraStamps[k];
             m_emitters[slot] = emitterOf(light);
@@ -749,6 +761,7 @@ namespace remix::scene {
             if (i)
               m_dirty[m_parents[i]] = 1;
           }
+        regroup();
         ++refits;
         mark(6);
       }
@@ -862,7 +875,7 @@ namespace remix::scene {
   bool LightBvh::updateChanged(std::span<const SphereLight> input, const InputChanges &changes, bool &result) {
     if (!m_inputSerial || changes.previous != m_inputSerial || input.size() != m_sorted.size() ||
         m_position.size() != input.size() || m_slotOf.size() != input.size() || m_nodes.empty() ||
-        !m_significanceValid || m_update >= m_nextStale)
+        !m_significanceValid || (!m_deferBuilds && m_update >= m_nextStale))
       return false;
     auto phaseStart = std::chrono::steady_clock::now();
     const bool timed = sceneTimings();
@@ -892,7 +905,7 @@ namespace remix::scene {
     m_changed.erase(std::unique(m_changed.begin(), m_changed.end()), m_changed.end());
     mark(1);
     if (m_changed.empty()) {
-      if (m_update >= m_due)
+      if (!m_deferBuilds && m_update >= m_due)
         return false;
       m_moved.clear();
       m_movedKeys.clear();
@@ -929,7 +942,8 @@ namespace remix::scene {
         }
       }
     }
-    if (m_update >= due(oldest, newest, m_stale, waiting, settled) || m_update >= displacedDue(input))
+    if (!m_deferBuilds &&
+        (m_update >= due(oldest, newest, m_stale, waiting, settled) || m_update >= displacedDue(input)))
       return false;
     mark(2);
 
@@ -954,6 +968,7 @@ namespace remix::scene {
       if (!sameGeometry(light, m_lights[slot])) {
         m_stamps[slot] = m_update;
         geometryChanged = true;
+        m_dynamicMoved |= slot >= m_staticCount;
       }
       active += uint32_t(lit(light)) - uint32_t(lit(m_lights[slot]));
       m_lights[slot] = light;
@@ -978,6 +993,7 @@ namespace remix::scene {
       bounds(node);
       m_refitMarks[node] = 0;
     }
+    regroup();
     ++refits;
     mark(6);
     if (geometryChanged)
@@ -1354,7 +1370,8 @@ namespace remix::scene {
     for (size_t i = 0; i < m_nodes.size(); ++i)
       if (m_nodes[i].links[3] == 1 && m_nodes[i].links[2] < m_lights.size())
         oldLeaves[i] = lightKey(m_lights[m_nodes[i].links[2]]);
-    m_split |= !dynamics.empty();
+    // (With builds put off, a dynamic part from the start: gaining one is a build.)
+    m_split |= !dynamics.empty() || (m_deferBuilds && !statics.empty());
     m_staticReal = uint32_t(statics.size());
     m_dynamicReal = uint32_t(dynamics.size());
     m_lights = std::move(statics);
@@ -1596,6 +1613,21 @@ namespace remix::scene {
     build.leafOrder.resize(leaves);
     depth = std::max(depth, buildUnits(2, build, 0, units, 2, m_staticNodes, m_staticClusters));
     m_units = std::move(build.units);
+    m_dynamicMoved = false;
+    m_groupedAt = m_update;
+  }
+
+  void LightBvh::regroup() {
+    if (!m_dynamicMoved || !m_split || m_units.size() < 3 ||
+        m_update - m_groupedAt < std::max<uint64_t>(kRegroup, m_dynamicReal / kRegroupShare))
+      return;
+    // Every unit keeps its subtree; the nodes above them are made again.
+    std::vector<uint32_t> origin(m_dynamicReal);
+    std::iota(origin.begin(), origin.end(), 0u);
+    m_dirty.assign(m_nodes.size(), 0);
+    buildDynamic(false, origin, true);
+    bounds(0);
+    ++dynamicBuilds;
   }
 
   // A subtree over the units order[begin, end) at `index`, its other nodes
@@ -2028,5 +2060,128 @@ namespace remix::scene {
     const double cosine = std::min(1., (toward + reach) / std::sqrt(std::max(regularized, 1.e-12)));
     return falloff(nearest2, range) * node.minimumPower[3] * cosine * coneWeight /
            std::max({regularized, double(node.maximum[3]), 1.e-12});
+  }
+
+  void LightTreeBuilds::start(LightBvh &tree, size_t lights, uint64_t serial) {
+    if (!m_work)
+      m_work = std::make_unique<Work>();
+    auto &work = *m_work;
+    // The whole tree but the parts a build makes anew and scratch space, which
+    // are most of it. (Taken out for the copy, so that a new member is copied
+    // unless it is named here.)
+    {
+      auto left =
+          std::make_tuple(std::move(tree.m_emitters), std::move(tree.m_emitterScratch), std::move(tree.m_input),
+                          std::move(tree.m_sorted), std::move(tree.m_sortKeys), std::move(tree.m_sortSpare),
+                          std::move(tree.m_emitterChanged), std::move(tree.m_nodeChanged), std::move(tree.m_units),
+                          std::move(tree.m_clusters), std::move(tree.m_centers), std::move(tree.m_coneAngles),
+                          std::move(tree.m_lightEnergies), std::move(tree.m_lightChanges),
+                          std::move(tree.m_energyScratch), std::move(tree.m_snapshotOf), std::move(tree.m_leafRemap));
+      work.tree = tree;
+      std::tie(tree.m_emitters, tree.m_emitterScratch, tree.m_input, tree.m_sorted, tree.m_sortKeys, tree.m_sortSpare,
+               tree.m_emitterChanged, tree.m_nodeChanged, tree.m_units, tree.m_clusters, tree.m_centers,
+               tree.m_coneAngles, tree.m_lightEnergies, tree.m_lightChanges, tree.m_energyScratch, tree.m_snapshotOf,
+               tree.m_leafRemap) = std::move(left);
+    }
+    work.serial = serial;
+    work.builds = tree.builds;
+    work.dynamicBuilds = tree.dynamicBuilds;
+    work.lights = lights;
+    work.ranges.clear();
+    work.dropped = false;
+    ++started;
+    work.running = std::async(std::launch::async, [&work] {
+      auto &t = work.tree;
+      // The input that made the tree, from its slots: each light is in one.
+      t.m_sorted.resize(t.m_order.size());
+      work.input.resize(t.m_order.size());
+      for (size_t p = 0; p < t.m_order.size(); ++p)
+        work.input[t.m_order[p]] = t.m_sorted[p] = t.m_lights[t.m_slotOf[p]];
+      t.m_emitters.resize(t.m_lights.size());
+      t.m_deferBuilds = false;
+      t.m_forceBuild = true;
+      LightBvh::InputChanges whole;
+      whole.serial = work.serial;
+      t.update(work.input, &whole);
+      t.m_forceBuild = false;
+    });
+  }
+
+  void LightTreeBuilds::update(LightBvh &tree, std::span<const SphereLight> lights,
+                               const LightBvh::InputChanges &changes) {
+    auto *work = m_work && m_work->running.valid() ? m_work.get() : nullptr;
+    if (work) {
+      // What changed since it was started.
+      if (!changes.previous)
+        work->dropped = true;
+      for (const auto &[first, end] : changes.ranges)
+        if (first < work->lights)
+          work->ranges.emplace_back(first, uint32_t(std::min<size_t>(end, work->lights)));
+      work->dropped |= tree.builds != work->builds || tree.clusterSize() != work->tree.clusterSize() ||
+                       tree.m_powerExponent != work->tree.m_powerExponent || lights.size() < work->lights;
+      if (work->running.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        bool ready = !work->dropped;
+        try {
+          work->running.get();
+        } catch (...) {
+          ready = false; // out of memory: the tree goes on as it is
+        }
+        if (ready) {
+          auto &built = work->tree;
+          auto &ranges = work->ranges;
+          std::sort(ranges.begin(), ranges.end());
+          size_t kept = 0;
+          for (size_t i = 0; i < ranges.size(); ++i)
+            if (kept && ranges[i].first <= ranges[kept - 1].second)
+              ranges[kept - 1].second = std::max(ranges[kept - 1].second, ranges[i].second);
+            else
+              ranges[kept++] = ranges[i];
+          ranges.resize(kept);
+          LightBvh::InputChanges since;
+          since.serial = changes.serial;
+          since.previous = work->serial;
+          since.ranges.swap(ranges);
+          since.appended = uint32_t(lights.size() - work->lights);
+          built.m_update = tree.m_update;
+          built.deferBuilds(true);
+          const uint64_t dynamicBuilds = built.dynamicBuilds;
+          built.update(lights, &since);
+          ranges.swap(since.ranges);
+          // The same tree one generation on: copied whole, its static part new.
+          built.generation = built.m_structure = std::max(built.generation, tree.generation) + 1;
+          built.lightingGeneration = std::max(built.lightingGeneration, tree.lightingGeneration);
+          built.visibilityGeneration = std::max(built.visibilityGeneration, tree.visibilityGeneration) + 1;
+          built.refits = std::max(built.refits, tree.refits);
+          built.changedOnly = std::max(built.changedOnly, tree.changedOnly);
+          built.appendedOnly = std::max(built.appendedOnly, tree.appendedOnly);
+          built.sorts = std::max(built.sorts, tree.sorts);
+          // The remap is by the nodes of the tree that was copied: its dynamic
+          // part's are others where that was built again since, as are the
+          // leaves it leads to where the changes above did.
+          built.m_leafRemap.resize(tree.m_nodes.size());
+          if (tree.dynamicBuilds != work->dynamicBuilds)
+            std::fill(built.m_leafRemap.begin() + std::min<size_t>(tree.m_staticNodes, built.m_leafRemap.size()),
+                      built.m_leafRemap.end(), 0u);
+          if (built.dynamicBuilds != dynamicBuilds)
+            for (auto &leaf : built.m_leafRemap)
+              if (leaf > built.m_staticNodes)
+                leaf = 0;
+          built.dynamicBuilds = std::max(built.dynamicBuilds, tree.dynamicBuilds);
+          std::swap(tree, built);
+          ++taken;
+          return;
+        }
+        ++dropped;
+        work = nullptr;
+      }
+    }
+    const bool large = lights.size() > LightBvh::kSmallBuild;
+    tree.deferBuilds(large || work);
+    // (A tree that has not taken this input's predecessor compares everything.)
+    tree.update(lights, &changes);
+    if (large && !work && tree.buildDue() && tree.m_inputSerial == changes.serial && !tree.m_slotOf.empty() &&
+        tree.m_order.size() == lights.size() &&
+        std::find(tree.m_slotOf.begin(), tree.m_slotOf.end(), ~0u) == tree.m_slotOf.end())
+      start(tree, lights.size(), changes.serial);
   }
 } // namespace remix::scene

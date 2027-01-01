@@ -68,6 +68,33 @@ namespace remix::scene {
     m_handles.erase(found);
   }
 
+  // Emitters, as prepareTraceFrame makes them (none for a singular unit).
+  void StaticScene::light(StaticUnit &unit, SurfaceEmissionCache &emission) {
+    m_emittingDirty |= !unit.emitters.empty();
+    unit.emitters.clear();
+    unit.lights = nextUnitGeneration();
+    if (!emission.enabled || unit.singular)
+      return;
+    for (const auto &prepared : unit.surfaces) {
+      const auto &draw = prepared.draw;
+      const auto &material = *draw.material;
+      if (material.suppressEmissionLight || (draw.alphaOverride && draw.compare == 0) ||
+          (material.emission[0] <= 0 && material.emission[1] <= 0 && material.emission[2] <= 0))
+        continue;
+      const uint64_t pending = emission.pending;
+      const auto reduction = emission.reduce(draw, prepared.uv);
+      if (emission.pending != pending && (m_awaited.empty() || m_awaited.back() != unit.handle))
+        m_awaited.push_back(unit.handle);
+      std::vector<SphereLight> lights;
+      triangleEmitters(draw, *reduction, lights);
+      for (size_t i = 0; i < lights.size(); ++i)
+        // (A portal rim's lights are not its reduction's triangles: no layout.)
+        unit.emitters.push_back({lights[i], i < reduction->size() && !material.portalRim ? (*reduction)[i].layout : 0,
+                                 bool(material.emissionTexture) && !material.portalRim});
+    }
+    m_emittingDirty |= !unit.emitters.empty();
+  }
+
   void StaticScene::build(const RetainedInstance &entry, SurfaceEmissionCache &emission,
                           const NativeResources *resources) {
     auto &slots = m_handles[entry.handle];
@@ -112,8 +139,6 @@ namespace remix::scene {
       unit.surfaces.clear();
       unit.surfaces.reserve(surfaces);
       unit.pbrSurfaces = 0;
-      m_emittingDirty |= !unit.emitters.empty();
-      unit.emitters.clear();
       for (uint32_t s = 0; s < surfaces; ++s) {
         auto draw = records[s];
         if (resources)
@@ -126,21 +151,8 @@ namespace remix::scene {
         surface.uv = surfaceTexcoord(surface.draw, 0.0, surface.animationFrame);
         unit.pbrSurfaces += material.pbr;
         unit.surfaces.push_back(std::move(surface));
-        // Emitters, as prepareTraceFrame makes them (none for a singular unit).
-        const auto &prepared = unit.surfaces.back();
-        if (unit.singular || material.suppressEmissionLight || (draw.alphaOverride && draw.compare == 0) ||
-            (material.emission[0] <= 0 && material.emission[1] <= 0 && material.emission[2] <= 0))
-          continue;
-        const auto reduction = emission.reduce(prepared.draw, prepared.uv);
-        std::vector<SphereLight> lights;
-        triangleEmitters(prepared.draw, *reduction, lights);
-        for (size_t i = 0; i < lights.size(); ++i)
-          // (A portal rim's lights are not its reduction's triangles: no layout.)
-          unit.emitters.push_back(
-              {lights[i], i < reduction->size() && !material.portalRim ? (*reduction)[i].layout : 0,
-               bool(material.emissionTexture) && !material.portalRim});
       }
-      m_emittingDirty |= !unit.emitters.empty();
+      light(unit, emission);
       if (!unit.singular) {
         ++m_tracedUnits;
         m_tracedSurfaces += unit.surfaces.size();
@@ -187,6 +199,23 @@ namespace remix::scene {
           remove(handle);
       }
     }
+    // Every unit's emitters again; else those of units whose glowing surfaces
+    // were still being estimated when they were made.
+    const uint64_t estimated = emission.finished();
+    if (m_relight) {
+      for (const uint32_t slot : m_order) // (those built above and not yet in it have theirs)
+        if (m_units[slot].live)
+          light(m_units[slot], emission);
+    } else if (estimated != m_estimated) {
+      std::vector<uint64_t> awaited;
+      awaited.swap(m_awaited);
+      for (const uint64_t handle : awaited)
+        if (const auto found = m_handles.find(handle); found != m_handles.end())
+          for (const uint32_t slot : found->second)
+            light(m_units[slot], emission);
+    }
+    m_relight = false;
+    m_estimated = estimated;
     // Opacity partitions of the (re)built units: cached ones found on workers,
     // the rest proved serially, as prepareScene does for the frame's draws.
     if (!m_partitionPending.empty()) {

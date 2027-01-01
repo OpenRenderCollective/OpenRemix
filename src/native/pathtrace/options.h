@@ -185,6 +185,14 @@ namespace remix {
     bool blueNoiseSky = true;
     bool localLights = true, localDenoiser = true;
     bool torchLights = true, emissiveLights = true;
+    // Above 0, for scenes of very many glowing triangles: those of a surface
+    // within this many metres of each other are one light with the light of
+    // all, and estimates and rebuilds of the light tree are made in the
+    // background (docs/features/emissive-lights.md). 0: every triangle is a light.
+    float emissiveMergeDistance = 0;
+    // Triangles such a light has at most, 1 or 2: two cover a flat sign or a
+    // strip whole, one only part of it, which shows on what is very near.
+    uint32_t emissiveLampsPerPatch = 2;
     // Emissive triangles of one surface a light-tree leaf holds at most (1: a
     // leaf per triangle). Sampling picks a leaf, then one of its triangles by
     // power: each keeps its own shape and color, and the tree to build and
