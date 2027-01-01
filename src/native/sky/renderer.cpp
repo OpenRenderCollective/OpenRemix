@@ -4,6 +4,7 @@
 #else
 #include "sky/bridge.h"
 #endif
+#include "runtime/sky_defaults.h"
 #include "sky/passes.h"
 #include "upscale/camera.h"
 #include <numos/renderer.h>
@@ -173,6 +174,8 @@ namespace remix::sky {
               },
               wanted))
         wanted = applied;
+      if (values.hazeMode == 1 && wanted.hazeMode == 0)
+        config::dropHazeDefaults(atmosphere, wanted);
       lightsZUp = zUp;
     }
     uint64_t timeGeneration = 0, weatherGeneration = 0, lightningGeneration = 0;
@@ -310,9 +313,8 @@ namespace remix::sky {
         (!time || control.timeGeneration == m->timeGeneration) && lights == m->lightsOverride &&
         (!lights || control.lightsGeneration == m->lightsGeneration))
       return;
-    numos::Settings values;
-    for (const auto &[key, value] : settings.atmosphere)
-      numos::setSetting(values, key, value);
+    m->atmosphere = settings.atmosphere;
+    auto values = config::skyValues(m->atmosphere);
     if (time) {
       values.timeOfDayHours = std::clamp(control.timeOfDayHours, 0.f, 24.f);
       if (control.dayOfYear > 0)
@@ -325,7 +327,6 @@ namespace remix::sky {
     m->lightsOverride = lights;
     m->lightsGeneration = control.lightsGeneration;
     m->applySettings();
-    m->atmosphere = settings.atmosphere;
     m->timeOverride = time;
     m->timeGeneration = control.timeGeneration;
     m->configured = true;
@@ -372,6 +373,8 @@ namespace remix::sky {
       m_status = "Compiling sky shaders (" + std::to_string(ready) + " of " + std::to_string(total) + ")";
       return false;
     }
+    if (m->wanted.hazeMode == 1 && drawn.hazeMode == 0)
+      config::dropHazeDefaults(m->atmosphere, drawn);
     m->numos.setSettings(drawn);
     m->v3 = drawn.hazeMode != 0;
     m->submerged = frame.submerged;

@@ -69,9 +69,35 @@ says nothing is in the open air, where roofs and walls still shadow the haze.
 The ground NUMOS measures for the fog is that of opaque surfaces, so by a lake
 it is the bed: no instance mask bit holds water alone.
 
-What makes v3 faster, each off until its setting is on (`rtx.atmosphere.*`).
-The first six read tables, maps or coarser grids; the rest spread work over
-frames. The differences are NUMOS's own figures.
+### Its defaults
+
+With `hazeMode 1` the settings below start with fast values in place of
+NUMOS's own (`src/native/runtime/sky_defaults.h`). They were tested together and
+belong together: the coarser grid shows rings of squares around the sun unless
+`hazeSunPhasePerPixel` is on. A value set by the profile or the host wins, and
+**Reset** in the Sky tab gives the default again. `hazeMode 0` takes none of
+them, not even while it stands in for v3, and neither does the reference,
+`hazeMode 2`.
+
+| Setting (`rtx.atmosphere.*`) | With v3 | NUMOS's own | |
+|---|---|---|---|
+| `aerialPerspectiveFroxelSizePixels` | 6 | 8 | The near haze's grid: cells this many pixels wide, |
+| `aerialPerspectiveFroxelMaxColumns` | 320 | 0 | but no more than so many across the screen, |
+| `aerialPerspectiveFroxelDepthSlices` | 160 | 96 | in so many steps of depth, |
+| `aerialPerspectiveFroxelLinearDepthMeters` | 8 | 0 (2 m) | evenly thin up to here. |
+| `hazeSunPhasePerPixel` | 1 | 0 | The glow around the sun per pixel. |
+| `hazeSunShadowMap` | 2 | 0 | The sun's shadows from a map, where the grid has 2 million cells or more. |
+| `hazeSkyVisibilityCellPixels`, `hazeSkyVisibilitySlices` | 12, 96 | 0, 0 | Sky light in the air on a coarser grid. |
+| `hazeFarSunInterval` | 2 | 1 | Far shadows checked every fourth frame per column. |
+| `hazeFogLightTable`, `hazeRollNoiseTexture`, `hazeRollSkipThinFog` | 1 | 0 | The fog's light and wisps from tables. |
+
+What they give up against v3 with every spot traced: the sun's shadows in the
+haze follow moving things a few frames late, thin things far away may cast
+none, and sky light in the air is coarser. The next table has the details.
+
+What makes v3 faster. The first six read tables, maps or coarser grids; the
+rest save or spread work. The differences are NUMOS's own figures. The ones
+without a value in the table above are off until they are set.
 
 | Setting | Try | What changes in the picture |
 |---|---|---|
@@ -79,24 +105,27 @@ frames. The differences are NUMOS's own figures.
 | `hazeSkyFogLut` | 1 | The fog in front of the open sky comes from a table by direction, within about half a percent; the glow around the sun stays exact. |
 | `hazeCloudFogShortcut` | 1 | Fog in front of high clouds is the sky's beside them: less than a rounding step. |
 | `hazeRollNoiseTexture` | 1 | Rolling fog only: like wisps, not the same ones; they repeat. 16 MB. |
-| `hazeSunShadowMap` | 1 | The sun's shadows in the haze come from a map: moving things a few frames late, thin poles and branches may lose theirs far away. |
-| `hazeSkyVisibilityCellPixels` (with `hazeSkyVisibilityCellFilter` 1) | 12 | Sky light in the air is measured on a coarser grid; above 16 it reaches a little past doorways. |
+| `hazeSunShadowMap` | 1 (always), 2 (fine grids) | The sun's shadows in the haze come from a map: moving things a few frames late, thin poles and branches may lose theirs far away. |
+| `hazeSkyVisibilityCellPixels` | 12 | Sky light in the air is measured on a coarser grid; above 16 it reaches a little past doorways. `hazeSkyVisibilityCellFilter` 1 smooths it. |
 | `hazeFarSunInterval` | 2 to 4 | Shadows of distant ridges in the far haze follow a few frames late. |
 | `hazeFarSunHalfRays` | 1 | The same shadows have coarser steps along the view. |
 | `hazeLitMediumInterval` | 2 | Every other slice keeps last frame's light: wisps and shaft edges a little softer in motion. |
 | `aerialPerspectiveFarLutInterval` | 2 to 4 | Changes of the sun and clouds reach the distant air that many frames late. |
+| `hazeRollSkipThinFog` | 1 | Rolling fog only: no wisps where they would change the haze by less than a rounding step. |
 | `hazeSkipEmptyInterior` | 1 | None: a room without fog is left out. |
 
 In the **Sky** tab, **Haze and fog** has the choice of the haze, the fog, rooms
-and rolling fog, and two boxes for these: **Faster, looks the same** sets the
-tables, the cloud fog shortcut and the empty rooms; **Faster still, a little
-less exact** the shadow map, the coarser sky light (12, smoothed) and the frame
-intervals at 2. Two of the look settings are not physical: **Clear air around
+and rolling fog, and three boxes for these. Two are on from the start: **Faster,
+looks the same** (the fog light table, the stored wisps and the skipped ones)
+and **Faster, shadows a little less exact** (the shadow map, the coarser sky
+light and the far shadows). **More shortcuts** has the others, which were not
+tested with them, and is off. Under **Quality**, High and Ultra keep v3's grid;
+Low and Medium have coarser ones, not tested with it. Two of the look settings are not physical: **Clear air around
 the camera** (`hazeNearFadeMeters`) and **Even light in a room's fog**
 (`hazeInteriorAmbient`); both are 0 unless set.
 
 The first four need shaders of the sky's own that read the tables, compiled
-when one of them is turned on.
+when one of them is on, as two are by default.
 
 ## Raster
 
@@ -126,7 +155,7 @@ NUMOS's own names, saved in the profile and settable with
 | `rtx.native.sky.ignoreGameControl` | 0 | Keep the profile's time and weather when the game sets them (API below). |
 | `rtx.native.pathtrace.volumetricUpAxis` | 3 | The world's up axis: 1 Y, 2 Z, 3 Auto (from the camera). A wrong axis turns the sky on its side. |
 | `rtx.atmosphere.hazeWorldScale` | 1 | The haze's world relative to the game's. Below 1 hazes small worlds (0.2 makes a block of 1 m count as 5 m of air). |
-| `rtx.atmosphere.hazeMode` | 0 | Which haze fills the air: 0 the older one, 1 the v3 haze (below), 2 a slow, noise-averaging reference of v3 for comparing. |
+| `rtx.atmosphere.hazeMode` | 0 | Which haze fills the air: 0 the older one, 1 the v3 haze (below, with defaults of its own), 2 a slow, noise-averaging reference of v3 for comparing. |
 | `rtx.atmosphere.timeOfDayHours` | 12 | The time of day; `timeCycleEnable` runs it, a day in `dayLengthMinutes`. |
 | `rtx.atmosphere.nightGainStops` | 0 | Brightens the night (moonlight, starlight, airglow) for a display. |
 | `rtx.atmosphere.starGainStops`, `moonlightGainStops`, `moonDiscGainStops` | 0 | The night's balance on top of the night gain: the stars and Milky Way, the moons' light, and the drawn moon discs alone. |
