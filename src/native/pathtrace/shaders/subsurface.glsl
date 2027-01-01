@@ -83,9 +83,9 @@ bool subsurfaceMove(inout Hit hit,out vec3 tint,out float specular) {
   Surface s=surfaces[surface];
   s.indices=s.traceIndices;
   uint base=primitive*3;
-  vec3 a=s.vertices.v[s.indices.i[base]].position.xyz;
-  vec3 found=normalize(cross(model*vec4(s.vertices.v[s.indices.i[base+1]].position.xyz-a,0),
-                             model*vec4(s.vertices.v[s.indices.i[base+2]].position.xyz-a,0)));
+  vec3 a=cornerPosition(s,base);
+  vec3 found=normalize(cross(model*vec4(cornerPosition(s,base+1)-a,0),
+                             model*vec4(cornerPosition(s,base+2)-a,0)));
   vec3 profile=burleyProfile(d,r);
   tint=profile/max((profile.x+profile.y+profile.z)/3,1e-20)*float(count);
   hit.p=origin-n*chosen;

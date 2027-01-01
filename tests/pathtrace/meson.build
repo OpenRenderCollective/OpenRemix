@@ -476,3 +476,6 @@ test('SCCR layer 1 march, self-shadows and G-buffer record', relief_march_test, 
 relief_shell_march_test = executable('remix-relief-shell-march-test', 'relief_shell_march.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR layer 2 shell march and shell shadows', relief_shell_march_test, timeout : 120)
+geometry_memory_test = executable('remix-geometry-memory-test', 'geometry_memory.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Traced geometry on the card', geometry_memory_test)

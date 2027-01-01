@@ -17,6 +17,7 @@
 #include "metal/frame.h"
 #include "pathtrace/frame_tables.h"
 #include "pathtrace/tlas_policy.h"
+#include "pathtrace/vertex_packing.h"
 #include "pathtrace/volume_policy.h"
 #include "platform/timing.h"
 #include "platform/workers.h"
@@ -30,12 +31,7 @@
 
 namespace remix::metal::trace {
   using remix::trace::TraceSurface;
-  struct TraceVertex {
-    float position[4] = {};
-    float uv[4] = {};
-    float color[4] = {};
-  };
-  static_assert(sizeof(TraceVertex) == 48);
+  using remix::trace::detail::TraceVertex; // pathtrace/vertex_packing.h
   // The tracing shaders' uniform block (pathtrace/gpu.h Frame).
   // The shaders' per-frame uniform: metal/frame.h.
   // gbuffer.vert/frag push constants (pathtrace/gpu.h PrimaryPush).
@@ -56,6 +52,11 @@ namespace remix::metal::trace {
     uint64_t address = 0;
     size_t size = 0;
   };
+  // A surface's positions within its geometry's input (pathtrace/gpu.h).
+  struct PositionRange {
+    uint64_t address = 0;
+    std::shared_ptr<Buffer> input;
+  };
   // A BLAS. address is an identity for the frame tables and TLAS inputs
   // (Vulkan's device address): Metal instances name their BLAS by index.
   struct Accel {
@@ -69,6 +70,7 @@ namespace remix::metal::trace {
   };
   struct Geometry {
     std::shared_ptr<Buffer> input;
+    std::vector<std::shared_ptr<PositionRange>> positions; // per surface, in input
     std::vector<uint32_t> counts, vertexCounts;
     std::vector<size_t> vertexOffsets, indexOffsets;
     std::vector<GeometryGroup> groups;
@@ -114,6 +116,7 @@ namespace remix::metal {
     using Geometry = trace::Geometry;
     using MeshView = trace::MeshView;
     using MeshConversion = trace::MeshConversion;
+    using PositionRange = trace::PositionRange;
     using Frame = trace::Frame;
 
     id<MTLDevice> device = nil;
@@ -450,20 +453,20 @@ namespace remix::metal {
     // The frame tables' Env (pathtrace/gpu.h TableViews).
     struct TableViews {
       using View = MeshView;
-      using VertexTable = scene::TemporalTable<std::shared_ptr<Buffer>>;
+      using VertexTable = scene::TemporalTable<std::shared_ptr<PositionRange>>;
       using Span = scene::TraceFrame::InstanceList::ConstSpan;
       PathTracer::Gpu *gpu = nullptr;
       void resolveViews(const std::vector<Span> &instances, std::vector<const MeshView *> &views);
       bool findViews(const std::vector<Span> &instances, std::vector<const MeshView *> &views);
       std::shared_ptr<const void> owner(const MeshView &view, uint32_t surface) const {
-        return view.vertices.at(surface);
+        return view.geometry->positions.at(surface);
       }
       [[noreturn]] void tooManyObjects() const { throw Error("too many traced objects"); }
     };
     scene::StaticScene statics;
     remix::trace::FrameTables<TableViews> tables;
     scene::TemporalHistory history;
-    using VertexHistory = scene::TemporalTable<std::shared_ptr<Buffer>>;
+    using VertexHistory = scene::TemporalTable<std::shared_ptr<PositionRange>>;
     VertexHistory previousVertices, pendingVertices, retiredPreviousVertices;
     std::vector<std::shared_ptr<const void>> retiredStates;
     uint64_t prepareSerial = 0;

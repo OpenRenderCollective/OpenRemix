@@ -32,6 +32,7 @@ namespace {
     std::unique_ptr<FakeBuffer> input;
     std::shared_ptr<FakeBuffer> accel;
     std::vector<uint64_t> indexOffsets;
+    std::vector<std::shared_ptr<FakeBuffer>> positions;
     std::vector<FakeGroup> groups;
     uint64_t fingerprint = 0, revision = 1;
     float diagonal = 1;
@@ -86,6 +87,8 @@ namespace {
           geometry->fingerprint = mix({seed, 2});
           for (uint32_t s = 0; s < mesh->surfaces.size(); ++s)
             geometry->indexOffsets.push_back(64ull * s);
+          for (uint32_t s = 0; s < mesh->surfaces.size(); ++s)
+            geometry->positions.push_back(std::make_shared<FakeBuffer>(FakeBuffer{mix({seed, 200 + s})}));
           // One group per surface, two where a partition is mixed.
           size_t cursor = 0;
           for (uint32_t s = 0; s < mesh->surfaces.size(); ++s) {
@@ -121,7 +124,7 @@ namespace {
       return true;
     }
     std::shared_ptr<const void> owner(const FakeView &view, uint32_t surface) const {
-      return view.vertices.at(surface);
+      return view.geometry->positions.at(surface);
     }
     static uint64_t shellAddress(const FakeView &view, uint32_t surface, bool &eligible) {
       eligible = surface < view.geometry->shells.size();
@@ -946,9 +949,9 @@ namespace {
       require(index >= 3 && index < 5, "Wound records: a record outside the records");
       const auto &record = t.surface(index);
       const bool rigid = surface.material[0] & scene::MaterialDecode::gradientMap;
-      // An unskinned surface's bind pose is its vertices; a skinned one's
+      // An unskinned surface's bind pose is its positions; a skinned one's
       // what its view uploaded (the stand-in views have none).
-      require(record.previousVertices == (rigid ? surface.vertices : 0), "Wound records: bind pose");
+      require(record.previousVertices == (rigid ? surface.positions : 0), "Wound records: bind pose");
       require(record.tint[0] == .5f && record.tint[3] == -.5f && record.uv[1] == .25f && record.uv[3] == -.5f &&
                   record.factor[2] == 2 && record.factor[3] == -6 && record.film[2] == 2 && record.film[3] == -2,
               "Wound records: ellipsoid rows");

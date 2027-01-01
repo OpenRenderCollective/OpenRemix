@@ -114,6 +114,8 @@ namespace remix {
         else
           ++it;
       }
+      // (Their attributes go with the views: retireView hands over both.)
+      std::erase_if(attributeCache, [](const auto &entry) { return entry.second.expired(); });
     }
     // Release empty arena blocks after the last-use fence; retain one for reuse.
     for (auto it = arenas.begin(); it != arenas.end() && arenas.size() > 1;) {
@@ -133,15 +135,16 @@ namespace remix {
       return;
     const VkDeviceSize alignment =
         std::max<VkDeviceSize>(asProperties.minAccelerationStructureScratchOffsetAlignment, 256);
-    VkDeviceSize scratchBytes = 0;
+    std::vector<VkDeviceSize> sizes;
     for (const auto *micromap : pending)
-      scratchBytes += align(micromap->sizes.buildScratchSize, alignment);
+      sizes.push_back(align(micromap->sizes.buildScratchSize, alignment));
+    const auto [batches, scratchBytes] = trace::scratchBatches(sizes);
     if (!micromapScratch || micromapScratch->size < scratchBytes + alignment) {
       if (micromapScratch)
         retiredBuffers.push_back(std::move(micromapScratch)); // Earlier frames' builds may still use it.
       micromapScratch = buffer(scratchBytes + alignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     }
-    VkDeviceAddress address = align(micromapScratch->address, alignment);
+    const VkDeviceAddress scratchStart = align(micromapScratch->address, alignment);
     std::vector<VkMicromapBuildInfoEXT> builds;
     for (auto *micromap : pending) {
       builds.push_back({.sType = VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT,
@@ -152,11 +155,13 @@ namespace remix {
                         .usageCountsCount = uint32_t(micromap->usage.size()),
                         .pUsageCounts = micromap->usage.data(),
                         .data = {.deviceAddress = micromap->data},
-                        .scratchData = {.deviceAddress = address},
+                        .scratchData = {.deviceAddress = scratchStart + batches[builds.size()].offset},
                         .triangleArray = {.deviceAddress = micromap->triangles},
                         .triangleArrayStride = sizeof(scene::OpacityMicromap::Triangle)});
-      address += align(micromap->sizes.buildScratchSize, alignment);
       micromap->pending = false;
+      // Read by this build only. A deforming mesh's stays built; its memory
+      // was a second copy of the micromap for as long as the mesh was there.
+      retiredBuffers.push_back(std::move(micromap->input));
     }
     // Inputs uploaded this frame and scratch reused from earlier builds; then
     // the micromaps are read by the BLAS builds.
@@ -171,10 +176,14 @@ namespace remix {
           .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &barrier};
       pipelineBarrier2(command, &dependency);
     };
-    memoryBarrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-                  VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT,
-                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-    cmdBuildMicromaps(command, uint32_t(builds.size()), builds.data());
+    for (size_t first = 0, next; first < builds.size(); first = next) {
+      for (next = first + 1; next < builds.size() && batches[next].offset;)
+        ++next;
+      memoryBarrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT,
+                    VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+      cmdBuildMicromaps(command, uint32_t(next - first), builds.data() + first);
+    }
     memoryBarrier(VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT, VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT,
                   VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_MICROMAP_READ_BIT_EXT);
   }
@@ -183,7 +192,6 @@ namespace remix {
     ScopedMilliseconds time{performance.accelerationMilliseconds};
     ScopedMilliseconds whole{trace::g_accelNow.bottom};
     std::vector<std::shared_ptr<Geometry>> work;
-    VkDeviceSize scratchBytes = 0;
     for (auto &[key, view] : meshes)
       if (view.geometry->pending) {
         // Geometry can be shared by multiple material variants.
@@ -211,13 +219,16 @@ namespace remix {
       trace::g_accelNow.bottomBuilds += uint32_t(work.size());
       return;
     }
+    std::vector<VkDeviceSize> sizes;
     for (const auto &geometry : work)
-      scratchBytes += align(geometry->update ? geometry->sizes.updateScratchSize : geometry->sizes.buildScratchSize,
-                            asProperties.minAccelerationStructureScratchOffsetAlignment);
+      sizes.push_back(align(geometry->update ? geometry->sizes.updateScratchSize : geometry->sizes.buildScratchSize,
+                            asProperties.minAccelerationStructureScratchOffsetAlignment));
+    const auto [batches, scratchBytes] = trace::scratchBatches(sizes);
     if (!scratch || scratch->size < scratchBytes + asProperties.minAccelerationStructureScratchOffsetAlignment)
       scratch = buffer(scratchBytes + asProperties.minAccelerationStructureScratchOffsetAlignment,
                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    VkDeviceAddress address = align(scratch->address, asProperties.minAccelerationStructureScratchOffsetAlignment);
+    const VkDeviceAddress scratchStart =
+        align(scratch->address, asProperties.minAccelerationStructureScratchOffsetAlignment);
     buildMicromaps(command, work);
     std::vector<VkAccelerationStructureBuildGeometryInfoKHR> builds;
     std::vector<const VkAccelerationStructureBuildRangeInfoKHR *> ranges;
@@ -231,10 +242,8 @@ namespace remix {
                         .dstAccelerationStructure = g->accel->handle,
                         .geometryCount = uint32_t(g->geometries.size()),
                         .pGeometries = g->geometries.data(),
-                        .scratchData = {.deviceAddress = address}});
+                        .scratchData = {.deviceAddress = scratchStart + batches[builds.size()].offset}});
       ranges.push_back(g->ranges.data());
-      address += align(g->update ? g->sizes.updateScratchSize : g->sizes.buildScratchSize,
-                       asProperties.minAccelerationStructureScratchOffsetAlignment);
       uint64_t triangles = 0;
       for (const auto &range : g->ranges)
         triangles += range.primitiveCount;
@@ -253,7 +262,13 @@ namespace remix {
     trace::g_accelNow.bottomBuilds += uint32_t(builds.size());
     {
       ScopedMilliseconds record{trace::g_accelNow.record};
-      buildAs(command, uint32_t(builds.size()), builds.data(), ranges.data());
+      for (size_t first = 0, next; first < builds.size(); first = next) {
+        for (next = first + 1; next < builds.size() && batches[next].offset;)
+          ++next;
+        if (first) // The scratch again.
+          barrier(command, buildStage, asRead | asWrite, buildStage, asRead | asWrite);
+        buildAs(command, uint32_t(next - first), builds.data() + first, ranges.data() + first);
+      }
     }
     barrier(command, buildStage, asWrite, buildStage, asRead);
     if (!compactPending.empty()) {

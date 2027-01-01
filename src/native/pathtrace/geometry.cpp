@@ -31,6 +31,9 @@ namespace remix {
     uint64_t chainFingerprint(uint64_t contentHash, uint64_t seed = 1469598103934665603ull) {
       return scene::hashBytes(&contentHash, sizeof(contentHash), seed);
     }
+    TraceVertex packVertex(const scene::Vertex &vertex) {
+      return {{vertex.uv[0], vertex.uv[1]}, packNormal(vertex.normal), packColor(vertex.color)};
+    }
     // A view's opacity: its partitions' keys, each followed by its micromap's
     // hash (or zero), so views and BLAS inputs never share a stale micromap.
     std::string opacityIdentity(const OpacityPartition *const *partitions, size_t count) {
@@ -192,14 +195,12 @@ namespace remix {
     counts.reserve(surfaceCount);
     vertexCounts.reserve(surfaceCount);
     float low[3] = {INFINITY, INFINITY, INFINITY}, high[3] = {-INFINITY, -INFINITY, -INFINITY};
-    // Every byte is hashed once: per-surface positions, attributes (texture
-    // coordinates and colors) and normals here, and the remaining content
+    // Every byte is hashed once: per-surface positions and attributes here, and the remaining content
     // (counts, indices, partitions, opacity) as the topology below. The
     // content and shading hashes combine those parts.
     data.positionHashes.clear();
     data.attributeHashes.clear();
-    data.normalHashes.clear();
-    auto &attributes = data.attributeScratch, &normals = data.normalScratch;
+    data.attributeSeconds.clear();
     for (const auto &surface : draw.mesh->surfaces) {
       uint32_t count[3] = {uint32_t(surface->vertices.size()), uint32_t(surface->indices.size()),
                            partitions[surfaceIndex]->key[0] == 2 ? 2u : 1u};
@@ -211,8 +212,6 @@ namespace remix {
       const size_t positions = content.size();
       content.resize(positions + surface->vertices.size() * 12);
       auto *position = content.data() + positions;
-      attributes.resize(surface->vertices.size() * 6);
-      normals.resize(surface->vertices.size() * 3);
       for (size_t i = 0; i < surface->vertices.size(); ++i) {
         auto vertex = surface->vertices[i];
         if (surface->bonesPerVertex) {
@@ -246,23 +245,18 @@ namespace remix {
           high[r] = std::max(high[r], vertex.position[r]);
         }
         auto &out = vertices[i];
-        std::copy_n(vertex.position, 3, out.position);
-        std::copy_n(vertex.uv, 2, out.uv);
-        std::copy_n(vertex.color, 4, out.color);
-        // Reuse the existing shading-vertex padding, preserving its 48-byte
-        // stride and the position-only BLAS input size.
-        out.position[3] = vertex.normal[0];
-        out.uv[2] = vertex.normal[1];
-        out.uv[3] = vertex.normal[2];
-        std::copy_n(vertex.uv, 2, attributes.data() + i * 6);
-        std::copy_n(vertex.color, 4, attributes.data() + i * 6 + 2);
-        std::copy_n(vertex.normal, 3, normals.data() + i * 3);
+        out = packVertex(vertex);
       }
       data.positionHashes.push_back(scene::fastHash(position, surface->vertices.size() * 12));
-      data.attributeHashes.push_back(scene::fastHash(attributes.data(), attributes.size() * sizeof(float)));
-      data.normalHashes.push_back(scene::fastHash(normals.data(), normals.size() * sizeof(float)));
-      indexOffsets.push_back(content.size());
-      append(surface->indices.data(), surface->indices.size() * 4);
+      data.attributeHashes.push_back(scene::fastHash(vertices.data(), vertices.size() * sizeof(TraceVertex)));
+      if (!conversion.deform)
+        data.attributeSeconds.push_back(
+            scene::fastHash(vertices.data(), vertices.size() * sizeof(TraceVertex), AttributeKey::second));
+      // The software structures' builder reads 32-bit corners.
+      const bool narrow = !conversion.software && narrowIndices(surface->vertices.size());
+      IndexList corners(content, narrow);
+      corners.add(surface->indices.data(), surface->indices.size());
+      indexOffsets.push_back(corners.finish());
       const auto &partition = *partitions[surfaceIndex];
       // The surface's micromap joins the BLAS's (one per BLAS): its triangles
       // and data follow the earlier surfaces', and each non-opaque group gets
@@ -299,16 +293,19 @@ namespace remix {
         // AS/shading indices share the partition order. Raster indices, vertex
         // correspondence and emitter/debug identities retain their original order.
         for (bool solid : {true, false}) {
-          GeometryGroup group{uint32_t(surfaceIndex), 0, content.size(), 0, solid};
+          GeometryGroup group{uint32_t(surfaceIndex), 0, 0, 0, solid};
+          IndexList list(content, narrow);
           for (uint32_t triangle = 0; triangle < partition.triangles; ++triangle)
             if (partition.opaque(triangle) == solid) {
-              append(surface->indices.data() + triangle * 3, 12);
+              list.add(surface->indices.data() + size_t(triangle) * 3, 3);
               ++group.count;
             }
-          group.triangleMap = content.size();
+          group.indices = list.finish();
+          IndexList map(content, narrowIndices(partition.triangles));
           for (uint32_t triangle = 0; triangle < partition.triangles; ++triangle)
             if (partition.opaque(triangle) == solid)
-              append(&triangle, sizeof(triangle));
+              map.add(&triangle, 1);
+          group.triangleMap = map.finish();
           appendMicromap(group);
           counts.push_back(group.count);
           groups.push_back(group);
@@ -328,7 +325,7 @@ namespace remix {
     std::copy_n(low, 3, data.low);
     std::copy_n(high, 3, data.high);
     // Delta-upload keys: every content byte except positions (counts, indices,
-    // partition order, opacity), and each surface's attributes and normals.
+    // partition order, opacity), and each surface's attributes.
     uint64_t topology = 0;
     size_t at = 0;
     for (size_t i = 0; i < vertexOffsets.size(); ++i) {
@@ -341,9 +338,7 @@ namespace remix {
     data.shadingHashes.clear();
     for (size_t i = 0; i < shading.size(); ++i) {
       data.contentHash = chainFingerprint(data.positionHashes[i], data.contentHash);
-      // TraceVertex holds exactly position, normal, texture coordinates and color.
-      data.shadingHashes.push_back(
-          chainFingerprint(data.normalHashes[i], chainFingerprint(data.attributeHashes[i], data.positionHashes[i])));
+      data.shadingHashes.push_back(chainFingerprint(data.attributeHashes[i], data.positionHashes[i]));
     }
     if (conversion.software) {
       // The BLAS, from the positions and indices a hardware build is given.
@@ -370,61 +365,17 @@ namespace remix {
     }
   }
 
-  void PathTracer::Gpu::createAssemblePipeline() {
-    if (!assembleLayout) {
-      const VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AssembleJob)};
-      const VkPipelineLayoutCreateInfo info = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-                                               .pushConstantRangeCount = 1,
-                                               .pPushConstantRanges = &range};
-      if (pipeline::createPipelineLayout(device, &info, nullptr, &assembleLayout) != VK_SUCCESS) {
-        assembleFailed = true;
-        return;
-      }
-    }
-    const auto code = trace::shader(trace::Stage::vertexAssemble);
-    const VkShaderModuleCreateInfo moduleInfo = {
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = code.bytes, .pCode = code.code};
-    VkShaderModule module{};
-    if (pipeline::createShaderModule(device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
-      assembleFailed = true;
+  void PathTracer::Gpu::recordSkinning(VkCommandBuffer command) {
+    if (skinJobs.empty())
       return;
-    }
-    const VkComputePipelineCreateInfo info = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-                                              .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                                                        .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                                                        .module = module,
-                                                        .pName = "main"},
-                                              .layout = assembleLayout};
-    const auto result = pipeline::createComputePipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &assemble);
-    pipeline::destroyShaderModule(device, module, nullptr);
-    // Off the compiler worker a new pipeline is not ready yet: full uploads until it is.
-    if (result != VK_SUCCESS) {
-      assemble = VK_NULL_HANDLE;
-      assembleFailed = result != VK_NOT_READY;
-    }
-  }
-
-  void PathTracer::Gpu::recordAssemble(VkCommandBuffer command) {
-    if (assembleJobs.empty() && skinJobs.empty())
-      return;
-    // Positions (and the inputs skinning writes over) were copied this frame.
+    // The inputs skinning writes over were copied this frame.
     barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    if (!assembleJobs.empty()) {
-      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, assemble);
-      for (const auto &job : assembleJobs) {
-        vkCmdPushConstants(command, assembleLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(job), &job);
-        vkCmdDispatch(command, (job.count + 63) / 64, 1, 1);
-      }
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, skin);
+    for (const auto &job : skinJobs) {
+      vkCmdPushConstants(command, skinLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(job), &job);
+      vkCmdDispatch(command, (job.count + 63) / 64, 1, 1);
     }
-    if (!skinJobs.empty()) {
-      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, skin);
-      for (const auto &job : skinJobs) {
-        vkCmdPushConstants(command, skinLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(job), &job);
-        vkCmdDispatch(command, (job.count + 63) / 64, 1, 1);
-      }
-    }
-    assembleJobs.clear();
     skinJobs.clear();
   }
 
@@ -557,22 +508,19 @@ namespace remix {
     view.skinWeights.clear();
     view.skinIndices.clear();
     view.skinBonesPerVertex.clear();
-    std::vector<TraceVertex> bind;
+    std::vector<char> bind;
     for (const auto &surface : draw.mesh->surfaces) {
-      // The bind pose as convertMesh lays out an unskinned vertex.
-      bind.resize(surface->vertices.size());
-      for (size_t i = 0; i < bind.size(); ++i) {
+      // The bind pose: positions, then the attributes at a multiple of 16
+      // (vertex-skin.comp).
+      const size_t count = surface->vertices.size(), attributes = (count * 12 + 15) & ~size_t(15);
+      bind.assign(attributes + count * sizeof(TraceVertex), 0);
+      for (size_t i = 0; i < count; ++i) {
         const auto &vertex = surface->vertices[i];
-        auto &out = bind[i];
-        std::copy_n(vertex.position, 3, out.position);
-        out.position[3] = vertex.normal[0];
-        std::copy_n(vertex.uv, 2, out.uv);
-        out.uv[2] = vertex.normal[1];
-        out.uv[3] = vertex.normal[2];
-        std::copy_n(vertex.color, 4, out.color);
+        const TraceVertex packed = packVertex(vertex);
+        std::memcpy(bind.data() + i * 12, vertex.position, 12);
+        std::memcpy(bind.data() + attributes + i * sizeof(packed), &packed, sizeof(packed));
       }
-      view.skinSource.push_back(
-          upload(command, bind.data(), bind.size() * sizeof(TraceVertex), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+      view.skinSource.push_back(upload(command, bind.data(), bind.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
       if (surface->bonesPerVertex) {
         view.skinWeights.push_back(upload(command, surface->weights.data(), surface->weights.size() * sizeof(float),
                                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
@@ -602,14 +550,15 @@ namespace remix {
     constexpr VkBufferUsageFlags meshInput =
         inputUsage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     std::shared_ptr<Buffer> previousInput = std::move(g.input);
-    g.input = buffer(view.skinInputBytes, meshInput | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, true);
+    g.setInput(buffer(view.skinInputBytes, meshInput | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, true),
+               view.skinOffsets);
     const VkBufferCopy all = {.size = view.skinInputBytes};
     vkCmdCopyBuffer(command, previousInput->handle, g.input->handle, 1, &all);
     retiredBuffers.push_back(std::move(previousInput));
     for (size_t j = 0; j < g.geometries.size() && j < g.groups.size(); ++j) {
       auto &triangles = g.geometries[j].geometry.triangles;
       triangles.vertexData.deviceAddress = g.input->address + view.skinOffsets[g.groups[j].surface];
-      triangles.indexData.deviceAddress = g.input->address + g.groups[j].indices;
+      triangles.indexData.deviceAddress = g.input->address + listOffset(g.groups[j].indices);
     }
     // The micromap indices moved with the rest of the input (same micromap).
     for (size_t j = 0, k = 0; j < g.groups.size() && k < g.micromapGeometries.size(); ++j)
@@ -621,7 +570,9 @@ namespace remix {
     g.pending = true;
     ++g.revision;
     g.fingerprint = chainFingerprint(bonesHash, g.topologyHash);
-    // New shading buffers: the previous ones feed motion vectors.
+    // New attributes: the normals turned. (A later CPU conversion compares
+    // with none of these: their hashes are not known.)
+    view.attributeHashes.clear();
     for (auto &vertices : view.vertices)
       retiredBuffers.push_back(std::move(vertices));
     view.vertices.clear();
@@ -706,18 +657,13 @@ namespace remix {
     const auto &low = data.low, &high = data.high;
     const bool deform = conversion.deform, skinned = conversion.skinned, streaming = conversion.streaming;
     // Delta upload: an update of a deforming view that keeps every content byte
-    // except positions, and each surface's texture coordinates and colors, sends
-    // only positions and normals. Its buffers are still new (previous versions
-    // feed motion vectors); the rest is copied on the GPU.
-    constexpr uint32_t assembleLimit = 65535u * 64u; // One dispatch per surface.
+    // except positions sends only those. Its input is still a new buffer (the
+    // previous positions feed motion vectors); the rest is copied on the GPU.
     // REMIX_DELTA_UPLOADS=0 always uploads in full (comparison and diagnosis).
     static const bool deltaUploads = [] {
       const char *value = std::getenv("REMIX_DELTA_UPLOADS");
       return !value || std::strcmp(value, "0") != 0;
     }();
-    if (deform && !assemble && !assembleFailed)
-      createAssemblePipeline();
-    bool delta = false;
     if (!deform) {
       auto found = geometryCache.find(content);
       if (found != geometryCache.end())
@@ -771,13 +717,11 @@ namespace remix {
       g.diagonal = std::hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]);
       constexpr VkBufferUsageFlags meshInput =
           inputUsage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-      delta = deltaUploads && assemble && deform && g.input && g.topologyHash == data.topologyHash &&
-              view.attributeHashes == data.attributeHashes && view.vertices.size() == data.shading.size() &&
-              std::all_of(data.vertexCounts.begin(), data.vertexCounts.end(),
-                          [](uint32_t count) { return count <= assembleLimit; });
+      const bool delta = deltaUploads && deform && g.input && g.topologyHash == data.topologyHash;
       std::shared_ptr<Buffer> previousInput = std::move(g.input);
       if (delta) {
-        g.input = buffer(content.size(), meshInput | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, true);
+        g.setInput(buffer(content.size(), meshInput | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, true),
+                   data.vertexOffsets);
         std::vector<VkBufferCopy> kept;
         VkDeviceSize at = 0;
         for (size_t i = 0; i < data.vertexOffsets.size(); ++i) {
@@ -799,7 +743,7 @@ namespace remix {
           vkCmdCopyBuffer(command, staging.buffer->handle, g.input->handle, 1, &positions);
         }
       } else
-        g.input = upload(command, content.data(), content.size(), meshInput);
+        g.setInput(upload(command, content.data(), content.size(), meshInput, !deform), data.vertexOffsets);
       if (previousInput)
         retiredBuffers.push_back(std::move(previousInput));
       g.topologyHash = data.topologyHash;
@@ -827,8 +771,9 @@ namespace remix {
                                        .vertexData = {.deviceAddress = g.input->address + data.vertexOffsets[i]},
                                        .vertexStride = 12,
                                        .maxVertex = data.vertexCounts[i] - 1,
-                                       .indexType = VK_INDEX_TYPE_UINT32,
-                                       .indexData = {.deviceAddress = g.input->address + group.indices}};
+                                       .indexType =
+                                           listNarrow(group.indices) ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32,
+                                       .indexData = {.deviceAddress = g.input->address + listOffset(group.indices)}};
         if (g.micromap && group.micromapIndices) {
           auto &usage = g.micromapUsage.emplace_back();
           for (uint32_t level = 0; level < group.micromapUsage.size(); ++level)
@@ -874,7 +819,6 @@ namespace remix {
       if (!deform)
         geometryCache[content] = view.geometry;
     }
-    // Previous shading buffers stay alive until this slot's fence: delta jobs read them.
     auto previousVertices = std::move(view.vertices);
     view.vertices.clear();
     view.fingerprint = view.geometry->fingerprint;
@@ -884,53 +828,35 @@ namespace remix {
         view.contentDigest =
             scene::hashBytes(vertices.data(), vertices.size() * sizeof(TraceVertex), view.contentDigest);
     }
-    std::vector<float> normals;
     for (size_t i = 0; i < data.shading.size(); ++i) {
       const auto &vertices = data.shading[i];
       view.fingerprint = chainFingerprint(data.shadingHashes[i], view.fingerprint);
-      if (!delta || vertices.empty()) {
-        view.vertices.push_back(upload(command, vertices.data(), vertices.size() * sizeof(TraceVertex),
-                                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+      // Deformations that keep their normals (CPU wind displacement) keep the
+      // whole buffer: nothing in it says where the vertex is.
+      const bool same = i < previousVertices.size() && i < view.attributeHashes.size() && !vertices.empty() &&
+                        view.attributeHashes[i] == data.attributeHashes[i];
+      if (same) {
+        view.vertices.push_back(std::move(previousVertices[i]));
         continue;
       }
-      auto target = buffer(vertices.size() * sizeof(TraceVertex), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, true);
-      // Deformations that keep their normals (e.g. CPU wind displacement) send
-      // positions only; assembly keeps the previous version's normals.
-      if (i < view.normalHashes.size() && view.normalHashes[i] == data.normalHashes[i]) {
-        assembleJobs.push_back({.positions = view.geometry->input->address + data.vertexOffsets[i],
-                                .previous = previousVertices[i]->address,
-                                .target = target->address,
-                                .count = uint32_t(vertices.size())});
-        view.vertices.push_back(std::move(target));
+      const size_t size = vertices.size() * sizeof(TraceVertex);
+      const auto send = [&]() -> std::shared_ptr<Buffer> {
+        return upload(command, vertices.data(), size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, !deform);
+      };
+      if (deform) {
+        view.vertices.push_back(send());
         continue;
       }
-      // Normals live in the shading vertex padding (convertMesh).
-      normals.resize(vertices.size() * 3);
-      for (size_t v = 0; v < vertices.size(); ++v) {
-        normals[v * 3] = vertices[v].position[3];
-        normals[v * 3 + 1] = vertices[v].uv[2];
-        normals[v * 3 + 2] = vertices[v].uv[3];
-      }
-      // Copied into device memory like the positions: the assembly shader then
-      // reads them locally instead of across the host link.
-      const VkDeviceSize bytes = normals.size() * sizeof(float);
-      const VkDeviceSize offset = stage(normals.data(), size_t(bytes));
-      std::shared_ptr<Buffer> uploaded =
-          buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, true);
-      const VkBufferCopy copy = {.srcOffset = offset, .size = bytes};
-      vkCmdCopyBuffer(command, staging.buffer->handle, uploaded->handle, 1, &copy);
-      assembleJobs.push_back({.positions = view.geometry->input->address + data.vertexOffsets[i],
-                              .normals = uploaded->address,
-                              .previous = previousVertices[i]->address,
-                              .target = target->address,
-                              .count = uint32_t(vertices.size())});
-      view.vertices.push_back(std::move(target));
-      retiredBuffers.push_back(std::move(uploaded)); // Read by this frame's assembly.
+      auto &cached = attributeCache[AttributeKey{data.attributeHashes[i], data.attributeSeconds.at(i), size}];
+      auto attributes = cached.lock();
+      if (!attributes)
+        cached = attributes = send();
+      view.vertices.push_back(std::move(attributes));
     }
     for (auto &vertices : previousVertices)
-      retiredBuffers.push_back(std::move(vertices));
+      if (vertices)
+        retiredBuffers.push_back(std::move(vertices));
     view.attributeHashes = data.attributeHashes;
-    view.normalHashes = data.normalHashes;
     if (conversion.previousGeometry)
       retiredGeometry.push_back(std::move(conversion.previousGeometry));
     // Its bind pose, so the next frames skin on the GPU. Only once the same

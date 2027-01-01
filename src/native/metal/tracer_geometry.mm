@@ -178,13 +178,10 @@ namespace remix::metal {
           low[r] = std::min(low[r], vertex.position[r]);
           high[r] = std::max(high[r], vertex.position[r]);
         }
-        auto &out = vertices[i];
-        std::copy_n(vertex.position, 3, out.position);
-        std::copy_n(vertex.uv, 2, out.uv);
-        std::copy_n(vertex.color, 4, out.color);
-        out.position[3] = vertex.normal[0];
-        out.uv[2] = vertex.normal[1];
-        out.uv[3] = vertex.normal[2];
+        // The Vulkan tracer's layout; index lists keep 32-bit entries here.
+        vertices[i] = {{vertex.uv[0], vertex.uv[1]},
+                       remix::trace::detail::packNormal(vertex.normal),
+                       remix::trace::detail::packColor(vertex.color)};
       }
       indexOffsets.push_back(content.size());
       append(surface->indices.data(), surface->indices.size() * 4);
@@ -250,6 +247,8 @@ namespace remix::metal {
       ++g.revision;
       g.diagonal = std::hypot(data.high[0] - data.low[0], data.high[1] - data.low[1], data.high[2] - data.low[2]);
       g.input = buffer(content.data(), content.size());
+      for (const size_t offset : data.vertexOffsets)
+        g.positions.push_back(std::make_shared<PositionRange>(PositionRange{g.input->address + offset, g.input}));
       g.accel = std::make_shared<Accel>();
       g.accel->address = nextAccel++;
       accels[g.accel->address] = g.accel;

@@ -26,10 +26,10 @@ float causticTint(Surface s,uint triangle,vec2 bary,float depth) {
   float focusDepth=unpackHalf2x16(uint(frame.caustics>>16)&0xffffu).x;
   if(strength<=0||s.pbrTextures.z==0)return 1;
   uint base=triangle*3;
-  Vertex a=s.vertices.v[s.indices.i[base]],b=s.vertices.v[s.indices.i[base+1]],c=s.vertices.v[s.indices.i[base+2]];
-  vec2 uv=a.uv.xy*(1-bary.x-bary.y)+b.uv.xy*bary.x+c.uv.xy*bary.y;
-  vec2 du1=b.uv.xy-a.uv.xy,du2=c.uv.xy-a.uv.xy;
-  float uvArea=abs(du1.x*du2.y-du1.y*du2.x),area=length(cross(b.position.xyz-a.position.xyz,c.position.xyz-a.position.xyz));
+  Vertex a=cornerVertex(s,base),b=cornerVertex(s,base+1),c=cornerVertex(s,base+2);
+  vec2 uv=a.uv*(1-bary.x-bary.y)+b.uv*bary.x+c.uv*bary.y;
+  vec2 du1=b.uv-a.uv,du2=c.uv-a.uv;
+  float uvArea=abs(du1.x*du2.y-du1.y*du2.x),area=length(cross(b.position-a.position,c.position-a.position));
   if(uvArea<=1e-12||area<=1e-12)return 1;
   // One texel of the map, in mesh UVs.
   vec2 texel=1/(vec2(textureSize(textures[nonuniformEXT(s.pbrTextures.z-1)],0))*max(abs(s.uv.xy),vec2(1e-6)));
@@ -80,7 +80,7 @@ void queryVisibility(accelerationStructureEXT scene,vec3 origin,vec3 direction,i
   vec2 bary=rayQueryGetIntersectionBarycentricsEXT(query,true);
   vec4 color=albedo(s,tri/3,bary);
   if(!blendedAtAlpha(s,color.a)){hit.blocked=true;return;}
-  vec3 a=s.vertices.v[s.indices.i[tri]].position.xyz,b=s.vertices.v[s.indices.i[tri+1]].position.xyz,c=s.vertices.v[s.indices.i[tri+2]].position.xyz;
+  vec3 a=cornerPosition(s,tri),b=cornerPosition(s,tri+1),c=cornerPosition(s,tri+2);
   mat4x3 model=rayQueryGetIntersectionObjectToWorldEXT(query,true);
   hit.p=model*vec4(a+bary.x*(b-a)+bary.y*(c-a),1);
   hit.n=normalize(cross(model*vec4(b-a,0),model*vec4(c-a,0)));
@@ -138,7 +138,7 @@ bool firstBlocker(accelerationStructureEXT scene,vec3 origin,vec3 direction,floa
     float t=rayQueryGetIntersectionTEXT(query,false);
     if(t>sheet.t)continue;
     uint tri=primitive*3;
-    vec3 a=s.vertices.v[s.indices.i[tri]].position.xyz,b=s.vertices.v[s.indices.i[tri+1]].position.xyz,c=s.vertices.v[s.indices.i[tri+2]].position.xyz;
+    vec3 a=cornerPosition(s,tri),b=cornerPosition(s,tri+1),c=cornerPosition(s,tri+2);
     mat4x3 model=rayQueryGetIntersectionObjectToWorldEXT(query,false);
     sheet.t=t;sheet.surface=index;sheet.primitive=primitive;sheet.bary=bary;
     sheet.p=model*vec4(a+bary.x*(b-a)+bary.y*(c-a),1);

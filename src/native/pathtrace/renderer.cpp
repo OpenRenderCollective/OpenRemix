@@ -672,8 +672,6 @@ namespace remix {
           .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = codes[i].bytes, .pCode = codes[i].code};
       check(pipeline::createShaderModule(device, &info, nullptr, &g.shaders[i]));
     }
-    // Small, and needed by the first deforming update (else full uploads until ready).
-    g.createAssemblePipeline();
     uint32_t count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);

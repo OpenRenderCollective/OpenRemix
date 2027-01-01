@@ -8,6 +8,8 @@
 #include "pathtrace/software_bvh.h"
 #include <unordered_map>
 #include "pathtrace/tlas_policy.h"
+#include "pathtrace/geometry_memory.h"
+#include "pathtrace/vertex_packing.h"
 #include "pathtrace/volume_policy.h"
 #include "scene/portals.h"
 #include "platform/gpu_timers.h"
@@ -151,13 +153,13 @@ namespace remix::trace::detail {
         arena->release(offset, size);
     }
   };
-  struct TraceVertex {
-    float position[4] = {};
-    float uv[4] = {};
-    float color[4] = {};
+  // A surface's positions within its geometry's input (vertex_packing.h),
+  // which stays alive with it: the next frame's motion reads last frame's.
+  struct PositionRange {
+    uint64_t address = 0;
+    std::shared_ptr<Buffer> input;
   };
-  // TraceSurface: pathtrace/frame_tables.h.
-  static_assert(sizeof(TraceVertex) == 48);
+  // TraceVertex: pathtrace/vertex_packing.h. TraceSurface: pathtrace/frame_tables.h.
   struct alignas(16) Frame {
     Matrix inverseCamera, camera;
     float eye[4] = {}, direction[4] = {}, radiance[4] = {}; // radiance w: the sun's volumetric scale
@@ -419,6 +421,7 @@ namespace remix {
     using Arena = trace::detail::Arena;
     using Accel = trace::detail::Accel;
     using Micromap = trace::detail::Micromap;
+    using PositionRange = trace::detail::PositionRange;
     using TraceVertex = trace::detail::TraceVertex;
     using TraceSurface = trace::detail::TraceSurface;
     using Frame = trace::detail::Frame;
@@ -481,6 +484,12 @@ namespace remix {
     // consumer, 48 bytes a pixel, then the listed launch's arguments and
     // pixels (pathtrace.comp PrimaryLocals).
     std::unique_ptr<Buffer> primaryLocal;
+    // Those two are written and read within a frame while nothing needs the
+    // wavefront paths' records: the queue before the paths' first round, the
+    // primary results between it and the sheets' (rendering.cpp). They lie in
+    // those records where they fit; `own` is allocated only without them.
+    // After configureIndirect. The user's first write waits for the round before.
+    Buffer &frameScratch(std::unique_ptr<Buffer> &own, VkDeviceSize bytes);
     VkPipeline compute = VK_NULL_HANDLE, composite[2] = {};
     VkPipeline splitDirectCompute = VK_NULL_HANDLE;
     struct IndirectPass {
@@ -867,7 +876,7 @@ namespace remix {
     std::string postFailure;
     remixapi_DenoisingCapabilitiesEXT postCapabilities{};
     scene::TemporalHistory history;
-    using VertexHistory = scene::TemporalTable<std::shared_ptr<Buffer>>;
+    using VertexHistory = scene::TemporalTable<std::shared_ptr<PositionRange>>;
     VertexHistory previousVertices, pendingVertices, retiredPreviousVertices;
     scene::Matrix previousCamera{}, pendingCamera{}, previousView{}, previousProjection{}, pendingProjection{};
     float previousJitter[2] = {};
@@ -1098,7 +1107,7 @@ namespace remix {
     std::vector<std::shared_ptr<Accel>> retired;
     struct GeometryGroup {
       uint32_t surface = 0, count = 0;
-      VkDeviceSize indices = 0, triangleMap = 0;
+      VkDeviceSize indices = 0, triangleMap = 0; // vertex_packing.h index lists
       bool opaque = false;
       // Opacity micromap: the content offset of this group's micromap index
       // per triangle (0: none), and its stored triangles per subdivision level.
@@ -1106,7 +1115,15 @@ namespace remix {
       std::array<uint32_t, scene::OpacityMicromap::maxLevel + 1> micromapUsage{};
     };
     struct Geometry {
-      std::unique_ptr<Buffer> input;
+      std::shared_ptr<Buffer> input;
+      std::vector<std::shared_ptr<PositionRange>> positions; // per surface, in input
+      // Another input: its surfaces' positions at these offsets.
+      void setInput(std::shared_ptr<Buffer> buffer, const std::vector<VkDeviceSize> &vertexOffsets) {
+        input = std::move(buffer);
+        positions.clear();
+        for (const auto offset : vertexOffsets)
+          positions.push_back(std::make_shared<PositionRange>(PositionRange{input->address + offset, input}));
+      }
       std::vector<VkAccelerationStructureGeometryKHR> geometries;
       std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
       std::vector<uint32_t> counts;
@@ -1141,13 +1158,12 @@ namespace remix {
       std::vector<std::shared_ptr<Buffer>> vertices;
       std::vector<scene::Matrix> bones;
       std::vector<uint64_t> attributeHashes; // GeometryScratch::attributeHashes of vertices
-      std::vector<uint64_t> normalHashes;    // GeometryScratch::normalHashes of vertices
       // Software: a deforming view's BLAS tree, kept for refits (convertMesh).
       std::shared_ptr<trace::software::BottomBuilder> softwareBuilder;
       uint64_t fingerprint = 0, lastUse = 0;
       uint64_t contentDigest = 0; // REMIX_FRAME_DIGEST only: hash of the uploaded data.
-      // GPU skinning (commitSkin), per surface: the bind pose as shading
-      // vertices, blend weights and indices, uploaded at a CPU conversion of
+      // GPU skinning (commitSkin), per surface: the bind pose (its positions,
+      // then at a multiple of 16 bytes its attributes), blend weights and indices, uploaded at a CPU conversion of
       // skinMesh; where its positions sit in the BLAS input, and its size.
       std::weak_ptr<scene::Mesh> skinMesh;
       std::vector<std::shared_ptr<Buffer>> skinSource, skinWeights, skinIndices;
@@ -1164,15 +1180,14 @@ namespace remix {
       std::vector<uint32_t> counts, vertexCounts;
       std::vector<GeometryGroup> groups;
       // Hashes combine per-part hashes; each input byte is hashed once.
-      std::vector<uint64_t> shadingHashes;  // Per surface: positions, attributes and normals
+      std::vector<uint64_t> shadingHashes;  // Per surface: positions and attributes
       std::vector<uint64_t> positionHashes; // Per surface: scene::fastHash of BLAS positions
-      // Per surface: texture coordinates and colors. With topologyHash (every
-      // content byte except positions), they decide a delta upload.
+      // Per surface: the packed attributes. A deforming view uploads only those
+      // that changed.
       std::vector<uint64_t> attributeHashes;
-      // Per surface: normals. Unchanged normals are not uploaded by a delta.
-      std::vector<uint64_t> normalHashes;
-      uint64_t contentHash = 0;                           // topologyHash and positionHashes
-      std::vector<float> attributeScratch, normalScratch; // Per-surface gathers, reused
+      // The other half of their AttributeKey; only for geometry that never changes.
+      std::vector<uint64_t> attributeSeconds;
+      uint64_t contentHash = 0; // topologyHash and positionHashes
       uint64_t topologyHash = 0;
       float low[3] = {}, high[3] = {};
       // Every surface's opacity micromap, concatenated (micromapIndices refer
@@ -1190,9 +1205,8 @@ namespace remix {
                       (counts.capacity() + vertexCounts.capacity()) * sizeof(uint32_t) +
                       groups.capacity() * sizeof(GeometryGroup) +
                       (shadingHashes.capacity() + positionHashes.capacity() + attributeHashes.capacity() +
-                       normalHashes.capacity()) *
+                       attributeSeconds.capacity()) *
                           sizeof(uint64_t) +
-                      (attributeScratch.capacity() + normalScratch.capacity()) * sizeof(float) +
                       micromapData.capacity() + micromapTriangles.capacity() * sizeof(scene::OpacityMicromap::Triangle);
         for (const auto &vertices : shading)
           size += vertices.capacity() * sizeof(TraceVertex);
@@ -1291,20 +1305,34 @@ namespace remix {
       }
     };
     std::unordered_map<std::string, std::weak_ptr<Geometry>, ContentHash> geometryCache;
+    // Attributes of static surfaces by their content, as 128 bits of hash and
+    // the size. A mod's part is a mesh of its own for each material it is used
+    // with, so meshes of one geometry mostly have the same attributes too.
+    // Never written after their upload.
+    struct AttributeKey {
+      static constexpr uint64_t second = 0x9E3779B97F4A7C15ull; // the seed of `high`
+      uint64_t low, high;
+      size_t size;
+      bool operator==(const AttributeKey &) const = default;
+    };
+    struct AttributeHash {
+      size_t operator()(const AttributeKey &key) const { return size_t(key.low); }
+    };
+    std::unordered_map<AttributeKey, std::weak_ptr<Buffer>, AttributeHash> attributeCache;
     // Persistent static set ("rtx.native.scene.persistentStatic"): the units
     // (with their temporal history) and the frame tables that keep their
     // surface table entries across frames. The Env of the tables: the
     // tracer's mesh views.
     struct TableViews {
       using View = MeshView;
-      using VertexTable = scene::TemporalTable<std::shared_ptr<trace::detail::Buffer>>;
+      using VertexTable = scene::TemporalTable<std::shared_ptr<trace::detail::PositionRange>>;
       using Span = scene::TraceFrame::InstanceList::ConstSpan;
       PathTracer::Gpu *gpu = nullptr;
       VkCommandBuffer command = VK_NULL_HANDLE;
       void resolveViews(const std::vector<Span> &instances, std::vector<const MeshView *> &views);
       bool findViews(const std::vector<Span> &instances, std::vector<const MeshView *> &views);
       std::shared_ptr<const void> owner(const MeshView &view, uint32_t surface) const {
-        return view.vertices.at(surface);
+        return view.geometry->positions.at(surface);
       }
       // TraceSurface::shell (frame_tables.h shellFields): eligible once
       // requestShells sized the geometry's shells; the address once built.
@@ -1402,7 +1430,7 @@ namespace remix {
       std::vector<std::shared_ptr<Accel>> retired;
       std::vector<std::shared_ptr<Geometry>> compactPending, retiredGeometry;
       std::vector<std::shared_ptr<Buffer>> retiredBuffers;
-      scene::TemporalTable<std::shared_ptr<Buffer>> retiredVertices;
+      scene::TemporalTable<std::shared_ptr<PositionRange>> retiredVertices;
       std::vector<std::shared_ptr<const void>> retiredStates;
       uint64_t tableVersion = 0;
     } frames[gpuFrameCount];
@@ -1418,22 +1446,9 @@ namespace remix {
                         const std::vector<uint8_t> &dynamicGeometry, bool hasReceivers);
     void recordSharc(VkCommandBuffer command);
     void finishSharc(VkCommandBuffer command);
-    // Delta uploads (commitMesh): shading vertices assembled on the GPU from new
-    // positions and normals (0: the previous version's, unchanged) and the
-    // previous version's texture coordinates and colors. Jobs run after this frame's copies, before the BLAS builds.
-    struct AssembleJob {
-      VkDeviceAddress positions = 0, normals = 0, previous = 0, target = 0;
-      uint32_t count = 0, reserved = 0;
-    };
-    static_assert(sizeof(AssembleJob) == 40);
-    VkPipelineLayout assembleLayout = VK_NULL_HANDLE;
-    VkPipeline assemble = VK_NULL_HANDLE;
-    bool assembleFailed = false; // Creation failed: always upload in full.
-    std::vector<AssembleJob> assembleJobs;
-    void createAssemblePipeline();
-    void recordAssemble(VkCommandBuffer command);
     // GPU skinning (vertex-skin.comp): a skinned view's new BLAS positions and
-    // shading vertices from its uploaded bind pose and this frame's bones.
+    // attributes from its uploaded bind pose and this frame's bones. Jobs run
+    // after this frame's copies, before the BLAS builds.
     struct SkinJob {
       VkDeviceAddress source = 0, weights = 0, indices = 0, bones = 0, positions = 0, target = 0;
       uint32_t count = 0, bonesPerVertex = 0;
@@ -1444,6 +1459,7 @@ namespace remix {
     bool skinFailed = false; // Creation failed: skinned views convert on the CPU.
     std::vector<SkinJob> skinJobs;
     void createSkinPipeline();
+    void recordSkinning(VkCommandBuffer command);
     // A skinned view's frame on the GPU (MeshConversion::gpuSkin).
     void commitSkin(VkCommandBuffer command, MeshConversion &conversion);
     // After a CPU conversion of a skinned view: its bind pose for commitSkin.
@@ -1523,7 +1539,10 @@ namespace remix {
     // Writes consecutive parts; offset skips bytes the buffer already holds.
     void write(Buffer &buffer, std::initializer_list<std::pair<const void *, size_t>> parts, size_t offset = 0);
     void hostBuffer(std::unique_ptr<Buffer> &out, const void *data, size_t size, VkBufferUsageFlags usage);
-    std::unique_ptr<Buffer> upload(VkCommandBuffer command, const void *data, size_t size, VkBufferUsageFlags usage);
+    // lasting: kept for as long as a static mesh, so it takes only the bytes it needs; else
+    // its memory comes from and returns to the cache of page-sized idle buffers.
+    std::unique_ptr<Buffer> upload(VkCommandBuffer command, const void *data, size_t size, VkBufferUsageFlags usage,
+                                   bool lasting = false);
     std::shared_ptr<Accel> acceleration(VkDeviceSize size, VkAccelerationStructureTypeKHR type);
     VkBuildAccelerationStructureFlagsKHR flags(bool deform) const;
     MeshView &mesh(VkCommandBuffer command, const scene::Draw &draw,

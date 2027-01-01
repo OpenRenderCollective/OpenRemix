@@ -236,23 +236,23 @@ float random() { rng = hash(rng + 0x9e3779b9u); return float(rng >> 8) * (1.0 / 
 // sets it from the intersection (W as its candidate test found it).
 vec4 albedo(Surface s, uint triangle, vec2 bary, bool emissive, out vec3 emission, out vec3 self) {
   uint base = triangle * 3;
-  Vertex a = s.vertices.v[s.indices.i[base]], b = s.vertices.v[s.indices.i[base+1]], c = s.vertices.v[s.indices.i[base+2]];
+  Vertex a = cornerVertex(s,base), b = cornerVertex(s,base+1), c = cornerVertex(s,base+2);
   vec3 w = vec3(1-bary.x-bary.y, bary);
-  return materialSurface(s, a.uv.xy*w.x + b.uv.xy*w.y + c.uv.xy*w.z, a.color*w.x + b.color*w.y + c.color*w.z, emissive, emission, self);
+  return materialSurface(s, a.uv*w.x + b.uv*w.y + c.uv*w.z, a.color*w.x + b.color*w.y + c.color*w.z, emissive, emission, self);
 }
 // albedo at a given mesh UV (an SCCR-displaced hit's).
 vec4 albedoAt(Surface s, uint triangle, vec2 bary, vec2 uv, bool emissive, out vec3 emission, out vec3 self) {
   uint base = triangle * 3;
-  Vertex a = s.vertices.v[s.indices.i[base]], b = s.vertices.v[s.indices.i[base+1]], c = s.vertices.v[s.indices.i[base+2]];
+  Vertex a = cornerVertex(s,base), b = cornerVertex(s,base+1), c = cornerVertex(s,base+2);
   vec3 w = vec3(1-bary.x-bary.y, bary);
   return materialSurface(s, uv, a.color*w.x + b.color*w.y + c.color*w.z, emissive, emission, self);
 }
 vec4 albedo(Surface s, uint triangle, vec2 bary) {
   woundTerm = 0;
   uint base = triangle * 3;
-  Vertex a = s.vertices.v[s.indices.i[base]], b = s.vertices.v[s.indices.i[base+1]], c = s.vertices.v[s.indices.i[base+2]];
+  Vertex a = cornerVertex(s,base), b = cornerVertex(s,base+1), c = cornerVertex(s,base+2);
   vec3 w = vec3(1-bary.x-bary.y, bary);
-  return materialColor(s, a.uv.xy*w.x + b.uv.xy*w.y + c.uv.xy*w.z, a.color*w.x + b.color*w.y + c.color*w.z);
+  return materialColor(s, a.uv*w.x + b.uv*w.y + c.uv*w.z, a.color*w.x + b.color*w.y + c.color*w.z);
 }
 // W of the last wounded candidate tested (queryScene keeps it for its hit).
 float candidateWound=0;
@@ -267,10 +267,10 @@ bool acceptCandidate(Surface s,uint triangle,vec2 bary) {
   uint uses=alphaOperands(s);
   if((uses&3u)==0)return visibleAlpha(s,materialAlpha(s,vec2(0),1,false));
   uint base=triangle*3;
-  uvec3 i=uvec3(s.indices.i[base],s.indices.i[base+1],s.indices.i[base+2]);
+  uvec3 i=uvec3(meshIndex(s.indices,base),meshIndex(s.indices,base+1),meshIndex(s.indices,base+2));
   vec3 w=vec3(1-bary.x-bary.y,bary);
-  vec2 uv=(uses&1u)==0?vec2(0):s.vertices.v[i.x].uv.xy*w.x+s.vertices.v[i.y].uv.xy*w.y+s.vertices.v[i.z].uv.xy*w.z;
-  float vertex=(uses&2u)==0?1:s.vertices.v[i.x].color.a*w.x+s.vertices.v[i.y].color.a*w.y+s.vertices.v[i.z].color.a*w.z;
+  vec2 uv=(uses&1u)==0?vec2(0):vertexUv(s.vertices,i.x)*w.x+vertexUv(s.vertices,i.y)*w.y+vertexUv(s.vertices,i.z)*w.z;
+  float vertex=(uses&2u)==0?1:meshAlpha(s.vertices,i.x)*w.x+meshAlpha(s.vertices,i.y)*w.y+meshAlpha(s.vertices,i.z)*w.z;
   return visibleAlpha(s,materialAlpha(s,uv,vertex,(uses&1u)!=0));
 }
 // color: what the surface reflects. self: the part of its colour that emits
@@ -543,9 +543,9 @@ void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, ino
     if ((s.state.w&4)==0 && !rayQueryGetIntersectionFrontFaceEXT(query,false)) {profileRay(4);continue;}
     if(originPaint>0) {
       uint base=rayQueryGetIntersectionPrimitiveIndexEXT(query,false)*3;
-      vec3 a=s.vertices.v[s.indices.i[base]].position.xyz;
+      vec3 a=cornerPosition(s,base);
       mat4x3 model=rayQueryGetIntersectionObjectToWorldEXT(query,false);
-      vec3 n=cross(model*vec4(s.vertices.v[s.indices.i[base+1]].position.xyz-a,0),model*vec4(s.vertices.v[s.indices.i[base+2]].position.xyz-a,0));
+      vec3 n=cross(model*vec4(cornerPosition(s,base+1)-a,0),model*vec4(cornerPosition(s,base+2)-a,0));
       float t=rayQueryGetIntersectionTEXT(query,false);
       if(abs(dot(direction,n))*t<=originPaint*length(n))continue;
     }
@@ -636,8 +636,8 @@ mat3 reliefShellBasis=mat3(1);
 bool reliefTraced(Surface s,uint surface,uint tri,vec3 w,mat4x3 model,vec3 direction,float t,out vec2 uv,
                   out uvec4 record) {
   record=uvec4(0);
-  Vertex va=s.vertices.v[s.indices.i[tri]],vb=s.vertices.v[s.indices.i[tri+1]],vc=s.vertices.v[s.indices.i[tri+2]];
-  uv=va.uv.xy*w.x+vb.uv.xy*w.y+vc.uv.xy*w.z;
+  Vertex va=cornerVertex(s,tri),vb=cornerVertex(s,tri+1),vc=cornerVertex(s,tri+2);
+  uv=va.uv*w.x+vb.uv*w.y+vc.uv*w.z;
 #ifdef PSR_PASS
   reliefShellHit=false;
 #endif
@@ -673,10 +673,10 @@ bool reliefTraced(Surface s,uint surface,uint tri,vec3 w,mat4x3 model,vec3 direc
   }
 #endif
   mat3 toWorld=transpose(inverse(mat3(model)));
-  vec3 na=vertexNormal(va),nb=vertexNormal(vb),nc=vertexNormal(vc);
+  vec3 na=va.normal,nb=vb.normal,nc=vc.normal;
   vec2 displaced;float offset;
-  if(!reliefDisplace(s,model*vec4(va.position.xyz,1),model*vec4(vb.position.xyz,1),model*vec4(vc.position.xyz,1),
-                     va.uv.xy,vb.uv.xy,vc.uv.xy,normalize(toWorld*na),normalize(toWorld*nb),normalize(toWorld*nc),
+  if(!reliefDisplace(s,model*vec4(va.position,1),model*vec4(vb.position,1),model*vec4(vc.position,1),
+                     va.uv,vb.uv,vc.uv,normalize(toWorld*na),normalize(toWorld*nb),normalize(toWorld*nc),
                      toWorld*(na*w.x+nb*w.y+nc*w.z),w,-direction,uv,uvGradX,uvGradY,displaced,offset))
     return false;
   uv=displaced;
@@ -690,9 +690,9 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   Surface s=surfaces[x.surface];
   s.indices=s.traceIndices;
   uint tri=x.primitive*3;
-  vec3 a=s.vertices.v[s.indices.i[tri]].position.xyz;
-  vec3 b=s.vertices.v[s.indices.i[tri+1]].position.xyz;
-  vec3 c=s.vertices.v[s.indices.i[tri+2]].position.xyz;
+  vec3 a=cornerPosition(s,tri);
+  vec3 b=cornerPosition(s,tri+1);
+  vec3 c=cornerPosition(s,tri+2);
   vec2 bary=x.bary;
   mat4x3 model=x.model;
   // Reconstruct on the triangle, then transform; see Ray Tracing Gems chapter 6.
@@ -700,9 +700,9 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   hit.n=normalize(cross(model*vec4(b-a,0),model*vec4(c-a,0)));
   if (dot(hit.n,direction)>0) hit.n=-hit.n;
   {
-    vec2 ua=s.vertices.v[s.indices.i[tri]].uv.xy;
+    vec2 ua=cornerUv(s,tri);
     hitFootprint(direction,hit.t,model*vec4(b-a,0),model*vec4(c-a,0),
-                 s.vertices.v[s.indices.i[tri+1]].uv.xy-ua,s.vertices.v[s.indices.i[tri+2]].uv.xy-ua);
+                 cornerUv(s,tri+1)-ua,cornerUv(s,tri+2)-ua);
   }
   woundTerm=x.wound;
   vec3 w=vec3(1-bary.x-bary.y,bary);
@@ -718,17 +718,17 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   hit.identity=motion&&frame.splitLocal.w==3?debugTriangle(s.debugIdentity,originalTriangle(s,tri/3)):0;
   {
     hit.ng=hit.n;hit.horizon=hit.ng;hit.wo=-direction;hit.rm=materialParameters(s,uv,hit.color.rgb);hit.pbr=s.pbr.z!=0;hit.metal=materialMetal(s);
-    vec2 ua=s.vertices.v[s.indices.i[tri]].uv.xy;
-    vec2 ub=s.vertices.v[s.indices.i[tri+1]].uv.xy;
-    vec2 uc=s.vertices.v[s.indices.i[tri+2]].uv.xy;
+    vec2 ua=cornerUv(s,tri);
+    vec2 ub=cornerUv(s,tri+1);
+    vec2 uc=cornerUv(s,tri+2);
     mat3 uvBasis; // texture U, V and the normal under the normal map: an OpenPBR surface's tangent and coat normal
-    vec3 normal=vertexNormal(s.vertices.v[s.indices.i[tri]])*w.x+
-      vertexNormal(s.vertices.v[s.indices.i[tri+1]])*w.y+vertexNormal(s.vertices.v[s.indices.i[tri+2]])*w.z;
+    vec3 normal=cornerNormal(s,tri)*w.x+
+      cornerNormal(s,tri+1)*w.y+cornerNormal(s,tri+2)*w.z;
     mat3 toWorld=transpose(inverse(mat3(model)));
     if(frame.localProbeParams.w!=0)
       hit.lift=terminatorLift(model*vec4(a,1),model*vec4(b,1),model*vec4(c,1),
-        normalize(toWorld*vertexNormal(s.vertices.v[s.indices.i[tri]])),normalize(toWorld*vertexNormal(s.vertices.v[s.indices.i[tri+1]])),
-        normalize(toWorld*vertexNormal(s.vertices.v[s.indices.i[tri+2]])),w,hit.ng,
+        normalize(toWorld*cornerNormal(s,tri)),normalize(toWorld*cornerNormal(s,tri+1)),
+        normalize(toWorld*cornerNormal(s,tri+2)),w,hit.ng,
         frame.localProbeParams.w,uintBitsToFloat(frame.visibilityConfig.w),hit.horizon);
 #ifdef PSR_PASS
     // A shell hit shades from its result triangle (gbuffer.frag does the same).
@@ -919,15 +919,14 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
 // The visibility pass captures foreground and background motion before shading.
 #if defined(TEMPORAL) && !defined(TRANSPARENCY_PASS)
   if(motion&&s.previousVertices!=0) {
-    Vertices previous=Vertices(s.previousVertices);
-    vec3 pa=previous.v[s.indices.i[tri]].position.xyz;
-    vec3 pb=previous.v[s.indices.i[tri+1]].position.xyz;
-    vec3 pc=previous.v[s.indices.i[tri+2]].position.xyz;
+    vec3 pa=meshPosition(s.previousVertices,meshIndex(s.indices,tri));
+    vec3 pb=meshPosition(s.previousVertices,meshIndex(s.indices,tri+1));
+    vec3 pc=meshPosition(s.previousVertices,meshIndex(s.indices,tri+2));
     hit.previousPosition=(s.previousModel*vec4(pa+bary.x*(pb-pa)+bary.y*(pc-pa),1)).xyz;
     if(s.textureState.w!=0u) {
-      vec2 ua=s.vertices.v[s.indices.i[tri]].uv.xy;
-      hit.previousPosition+=mat3(s.previousModel)*textureShift(s,b-a,c-a,s.vertices.v[s.indices.i[tri+1]].uv.xy-ua,
-                                                                 s.vertices.v[s.indices.i[tri+2]].uv.xy-ua);
+      vec2 ua=cornerUv(s,tri);
+      hit.previousPosition+=mat3(s.previousModel)*textureShift(s,b-a,c-a,cornerUv(s,tri+1)-ua,
+                                                                 cornerUv(s,tri+2)-ua);
     }
     hit.previousNormal=carriedNormal(hit.n,model*vec4(b-a,0),model*vec4(c-a,0),(s.previousModel*vec4(pb-pa,0)).xyz,(s.previousModel*vec4(pc-pa,0)).xyz);
     hit.historyValid=true;
@@ -1524,10 +1523,10 @@ float reliefShadow(Hit hit,vec3 direction,uint flag,bool coarse) {
   Surface s=surfaces[reliefRecordSurface(record)];
   if(!reliefSurface(s))return 1;
   uint first=reliefTriangle(record)*3u;
-  Vertex va=s.vertices.v[s.indices.i[first]],vb=s.vertices.v[s.indices.i[first+1u]],vc=s.vertices.v[s.indices.i[first+2u]];
-  vec3 p0=(s.model*vec4(va.position.xyz,1)).xyz,p1=(s.model*vec4(vb.position.xyz,1)).xyz,p2=(s.model*vec4(vc.position.xyz,1)).xyz;
+  Vertex va=cornerVertex(s,first),vb=cornerVertex(s,first+1u),vc=cornerVertex(s,first+2u);
+  vec3 p0=(s.model*vec4(va.position,1)).xyz,p1=(s.model*vec4(vb.position,1)).xyz,p2=(s.model*vec4(vc.position,1)).xyz;
   ReliefBase base;
-  if(!reliefBase(p0,p1,p2,va.uv.xy*s.uv.xy+s.uv.zw,vb.uv.xy*s.uv.xy+s.uv.zw,vc.uv.xy*s.uv.xy+s.uv.zw,vec3(1,0,0),vec4(0),
+  if(!reliefBase(p0,p1,p2,va.uv*s.uv.xy+s.uv.zw,vb.uv*s.uv.xy+s.uv.zw,vc.uv*s.uv.xy+s.uv.zw,vec3(1,0,0),vec4(0),
                  base))
     return 1;
   // The march's frame: the triangle's normal on the viewer's side, or with
@@ -1538,7 +1537,7 @@ float reliefShadow(Hit hit,vec3 direction,uint flag,bool coarse) {
     float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
     vec2 bc=abs(det)>1e-20?vec2(d11*d20-d01*d21,d00*d21-d01*d20)/det:vec2(0);
     mat3 toWorld=transpose(inverse(mat3(s.model)));
-    vec3 smoothNormal=toWorld*(vertexNormal(va)*(1-bc.x-bc.y)+vertexNormal(vb)*bc.x+vertexNormal(vc)*bc.y);
+    vec3 smoothNormal=toWorld*(va.normal*(1-bc.x-bc.y)+vb.normal*bc.x+vc.normal*bc.y);
     if(dot(smoothNormal,smoothNormal)>1e-12)frameNormal=normalize(smoothNormal)*(dot(smoothNormal,triangleNormal)<0?-1.:1.);
   }
   vec3 light=inverse(mat3(base.tangent,base.bitangent,frameNormal))*direction;
@@ -1604,8 +1603,8 @@ vec3 reliefDebug(Hit hit,uint view) {
   }
   if(view>18u)return vec3(0);
   uint first=reliefTriangle(record)*3u;
-  Vertex va=s.vertices.v[s.indices.i[first]],vb=s.vertices.v[s.indices.i[first+1u]],vc=s.vertices.v[s.indices.i[first+2u]];
-  vec3 p0=(s.model*vec4(va.position.xyz,1)).xyz,p1=(s.model*vec4(vb.position.xyz,1)).xyz,p2=(s.model*vec4(vc.position.xyz,1)).xyz;
+  Vertex va=cornerVertex(s,first),vb=cornerVertex(s,first+1u),vc=cornerVertex(s,first+2u);
+  vec3 p0=(s.model*vec4(va.position,1)).xyz,p1=(s.model*vec4(vb.position,1)).xyz,p2=(s.model*vec4(vc.position,1)).xyz;
   // The mesh point's barycentrics (least squares).
   vec3 e1=p1-p0,e2=p2-p0,d=hit.p-p0;
   float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
@@ -1614,18 +1613,18 @@ vec3 reliefDebug(Hit hit,uint view) {
   if(view==18u) {
     ReliefBase base;
     if(frame.reliefDepth.z<=0||
-       !reliefBase(p0,p1,p2,va.uv.xy*s.uv.xy+s.uv.zw,vb.uv.xy*s.uv.xy+s.uv.zw,vc.uv.xy*s.uv.xy+s.uv.zw,w,vec4(0),base))
+       !reliefBase(p0,p1,p2,va.uv*s.uv.xy+s.uv.zw,vb.uv*s.uv.xy+s.uv.zw,vc.uv*s.uv.xy+s.uv.zw,w,vec4(0),base))
       return vec3(1,0,1);
     float logScale=clamp(log2(frame.reliefDepth.z/base.uvToWorld)*.5,-1.,1.);
     return vec3(clamp(logScale,0.,1.),1-abs(logScale),clamp(-logScale,0.,1.));
   }
   mat3 toWorld=transpose(inverse(mat3(s.model)));
-  vec3 na=vertexNormal(va),nb=vertexNormal(vb),nc=vertexNormal(vc);
-  vec2 meshUv=va.uv.xy*w.x+vb.uv.xy*w.y+vc.uv.xy*w.z,found[2];
+  vec3 na=va.normal,nb=vb.normal,nc=vc.normal;
+  vec2 meshUv=va.uv*w.x+vb.uv*w.y+vc.uv*w.z,found[2];
   [[dont_unroll]] for(uint i=0u;i<2u;++i) {
     reliefLinearReference=i==1u;
     float offset;
-    if(!reliefDisplace(s,p0,p1,p2,va.uv.xy,vb.uv.xy,vc.uv.xy,normalize(toWorld*na),normalize(toWorld*nb),
+    if(!reliefDisplace(s,p0,p1,p2,va.uv,vb.uv,vc.uv,normalize(toWorld*na),normalize(toWorld*nb),
                        normalize(toWorld*nc),toWorld*(na*w.x+nb*w.y+nc*w.z),w,hit.wo,meshUv,vec2(0),vec2(0),
                        found[i],offset)) {
       reliefLinearReference=false;
@@ -3994,9 +3993,9 @@ Intersection wavefrontLoadReceiver(uint id,vec3 origin,vec3 direction) {
     Surface surface=surfaces[x.surface];
     surface.indices=surface.traceIndices;
     uint tri=x.primitive*3u;
-    vec3 a=surface.vertices.v[surface.indices.i[tri]].position.xyz;
-    vec3 point=x.model*vec4(a+x.bary.x*(surface.vertices.v[surface.indices.i[tri+1u]].position.xyz-a)+
-                            x.bary.y*(surface.vertices.v[surface.indices.i[tri+2u]].position.xyz-a),1);
+    vec3 a=cornerPosition(surface,tri);
+    vec3 point=x.model*vec4(a+x.bary.x*(cornerPosition(surface,tri+1u)-a)+
+                            x.bary.y*(cornerPosition(surface,tri+2u)-a),1);
     x.t=dot(point-origin,direction);
     if(surface.textureState.y!=0u)woundAt(surface,x.primitive,x.bary,x.wound);
   }
@@ -4521,13 +4520,13 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
   if(code!=0u&&frame.screenCameras[(code-1u)*4u].w!=0) {
     slot=code-1u;uint tri=x.primitive*3;
   vec3 w=vec3(1-x.bary.x-x.bary.y,x.bary);
-  vec2 uv0=s.vertices.v[s.indices.i[tri]].uv.xy,uv1=s.vertices.v[s.indices.i[tri+1]].uv.xy,
-    uv2=s.vertices.v[s.indices.i[tri+2]].uv.xy;
+  vec2 uv0=cornerUv(s,tri),uv1=cornerUv(s,tri+1),
+    uv2=cornerUv(s,tri+2);
   vec2 uv=uv0*w.x+uv1*w.y+uv2*w.z;
   if((s.material.x&65536u)!=0u) {
-    vec3 a=s.vertices.v[s.indices.i[tri]].position.xyz;
-    hitFootprint(direction,x.t,x.model*vec4(s.vertices.v[s.indices.i[tri+1]].position.xyz-a,0),
-      x.model*vec4(s.vertices.v[s.indices.i[tri+2]].position.xyz-a,0),uv1-uv0,uv2-uv0);
+    vec3 a=cornerPosition(s,tri);
+    hitFootprint(direction,x.t,x.model*vec4(cornerPosition(s,tri+1)-a,0),
+      x.model*vec4(cornerPosition(s,tri+2)-a,0),uv1-uv0,uv2-uv0);
     viewTint*=colorModulation(s,uv);
     uvGradX=uvGradY=vec2(0);
     viewed=modulated=true;
@@ -6632,9 +6631,9 @@ void main() {
             if(canFastCache) {
               s.indices=s.traceIndices;
               uint tri=x.primitive*3u;
-              vec3 a=s.vertices.v[s.indices.i[tri]].position.xyz;
-              vec3 b=s.vertices.v[s.indices.i[tri+1u]].position.xyz;
-              vec3 c=s.vertices.v[s.indices.i[tri+2u]].position.xyz;
+              vec3 a=cornerPosition(s,tri);
+              vec3 b=cornerPosition(s,tri+1u);
+              vec3 c=cornerPosition(s,tri+2u);
               vec3 hitP=x.model*vec4(a+x.bary.x*(b-a)+x.bary.y*(c-a),1);
               vec3 e1=x.model*vec4(b-a,0),e2=x.model*vec4(c-a,0);
               vec3 hitNg=normalize(cross(e1,e2));
@@ -6648,9 +6647,9 @@ void main() {
                 fits=pathFootprint>HashGridGetVoxelSize(level,sharcParams.hashGridParameters)*1.732050808;
               }
               if(fits) {
-                vec2 ua=s.vertices.v[s.indices.i[tri]].uv.xy;
-                vec2 ub=s.vertices.v[s.indices.i[tri+1u]].uv.xy;
-                vec2 uc=s.vertices.v[s.indices.i[tri+2u]].uv.xy;
+                vec2 ua=cornerUv(s,tri);
+                vec2 ub=cornerUv(s,tri+1u);
+                vec2 uc=cornerUv(s,tri+2u);
                 hitFootprint(firstDir,x.t,e1,e2,ub-ua,uc-ua);
                 vec3 w=vec3(1-x.bary.x-x.bary.y,x.bary);
                 vec2 uv=ua*w.x+ub*w.y+uc*w.z;
@@ -6670,9 +6669,9 @@ void main() {
                     float cRough=(frame.sharcConfig.x&4u)!=0u?max(rm.x,REMIX_SHARC_PBR_MIN_ROUGHNESS):rm.x;
                     vec4 metal=materialMetal(s);
                     vec3 f0=mix(vec3(.04),metal.w>0?metal.rgb:color.rgb,rm.y);
-                    vec3 vNorm=vertexNormal(s.vertices.v[s.indices.i[tri]])*w.x+
-                               vertexNormal(s.vertices.v[s.indices.i[tri+1u]])*w.y+
-                               vertexNormal(s.vertices.v[s.indices.i[tri+2u]])*w.z;
+                    vec3 vNorm=cornerNormal(s,tri)*w.x+
+                               cornerNormal(s,tri+1u)*w.y+
+                               cornerNormal(s,tri+2u)*w.z;
                     mat3 toWorld=transpose(inverse(mat3(x.model)));
                     vec3 normal=shadingNormal(toWorld*vNorm,hitNg,-firstDir);
                     vec3 hitN=materialNormal(s,uv,materialBasis(normal,e1,e2,ub-ua,uc-ua),-firstDir);

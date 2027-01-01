@@ -16,7 +16,8 @@ namespace remix {
     ScopedMilliseconds time{performance.allocationMilliseconds};
     auto out = std::make_unique<Buffer>();
     out->device = device;
-    out->size = align(std::max(size, VkDeviceSize(16)), 4096);
+    // Whole pages where a buffer of the same size may take it over.
+    out->size = align(std::max(size, VkDeviceSize(16)), reusable || host ? 4096 : 256);
     // Without the acceleration structure extension its usages are not valid.
     if (software)
       usage &= ~VkBufferUsageFlags(VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
@@ -303,9 +304,9 @@ namespace remix {
   }
 
   std::unique_ptr<Buffer> PathTracer::Gpu::upload(VkCommandBuffer command, const void *data, size_t size,
-                                                  VkBufferUsageFlags usage) {
+                                                  VkBufferUsageFlags usage, bool lasting) {
     const VkDeviceSize offset = stage(data, size);
-    auto out = buffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, true);
+    auto out = buffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, !lasting);
     VkBufferCopy copy = {.srcOffset = offset, .size = size};
     vkCmdCopyBuffer(command, staging.buffer->handle, out->handle, 1, &copy);
     return out;

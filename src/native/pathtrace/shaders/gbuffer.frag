@@ -83,9 +83,9 @@ vec3 hitBary=vec3(-1);
 // falls back to layer 1 at the mesh hit.
 uvec4 displace(Surface s,vec3 direction,inout vec2 meshUv) {
   uint first=triangleIndex*3u;
-  vec2 m0=s.vertices.v[s.indices.i[first]].uv.xy;
-  vec2 m1=s.vertices.v[s.indices.i[first+1u]].uv.xy;
-  vec2 m2=s.vertices.v[s.indices.i[first+2u]].uv.xy;
+  vec2 m0=cornerUv(s,first);
+  vec2 m1=cornerUv(s,first+1u);
+  vec2 m2=cornerUv(s,first+2u);
   // Barycentrics of the hit, by least squares.
   vec3 e1=corner1-corner0,e2=corner2-corner0,d=position-corner0;
   float d00=dot(e1,e1),d01=dot(e1,e2),d11=dot(e2,e2),d20=dot(d,e1),d21=dot(d,e2),det=d00*d11-d01*d01;
