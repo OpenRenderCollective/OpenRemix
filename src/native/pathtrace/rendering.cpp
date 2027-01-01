@@ -2102,7 +2102,9 @@ namespace remix {
       if (postReblur) {
         barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        bindSelected(command, selectLightingPipeline(confidenceCompute));
+        const auto confidence = selectLightingPipeline(confidenceCompute);
+        bindTrace(command, confidence, selectedLayout,
+                  selectedFeatures | (indirectPass.active ? featureIndirectSequence : 0u));
         gpu::GpuScope scope(command, "Trace indirect confidence (1/5 res)", (extent.width + 4) / 5,
                             (extent.height + 4) / 5);
         vkCmdDispatch(command, ((extent.width + 4) / 5 + 7) / 8, ((extent.height + 4) / 5 + 7) / 8, 1);

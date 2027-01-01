@@ -59,6 +59,8 @@ namespace remix::trace::detail {
     // The composition stages multiply the opaque surfaces by the host's paint (PathTracer::SurfacePaint,
     // pathtrace.comp surfacePaint).
     featureSurfacePaint = 32768,
+    // The confidence pass repeats a path of the separate indirect pass (pathtrace.comp indirectSequence).
+    featureIndirectSequence = 524288,
   };
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.

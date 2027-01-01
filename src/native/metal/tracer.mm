@@ -42,6 +42,7 @@ namespace remix::metal {
     constexpr uint32_t featureDecals = 1, featureRoulette = 2, featurePbrReuse = 4, featureAngularEmitters = 8,
                        featureFirstOpaqueHit = 16, featureMultiSheetFallback = 32, featureLocalLights = 64,
                        featureLocalGuiding = 128, featureSmallSet = 256, featureResampling = 512,
+                       featureIndirectSequence = 524288,
                        defaultFeatures = featureDecals | featureLocalLights | featureLocalGuiding;
     // The push constant block holding `features` (offset 28).
     struct FeaturesPush {
@@ -1567,9 +1568,12 @@ namespace remix::metal {
     } else if (splitLightingActive && denoiser && c.split && splitDirect)
       dispatch(command, splitDirect, select(splitDirect, false, 0, c.splitMode == 3),
                "Trace split local/emissive direct", width, height);
-    if (denoiser && c.reblur)
-      dispatch(command, confidence, select(confidence), "Trace indirect confidence (1/5 res)", (width + 4) / 5,
-               (height + 4) / 5);
+    if (denoiser && c.reblur) {
+      auto selected = select(confidence);
+      if (indirectPass.active)
+        selected.features |= featureIndirectSequence;
+      dispatch(command, confidence, selected, "Trace indirect confidence (1/5 res)", (width + 4) / 5, (height + 4) / 5);
+    }
     if (denoiser)
       denoiser->recordOpaque(command);
     // The front sheet's light (direct, paths, reused GI) for the composition
