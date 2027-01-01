@@ -57,10 +57,37 @@ namespace remix {
   using namespace scene;
   using namespace scene::detail;
 
-  void NativeResources::createMaterial(const remixapi_MaterialInfo &info, remixapi_MaterialHandle &handle) {
+  void NativeResources::createMaterial(const remixapi_MaterialInfo &info, remixapi_MaterialHandle &handle,
+                                       bool streamed) {
     if (!info.hash) {
       throw invalid;
     }
+    // Textures that only plain fields of the material hold can be replaced
+    // later (serviceTextureStream); the others are read here, whole.
+    if (streamed && m_streamTextures) {
+      const remixapi_StructType whole[] = {
+          REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_FLOW_EXT,      REMIXAPI_STRUCT_TYPE_MATERIAL_GRADIENT_MAP_EXT,
+          REMIXAPI_STRUCT_TYPE_MATERIAL_PORTAL_RIM_EXT,       REMIXAPI_STRUCT_TYPE_MATERIAL_SOLID_ENERGY_EXT,
+          REMIXAPI_STRUCT_TYPE_MATERIAL_BLEND_MODULATION_EXT, REMIXAPI_STRUCT_TYPE_MATERIAL_COLOR_MODULATION_EXT};
+      const auto *plain = static_cast<const remixapi_MaterialInfoOpaqueEXT *>(
+          extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT));
+      m_streaming = (!plain || (plain->displaceIn == 0 && plain->displaceOut == 0)) &&
+                    std::none_of(std::begin(whole), std::end(whole),
+                                 [&](remixapi_StructType type) { return extension(info.pNext, type) != nullptr; });
+      if (m_streaming) {
+        const auto *glass = static_cast<const remixapi_MaterialInfoTranslucentEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT));
+        prepareStandIns({info.albedoTexture ? info.albedoTexture
+                         : glass            ? glass->transmittanceTexture
+                                            : nullptr,
+                         info.normalTexture, info.emissiveTexture, plain ? plain->roughnessTexture : nullptr,
+                         plain ? plain->metallicTexture : nullptr});
+      }
+    }
+    struct Streaming {
+      bool &value;
+      ~Streaming() { value = false; }
+    } streaming{m_streaming};
     auto material = std::make_shared<Material>();
     if (auto *normal = static_cast<const remixapi_MaterialNormalEncodingEXT *>(
             extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_ENCODING_EXT))) {
@@ -797,6 +824,105 @@ namespace remix {
       ++m_retireGeneration;
     ++m_resourceGeneration;
     ++m_modGeneration;
+  }
+
+  void NativeResources::serviceTextureStream() {
+    if (!m_textureStream)
+      return;
+    // One large texture a frame, or many small ones: 8 MB take the graphics
+    // card about half a millisecond.
+    const auto finished = m_textureStream->take(8ull << 20);
+    if (finished.empty())
+      return;
+    std::unordered_map<const Texture *, std::shared_ptr<Texture>> whole;
+    std::unordered_map<uint64_t, uint64_t> hashes;
+    for (const auto &item : finished) {
+      const auto entry = m_standIns.find(item.path);
+      if (entry != m_standIns.end() && entry->second.lock() == item.standIn)
+        m_standIns.erase(entry);
+      if (!item.texture)
+        continue;
+      auto texture = item.texture;
+      auto &path = m_paths[item.path];
+      // Read meanwhile for a material that does not stream: one copy of it.
+      if (auto current = path.lock(); current && current != item.standIn)
+        texture = std::move(current);
+      else
+        path = texture;
+      whole[item.standIn.get()] = texture;
+      if (const auto linear = item.standIn->linear.lock())
+        whole[linear.get()] = dataTexture(texture);
+      hashes[item.standIn->getHash()] = texture->getHash();
+    }
+    const auto replace = [&](std::shared_ptr<Texture> &texture) {
+      const auto it = texture ? whole.find(texture.get()) : whole.end();
+      if (it == whole.end())
+        return false;
+      texture = it->second;
+      return true;
+    };
+    std::unordered_map<const Material *, std::shared_ptr<Material>> replaced;
+    bool retiredRetained = false;
+    for (auto &[hash, material] : m_materials) {
+      std::shared_ptr<Material> fresh;
+      // (Every texture field of a plain material: createMaterial's list of
+      // extensions that are read whole names the others.)
+      const auto fields = [](Material &m) {
+        auto &s = m.subsurface;
+        auto &o = m.openPbr;
+        return std::array{&m.texture,
+                          &m.emissionTexture,
+                          &m.roughnessTexture,
+                          &m.metallicTexture,
+                          &m.normalTexture,
+                          &m.iridescence.thicknessTexture,
+                          &s.transmittanceTexture,
+                          &s.thicknessTexture,
+                          &s.singleScatteringAlbedoTexture,
+                          &s.radiusTexture,
+                          &o.weightTexture,
+                          &o.tintTexture,
+                          &o.specularTexture,
+                          &o.coatTexture,
+                          &o.roughnessTexture,
+                          &o.coatNormalTexture,
+                          &o.tangentTexture,
+                          &o.coatTangentTexture,
+                          &o.indexTexture,
+                          &o.transmissionTexture,
+                          &o.scatterTexture};
+      };
+      for (auto *texture : fields(*material))
+        if (*texture && whole.contains(texture->get())) {
+          fresh = std::make_shared<Material>(*material);
+          break;
+        }
+      if (!fresh)
+        continue;
+      for (auto *texture : fields(*fresh))
+        replace(*texture);
+      if (const auto it = hashes.find(fresh->sourceHash); it != hashes.end())
+        fresh->sourceHash = it->second;
+      fresh->retained = false;
+      fresh->emissionCache.clear();
+      material->retired = true;
+      retiredRetained |= material->retained;
+      replaced[material.get()] = fresh;
+      material = std::move(fresh);
+    }
+    if (replaced.empty())
+      return;
+    bool mods = false;
+    for (auto &[hash, material] : m_modMaterials)
+      if (auto it = replaced.find(material.get()); it != replaced.end()) {
+        material = it->second;
+        mods = true;
+      }
+    if (retiredRetained)
+      ++m_retireGeneration;
+    ++m_resourceGeneration;
+    if (mods)
+      ++m_modGeneration;
   }
 
   void NativeResources::destroyMaterial(remixapi_MaterialHandle handle) {

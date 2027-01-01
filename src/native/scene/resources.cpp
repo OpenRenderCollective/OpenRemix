@@ -61,6 +61,8 @@ namespace remix {
     m_textures.clear();
     m_uiTextures.clear();
     m_paths.clear();
+    m_standIns.clear();
+    m_textureStream.reset();
     m_white.reset();
     m_default.reset();
     m_cameraValid = {};

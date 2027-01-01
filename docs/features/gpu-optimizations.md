@@ -225,6 +225,26 @@ runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
 noise.
 
+## Textures of the host's materials
+
+A host may create materials in the middle of play. With
+`rtx.native.scene.streamTextures` (off by default) the file textures of its
+materials are read, decoded and hashed on two background threads
+(`scene/texture_stream.h`). A material starts with 64-pixel stand-ins and gets
+the full textures at up to 8 MB a frame, a dozen at a time unless many are ready.
+Materials that need their texels at creation are still loaded at once: displaced
+opaque ones, and those with the flow, gradient, portal rim, solid energy, blend
+or colour modulation extension.
+
+Stand-ins come from up to four readers, so that the game's thread does not open
+the files itself. The first texture named from a folder has them read the
+stand-ins of all its others (at most 8,192, about 22 KB each); one material's
+missing textures go first and are read side by side. The last eight folders used
+are kept in `openremix/cache/texture-folders.txt` and read when the next run
+starts. A first run, or one without that file, reads them as they are named. The
+pixels are the same either way. `remix-texture-stream-test <scratch folder>
+<folder of .dds>` times it.
+
 ## Tests
 
 - `remix-micromap-test`: hardware-measured order anchors, table nesting, and a

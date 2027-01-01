@@ -42,7 +42,7 @@ namespace remix::api {
     if (!info || !outHandle || info->sType != REMIXAPI_STRUCT_TYPE_MATERIAL_INFO) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
-    return resourceCall([&](auto &raster) { raster.createMaterial(*info, *outHandle); });
+    return resourceCall([&](auto &raster) { raster.createMaterial(*info, *outHandle, true); });
   }
 
   remixapi_ErrorCode REMIXAPI_CALL destroyMaterial(remixapi_MaterialHandle handle) {

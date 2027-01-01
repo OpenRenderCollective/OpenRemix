@@ -47,16 +47,13 @@ namespace remix::api {
         std::strcmp(key, "rtx.native.vramStatistics") == 0 ||
         std::strcmp(key, "rtx.native.meshes.refreshInPlace") == 0 || std::strcmp(key, "rtx.native.hostPasses") == 0 ||
         std::strcmp(key, "rtx.native.scene.persistentStatic") == 0 ||
-        std::strcmp(key, "rtx.native.scene.enabled") == 0 ||
+        std::strcmp(key, "rtx.native.scene.streamTextures") == 0 || std::strcmp(key, "rtx.native.scene.enabled") == 0 ||
         std::strcmp(key, "rtx.native.scene.blendedCutouts") == 0 ||
         std::strcmp(key, "rtx.native.scene.rasterVisibilityCulling") == 0 ||
         std::strcmp(key, "rtx.native.scene.persistentStaticValidation") == 0 ||
-        std::strcmp(key, "rtx.native.asyncPresent") == 0 ||
-        std::strcmp(key, "rtx.native.hdr") == 0 ||
-        std::strcmp(key, "rtx.native.hdrPeakNits") == 0 ||
-        std::strcmp(key, "rtx.native.hdrPaperWhiteNits") == 0 ||
-        std::strcmp(key, "rtx.native.hdrUiNits") == 0 ||
-        std::strcmp(key, "rtx.native.frameGeneration") == 0 ||
+        std::strcmp(key, "rtx.native.asyncPresent") == 0 || std::strcmp(key, "rtx.native.hdr") == 0 ||
+        std::strcmp(key, "rtx.native.hdrPeakNits") == 0 || std::strcmp(key, "rtx.native.hdrPaperWhiteNits") == 0 ||
+        std::strcmp(key, "rtx.native.hdrUiNits") == 0 || std::strcmp(key, "rtx.native.frameGeneration") == 0 ||
         std::strcmp(key, "rtx.native.frameGenerationBackend") == 0 ||
         std::strcmp(key, "rtx.native.frameGenerationFrames") == 0 || std::strcmp(key, "rtx.native.lowLatency") == 0 ||
         std::strcmp(key, "rtx.native.gpuPassTimers") == 0 || std::strcmp(key, "rtx.native.xr.resolution") == 0 ||
