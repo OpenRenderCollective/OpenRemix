@@ -168,6 +168,9 @@ namespace {
     return mesh;
   }
 
+  // The shell data with the fold limits alone, without the closed bodies' depth cap (testBodies).
+  Result foldLimits(const Mesh &mesh) { return build(mesh, 0.0f, nullptr, 0.0f); }
+
   void testCube(bool indexed) {
     const std::string name = indexed ? "cube" : "cube (non-indexed)";
     const Mesh mesh = makeCube(indexed);
@@ -180,7 +183,7 @@ namespace {
       const Float3 toFace = p(0) - Float3{0.5f, 0.5f, 0.5f};
       check(dot(c, toFace) > 0.0f, name + ": test mesh winds outwards");
     }
-    const Result r = build(mesh);
+    const Result r = foldLimits(mesh);
     check((r.flags() & 0xFFu) == kVersion, name + ": version");
     check(r.boundaryEdges() == 0, name + ": no boundary edges (got " + std::to_string(r.boundaryEdges()) + ")");
     check((r.flags() & (kFlagHasBoundary | kFlagWeldOverflow | kFlagNonManifold | kFlagFlippedWinding |
@@ -228,7 +231,7 @@ namespace {
       const uint32_t quad[6] = {a, b, c, a, c, d};
       mesh.indices.insert(mesh.indices.end(), quad, quad + 6);
     }
-    const Result r = build(mesh);
+    const Result r = foldLimits(mesh);
     checkSymmetric(mesh, r, "cylinder");
     check(r.boundaryEdges() == 2 * segments,
           "cylinder: only the two rims are open (got " + std::to_string(r.boundaryEdges()) + ")");
@@ -261,7 +264,7 @@ namespace {
     Mesh mesh;
     mesh.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, -1, 0}};
     mesh.indices = {0, 1, 2, 1, 0, 3, 1, 0, 4};
-    const Result r = build(mesh);
+    const Result r = foldLimits(mesh);
     check((r.flags() & kFlagNonManifold) != 0, "fin: non-manifold flag");
     check(r.neighbour(0, 2) == kNeighbourNonManifold && r.neighbour(1, 2) == kNeighbourNonManifold &&
               r.neighbour(2, 2) == kNeighbourNonManifold,
@@ -274,7 +277,7 @@ namespace {
     Mesh mesh;
     mesh.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
     mesh.indices = {0, 1, 2, 0, 1, 3};
-    const Result r = build(mesh);
+    const Result r = foldLimits(mesh);
     check((r.flags() & kFlagFlippedWinding) != 0, "flipped: flag");
     check(r.neighbour(0, 2) == kNeighbourFlipped && r.neighbour(1, 2) == kNeighbourFlipped,
           "flipped: the shared edge is a flipped boundary");
@@ -287,7 +290,7 @@ namespace {
     Mesh mesh;
     mesh.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};
     mesh.indices = {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2};
-    const Result r = build(mesh);
+    const Result r = foldLimits(mesh);
     check((r.flags() & kFlagDegenerateDirections) != 0, "sheet: degenerate directions flag");
     for (uint32_t v = 0; v < r.vertices; ++v) {
       check((r.vertexWord(v, 1) & kVertexFlagDegenerate) != 0, "sheet: vertex " + std::to_string(v) + " degenerate");
@@ -367,7 +370,7 @@ namespace {
   // parallel directions, keeps no limit.
   void testSubdividedCube() {
     const Mesh mesh = makeBox({1, 1, 1}, 4);
-    const Result r = build(mesh);
+    const Result r = foldLimits(mesh);
     check(r.boundaryEdges() == 0, "subdivided cube: closed");
     uint32_t unlimited = 0;
     for (uint32_t v = 0; v < r.vertices; ++v) {
@@ -402,7 +405,7 @@ namespace {
     Mesh mesh;
     mesh.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {1, 0, 0}, {1, 0, 1}, {1, 1, 1}, {1, 1, 0}};
     mesh.indices = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
-    const Result r = build(mesh);
+    const Result r = foldLimits(mesh);
     checkSymmetric(mesh, r, "concave L");
     // The floor and the wall weld across the concave edge (floor edge slot 0 of triangle 0, wall triangle 3).
     check(!isBoundary(r.neighbour(0, 0)) && (r.neighbour(0, 0) & kNeighbourTriangleMask) == 3,
@@ -447,7 +450,7 @@ namespace {
         addQuad({q[0][0], y, q[0][1]}, {q[1][0], y, q[1][1]}, {q[2][0], y, q[2][1]}, {q[3][0], y, q[3][1]});
       }
     }
-    const Result r = build(mesh);
+    const Result r = foldLimits(mesh);
     check(r.boundaryEdges() == 0, "closed L: closed (" + std::to_string(r.boundaryEdges()) + " boundary edges)");
     checkSymmetric(mesh, r, "closed L");
     for (uint32_t v = 0; v < r.vertices; ++v) {
@@ -466,7 +469,7 @@ namespace {
   void testThinSlab() {
     {
       const Mesh mesh = makeBox({1, 1, 0.1f}, 1);
-      const Result r = build(mesh);
+      const Result r = foldLimits(mesh);
       for (uint32_t v = 0; v < r.vertices; ++v) {
         check(std::fabs(r.depthLimits[v].first - 0.0632462f) < 1e-5f,
               "slab: corner limit (" + std::to_string(r.depthLimits[v].first) + ")");
@@ -476,7 +479,7 @@ namespace {
     }
     {
       const Mesh mesh = makeBox({1, 1, 0.1f}, 4);
-      const Result r = build(mesh);
+      const Result r = foldLimits(mesh);
       uint32_t unlimitedTop = 0;
       for (uint32_t v = 0; v < r.vertices; ++v) {
         const Float3 p = mesh.positions[v];
@@ -487,6 +490,60 @@ namespace {
       check(unlimitedTop > 0, "subdivided slab: the middle of the top face is unlimited (punch-through possible)");
       checkFoldGuard(mesh, r, "subdivided slab");
     }
+  }
+
+  // The depth cap of closed bodies: a tenth of 3 x volume / area, the same on the whole body, wherever it lies in the
+  // mesh and whichever way it winds; the ground beside it, a two-sided sheet and an open half keep their fold limits.
+  void testBodies() {
+    const Mesh stone = makeBox({1, 1, 1}, 4);
+    const auto capped = [](const Mesh &mesh, uint32_t from, uint32_t to, float cap, const std::string &name) {
+      const Result r = build(mesh), fold = foldLimits(mesh);
+      for (uint32_t v = from; v < to; ++v) {
+        const auto [against, along] = r.depthLimits[v];
+        check(std::fabs(against - std::min(fold.depthLimits[v].first, cap)) < 1e-5f &&
+                  std::fabs(along - std::min(fold.depthLimits[v].second, cap)) < 1e-5f,
+              name + ": limits at vertex " + std::to_string(v) + " (" + std::to_string(against) + ", " +
+                  std::to_string(along) + ")");
+        check(f16tof32(uint16_t(r.vertexWord(v, 1) & kVertexLimitMask)) <= cap * 1.001f, name + ": the packed limit");
+      }
+      checkFoldGuard(mesh, r, name);
+    };
+    // 3 x 1 / 6 = 0.5.
+    capped(stone, 0, uint32_t(stone.positions.size()), 0.05f, "stone");
+    Mesh inverted = stone;
+    for (size_t i = 0; i < inverted.indices.size(); i += 3) {
+      std::swap(inverted.indices[i + 1], inverted.indices[i + 2]);
+    }
+    capped(inverted, 0, uint32_t(stone.positions.size()), 0.05f, "stone wound inwards");
+    // Two stones, one half as large and far from the origin, on a floor: each its own cap, the floor none.
+    Mesh ground = stone;
+    const auto append = [&ground](const Mesh &part, float scale, Float3 offset) {
+      const uint32_t base = uint32_t(ground.positions.size());
+      for (const Float3 &p : part.positions) {
+        ground.positions.push_back(p * scale + offset);
+      }
+      for (uint32_t i : part.indices) {
+        ground.indices.push_back(base + i);
+      }
+    };
+    append(stone, 0.5f, {1000, 2000, 0});
+    const uint32_t floor = uint32_t(ground.positions.size());
+    Mesh quad;
+    quad.positions = {{-9, -9, 0}, {9, -9, 0}, {9, 9, 0}, {-9, 9, 0}};
+    quad.indices = {0, 1, 2, 0, 2, 3};
+    append(quad, 1.0f, {0, 0, -0.5f});
+    capped(ground, 0, floor / 2, 0.05f, "stones on a floor, the large one");
+    capped(ground, floor / 2, floor, 0.025f, "stones on a floor, the small one");
+    capped(ground, floor, uint32_t(ground.positions.size()), kNoLimit, "stones on a floor, the floor");
+    // A box without its lowest face still is a body (1 of 5 of its area); without two that meet it is not (sqrt(2) of
+    // 4). Faces are 32 triangles each, the fifth +z, the sixth -z, the first +x.
+    Mesh open = stone;
+    open.indices.resize(5 * 32 * 3);
+    const Result lid = build(open);
+    check(lid.boundaryEdges() == 16 && lid.depthLimits[0].first < 0.1f, "open box: capped");
+    open.indices.erase(open.indices.begin(), open.indices.begin() + 32 * 3);
+    const Result corner = build(open), cornerFold = foldLimits(open);
+    check(corner.depthLimits == cornerFold.depthLimits, "box without two faces: not capped");
   }
 
   // The content cache (Cache): keys follow the content and the weld tolerance; the memory cap evicts entries only the
@@ -549,8 +606,50 @@ namespace {
           "cache: clear releases everything");
   }
 
+  // The distance to the nearest boundary edge: a flat sheet of 8 x 8 squares with uv seams (every vertex split) against
+  // the true distance (the front over the triangles comes out up to 15 % short), 0 on the rim only; none on a closed
+  // mesh; and that a seam changes nothing.
+  void testBorderDistances() {
+    const uint32_t n = 8;
+    for (const bool split : {false, true}) {
+      const std::string name = split ? "sheet with split vertices" : "sheet";
+      Mesh mesh;
+      const auto at = [&](uint32_t x, uint32_t y) { return Float3{float(x), float(y), 0.0f}; };
+      for (uint32_t y = 0; y <= n && !split; ++y) {
+        for (uint32_t x = 0; x <= n; ++x) {
+          mesh.positions.push_back(at(x, y));
+        }
+      }
+      for (uint32_t y = 0; y < n; ++y) {
+        for (uint32_t x = 0; x < n; ++x) {
+          const uint32_t corners[6][2] = {{x, y}, {x + 1, y}, {x + 1, y + 1}, {x, y}, {x + 1, y + 1}, {x, y + 1}};
+          for (const auto &c : corners) {
+            mesh.indices.push_back(split ? uint32_t(mesh.positions.size()) : c[1] * (n + 1) + c[0]);
+            if (split) {
+              mesh.positions.push_back(at(c[0], c[1]));
+            }
+          }
+        }
+      }
+      const Result r = build(mesh);
+      check(r.boundaryEdges() == 4 * n,
+            name + ": only the rim is open (got " + std::to_string(r.boundaryEdges()) + ")");
+      for (uint32_t v = 0; v < r.vertices; ++v) {
+        const Float3 p = mesh.positions[v];
+        const float expected = std::min(std::min(p.x, n - p.x), std::min(p.y, n - p.y));
+        check(r.borderDistance(v) <= 1.001f * expected && r.borderDistance(v) >= 0.85f * expected,
+              name + ": border distance " + std::to_string(r.borderDistance(v)) + " for " + std::to_string(expected));
+      }
+    }
+    const Result closed = build(makeCube(true));
+    for (uint32_t v = 0; v < closed.vertices; ++v) {
+      check(std::isinf(closed.borderDistance(v)), "cube: no border");
+    }
+  }
+
   void run() {
     testCache();
+    testBorderDistances();
     testCube(true);
     testCube(false);
     testCylinder();
@@ -562,6 +661,7 @@ namespace {
     testConcaveL();
     testClosedL();
     testThinSlab();
+    testBodies();
     if (g_failures > 0) {
       throw std::runtime_error(std::to_string(g_failures) + " check(s) failed");
     }

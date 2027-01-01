@@ -16,9 +16,11 @@
 //                         or a boundary (kNeighbour*)
 //   [4 + 3T, 4 + 3T + 2V) per vertex: word 0 the welded shell direction (object space, on the side of the
 //                         triangles' cross(p1 - p0, p2 - p0) normals) as 16+16-bit signed octahedral snorm; word 1 the
-//                         fold guard's depth limits (a half float against the direction in bits 0-15, a shortened one
-//                         along it in bits 20-31) and kVertexFlag* (bits 16-19)
-//   [4 + 3T + 2V, 4 + 3T + 3V) per vertex: its welded id (the smallest vertex index at its position)
+//                         fold guard's depth limits, never above a closed body's cap (a half float against the
+//                         direction in bits 0-15, a shortened one along it in bits 20-31) and kVertexFlag* (bits 16-19)
+//   [4 + 3T + 2V, 4 + 3T + 3V) per vertex: how far along the mesh its nearest boundary edge lies (a float, object
+//                         units; 0 on one, infinite without one), where the relief fades out (Remix Plus keeps the
+//                         welded id here, which nothing reads)
 
 #include <atomic>
 #include <cmath>
@@ -36,7 +38,7 @@ namespace remix::scene::shell {
   // The layout (the shaders mirror it in relief_shell.glsl).
   constexpr uint32_t kHeaderDwords = 4;
   constexpr uint32_t kHeaderFlags = 2;
-  constexpr uint32_t kVersion = 3;
+  constexpr uint32_t kVersion = 4; // (Remix Plus: 3, without the border distances)
   constexpr uint32_t kWeldModeShift = 8;
   constexpr uint32_t kWeldGrid = 1;
   constexpr uint32_t kFlagHasBoundary = 1u << 16;
@@ -59,6 +61,11 @@ namespace remix::scene::shell {
   constexpr uint32_t kVertexOutwardLimitShift = 20u;
   constexpr uint32_t kVertexOutwardLimitMask = 0xFFFu;
   constexpr float kFoldMargin = 0.75f;
+  // A closed body (a stone) keeps relief of at most this share of its size, 3 x volume / area (a ball's radius), in the
+  // fold guard's limits; a part of the mesh counts as closed while its triangles' area vectors sum to at most
+  // kBodyOpen of its area (0: closed, or a tube; a ball without its lowest quarter 0.25; flat ground 1).
+  constexpr float kBodyDepth = 0.1f;
+  constexpr float kBodyOpen = 0.25f;
   constexpr uint32_t kVertexSlotDwords = 10;
   constexpr uint32_t kEdgeSlotDwords = 5;
 
@@ -118,6 +125,10 @@ namespace remix::scene::shell {
       return data[kHeaderDwords + 3 * size_t(triangles) + 2 * size_t(v) + w];
     }
 
+    float borderDistance(uint32_t v) const {
+      return asFloat(data[kHeaderDwords + 3 * size_t(triangles) + 2 * size_t(vertices) + v]);
+    }
+
     uint32_t boundaryEdges() const {
       uint32_t count = 0;
       for (uint32_t t = 0; t < triangles; ++t) {
@@ -133,7 +144,9 @@ namespace remix::scene::shell {
   // (object units); 0 welds equal positions only.
   // The vertex words carry the fold limits as the GPU writes them (half floats); depthLimits keeps them as floats.
   // cancel: once it is true the build ends early, without data.
-  Result build(const Mesh &mesh, float weldCell = 0.0f, const std::atomic<bool> *cancel = nullptr);
+  // bodyDepth: the closed bodies' cap (0: the fold limits alone, for the tests).
+  Result build(const Mesh &mesh, float weldCell = 0.0f, const std::atomic<bool> *cancel = nullptr,
+               float bodyDepth = kBodyDepth);
 
   // The welded direction of vertex word 0 (octahedral snorm16x2).
   Float3 decodeDirection(uint32_t packed);
@@ -146,7 +159,7 @@ namespace remix::scene::shell {
   // a valid box or with epsilon 0: exact positions weld).
   float weldCell(const Mesh &mesh, float epsilon);
 
-  // The data's size: header, neighbour words, vertex words and welded ids.
+  // The data's size: header, neighbour words, vertex words and border distances.
   inline size_t bytesFor(uint32_t triangles, uint32_t vertices) {
     return (size_t(kHeaderDwords) + 3 * size_t(triangles) + 3 * size_t(vertices)) * sizeof(uint32_t);
   }

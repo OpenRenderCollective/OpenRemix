@@ -71,6 +71,11 @@ namespace remix {
       uint32_t maxShadowPrisms = 4;
       float weldEpsilon = 0;
       uint32_t maxMB = 128, buildTrianglesPerFrame = 500000;
+      // The relief fades to nothing towards the mesh's borders (open edges, and
+      // edges no single neighbour carries on), over this many times its depth, so
+      // a ray under the surface cannot leave there and see through the gap to
+      // the next mesh. 0: borders stay open.
+      float borderFade = 1;
       // Under grazingAngle (degrees) above the surface the steps rise to
       // grazingMaxSteps (0, or at most maxSteps: no more than maxSteps).
       uint32_t grazingMaxSteps = 0;

@@ -218,9 +218,8 @@ namespace remix::scene::shell {
     for (;;) {
       if (m_queue.empty() || m_waitingBytes >= mostWaitingBytes)
         m_idle.notify_all();
-      m_wake.wait(lock, [&] {
-        return m_stop || !m_spent.empty() || (!m_queue.empty() && m_waitingBytes < mostWaitingBytes);
-      });
+      m_wake.wait(
+          lock, [&] { return m_stop || !m_spent.empty() || (!m_queue.empty() && m_waitingBytes < mostWaitingBytes); });
       if (m_stop)
         return;
       if (!m_spent.empty()) {

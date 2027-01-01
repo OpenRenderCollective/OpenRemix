@@ -270,14 +270,15 @@ to its parallax near triangle edges and texture seams, the hit's depth follows
 the new position, and the relief's own shadow comes from the shell's march. Flat
 stretches, where both layers agree, keep their picture.
 
-Layout version 3, unchanged from Remix Plus:
+Layout version 4. It is Remix Plus's version 3 but for the last range, which
+held a welded id that nothing read:
 
 | Range | Content |
 |---|---|
 | 4 dwords | header: triangle count T, vertex count V, flags (version in bits 0-7, weld mode in bits 8-11, problem flags from bit 16), depth-limit scale |
 | 3T words | neighbour per edge: triangle in bits 0-29, its edge slot in bits 30-31; boundary kinds `0xFFFFFFFF` open, `0x3FFFFFFF` non-manifold, `0x7FFFFFFF` flipped winding, `0xBFFFFFFF` degenerate direction |
 | 2V words | word 0 the welded direction (octahedral 16 + 16-bit snorm); word 1 the fold guard's two depth limits (half floats) and flags |
-| V words | the welded id: the lowest vertex index at that position |
+| V words | the distance to the mesh's nearest border, along the mesh, in object units (float; infinite on a closed mesh) |
 
 - **Welding:** equal positions, or a grid of `rtx.displacement.shell.weldEpsilon`
   (**Corner join** in the panel). Directions are angle-weighted sums of face
@@ -285,6 +286,54 @@ Layout version 3, unchanged from Remix Plus:
 - **Fold guard:** per corner, the depth at which the prism would have lost 75 %
   of its volume, so thin parts and sharp corners do not fold the inner shell
   through itself.
+- **Closed bodies:** the fold guard keeps each prism valid, but not a stone in
+  shape: relief half as deep as the stone sinks its edges and outline out of
+  their places, and gaps open along them. So relief on a closed part of a mesh
+  is at most a tenth of its size (3 · volume / area, the radius of a ball),
+  against and along the directions, the same on the whole part. A part counts as
+  closed while its triangles' area vectors sum to at most a quarter of its area:
+  stones, also with an open underside, and tubes, but not ground. The cap is
+  part of the fold guard's limits, so `shell.foldGuard` off removes it too.
+- **Border distance:** from every side without a usable neighbour (all four
+  boundary kinds) outwards from triangle to triangle, as a front that crosses
+  each triangle in its own plane. It takes about half as long again as the rest
+  of the build, on the builder's thread. Near the middle line between two
+  borders it comes out up to 15 % short, so the relief there is a little
+  shallower.
+
+### Relief at the mesh's borders
+
+A game splits a cliff into one mesh for each material. The pieces meet edge to
+edge, and each marches through its own shell only. If the relief kept its depth
+up to such an edge, the piece would end in an open side as deep as the relief,
+and a ray under the surface would leave through it: past the neighbour, to the
+sky, where the neighbour turns its back (an overhang), or on to layer 1, which
+showed as dark quads with straight edges.
+
+So the relief runs out before the border. Its depth is multiplied by a share
+that is 0 on the border and 1 from `shell.borderFade` times `D` inwards (`D` by
+default). No ray can leave through the side then, and both pieces meet in the
+mesh's own edge.
+
+- **Only at real borders.** Triangles that share an edge by position are
+  welded, also across a seam in the UVs or normals, and keep their full relief.
+- **The same share for both triangles of an edge**, so the relief stays closed.
+  The distance is linear in a triangle. A side that joins two border corners
+  through the inside gets a bump, or a quad, with all its corners on the
+  border, would be flat. A single loose triangle is flat.
+- **Only the camera sees the fade.** Its cone steps count the fade's slope, so
+  they stay conservative. The shadow march goes through the whole relief: the
+  fade raises a strip along every border by up to `D`, and at a low sun that
+  ridge laid large dark patches with straight edges on the ground beside it.
+  Within the strip a shadow is therefore that of a point up to `D` deeper than
+  the drawn one, and light that leaves through the border is lit from there on.
+- **Layer 1 has no fade.** The flat skip and the distortion limit therefore
+  leave fading triangles to the shell. Where the shell hands over by distance or
+  by `minDepthPixels`, the fade ends with it.
+- **What it changes:** relief near borders is shallower than the height map
+  says, over the strip of that width, and an outline along a free edge of a
+  mesh is straight.
+- **`shell.borderFade` 0** brings the open borders back.
 
 ### The march
 
@@ -320,9 +369,9 @@ triangle.
 These trade a set error for speed:
 
 - `shell.minDepthPixels`: relief less than this many pixels deep.
-- `shell.flatSkipMaxErrorPixels` (0: off): triangles where layer 1 draws the
-  relief within this many pixels of where the shell does. Along an edge of
-  length `e` over which the shell's direction turns by `θ`, with `r = cot(view
+- `shell.flatSkipMaxErrorPixels` (0: off): triangles, none in the border fade,
+  where layer 1 draws the relief within this many pixels of where the shell
+  does. Along an edge of length `e` over which the shell's direction turns by `θ`, with `r = cot(view
   angle)`, the difference is at most `D · sin θ · (D r / e) · (1 + r · cos / 2)`:
   the turn of the relief's direction and the bend of the mesh itself. Such
   pixels take the shell's direction at the hit as layer 1's normal
@@ -331,8 +380,11 @@ These trade a set error for speed:
 - `shell.distortionLimit` (0 or 1: off): triangles whose inner copy has an edge
   longer or shorter than the mesh's by more than this factor, where the shell
   would smear the texture. The shell stays for views under
-  `shell.distortionKeepAngle` (20°), and at open edges of the mesh. This one is
-  a choice between two approximations, not a speed-up with a known error.
+  `shell.distortionKeepAngle` (20°), at open edges of the mesh and where the
+  relief fades out towards them. This one is
+  a choice between two approximations, not a speed-up with a known error: it
+  switches whole triangles, and where a band of them ends the pattern may break
+  along a dead straight line.
 
 Two of these differ from Remix Plus (at 6c07677fd38). The figures are for the
 cylinder in `tests/pathtrace/relief_shell_march.cpp`, which checks ours; its
@@ -419,6 +471,7 @@ only.
 | `shell.minDepthPixels` | the least depth in pixels the shell marches | 1 |
 | `shell.flatSkipMaxErrorPixels`, `shell.flatSkipShadows`, `shell.flatSkipShellFrame` | layer 1 where it looks the same within this many pixels; its shadows and direction there | 0 (off), on, on |
 | `shell.distortionLimit`, `shell.distortionKeepAngle` | layer 1 where the shell stretches the texture by more than this; the view angle under which the shell stays | 0 (off), 20 |
+| `shell.borderFade` | how wide the relief runs out towards the mesh's borders, in relief depths; 0 leaves them open | 1 |
 | `shell.followWorldUnitDepth` | world-unit depth stays a choice with shell tracing | off |
 | `shell.weldEpsilon`, `shell.maxMB`, `shell.buildTrianglesPerFrame` | welding grid; memory cap; the most triangles' data copied to the card a frame | 0, 128, 500000 |
 
@@ -453,6 +506,11 @@ the plain albedo. The diagnostics panel's help text gives every colour.
 - The stock RaymarchPOM and QuadtreePOM modes are not ported; mode 1 is the
   SCCR march without cones, for comparison.
 - Traced primaries get layer 1 only; cutouts keep the mesh UV.
+- Relief runs out towards the mesh's borders (`shell.borderFade`). Remix Plus
+  keeps its full depth there, with an open side. The shadow march has no fade in
+  either.
+- Relief on closed bodies is capped by their size; Remix Plus has the fold
+  limits alone.
 - Remix Plus's carved outlines (`shell.continueAtExits`) are not ported: a
   rasterized G-buffer has no ray to carry on.
 - The flat skip's estimate also counts the bend of the mesh and every edge's

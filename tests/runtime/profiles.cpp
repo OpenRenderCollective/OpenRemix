@@ -242,6 +242,10 @@ int main(int argc, char **argv) {
     }
     require(remix::displacementQuality(named.trace.displacement) == remix::displacementQualityMax,
             "Remix Plus's Max settings are Max here");
+    require(config::set(named, "rtx.displacement.shell.borderFade", "0.5") == config::SetResult::Success &&
+                named.trace.displacement.shell.borderFade == .5f &&
+                remix::displacementQuality(named.trace.displacement) == remix::displacementQualityMax,
+            "The fade at borders is a setting of its own beside the levels");
   }
   parsed = partial;
   require(config::set(parsed, "rtx.native.vsync", "TrUe") == config::SetResult::Success && parsed.vsync,

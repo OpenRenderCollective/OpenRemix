@@ -607,6 +607,7 @@ namespace remix::config {
         DISPLACEMENT(shell.weldEpsilon, 0, .1);
         DISPLACEMENT(shell.maxMB, 0, 65536);
         DISPLACEMENT(shell.buildTrianglesPerFrame, 1, 100000000);
+        DISPLACEMENT(shell.borderFade, 0, 15.9375);
         DISPLACEMENT(shell.grazingMaxSteps, 0, 65535);
         DISPLACEMENT(shell.grazingAngle, 0, 89);
         DISPLACEMENT(shell.minDepthPixels, 0, 1e6);

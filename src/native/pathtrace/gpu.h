@@ -325,7 +325,8 @@ namespace remix::trace::detail {
     // radians a pixel spans.
     float volumeNoise[4] = {}, volumeNoiseOffset[4] = {}, volumeNoiseSun[4] = {}, volumeNoiseDetail[4] = {};
     // SCCR displacement (relief.glsl; rendering.cpp fills them, zero: off).
-    // reliefConfig: x flags (relief.glsl reliefFlag*), y cone steps | binary
+    // reliefConfig: x flags (relief.glsl reliefFlag*) | the shell's border
+    // fade in sixteenths of its depth << 16, y cone steps | binary
     // steps << 8 | shadow cone steps << 16 | indirect shadow steps << 24,
     // z most iterations | shell steps << 16, w shell prisms | shell shadow
     // prisms << 8. reliefDepth: in and out factors, reference world units

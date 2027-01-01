@@ -3,6 +3,8 @@
 #include "scene/relief_shell.h"
 
 #include <algorithm>
+#include <functional>
+#include <queue>
 
 namespace remix::scene::shell {
 
@@ -16,12 +18,14 @@ namespace remix::scene::shell {
       return uint32_t(size);
     }
 
-    // The five phases over one mesh (weld, fold, edges, resolve, vertices), in the order the GPU build dispatches them.
+    // The five phases over one mesh (weld, fold, edges, resolve, vertices), in the order the GPU build dispatches them;
+    // before the last, the closed bodies' cap and the border distances, which are ours.
     class Builder {
     public:
-      explicit Builder(const Mesh &mesh, float weldCell = 0.0f, const std::atomic<bool> *cancel = nullptr)
-          : m_mesh(mesh), m_cancel(cancel), m_weldCell(weldCell), m_numTriangles(mesh.triangleCount()),
-            m_numVertices(uint32_t(mesh.positions.size())), m_vertexTableSize(tableSize(2 * uint64_t(m_numVertices))),
+      Builder(const Mesh &mesh, float weldCell, const std::atomic<bool> *cancel, float bodyDepth)
+          : m_mesh(mesh), m_cancel(cancel), m_weldCell(weldCell), m_bodyDepth(bodyDepth),
+            m_numTriangles(mesh.triangleCount()), m_numVertices(uint32_t(mesh.positions.size())),
+            m_vertexTableSize(tableSize(2 * uint64_t(m_numVertices))),
             m_edgeTableSize(tableSize(3 * uint64_t(m_numTriangles))),
             m_vertexTable(size_t(m_vertexTableSize) * kVertexSlotDwords, 0u),
             m_edgeTable(size_t(m_edgeTableSize) * kEdgeSlotDwords, 0u),
@@ -36,7 +40,7 @@ namespace remix::scene::shell {
         if (!each(m_numTriangles, [&](uint32_t t) { weld(t); }) ||
             !each(m_numTriangles, [&](uint32_t t) { fold(t); }) ||
             !each(3 * m_numTriangles, [&](uint32_t e) { insertEdge(e); }) ||
-            !each(3 * m_numTriangles, [&](uint32_t e) { resolveEdge(e); }) ||
+            !each(3 * m_numTriangles, [&](uint32_t e) { resolveEdge(e); }) || !capBodies() || !borderDistances() ||
             !each(m_numVertices, [&](uint32_t v) { writeVertex(v); })) {
           m_output.clear();
         }
@@ -406,6 +410,177 @@ namespace remix::scene::shell {
         m_output[kHeaderDwords + edge] = neighbour;
       }
 
+      // The depth cap of closed bodies (kBodyDepth). The fold limit is each corner's own and only keeps a prism from
+      // turning over: relief as deep as a stone is thick passes it, and sinks the stone's outline and edges out of
+      // their places. One cap for the whole body leaves no step on it. (Remix Plus has none.) False when cancelled.
+      bool capBodies() {
+        if (!(m_bodyDepth > 0.0f)) {
+          return true;
+        }
+        std::vector<uint8_t> seen(m_numTriangles, 0u);
+        std::vector<uint32_t> body;
+        uint32_t steps = 0;
+        for (uint32_t start = 0; start < m_numTriangles; ++start) {
+          if (seen[start]) {
+            continue;
+          }
+          // The triangles joined to this one, by the neighbour words.
+          body.assign(1, start);
+          seen[start] = 1u;
+          // Doubles relative to the first corner; the volume is taken about the corners' mean below.
+          const Float3 origin = loadPosition(loadIndex(3 * start));
+          double area = 0, volume = 0, sum[3] = {}, mean[3] = {};
+          for (size_t i = 0; i < body.size(); ++i) {
+            if (steps++ % 4096 == 0 && m_cancel && m_cancel->load(std::memory_order_relaxed)) {
+              return false;
+            }
+            const uint32_t t = body[i];
+            Float3 p[3];
+            for (uint32_t k = 0; k < 3; ++k) {
+              p[k] = loadPosition(loadIndex(3 * t + k)) - origin;
+              const uint32_t word = m_output[kHeaderDwords + 3 * size_t(t) + k];
+              if (!isBoundary(word) && !seen[word & kNeighbourTriangleMask]) {
+                seen[word & kNeighbourTriangleMask] = 1u;
+                body.push_back(word & kNeighbourTriangleMask);
+              }
+            }
+            const Float3 n = cross(p[1] - p[0], p[2] - p[0]);
+            area += 0.5 * length(n);
+            volume += double(dot(p[0], n)) / 6;
+            const double vector[3] = {0.5 * n.x, 0.5 * n.y, 0.5 * n.z};
+            const double corners[3] = {double(p[0].x) + p[1].x + p[2].x, double(p[0].y) + p[1].y + p[2].y,
+                                       double(p[0].z) + p[1].z + p[2].z};
+            for (int k = 0; k < 3; ++k) {
+              sum[k] += vector[k];
+              mean[k] += corners[k];
+            }
+          }
+          const double open = std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+          if (!(area > 0) || !(open <= kBodyOpen * area)) {
+            continue;
+          }
+          for (int k = 0; k < 3; ++k) {
+            volume -= mean[k] / (3.0 * double(body.size())) * sum[k] / 3;
+          }
+          const double size = 3 * std::fabs(volume) / area;
+          // (Without a volume it is a sheet with two sides, not a body.)
+          if (!(size > 1e-3 * std::sqrt(area))) {
+            continue;
+          }
+          const uint32_t limit = ~asUint(float(m_bodyDepth * size));
+          for (const uint32_t t : body) {
+            for (uint32_t k = 0; k < 3; ++k) {
+              const uint32_t slot = vertexLookup(loadPosition(loadIndex(3 * t + k)));
+              if (slot != kInvalidSlot) {
+                const size_t base = size_t(slot) * kVertexSlotDwords;
+                m_vertexTable[base + 5] = std::max(m_vertexTable[base + 5], limit);
+                m_vertexTable[base + 7] = std::max(m_vertexTable[base + 7], limit);
+              }
+            }
+          }
+        }
+        return true;
+      }
+
+      // The distance of a triangle's corner c from the border where those of its corners a and b are known: a straight
+      // front over the triangle, or along one of its sides. borderEdge: a to b is a boundary edge itself.
+      static float distanceAcross(Float3 c, Float3 a, float distanceA, Float3 b, float distanceB, bool borderEdge) {
+        const Float3 ab = b - a;
+        const Float3 ac = c - a;
+        const float side = length(ab);
+        const float shortest = std::min(distanceA + length(ac), distanceB + length(c - b));
+        // (Two corners on the border without an edge of it between them say nothing about the middle.)
+        if (!(side > 0.0f) || !std::isfinite(distanceA + distanceB) || (!borderEdge && distanceA + distanceB <= 0.0f)) {
+          return shortest;
+        }
+        const float along = dot(ac, ab) / side;
+        const float height = std::sqrt(std::max(dot(ac, ac) - along * along, 0.0f));
+        const float slope = (distanceB - distanceA) / side;
+        if (!(std::fabs(slope) < 1.0f)) {
+          return shortest;
+        }
+        // The front's way to c crosses a to b here.
+        const float rise = std::sqrt(1.0f - slope * slope);
+        const float from = along - height * slope / rise;
+        return from >= 0.0f && from <= side ? std::min(shortest, distanceA + slope * along + rise * height) : shortest;
+      }
+
+      // How far each welded vertex lies from the mesh's nearest boundary edge, along its triangles: outward from the
+      // border, nearest vertex first. False when cancelled on the way.
+      bool borderDistances() {
+        m_borderDistance.assign(m_numVertices, kInfinity);
+        if ((m_output[kHeaderFlags] & kFlagHasBoundary) == 0u) {
+          return true;
+        }
+        // Each corner's welded id, and the corners at each id.
+        std::vector<uint32_t> ids(3 * size_t(m_numTriangles));
+        std::vector<uint32_t> first(size_t(m_numVertices) + 1, 0u);
+        if (!each(3 * m_numTriangles, [&](uint32_t corner) {
+              uint32_t slot;
+              if (!weldedId(loadPosition(loadIndex(corner)), ids[corner], slot)) {
+                ids[corner] = kInvalidSlot;
+              } else {
+                ++first[ids[corner] + 1];
+              }
+            })) {
+          return false;
+        }
+        for (uint32_t v = 0; v < m_numVertices; ++v) {
+          first[v + 1] += first[v];
+        }
+        std::vector<uint32_t> corners(first[m_numVertices]);
+        {
+          std::vector<uint32_t> next(first.begin(), first.end() - 1);
+          for (uint32_t corner = 0; corner < ids.size(); ++corner) {
+            if (ids[corner] != kInvalidSlot) {
+              corners[next[ids[corner]]++] = corner;
+            }
+          }
+        }
+        using Item = std::pair<float, uint32_t>;
+        std::priority_queue<Item, std::vector<Item>, std::greater<Item>> queue;
+        for (uint32_t edge = 0; edge < ids.size(); ++edge) {
+          if (isBoundary(m_output[kHeaderDwords + edge])) {
+            for (const uint32_t k : {(edge % 3 + 1) % 3, (edge % 3 + 2) % 3}) {
+              const uint32_t id = ids[edge / 3 * 3 + k];
+              if (id != kInvalidSlot && m_borderDistance[id] != 0.0f) {
+                m_borderDistance[id] = 0.0f;
+                queue.push({0.0f, id});
+              }
+            }
+          }
+        }
+        for (uint32_t step = 0; !queue.empty(); ++step) {
+          if (step % 4096 == 0 && m_cancel && m_cancel->load(std::memory_order_relaxed)) {
+            return false;
+          }
+          const auto [distance, id] = queue.top();
+          queue.pop();
+          if (distance > m_borderDistance[id]) {
+            continue;
+          }
+          for (uint32_t i = first[id]; i < first[id + 1]; ++i) {
+            const uint32_t t = corners[i] / 3, k = corners[i] % 3;
+            for (const uint32_t c : {(k + 1) % 3, (k + 2) % 3}) {
+              const uint32_t other = 3 - k - c, target = ids[3 * t + c], otherId = ids[3 * t + other];
+              if (target == kInvalidSlot || otherId == kInvalidSlot || !(m_borderDistance[target] > distance)) {
+                continue;
+              }
+              const float reached =
+                  distanceAcross(loadPosition(loadIndex(3 * t + c)), loadPosition(loadIndex(3 * t + k)), distance,
+                                 loadPosition(loadIndex(3 * t + other)), m_borderDistance[otherId],
+                                 isBoundary(m_output[kHeaderDwords + 3 * t + c]));
+              // (A gain under a thousandth is not carried on.)
+              if (reached < m_borderDistance[target] * 0.999f) {
+                m_borderDistance[target] = reached;
+                queue.push({reached, target});
+              }
+            }
+          }
+        }
+        return true;
+      }
+
       static uint32_t encodeDirection(Float3 d) {
         const float l1 = std::max(std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z), 1e-20f);
         const Float3 n{d.x / l1, d.y / l1, d.z / l1};
@@ -422,20 +597,19 @@ namespace remix::scene::shell {
 
       void writeVertex(uint32_t vertex) {
         const size_t outputBase = kHeaderDwords + 3 * size_t(m_numTriangles) + 2 * size_t(vertex);
-        const size_t weldedIdOutput = kHeaderDwords + 3 * size_t(m_numTriangles) + 2 * size_t(m_numVertices) + vertex;
+        const size_t borderOutput = kHeaderDwords + 3 * size_t(m_numTriangles) + 2 * size_t(m_numVertices) + vertex;
         const uint32_t slot = vertexLookup(loadPosition(vertex));
         if (slot == kInvalidSlot) {
           m_output[outputBase] = 0u;
           m_output[outputBase + 1] = kVertexFlagUnwelded;
-          m_output[weldedIdOutput] = vertex;
+          m_output[borderOutput] = asUint(0.0f);
           m_depthLimits.resize(m_numVertices, {0.0f, 0.0f});
           return;
         }
         const size_t base = size_t(slot) * kVertexSlotDwords;
         const uint32_t id = ~m_vertexTable[base + 1];
-        m_output[weldedIdOutput] = id;
-        uint32_t flags = (id & 1u) != 0u ? (1u << 16) : 0u;
-        flags |= id == vertex ? kVertexFlagCanonical : 0u;
+        m_output[borderOutput] = asUint(m_borderDistance[id]);
+        uint32_t flags = id == vertex ? kVertexFlagCanonical : 0u;
         bool degenerate;
         const Float3 direction = slotDirection(slot, degenerate);
         if (degenerate) {
@@ -459,6 +633,7 @@ namespace remix::scene::shell {
       const Mesh &m_mesh;
       const std::atomic<bool> *const m_cancel;
       const float m_weldCell;
+      const float m_bodyDepth;
       const uint32_t m_numTriangles;
       const uint32_t m_numVertices;
       const uint32_t m_vertexTableSize;
@@ -466,6 +641,7 @@ namespace remix::scene::shell {
       std::vector<uint32_t> m_vertexTable;
       std::vector<uint32_t> m_edgeTable;
       std::vector<uint32_t> m_output;
+      std::vector<float> m_borderDistance; // per welded id
 
     public:
       // Per vertex: the fold limits against and along the welded direction (before the half-float conversion).
@@ -539,8 +715,8 @@ namespace remix::scene::shell {
     return asFloat(sign | ((exponent + 112u) << 23) | (mantissa << 13));
   }
 
-  Result build(const Mesh &mesh, float weldCell, const std::atomic<bool> *cancel) {
-    Builder builder(mesh, weldCell, cancel);
+  Result build(const Mesh &mesh, float weldCell, const std::atomic<bool> *cancel, float bodyDepth) {
+    Builder builder(mesh, weldCell, cancel, bodyDepth);
     Result result;
     result.data = builder.run();
     result.depthLimits = builder.m_depthLimits;

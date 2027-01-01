@@ -1032,7 +1032,8 @@ namespace remix {
         const float flatSkip = std::clamp(d.shell.flatSkipMaxErrorPixels, 0.f, 64.f);
         frame.reliefConfig[0] |= (flatSkip > 0 && d.shell.flatSkipShadows ? 4096u : 0u) |
                                  (flatSkip > 0 && d.shell.flatSkipShellFrame ? 8192u : 0u) |
-                                 (d.shell.followWorldUnitDepth ? 16384u : 0u);
+                                 (d.shell.followWorldUnitDepth ? 16384u : 0u) |
+                                 uint32_t(std::ceil(std::clamp(d.shell.borderFade, 0.f, 15.9375f) * 16)) << 16;
         frame.reliefShell[1] = float(d.shell.grazingMaxSteps);
         frame.reliefTrim[0] = std::max(d.shell.minDepthPixels, 0.f);
         frame.reliefTrim[1] = flatSkip;

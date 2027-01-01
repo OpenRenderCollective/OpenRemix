@@ -39,6 +39,7 @@ const uint reliefFlagOn=1u,reliefFlagDepthOffset=2u,reliefFlagStableFrame=4u,rel
            reliefFlagFollowDepth=16384u,
            // The normal map projected onto the relief's walls.
            reliefFlagWalls=32768u;
+// (Bits 16-23: relief_shell.glsl shellBorderFade.)
 // Surface.relief.x.
 const uint reliefSlotMask=0xffffu,reliefConeBit=0x10000u,reliefShellBit=0x20000u;
 

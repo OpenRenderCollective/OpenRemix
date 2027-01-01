@@ -146,6 +146,8 @@ namespace {
   constexpr uint32_t kStepsPerCrossing = 4;
   constexpr float kUvContinuity = 2e-3f;
   constexpr float kMaxTopExtrapolation = 0.5f;
+  constexpr float kFadeSide = 0.35f;
+  constexpr float kFadeRate = 1.5f;
   constexpr float kExitLift = 1e-3f; // shellShadowExitOffset, as shellExitStart lifts a carved ray
   constexpr uint32_t kBoundaryOpen = 0;
   constexpr uint32_t kBoundaryBlocked = 1;
@@ -179,6 +181,8 @@ namespace {
     float distortionLimit = 0.0f, distortionKeepSin = 0.34202014f;
     uint32_t grazingMaxSteps = 0;
     float grazingSin = 0.34202014f;
+    // rtx.displacement.shell.borderFade (reliefConfig.x bits 16-23), in D; 0, open borders, unless a test sets it.
+    float borderFade = 0.0f;
   };
 
   struct Mesh {
@@ -196,6 +200,7 @@ namespace {
     std::vector<uint32_t> neighbours;
     std::vector<Float3> directions;
     std::vector<Float2> limits;
+    std::vector<float> border; // the distance of the nearest boundary edge (empty: no borders)
     bool foldGuard = true;
   };
 
@@ -319,6 +324,39 @@ namespace {
         data.neighbours[3 * t + e] = reverse == 1 && same == 0 ? word : kNeighbourNone;
       }
     }
+    // The distance to the nearest boundary edge along the triangles: every triangle again until nothing changes.
+    std::vector<float> weldBorder(vertexCount, std::numeric_limits<float>::infinity());
+    for (uint32_t i = 0; i < 3 * triangleCount; ++i) {
+      if (isBoundary(data.neighbours[i])) {
+        weldBorder[weld[mesh.indices[i / 3 * 3 + (i + 1) % 3]]] = 0.0f;
+        weldBorder[weld[mesh.indices[i / 3 * 3 + (i + 2) % 3]]] = 0.0f;
+      }
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (uint32_t i = 0; i < 3 * triangleCount; ++i) {
+        const uint32_t *v = &mesh.indices[i / 3 * 3];
+        const uint32_t a = weld[v[(i + 1) % 3]], b = weld[v[(i + 2) % 3]], c = weld[v[i % 3]];
+        const Float3 ab = mesh.positions[b] - mesh.positions[a], ac = mesh.positions[c] - mesh.positions[a];
+        const float da = weldBorder[a], db = weldBorder[b], side = length(ab);
+        float reached = std::min(da + length(ac), db + length(mesh.positions[c] - mesh.positions[b]));
+        const float slope = (db - da) / side;
+        if (std::isfinite(da + db) && std::fabs(slope) < 1.0f && (da + db > 0.0f || isBoundary(data.neighbours[i]))) {
+          const float along = dot(ac, ab) / side, rise = std::sqrt(1.0f - slope * slope);
+          const float height = length(ac - ab * (along / side)), from = along - height * slope / rise;
+          if (from >= 0.0f && from <= side) {
+            reached = std::min(reached, da + slope * along + rise * height);
+          }
+        }
+        if (reached < weldBorder[c] * 0.9999f) {
+          weldBorder[c] = reached;
+          changed = true;
+        }
+      }
+    }
+    for (uint32_t v = 0; v < vertexCount; ++v) {
+      data.border.push_back(weldBorder[weld[v]]);
+    }
     return data;
   }
 
@@ -334,6 +372,18 @@ namespace {
     Float2 uv0{}, duv1{}, duv2{};
     float maxStep = 0.0f;
     float size = 0.0f;
+    // The relief's fade towards the mesh's borders (shellFade): its share at the corners, and what is added at the
+    // middle of each side that joins two corners on the border without being one.
+    Float3 fadeCorner{1.0f, 1.0f, 1.0f}, fadeSide{};
+    float fadeRate = 0.0f; // the share's change per object unit at most
+
+    // The field's depth at x: the height map's, less towards a border and 0 on it.
+    float fieldDepth(float depth, Float3 x) const {
+      const Float3 b{1.0f - x.x - x.y, x.x, x.y};
+      const float share = b.x * fadeCorner.x + b.y * fadeCorner.y + b.z * fadeCorner.z +
+                          4.0f * (b.y * b.z * fadeSide.x + b.z * b.x * fadeSide.y + b.x * b.y * fadeSide.z);
+      return depth * saturate(share);
+    }
 
     Float3 position(Float3 x) const { return e1 * x.x + e2 * x.y - (s0 + f1 * x.x + f2 * x.y) * x.z; }
     Float2 textureCoordinates(Float3 x) const { return uv0 + duv1 * x.x + duv2 * x.y; }
@@ -353,9 +403,18 @@ namespace {
     return sum > 0.0f ? Float3{b.y / sum, b.z / sum, saturate(x.z)} : Float3{1.0f / 3.0f, 1.0f / 3.0f, saturate(x.z)};
   }
 
+  // packHalf2x16 and back, for the fade's 0 to 4096.
+  float halfRounded(float v) {
+    if (!(v > 0.0f)) {
+      return 0.0f;
+    }
+    const float ulp = std::ldexp(1.0f, std::max(std::ilogb(v), -14) - 10);
+    return std::nearbyint(v / ulp) * ulp;
+  }
+
   // sccrShellPrismLoad with an identity instance transform (the fold guard's limits as floats, not half floats).
   bool loadPrism(const Mesh &mesh, const ShellData &data, uint32_t tri, float worldDepth, float orientation,
-                 Prism &prism) {
+                 Prism &prism, float borderFade = 0.0f) {
     if (tri >= mesh.triangleCount()) {
       return false;
     }
@@ -388,6 +447,34 @@ namespace {
     const float l12 = length(p[2] - p[1]);
     prism.maxStep = kMaxStepEdges * std::min(std::min(l01, l02), l12);
     prism.size = std::max(std::max(l01, l02), l12);
+    prism.fadeCorner = {1.0f, 1.0f, 1.0f};
+    prism.fadeSide = {0.0f, 0.0f, 0.0f};
+    prism.fadeRate = 0.0f;
+    if (borderFade > 0.0f && !data.border.empty()) {
+      const uint32_t *v = &mesh.indices[3 * size_t(tri)];
+      const float width = borderFade * worldDepth;
+      prism.fadeCorner = {std::min(data.border[v[0]] / width, 4096.0f), std::min(data.border[v[1]] / width, 4096.0f),
+                          std::min(data.border[v[2]] / width, 4096.0f)};
+      const uint32_t *words = &data.neighbours[3 * size_t(tri)];
+      const auto side = [&](uint32_t k, float a, float b, float opposite) {
+        return a + b > 0.0f || isBoundary(words[k]) ? 0.0f : kFadeSide * opposite / width;
+      };
+      prism.fadeSide = {side(0, prism.fadeCorner.y, prism.fadeCorner.z, l12),
+                        side(1, prism.fadeCorner.z, prism.fadeCorner.x, l02),
+                        side(2, prism.fadeCorner.x, prism.fadeCorner.y, l01)};
+      const float least = std::min(prism.fadeCorner.x, std::min(prism.fadeCorner.y, prism.fadeCorner.z));
+      if (least >= 1.0f) {
+        prism.fadeCorner = {1.0f, 1.0f, 1.0f};
+      } else {
+        prism.fadeRate = kFadeRate / width;
+        for (float *half : {&prism.fadeCorner.x, &prism.fadeCorner.y, &prism.fadeCorner.z}) {
+          *half = halfRounded(*half);
+        }
+        for (float *half : {&prism.fadeSide.x, &prism.fadeSide.y, &prism.fadeSide.z}) {
+          *half = halfRounded(std::min(*half, 4096.0f));
+        }
+      }
+    }
     return prism.maxStep > 0.0f;
   }
 
@@ -508,7 +595,7 @@ namespace {
         middleX = solved;
       }
       middleX.z = std::min(middleX.z, 1.0f);
-      const float middleGap = field.depth(prism.textureCoordinates(middleX)) - middleX.z;
+      const float middleGap = prism.fieldDepth(field.depth(prism.textureCoordinates(middleX)), middleX) - middleX.z;
       ++steps;
       if (middleGap > 0.0f) {
         aboveT = middleT;
@@ -597,15 +684,16 @@ namespace {
       return result;
     }
     Prism prism;
-    if (!loadPrism(mesh, data, entryTriangle, worldDepth, 1.0f, prism)) {
+    if (!loadPrism(mesh, data, entryTriangle, worldDepth, 1.0f, prism, params.borderFade)) {
       return result;
     }
     const float orientation = dot(rayDirection, cross(prism.e1, prism.e2)) < 0.0f ? 1.0f : -1.0f;
-    if (orientation < 0.0f && !loadPrism(mesh, data, entryTriangle, worldDepth, orientation, prism)) {
+    if (orientation < 0.0f &&
+        !loadPrism(mesh, data, entryTriangle, worldDepth, orientation, prism, params.borderFade)) {
       return result;
     }
     const float detSign = -orientation;
-    if (params.flatSkipPixels > 0.0f || params.distortionLimit > 1.0f) {
+    if (!(prism.fadeRate > 0.0f) && (params.flatSkipPixels > 0.0f || params.distortionLimit > 1.0f)) {
       const float viewSin = saturate(std::fabs(dot(normalize(cross(prism.e1, prism.e2)), rayDirection)));
       if (params.flatSkipPixels > 0.0f && flatSkipError(prism, worldDepth, viewSin, params) <= params.flatSkipPixels) {
         result.reason = kResultDistance;
@@ -671,7 +759,7 @@ namespace {
           ++g_fieldSamples;
         }
         keepSample = false;
-        gap = depth - x.z;
+        gap = prism.fieldDepth(depth, x) - x.z;
         if (gap <= 0.0f) {
           float hitT = t;
           Float3 hitX = x;
@@ -698,7 +786,13 @@ namespace {
         const uint32_t word = data.neighbours[3 * prism.triangle + pendingFace];
         const bool boundaryEdge = isBoundary(word);
         Prism next;
-        if (boundaryEdge || !loadPrism(mesh, data, word & kNeighbourTriangleMask, worldDepth, orientation, next)) {
+        if (boundaryEdge && params.borderFade > 0.0f) {
+          // Straight from a crossing, at a corner on the border: the closed border's side.
+          setResult(result, kResultHit, prism, x, t);
+          return result;
+        }
+        if (boundaryEdge ||
+            !loadPrism(mesh, data, word & kNeighbourTriangleMask, worldDepth, orientation, next, params.borderFade)) {
           setResult(result, kResultBoundary, prism, x, t);
           result.boundary = boundaryEdge ? boundaryKind(word) : kBoundaryBlocked;
           if (result.boundary == kBoundaryOpen) {
@@ -742,7 +836,10 @@ namespace {
       float dt = minStepDepth / std::max(a, rateFloor);
       bool coneStep = false;
       if (coneStepsLeft > 0 && field.cone > 0.0f) {
-        dt = std::max(dt, gap / (kConeSafety * (std::max(a, 0.0f) + uvRate / field.cone)));
+        // The fade raises the field by at most fadeRate per object unit along the mesh.
+        const float fadeRate =
+            prism.fadeRate > 0.0f ? prism.fadeRate * length(prism.e1 * rate.x + prism.e2 * rate.y) : 0.0f;
+        dt = std::max(dt, gap / (kConeSafety * (std::max(a, 0.0f) + uvRate / field.cone + fadeRate)));
         coneStep = true;
       }
       dt = std::min(dt, prism.maxStep * objectMaxStepScale);
@@ -1347,10 +1444,12 @@ namespace {
     const Float2 d = uv - prism.uv0;
     const float b1 = (d.x * prism.duv2.y - d.y * prism.duv2.x) / det;
     const float b2 = (prism.duv1.x * d.y - prism.duv1.y * d.x) / det;
-    x = clampToPrism(Float3{b1, b2, field.depth(uv)});
+    x = clampToPrism(Float3{b1, b2, 0.0f});
+    x.z = saturate(field.depth(uv));
     return true;
   }
 
+  // Without the relief's fade at borders, whatever params.borderFade: the fade is for the eye.
   // lightDirection: unit, world (= object). orientation: the primary march's.
   ShadowResult shadowMarch(const Mesh &mesh, const ShellData &data, const Field &field, uint32_t tri, Float2 uv,
                            Float3 lightDirection, float worldDepth, float orientation, const Params &params) {
@@ -1424,7 +1523,7 @@ namespace {
     for (uint32_t iteration = 0; iteration < iterationLimit; ++iteration) {
       if (!pending || pendingFromStep) {
         if (sampleHere) {
-          gap = field.depth(prism.textureCoordinates(x)) - x.z;
+          gap = prism.fieldDepth(field.depth(prism.textureCoordinates(x)), x) - x.z;
           if (gap <= 0.0f) {
             if (t >= occludedT) {
               return finish(kResultHit, 0.0f);
@@ -1641,7 +1740,8 @@ namespace {
       input.positions.push_back({p.x, p.y, p.z});
     }
     input.indices = mesh.indices;
-    const shell::Result built = shell::build(input);
+    // (The fold limits alone, which buildShell knows: tests/scene/relief_shell.cpp has the closed bodies' cap.)
+    const shell::Result built = shell::build(input, 0.0f, nullptr, 0.0f);
     ShellData data;
     check(built.triangles == mesh.triangleCount() && built.vertices == mesh.positions.size(), "runtime data: counts");
     check((built.flags() & 255u) == shell::kVersion, "runtime data: version");
@@ -1655,6 +1755,7 @@ namespace {
       const uint32_t word1 = built.vertexWord(v, 1);
       data.limits.push_back({glslDepthLimit(word1, 1.0f), glslDepthLimit(word1, -1.0f)});
       check((word1 & shell::kVertexFlagUnwelded) == 0, "runtime data: every vertex welded");
+      data.border.push_back(built.borderDistance(v));
     }
     return data;
   }
@@ -1671,6 +1772,10 @@ namespace {
     }
     for (size_t v = 0; v < brute.directions.size(); ++v) {
       check(dot(brute.directions[v], production.directions[v]) > 0.9999f, name + ": direction " + std::to_string(v));
+      check(brute.border[v] == production.border[v] ||
+                std::fabs(brute.border[v] - production.border[v]) <= 2e-2f * brute.border[v],
+            name + ": border distance " + std::to_string(v) + ": " + std::to_string(production.border[v]) + " for " +
+                std::to_string(brute.border[v]));
       const Float2 l = brute.limits[v];
       const Float2 p = production.limits[v];
       // Against: a half float (rounded); along: shortened to 7 mantissa bits, never above the limit.
@@ -2230,6 +2335,13 @@ namespace {
     const Result flat = march(quad, buildShell(quad), smoothField(false), 0, {0.3f, 0.3f},
                               normalize(Float3{0.7f, 0.1f, -0.3f}), 0.1f, params);
     check(flat.reason == kResultDistance && flat.flatSkipped && !flat.used, "flat skip: a flat mesh is skipped");
+    // Not where the relief fades out towards the mesh's border: layer 1 has no fade.
+    params.borderFade = 1.0f;
+    check(!march(quad, buildShell(quad), smoothField(false), 0, {0.3f, 0.3f}, normalize(Float3{0.7f, 0.1f, -0.3f}),
+                 1.0f, params)
+               .flatSkipped,
+          "flat skip: not where the relief fades out");
+    params.borderFade = 0.0f;
     // On a cylinder: how far apart, in pixels across the view, the two layers draw the texels a view ray passes in the
     // shell, to its full depth, over many views.
     const Mesh mesh = cylinderSegment();
@@ -2333,7 +2445,109 @@ namespace {
     check(reason() == kResultDistance, "pixel hand-off: not with eight asked for");
   }
 
+  // Relief that fades out at borders (rtx.displacement.shell.borderFade): no view ray leaves through an open edge,
+  // at any angle; without it many do. Cone steps find the same hits as plain ones. Light does not see the fade: ground
+  // of even depth stays lit up to its border at a low sun, where the fade would be a ridge around it.
+  void testBorderFade() {
+    struct Case {
+      const char *name;
+      Mesh mesh;
+      float depth;
+    };
+    const std::vector<Case> cases = {{"flat quad", flatQuad(), 0.2f},
+                                     {"valley", bentStrip(0.6f), 0.3f},
+                                     {"ridge", bentStrip(-0.6f), 0.3f},
+                                     {"cylinder", cylinderSegment(), 0.25f},
+                                     {"uv seam", splitQuad(false, {0.25f, 0.5f}), 0.2f}};
+    Field even;
+    even.depth = [](Float2) { return 0.5f; };
+    even.cone = 0.5f;
+    for (const Case &c : cases) {
+      const std::string name = std::string("border fade, ") + c.name;
+      const ShellData data = productionShell(c.mesh);
+      uint32_t exits[2] = {}, hits = 0, shadowed = 0, apart = 0;
+      for (const float fade : {0.0f, 1.0f}) {
+        for (uint32_t i = 0; i < 20000; ++i) {
+          // Spread over the triangles, the entry points and the half space of directions, many of them grazing.
+          const auto part = [&](float step) { return std::fmod(0.5f + step * float(i), 1.0f); };
+          const uint32_t tri = i % c.mesh.triangleCount();
+          float u = part(0.7548777f), v = part(0.5698403f);
+          if (u + v > 1.0f) {
+            u = 1.0f - u;
+            v = 1.0f - v;
+          }
+          const uint32_t *corner = &c.mesh.indices[3 * tri];
+          const Float3 e1 = c.mesh.positions[corner[1]] - c.mesh.positions[corner[0]];
+          const Float3 e2 = c.mesh.positions[corner[2]] - c.mesh.positions[corner[0]];
+          const Float3 n = normalize(cross(e1, e2)), t = normalize(e1), b = cross(n, t);
+          const float angle = 6.2831853f * part(0.8191725f), down = 0.03f + 0.97f * part(0.6710436f);
+          const float across = std::sqrt(std::max(1.0f - down * down, 0.0f));
+          const Float3 ray = (t * std::cos(angle) + b * std::sin(angle)) * across - n * down;
+          Params params;
+          params.borderFade = fade;
+          params.maxSteps = 1024;
+          const Result r = march(c.mesh, data, smoothField(false), tri, {u, v}, ray, c.depth, params);
+          exits[fade > 0.0f] += r.reason == kResultBoundary ? 1u : 0u;
+          if (fade <= 0.0f || r.reason != kResultHit) {
+            continue;
+          }
+          ++hits;
+          const Result cones = march(c.mesh, data, smoothField(true), tri, {u, v}, ray, c.depth, params);
+          apart += cones.reason != kResultHit || std::fabs(cones.t - r.t) > 0.05f * c.depth ? 1u : 0u;
+          if (i % 8 != 0 || std::string(c.name) != "flat quad") {
+            continue;
+          }
+          // A sun 20 degrees over the ground, from every side.
+          const Float3 light = (t * std::cos(angle) + b * std::sin(angle)) * 0.9396926f + n * 0.3420201f;
+          const Result ground = march(c.mesh, data, even, tri, {u, v}, ray, c.depth, params);
+          if (ground.reason == kResultHit) {
+            shadowed +=
+                shadowMarch(c.mesh, data, even, ground.triangle, ground.uv, light, c.depth, 1.0f, params).visibility <
+                        1.0f
+                    ? 1u
+                    : 0u;
+          }
+        }
+      }
+      check(exits[0] > 200,
+            name + ": without the fade rays leave through the border (" + std::to_string(exits[0]) + ")");
+      check(exits[1] == 0, name + ": with it none do (" + std::to_string(exits[1]) + ")");
+      check(hits > 10000, name + ": most rays hit (" + std::to_string(hits) + ")");
+      check(shadowed == 0, name + ": even ground lies in no shadow of the border (" + std::to_string(shadowed) + ")");
+      check(apart * 100 <= hits, name + ": cone steps find the same hits (" + std::to_string(apart) + " of " +
+                                     std::to_string(hits) + " do not)");
+      std::cout << "  " << name << ": " << exits[0] << " of 20000 rays left through the border without it, " << exits[1]
+                << " with it; " << apart << " of " << hits << " cone marches end elsewhere" << std::endl;
+      // Both triangles at a side give the relief the same share along it, and none along a border.
+      for (uint32_t side = 0; side < 3 * c.mesh.triangleCount(); ++side) {
+        const uint32_t word = data.neighbours[side], edge = side % 3;
+        Prism here, there;
+        loadPrism(c.mesh, data, side / 3, c.depth, 1.0f, here, 1.0f);
+        const bool border = isBoundary(word);
+        if (!border) {
+          loadPrism(c.mesh, data, word & kNeighbourTriangleMask, c.depth, 1.0f, there, 1.0f);
+        }
+        for (const float along : {0.1f, 0.4f, 0.5f, 0.8f}) {
+          float w[3] = {};
+          w[(edge + 1) % 3] = 1.0f - along;
+          w[(edge + 2) % 3] = along;
+          const Float3 x{w[1], w[2], 0.0f};
+          const float share = here.fieldDepth(1.0f, x);
+          const float other = border ? 0.0f : there.fieldDepth(1.0f, carry(x, edge, word >> kNeighbourSlotShift));
+          check(std::fabs(share - other) < 1e-3f, name + ": the same share on both sides");
+        }
+      }
+    }
+    // Two triangles, every corner on the border, and the relief is whole in the middle all the same.
+    Prism prism;
+    const Mesh quad = flatQuad();
+    loadPrism(quad, productionShell(quad), 0, 0.1f, 1.0f, prism, 1.0f);
+    check(prism.fieldDepth(1.0f, {0.5f, 0.5f, 0.0f}) == 1.0f, "border fade, flat quad: whole in the middle");
+    check(prism.fieldDepth(1.0f, {0.25f, 0.25f, 0.0f}) > 0.8f, "border fade, flat quad: nearly whole a quarter in");
+  }
+
   void run() {
+    testBorderFade();
     testFlatQuadEqualsPom(false);
     testFlatQuadEqualsPom(true);
     testBentStrip();
