@@ -158,6 +158,7 @@ namespace remix::usd {
       for (int c = 0; c < 4; ++c)
         mesh.transform.matrix[r][c] = float(composed.transform[c * 4 + r]);
     mesh.doubleSided = composed.doubleSided;
+    mesh.drawDistance = composed.drawDistance;
     mesh.alphaState = std::make_shared<const Json>(std::move(composed.alphaState));
     // The surfaces of each category flags, as Submission::mesh groups them.
     std::map<uint32_t, std::vector<size_t>> groups;
@@ -299,6 +300,7 @@ namespace remix::usd {
     for (auto &copy : composed.copies) {
       auto &instance = placed.emplace_back(mesh);
       instance.id = std::move(copy.id);
+      instance.drawDistance = copy.drawDistance;
       for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 4; ++c)
           instance.transform.matrix[r][c] = float(copy.transform[c * 4 + r]);
@@ -376,6 +378,7 @@ namespace remix::usd {
         to.blend.push_back(blend->second);
         to.origin.push_back(origin);
         to.bones.push_back(mesh.bones);
+        to.distances.push_back(mesh.drawDistance);
         to.unbound.push_back(
             std::all_of(materials.begin(), materials.end(), [](const std::string &id) { return id == "default"; }));
       }
@@ -401,6 +404,7 @@ namespace remix::usd {
     instance_blends_ = std::move(mod.instances.blend);
     instance_origin_hashes_ = std::move(mod.instances.origin);
     instance_bones_ = std::move(mod.instances.bones);
+    instance_distances_ = std::move(mod.instances.distances);
     instance_unbound_ = std::move(mod.instances.unbound);
     blend_states_ = std::move(mod.blends);
     previews_ = std::move(mod.textures.previews);
@@ -741,12 +745,25 @@ namespace remix::usd {
         return;
       group = &it->second;
     }
+    // The camera as the host set it, for ComposedMesh::drawDistance.
+    const auto &view = resources_.authoredView();
+    float eye[3];
+    for (int c = 0; c < 3; ++c)
+      eye[c] = -(view[c * 4] * view[12] + view[c * 4 + 1] * view[13] + view[c * 4 + 2] * view[14]);
     const size_t instanceCount = group ? group->instances.size() : instances_.size();
     for (size_t n = 0; meshes && n < instanceCount; ++n) {
       const size_t i = group ? group->instances[n] : n;
       if (!group && !root.empty() && instance_origins_[i].first != root &&
           !instance_origins_[i].first.starts_with(root + "/"))
         continue;
+      if (const float reach = instance_distances_[i]; reach > 0) {
+        const auto placed = parent ? transformed(parent->transform, instances_[i].transform) : instances_[i].transform;
+        float squared = 0;
+        for (int c = 0; c < 3; ++c)
+          squared += (placed.matrix[c][3] - eye[c]) * (placed.matrix[c][3] - eye[c]);
+        if (squared > reach * reach)
+          continue;
+      }
       auto instance = instances_[i];
       instance.pNext = &blend_states_[instance_blends_[i]];
       // A replacement mesh that binds no material keeps the material of the
@@ -1337,6 +1354,7 @@ namespace remix::usd {
       for (const auto &joint : surface.value("joint_indices", Json::array()))
         bones = std::max(bones, joint.get<uint32_t>() + 1);
     instance_bones_.push_back(bones);
+    instance_distances_.push_back(0);
     bool unbound = true;
     for (const auto &surface : data.at("surfaces"))
       unbound &= surface.value("material", std::string()) == "default";

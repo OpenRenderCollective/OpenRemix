@@ -17,7 +17,7 @@ namespace remix::usd {
   namespace {
     // Bump when what a mod's load makes of the same USD changes, or how it is
     // stored: a file from an older build is used as long as this is the same.
-    constexpr uint32_t format = 3;
+    constexpr uint32_t format = 4;
     constexpr uint32_t magic = 0x434d524f; // "ORMC"
     constexpr uint32_t endMagic = 0x444e4543;
     // Keep this much of a disk free: a cache is never worth filling one.
@@ -139,6 +139,8 @@ namespace remix::usd {
             mesh.alphaState = state;
           } else if (name == "bones")
             mesh.bones = uint32_t(in.number());
+          else if (name == "drawDistance")
+            mesh.drawDistance = in.real();
           else if (name == "parts") {
             parts = true;
             const uint64_t size = in.array();
@@ -393,7 +395,7 @@ namespace remix::usd {
     to.text("meshes");
     to.array(meshes.meshes.size());
     for (const auto &mesh : meshes.meshes) {
-      to.map(6);
+      to.map(7);
       to.text("id");
       to.text(mesh.id);
       to.text("transform");
@@ -407,6 +409,8 @@ namespace remix::usd {
       to.json(*mesh.alphaState);
       to.text("bones");
       to.number(mesh.bones);
+      to.text("drawDistance");
+      to.real(mesh.drawDistance);
       to.text("parts");
       to.array(mesh.parts.size());
       for (const auto &part : mesh.parts) {

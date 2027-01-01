@@ -41,3 +41,7 @@ mod_cache_test = executable('remix-usd-mod-cache-test', 'mod_cache.cpp',
   include_directories : test_includes, cpp_args : usd_args,
   dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
 test('USD mod cache round trip', mod_cache_test, args : [meson.current_build_dir() / 'mod-cache'], timeout : 60)
+draw_distance_test = executable('remix-usd-draw-distance-test', 'draw_distance.cpp',
+  include_directories : test_includes, cpp_args : usd_args,
+  dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
+test('USD PointInstancer copies and their distance', draw_distance_test)

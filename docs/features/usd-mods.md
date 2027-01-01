@@ -24,6 +24,17 @@ million. The Present thread then creates materials and meshes for at most a few 
 (`Submission::publish`), and the whole set takes effect at once. What it replaces is taken apart in the
 same small steps (`Submission::dismantle`), and its geometry is freed on another thread.
 
+## Distance of PointInstancer copies
+
+A PointInstancer prim can say how far its copies draw, with two attributes that Remix Plus reads too:
+
+- `float remix:cullingRadius`: copies farther than this from the camera are not drawn. 0, or no such
+  attribute, draws all of them.
+- `float remix:fadeStartRadius`: from this distance on they thin out towards `remix:cullingRadius`, each
+  copy leaving at a distance of its own. 0, or no such attribute, ends them all at the radius.
+
+Both are in the host's world units. A copy that is not drawn is missing from reflections and shadows too.
+
 ## Height maps
 
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and
