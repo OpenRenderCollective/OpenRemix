@@ -49,6 +49,8 @@ namespace remix {
     m_replayed = {};
     m_staticChanges.clear();
     m_reordered.clear();
+    m_parked.clear();
+    m_parkedCount = m_parkedDraws = m_parkedFirst = 0;
     m_resting = {};
     m_settledIds.clear();
     m_awake.clear();

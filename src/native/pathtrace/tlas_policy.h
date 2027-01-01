@@ -30,6 +30,8 @@ namespace remix::trace {
     // opening (Material::rayPortal without rayPortalOverOpaque) or its draw is
     // camera-only (remixapi_InstanceInfoCameraOnlyEXT). cameraOnlyInstanceMask.
     bool cameraOnly = false;
+    // Kept in the static instances' list, but in no TLAS (StaticScene::hidden).
+    bool hidden = false;
     bool operator==(const InstanceInput &) const = default;
   };
   // VkGeometryInstanceFlagBitsKHR values (static_assert-ed in tlas.cpp):

@@ -103,16 +103,17 @@ namespace remix {
         tlasStaticGeneration = changed[i] ? 0 : staticGeneration;
       if (!changed[i])
         continue;
-      count[i] = uint32_t(inputs[i]->size());
-      if (!software && count[i] > asProperties.maxInstanceCount)
-        throw VK_ERROR_TOO_MANY_OBJECTS;
       std::vector<VkAccelerationStructureInstanceKHR> data;
       data.reserve(inputs[i]->size());
       {
         ScopedMilliseconds instances{trace::g_accelNow.instances};
-        trace::g_accelNow.topInstances += uint32_t(inputs[i]->size());
         for (const auto &input : *inputs[i])
-          data.push_back(instanceData(input, faceCulling));
+          if (!input.hidden)
+            data.push_back(instanceData(input, faceCulling));
+        count[i] = uint32_t(data.size());
+        trace::g_accelNow.topInstances += count[i];
+        if (!software && count[i] > asProperties.maxInstanceCount)
+          throw VK_ERROR_TOO_MANY_OBJECTS;
         if (!software)
           hostBuffer(top.instances, data.data(), data.size() * sizeof(data[0]), inputUsage);
       }
@@ -216,18 +217,14 @@ namespace remix {
       stats.dynamicRefitCount = combinedPolicy.dynamicPart.refits;
       return;
     }
-    const size_t total = staticInputs.size() + dynamicInputs.size();
-    if (!software && total > asProperties.maxInstanceCount)
-      throw VK_ERROR_TOO_MANY_OBJECTS;
-    const auto count = uint32_t(total);
-    costs.topInstances += count;
     costs.staticChanged = decision.staticChanged;
     if (decision.staticChanged || !combinedStaticValid) {
       costs.staticFilled += uint32_t(staticInputs.size());
       combinedStatic.clear();
       combinedStatic.reserve(staticInputs.size());
       for (const auto &input : staticInputs)
-        combinedStatic.push_back(instanceData(input, topFaceCulling, trace::instanceMask(true, false)));
+        if (!input.hidden)
+          combinedStatic.push_back(instanceData(input, topFaceCulling, trace::instanceMask(true, false)));
       combinedStaticValid = true;
       ++combinedStaticStamp;
     }
@@ -235,6 +232,11 @@ namespace remix {
     combinedDynamic.reserve(dynamicInputs.size());
     for (const auto &input : dynamicInputs)
       combinedDynamic.push_back(instanceData(input, topFaceCulling, trace::instanceMask(true, true)));
+    const size_t total = combinedStatic.size() + combinedDynamic.size();
+    if (!software && total > asProperties.maxInstanceCount)
+      throw VK_ERROR_TOO_MANY_OBJECTS;
+    const auto count = uint32_t(total);
+    costs.topInstances += count;
     if (software) {
       // Both parts in one tree, refitted for the policy's updates.
       std::vector<VkAccelerationStructureInstanceKHR> all(combinedStatic);

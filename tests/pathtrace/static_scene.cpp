@@ -166,6 +166,7 @@ namespace {
     std::vector<scene::TraceFrame::Surface> traced; // the frame's instances with the set's, in trace order
     std::vector<scene::TraceFrame::Emitter> emitters; // the frame's with the set's, in trace order
     std::string validation;
+    bool returning = false; // an instance came out of hiding since the last committed frame
     // Whether the static instances' SHARC bytes are the last frame's.
     std::vector<uint8_t> lastStatic;
     uint64_t lastContent = 0;
@@ -220,7 +221,7 @@ namespace {
       std::vector<std::vector<scene::TraceFrame::Surface>> instances;
       if (frame.staticUnits)
         for (const uint32_t slot : statics.order())
-          if (!statics.units()[slot].singular)
+          if (!statics.units()[slot].singular && !statics.hidden(slot))
             instances.push_back(statics.units()[slot].surfaces);
       for (const auto instance : frame.instances)
         instances.emplace_back(instance.begin(), instance.end());
@@ -244,11 +245,13 @@ namespace {
             const auto &before = statics.units()[order[i - 1]];
             require(std::pair(before.id, before.index) < std::pair(unit.id, unit.index), "Units in trace order");
           }
-          if (!unit.emitters.empty())
+          if (!unit.emitters.empty() && !statics.hidden(order[i]))
             emitting.push_back(order[i]);
         }
         require(emitting == statics.emitting(), "The units with emitters, in trace order");
       }
+      for (const uint32_t slot : statics.toggled())
+        returning |= !statics.hidden(slot);
       history.begin(epoch, 7, 64, 64);
       pending.clear();
       history.setFallback(&statics);
@@ -274,6 +277,7 @@ namespace {
     }
     void commit() {
       history.commit();
+      returning = false;
       statics.committed(serial, retired);
       retired.clear();
       previous = std::move(pending);
@@ -292,6 +296,26 @@ namespace {
            a.doubleSided == b.doubleSided && a.bones == b.bones;
   }
 
+  // An instance out of hiding has the past of one that stood there, where the
+  // rebuild path has none for its first frame.
+  bool samePast(const Pipeline &a, trace::TraceSurface &x, const trace::TraceSurface &y) {
+    if (x.previousVertices == y.previousVertices || y.previousVertices)
+      return true;
+    if (!a.returning || x.previousVertices != x.vertices || x.previousModel != x.model) {
+      std::fprintf(stderr, "returning %d, vertices %d, at %g %g, from %g %g\n", a.returning,
+                   x.previousVertices == x.vertices, x.model[12], x.model[13], x.previousModel[12],
+                   x.previousModel[13]);
+      return false;
+    }
+    x.previousVertices = y.previousVertices;
+    x.previousModel = y.previousModel;
+    return true;
+  }
+  std::vector<trace::InstanceInput> shownInputs(std::vector<trace::InstanceInput> inputs) {
+    std::erase_if(inputs, [](const auto &input) { return input.hidden; });
+    return inputs;
+  }
+
   // a's tables have fixed places, b's are without gaps: the same surfaces,
   // draws and instances in the same order, every number that names a surface
   // or a texture slot naming the same one.
@@ -303,7 +327,7 @@ namespace {
     if (const auto *prefix = p.prefix())
       for (const auto &place : prefix->places)
         for (uint32_t s = 0; s < place.surfaces; ++s)
-          number[place.surface + s] = next++;
+          number[place.surface + s] = place.hidden ? ~1u : next++;
     const size_t first = p.prefixSurfaces();
     for (size_t i = first; i < p.surfaceCount(); ++i)
       number[i] = next++;
@@ -324,7 +348,10 @@ namespace {
         check(!std::memcmp(&x, &empty, sizeof(x)), "a free entry is empty");
         continue;
       }
+      if (number[i] == ~1u)
+        continue; // Hidden: the validation has looked at it.
       const auto &y = q.surface(number[i]);
+      check(samePast(a, x, y), "last positions");
       check(same(x.textureState[0], y.textureState[0]), "albedo slot");
       if (x.material[0] & trace::measuredSheetMaterialFlag)
         check(optics.at(x.textureState[0]) == otherOptics.at(y.textureState[0]), "optics by slot");
@@ -354,7 +381,7 @@ namespace {
         input.customIndex = number.at(input.customIndex);
       check(x == y, what);
     };
-    inputs(p.staticInputs(), q.staticInputs(), "static TLAS inputs");
+    inputs(shownInputs(p.staticInputs()), q.staticInputs(), "static TLAS inputs");
     inputs(p.dynamicInputs(), q.dynamicInputs(), "dynamic TLAS inputs");
     check(p.dynamicBytes() == q.dynamicBytes(), "SHARC dynamic geometry");
     check(a.staticSame == b.staticSame, "SHARC static geometry change");
@@ -395,7 +422,9 @@ namespace {
     check(optics == q.sheetMaterials(), "descriptor-indexed sheet optics");
     check(p.surfaceCount() == q.surfaceCount(), "surface table size");
     for (size_t i = 0; i < p.surfaceCount(); ++i) {
-      check(!std::memcmp(&p.surface(i), &q.surface(i), sizeof(trace::TraceSurface)), "surface table entry");
+      auto x = p.surface(i);
+      check(samePast(a, x, q.surface(i)), "last positions");
+      check(!std::memcmp(&x, &q.surface(i), sizeof(trace::TraceSurface)), "surface table entry");
       const auto &surface = p.surface(i);
       if (surface.material[0] & trace::measuredSheetMaterialFlag)
         check(surface.textureState[0] < optics.size() && optics[surface.textureState[0]].parameters[1] > 0,
@@ -1723,6 +1752,14 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
       r.destroyRetained(handles.data() + left, uint32_t(handles.size() - left));
       handles.resize(left);
     }
+    // The camera cuts between two places: many hide, others show.
+    if (random() % 12 == 0) {
+      std::vector<remixapi_SceneInstanceChangeEXT> cut;
+      const size_t from = handles.empty() ? 0 : random() % handles.size();
+      for (size_t i = 0; i < handles.size(); ++i)
+        cut.push_back(show(handles[i], (i + from) % handles.size() < handles.size() * 2 / 3));
+      r.updateRetained(cut.data(), uint32_t(cut.size()));
+    }
     if (random() % 6 == 0 && !handles.empty())
       if (const auto *entry = r.retained(any(handles)); entry && entry->mesh) {
         const auto *mesh = entry->mesh.get();
@@ -1784,6 +1821,146 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
   require(tailKept && tailAnew, "Random coverage of the moving ones' materials");
   require(opening && closing && unitFrames > uint64_t(frames) * 8 / 10 && moved && thrown && layouts * 6 < unitFrames,
           "Random coverage");
+}
+
+// Two parts of a track the camera cuts between. What is hidden keeps its place:
+// a cut writes, moves and copies no surface, whatever else goes on.
+void cuts(unsigned seed, bool replica) {
+  std::mt19937 random(seed);
+  NativeResources r, published;
+  camera(r);
+  const uint8_t white[] = {255, 255, 255, 255};
+  texture(r, 0xa, white, 1);
+  std::vector<remixapi_MaterialHandle> materials;
+  for (int i = 0; i < 40; ++i)
+    materials.push_back(i % 8 ? material(r, 5000 + i, float(i) / 40, 0, 0) : emissive(r, 5000 + i));
+  std::vector<remixapi_MeshHandle> meshes;
+  for (int i = 0; i < 60; ++i)
+    meshes.push_back(i % 3 ? quad(r, 100 + i, materials[i % 40])
+                           : twoSurfaces(r, 100 + i, materials[i % 40], materials[(i + 7) % 40]));
+  const auto described = [&](remixapi_InstanceIdentityEXT &identity, uint64_t id, float x) {
+    identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+    identity.instanceId = id;
+    identity.classification = REMIXAPI_INSTANCE_STATIC_EXT;
+    identity.rasterVisible = 1;
+    auto info = placed(meshes[random() % meshes.size()], x);
+    info.pNext = &identity;
+    return info;
+  };
+  constexpr int count = 1200;
+  std::vector<uint64_t> handles;
+  remixapi_InstanceIdentityEXT identity{};
+  for (int i = 0; i < count; ++i)
+    handles.push_back(r.createRetained(described(identity, 0x10000 + i * 977ull % 65521, float(i))));
+  const uint64_t idOfFirst = 0x10000;
+  r.setPersistentStatic(true);
+  r.setRetainedValidation(true);
+  Pipeline kept, rebuilt;
+  kept.persistent = kept.fixed = true;
+  kept.digest = rebuilt.digest = false;
+  int part = 0;
+  bool known[2] = {};
+  uint64_t cutsMade = 0, claimed = 0, given = 0;
+  for (int frame = 0; frame < 260; ++frame) {
+    bool plain = true; // nothing but the cut
+    const bool cut = frame && frame % 4 == 0;
+    if (cut) {
+      part = !part;
+      std::vector<remixapi_SceneInstanceChangeEXT> changes;
+      for (int i = 0; i < count; ++i)
+        if (i % 3 != 2) // (one third is seen from both)
+          changes.push_back(show(handles[i], i % 3 == part));
+      r.updateRetained(changes.data(), uint32_t(changes.size()));
+    }
+    if (frame > 60 && random() % 3 == 0) {
+      plain = false;
+      const int i = int(random() % count);
+      switch (random() % 6) {
+      case 0: // Changes, hidden or not: elsewhere, another mesh.
+      case 1:
+        r.updateRetained(handles[i], described(identity, 0x10000 + i * 977ull % 65521, float(random() % 5000)));
+        break;
+      case 2: // Goes for good; another one of its identity comes.
+        r.destroyRetained(&handles[i], 1);
+        handles[i] = r.createRetained(described(identity, 0x10000 + i * 977ull % 65521, float(i)));
+        if (i % 3 != 2) {
+          const auto u = show(handles[i], i % 3 == part);
+          r.updateRetained(&u, 1);
+        }
+        break;
+      case 3: { // A second one of the identity of one that may be hidden, for this frame and the next.
+        const uint64_t twin = r.createRetained(described(identity, 0x10000 + i * 977ull % 65521, -float(i)));
+        if (random() % 2) {
+          r.drawRetained(nullptr);
+          r.expandStatic();
+          r.finishFrame();
+        }
+        r.destroyRetained(&twin, 1);
+        break;
+      }
+      case 4: { // Its mesh is replaced, or its material.
+        const size_t m = random() % meshes.size();
+        if (random() % 2)
+          meshes[m] = quad(r, 100 + m, materials[random() % 40]);
+        else
+          materials[m % 40] = material(r, 5000 + m % 40, .5f, .25f, float(random() % 9) / 9);
+        break;
+      }
+      default: { // Too many are kept hidden: some are given up.
+        r.setParkedLimits(3600, 300);
+        ++given;
+        break;
+      }
+      }
+    } else
+      r.setParkedLimits(3600, 32768);
+    if (frame > 60 && frame % 26 == 25) {
+      // The game itself draws something moving under the identity of a scene
+      // instance, hidden or not.
+      auto moving = identity;
+      moving.instanceId = idOfFirst + (frame / 26 % 3) * 977ull % 65521;
+      moving.classification = REMIXAPI_INSTANCE_DYNAMIC_EXT;
+      auto info = placed(meshes[5], 7);
+      info.pNext = &moving;
+      r.drawInstance(info);
+      plain = false;
+      ++claimed;
+    }
+    r.drawRetained(nullptr);
+    require(!r.retainedStatistics().mismatches, "The replay is that of a walk of all");
+    NativeResources *seen = &r;
+    if (replica) {
+      r.publishFrame(published);
+      seen = &published;
+    }
+    kept.prepare(*seen);
+    require(kept.frame.staticUnits, "Drawn from the set");
+    seen->expandStatic();
+    rebuilt.prepare(*seen);
+    compare(kept, rebuilt, 20000 + frame);
+    const auto &s = kept.tables.statistics();
+    if (cut && plain && frame <= 60 && known[part]) {
+      ++cutsMade;
+      require(!s.rebuiltUnits && !s.prefixWrites && !s.relayouts && !s.assignedMaterials && !s.shiftedInstances &&
+                  !s.temporalSurfaces,
+              "A cut back to a known place makes nothing again");
+      require(kept.statics.toggled().empty() && kept.tables.prefix()->places.size() == size_t(count),
+              "What is hidden keeps its place");
+    }
+    known[part] = true;
+    if (random() % 9) {
+      kept.commit();
+      rebuilt.commit();
+    }
+    seen->finishFrame();
+    if (seen != &r)
+      r.finishFrame();
+  }
+  std::printf("cuts %u: %llu without a surface written, %llu identities taken, %llu times too many hidden, %llu given "
+              "up\n",
+              seed, (unsigned long long)cutsMade, (unsigned long long)claimed, (unsigned long long)given,
+              (unsigned long long)r.retainedStatistics().parkedDropped);
+  require(cutsMade >= 10 && claimed && given && r.retainedStatistics().parkedDropped, "Coverage of the cuts");
 }
 
 // "cost [instances] [added]": how much work one more static instance and many
@@ -1860,6 +2037,8 @@ int main(int argc, char **argv) {
   placeRules();
   for (unsigned seed = 1; seed <= 4; ++seed)
     churn(seed, 500, seed == 4 ? 90 : 4096);
+  for (unsigned seed = 1; seed <= 6; ++seed)
+    cuts(seed, seed % 2);
   cost(3000, 200);
   reuseSignature();
   callerIdentities(false);

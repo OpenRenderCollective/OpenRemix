@@ -1,4 +1,5 @@
 #pragma once
+#include "scene/flat_map.h"
 #include "scene/id_set.h"
 #include "scene/bake_scene.h"
 #include "scene/reflection_volumes.h"
@@ -287,6 +288,16 @@ namespace remix {
     size_t staticEmissiveCount() const { return m_staticEmissive; }
     // Handles whose membership or records changed since the last call.
     void takeStaticChanges(std::vector<uint64_t> &out);
+    // Of those handles, one that is no member any more but parked
+    // (RetainedInstance::parked) is hidden: the consumer keeps what it made of
+    // it, for when it is a member again with the same memberRevision, or makes
+    // it again (hidden) from another. How long, and how much of it: replays
+    // since it was hidden, and draws in all, the longest hidden going first. A
+    // full rebuild leaves them out.
+    void setParkedLimits(uint64_t replays, size_t draws) {
+      m_parkedReplays = replays;
+      m_parkedMost = draws;
+    }
     // Current members (a consumer's full rebuild), in retained table order.
     template <class F> void forEachStatic(F &&f) const {
       for (const auto &entry : m_retained)
@@ -294,8 +305,8 @@ namespace remix {
           f(entry);
     }
     const scene::RetainedInstance *retained(uint64_t handle) const {
-      const auto found = m_retainedIndex.find(handle);
-      return found == m_retainedIndex.end() ? nullptr : &m_retained[found->second];
+      const auto *found = m_retainedIndex.find(handle);
+      return !found ? nullptr : &m_retained[found->second];
     }
     // Every scene instance, in table order (usd/capture.cpp).
     const std::vector<scene::RetainedInstance> &retainedInstances() const { return m_retained; }
@@ -642,6 +653,7 @@ namespace remix {
     void addUser(const void *object, const scene::RetainedInstance &entry);
     std::unordered_map<const void *, scene::RetainedUsers> m_users;
     uint64_t m_resolutions = 0;
+    uint64_t m_revisions = 0; // RetainedInstance::revision: one names the records of one entry
     // Mod materials buildDraws put in the place of others, for a scene instance.
     std::vector<std::shared_ptr<scene::Material>> m_modSources;
     // A replay: what it looks at, and what it added.
@@ -664,7 +676,7 @@ namespace remix {
       return m_frameIds.count(id) || (m_retainedReplayed && m_settledIds.contains(id));
     }
     scene::RestingRetained m_resting;
-    std::unordered_map<uint64_t, uint64_t> m_settledIds; // caller identity -> its settled entry's handle
+    scene::FlatMap<uint64_t> m_settledIds; // caller identity -> its settled entry's handle
     std::vector<uint64_t> m_awake;
     std::vector<uint32_t> m_visit;
     bool m_allAwake = true; // m_awake is not kept: the next replay looks at all
@@ -676,7 +688,7 @@ namespace remix {
     void moveRetained(scene::RetainedInstance &entry);
     // Dense table; m_retainedIndex maps a handle to its slot.
     std::vector<scene::RetainedInstance> m_retained;
-    std::unordered_map<uint64_t, uint32_t> m_retainedIndex;
+    scene::FlatMap<uint32_t> m_retainedIndex;
     std::vector<scene::Matrix> m_modelScratch;
     scene::RetainedStatistics m_retainedStats;
     uint64_t m_nextRetained = 0, m_retainedSerial = 0;
@@ -690,6 +702,9 @@ namespace remix {
     // and in m_looseDraws each entry that did (its first draw, its order).
     void joinStatic(scene::RetainedInstance &entry);
     void leaveStatic(scene::RetainedInstance &entry);
+    void parkStatic(scene::RetainedInstance &entry);
+    void unpark(scene::RetainedInstance &entry); // the count alone
+    void dropParked();
     void logStatic(scene::RetainedInstance &entry);
     // Before a retained change made after this frame's replay: the frame keeps
     // what the replay drew (in m_draws, as without the set).
@@ -707,14 +722,21 @@ namespace remix {
     std::pair<size_t, size_t> m_replayed{};
     std::vector<std::pair<size_t, uint32_t>> m_looseDraws;
     std::vector<uint64_t> m_staticChanges;
+    // The parked entries' draws, and each with the replay that parked it, the
+    // oldest first (from m_parkedFirst on; those shown or destroyed since are
+    // passed over).
+    size_t m_parkedCount = 0, m_parkedDraws = 0, m_parkedMost = 32768, m_parkedFirst = 0;
+    uint64_t m_parkedReplays = 3600, m_parkedDropped = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> m_parked;
     std::vector<uint64_t> m_reordered; // members whose order changed since taken
     // A published frame's replica of the static set (publishFrame): whether it
     // holds the members of m_staticEpoch, and the handles in m_staticChanges.
+    // One with the records it has already takes the flags alone.
     void replicate(const scene::RetainedInstance &entry);
     void unreplicate(uint64_t handle);
     void logReplica(uint64_t handle);
     bool m_replica = false;
-    std::unordered_set<uint64_t> m_replicaChanges;
+    scene::FlatMap<uint8_t> m_replicaChanges;
     bool m_concurrentConsumer = false;
   };
 } // namespace remix

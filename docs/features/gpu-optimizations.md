@@ -251,6 +251,31 @@ in front of the surface table and stay there from frame to frame
 - What SHARC and the scene's signature compare of the static instances is a
   sum of one hash for each, not all their bytes.
 - A compacted structure changes one address in the list.
+- The worker threads write the surfaces of changed instances and look up their
+  last positions. What removed instances held is freed over the next frames.
+
+A scene instance that is hidden stays in the list: a host with a visible set of
+its own hides one part of a world and shows another at every camera cut, and
+back again at the next. The hidden instance keeps its place, its surfaces, its
+texture slots and its records. It is in no acceleration structure over the
+instances, does not light, and is in none of the sums, flags, counts and draw
+lists, so that the frame is the one it would be without it. Hiding or showing
+one changes its mark and those sums: nothing is made, moved, written or copied
+to the card.
+
+- One changed while hidden is made again, hidden. Shown again, an instance is a
+  static one that stood there: its motion is zero from its first frame on, where
+  a list made from scratch would have no last position for that one frame.
+- A hidden one gives way at once to anything drawn under its identity.
+- It is given up after 3600 frames without being drawn, or when more than 32,768
+  hidden draws are kept, the longest hidden first, at most 512 a frame. All of
+  them go when texture slots run out and when a frame is traced without the set.
+- Each costs 576 bytes a surface in the table of every frame slot, and as much
+  in the free entries that go with it. Its mesh and textures stay on the card.
+
+The moving surfaces follow the list and are written every frame, by the
+workers. Their materials keep their texture slots as long as the same ones come
+in the same order; from the first that differs on they are numbered anew.
 
 All is laid out again when texture slots run out, when the static set was not
 drawn for a frame and after a frame that was given up halfway. When more than

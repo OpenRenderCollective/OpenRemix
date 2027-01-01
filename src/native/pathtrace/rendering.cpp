@@ -991,7 +991,7 @@ namespace remix {
     // Bits 0/1: TLAS bindings 0/1 non-empty (the combined TLAS is bound to
     // both and queried once, through binding 0); bit 2: cull back faces (only
     // one-sided instances enable it, see trace::instanceFlags).
-    const bool staticInstances = !tables.staticInputs().empty(), dynamicInstances = !tables.dynamicInputs().empty();
+    const bool staticInstances = tables.anyStatic(), dynamicInstances = !tables.dynamicInputs().empty();
     frame.target[2] =
         (topCombined ? uint32_t(staticInstances || dynamicInstances)
                      : uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1) |
@@ -2594,7 +2594,7 @@ namespace remix {
           count(surface);
       if (frame.staticUnits)
         for (const uint32_t slot : g.statics.order())
-          if (!g.statics.units()[slot].singular)
+          if (!g.statics.units()[slot].singular && !g.statics.hidden(slot))
             for (const auto &surface : g.statics.units()[slot].surfaces)
               count(surface);
       std::fprintf(stderr, "OPACITY mixed_surfaces=%llu", static_cast<unsigned long long>(mixed));

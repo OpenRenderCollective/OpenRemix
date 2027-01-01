@@ -89,14 +89,14 @@ namespace remix {
     } else {
       for (const uint64_t handle : changes) {
         const auto *entry = retained(handle);
-        if (entry && entry->member)
+        if (entry && (entry->member || (entry->parked && frame.m_retainedIndex.contains(handle))))
           frame.replicate(*entry);
         else
           frame.unreplicate(handle);
       }
       for (const uint64_t handle : reordered)
         if (const auto *entry = retained(handle))
-          if (const auto found = frame.m_retainedIndex.find(handle); found != frame.m_retainedIndex.end())
+          if (const auto *found = frame.m_retainedIndex.find(handle))
             frame.m_retained[found->second].order = entry->order;
     }
     for (const uint64_t handle : changes)
@@ -114,22 +114,31 @@ namespace remix {
   }
 
   void NativeResources::replicate(const RetainedInstance &entry) {
-    const auto found = m_retainedIndex.find(entry.handle);
-    if (found == m_retainedIndex.end()) {
-      m_retainedIndex.emplace(entry.handle, uint32_t(m_retained.size()));
+    const auto *found = m_retainedIndex.find(entry.handle);
+    if (!found) {
+      m_retainedIndex[entry.handle] = uint32_t(m_retained.size());
       m_retained.push_back(entry);
       m_retained.back().logged = false;
       return;
     }
     auto &slot = m_retained[found->second];
+    if (slot.revision == entry.revision) {
+      // Shown or hidden.
+      slot.visible = entry.visible;
+      slot.member = entry.member;
+      slot.parked = entry.parked;
+      slot.memberRevision = entry.memberRevision;
+      slot.order = entry.order;
+      return;
+    }
     const bool logged = slot.logged;
     slot = entry;
     slot.logged = logged;
   }
 
   void NativeResources::unreplicate(uint64_t handle) {
-    const auto found = m_retainedIndex.find(handle);
-    if (found == m_retainedIndex.end())
+    auto *found = m_retainedIndex.find(handle);
+    if (!found)
       return;
     const uint32_t index = found->second;
     m_retainedIndex.erase(found);
@@ -141,7 +150,7 @@ namespace remix {
   }
 
   void NativeResources::logReplica(uint64_t handle) {
-    if (m_replicaChanges.insert(handle).second)
+    if (!std::exchange(m_replicaChanges[handle], uint8_t(1)))
       m_staticChanges.push_back(handle);
   }
 
@@ -151,7 +160,10 @@ namespace remix {
     ++m_staticEpoch;
     m_staticChanges.clear();
     m_reordered.clear();
+    // (Hidden entries are not among them.)
     for (auto &entry : m_retained)
-      entry.logged = false;
+      entry.logged = entry.parked = false;
+    m_parked.clear();
+    m_parkedCount = m_parkedDraws = m_parkedFirst = 0;
   }
 } // namespace remix

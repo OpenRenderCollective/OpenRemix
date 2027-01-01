@@ -76,7 +76,9 @@ namespace remix::trace {
     uint32_t slot = 0;                        // of its unit
     uint32_t surface = none, surfaces = 0;    // none: it has yet to get a place
     uint32_t primaryFirst = 0, primaries = 0; // in the list of primary draws
+    bool hidden = false; // it keeps its place, but nothing refers to it and its draws are in no list
     uint32_t end() const { return surface + surfaces; }
+    uint32_t primaryEnd() const { return primaryFirst + (hidden ? 0 : primaries); }
   };
 
   // Places rise in trace order, as they would without gaps: the shaders walk

@@ -403,7 +403,7 @@ namespace remix {
       // Drawn ahead of the replay: a scene instance of that identity is left
       // out this frame.
       if (const auto held = m_settledIds.find(description.instanceId); held != m_settledIds.end())
-        wake(m_retained[m_retainedIndex.at(held->second)]);
+        wake(m_retained[m_retainedIndex.find(held->second)->second]);
     }
     noteCut(description, pending);
     m_draws.insert(m_draws.end(), std::make_move_iterator(pending.begin()), std::make_move_iterator(pending.end()));

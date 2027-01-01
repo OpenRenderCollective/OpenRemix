@@ -88,10 +88,15 @@ namespace remix::scene {
     // Persistent static set (NativeResources::setPersistentStatic). revision
     // changes whenever the records do. member: drawn through the static set by
     // the last replay, from the records of memberRevision. logged: the handle
-    // is in the consumer's change list.
+    // is in the consumer's change list. parked: no member while the host hides
+    // it, but the consumer keeps what it has of it (memberRevision), so that it
+    // comes back at no more than the cost of a flag. parkedSince: the replay
+    // that parked it.
     uint64_t revision = 0, memberRevision = 0;
     uint64_t resolvedModGeneration = 0;
-    bool staticEligible = false, member = false, logged = false;
+    bool staticEligible = false, member = false, logged = false, parked = false;
+    uint64_t parkedSince = 0;
+    uint32_t parkedDraws = 0; // its part of what NativeResources counts
     // What a replay need not look at (NativeResources::drawRetained). settled:
     // a member drawn frame after frame as it is, counted in RestingRetained.
     // awake: in the list of entries the next replay looks at. An entry that is
@@ -125,6 +130,9 @@ namespace remix::scene {
     // Persistent static set: members drawn by this replay and their draws
     // (both included above), and handles whose membership or records changed.
     uint64_t staticMembers = 0, staticDraws = 0, staticChanges = 0;
+    // Hidden entries the static set's consumer still keeps, and their draws;
+    // those it was told to give up since the start (setParkedLimits).
+    uint64_t parked = 0, parkedDraws = 0, parkedDropped = 0;
     // Visibility culling: whether this replay culled (the camera in a
     // cluster), instances left out as unseen from it, and instances that are
     // always drawn (RetainedInstance::clustersAll).
