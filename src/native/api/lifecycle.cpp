@@ -361,6 +361,12 @@ namespace {
                           (unsigned long long)retained.draws, retained.culling ? "on" : "off",
                           (unsigned long long)retained.unseen, (unsigned long long)retained.unrestricted);
             text += line;
+            std::snprintf(line, sizeof(line),
+                          "# scene instances looked at %llu; since launch, replays that looked at all %llu, checked "
+                          "%llu, of them wrong %llu\n",
+                          (unsigned long long)retained.visited, (unsigned long long)retained.wholeWalks,
+                          (unsigned long long)retained.validations, (unsigned long long)retained.mismatches);
+            text += line;
             const auto &bake = g_runtime.raster().bakeRequests();
             std::snprintf(line, sizeof(line),
                           "# bake scene requests since launch: captured %llu, refused %llu (last at bake_scene.cpp:%d)\n",

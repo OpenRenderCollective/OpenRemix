@@ -5,6 +5,9 @@ test('Scene resources and image decoding', scene_test, args : [meson.current_bui
 retained_test = executable('remix-retained-test', 'retained.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Retained instance registration, replay and lifetimes', retained_test)
+retained_changes_test = executable('remix-retained-changes-test', 'retained_changes.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Scene instances: replays of what changed draw as whole walks', retained_changes_test, timeout : 60)
 bake_scene_test = executable('remix-bake-scene-test', 'bake_scene.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Bake scene membership, content identity and snapshot ownership', bake_scene_test)

@@ -165,9 +165,7 @@ namespace remix {
     auto mesh = std::make_shared<Mesh>();
     mesh->surfaces = std::move(surfaces);
     if (auto previous = m_meshes.find(hash); previous != m_meshes.end()) {
-      previous->second->retired = true;
-      if (previous->second->retained)
-        ++m_retireGeneration;
+      retire(*previous->second);
     }
     m_meshes[hash] = std::move(mesh);
     ++m_resourceGeneration;
@@ -258,9 +256,7 @@ namespace remix {
     };
     if (previous == m_meshes.end() || !equal(*previous->second, *mesh)) {
       if (previous != m_meshes.end()) {
-        previous->second->retired = true;
-        if (previous->second->retained)
-          ++m_retireGeneration;
+        retire(*previous->second);
       }
       m_meshes[info.hash] = std::move(mesh);
       ++m_resourceGeneration;
@@ -330,18 +326,14 @@ namespace remix {
     // The same vertices again: nothing changes (as for CreateMesh).
     if (!changed)
       return;
-    previous->second->retired = true;
-    if (previous->second->retained)
-      ++m_retireGeneration;
+    retire(*previous->second);
     previous->second = std::move(mesh);
     ++m_resourceGeneration;
   }
 
   void NativeResources::destroyMesh(remixapi_MeshHandle handle) {
     if (auto it = m_meshes.find(key(handle)); it != m_meshes.end()) {
-      it->second->retired = true;
-      if (it->second->retained)
-        ++m_retireGeneration;
+      retire(*it->second);
       m_meshes.erase(it);
     }
   }

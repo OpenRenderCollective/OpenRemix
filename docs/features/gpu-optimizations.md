@@ -225,6 +225,23 @@ runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
 noise.
 
+## Scene instances that stand still
+
+Scene instances (`remixapi_AddSceneInstancesEXT`) cost processor time for what
+changed, not for how many there are. With `rtx.native.scene.persistentStatic`
+(on by default) each is looked at until it draws what it drew before. From then
+on a replay counts it without looking at it, and a named event brings it back:
+moved, shown, hidden or described anew, a mesh or material of it made anew or
+destroyed, or another set of mods. All are looked at again when the setting is
+off, when a frame draws them a second time or relative to an origin, and when
+they could pass 65,536 draws (`scene/retained.cpp`).
+
+`rtx.native.scene.persistentStaticValidation` also compares each replay with a
+look at all of them. What differs goes to the error output ("Scene instances: a
+replay differs from a walk of all of them: ..."), and the frame statistics count
+it ("# scene instances looked at ..., of them wrong ..."; 0 is right). It costs
+what it saves: for tests only.
+
 ## Tests
 
 - `remix-micromap-test`: hardware-measured order anchors, table nesting, and a

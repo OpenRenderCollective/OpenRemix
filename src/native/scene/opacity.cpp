@@ -949,11 +949,37 @@ namespace remix::scene {
     return &entry;
   }
 
+  namespace {
+    // Erases what `gone` names from one of `turns` parts of the map; small maps
+    // whole. (A map that grew meanwhile has its rest looked at the next time.)
+    template <class Map, class F> void sweep(Map &map, uint32_t turn, uint32_t turns, F &&gone) {
+      const size_t buckets = map.bucket_count();
+      if (buckets <= 512) {
+        std::erase_if(map, gone);
+        return;
+      }
+      std::vector<typename Map::key_type> keys;
+      for (size_t bucket = buckets * turn / turns; bucket < buckets * (turn + 1) / turns; ++bucket)
+        for (auto item = map.begin(bucket); item != map.end(bucket); ++item)
+          if (gone(*item))
+            keys.push_back(item->first);
+      for (const auto &key : keys)
+        map.erase(key);
+    }
+  } // namespace
+
+  // What it finds gone is memory, never an answer (every lookup checks its
+  // owner), so a frame looks at a part of the entries only: with a large scene
+  // at rest all of them took longer than the rest of a frame's preparation.
   void OpacityCache::prune() {
-    std::erase_if(surfaces, [](const auto &item) { return item.second.owner.expired(); });
-    std::erase_if(textures, [](const auto &item) { return !item.second || item.second->owner.expired(); });
-    std::erase_if(contents, [](const auto &item) { return item.second.textured && item.second.texture.expired(); });
-    std::erase_if(layers, [](const auto &item) { return item.second.texture.expired(); });
+    pruneTurn = (pruneTurn + 1) % pruneTurns;
+    sweep(surfaces, pruneTurn, pruneTurns, [](const auto &item) { return item.second.owner.expired(); });
+    sweep(textures, pruneTurn, pruneTurns,
+          [](const auto &item) { return !item.second || item.second->owner.expired(); });
+    sweep(contents, pruneTurn, pruneTurns,
+          [](const auto &item) { return item.second.textured && item.second.texture.expired(); });
+    if (!pruneTurn || layers.size() <= 512)
+      std::erase_if(layers, [](const auto &item) { return item.second.texture.expired(); });
     // Bounded: finished entries go first (a later copy bakes again).
     if (contents.size() > 16384)
       std::erase_if(contents, [](const auto &item) { return item.second.ready; });
