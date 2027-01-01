@@ -225,8 +225,49 @@ runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
 noise.
 
+## Light grid for the light pools
+
+`rtx.native.pathtrace.regirGrid` (off by default, Vulkan only) changes what the
+light cells (ReGIR) hold. Without it a cell has 64 random slots drawn anew from
+the light tree every frame. All pixels that share a cell then share the error of
+those slots, seen as patches that flicker, and nothing knows which lamps are
+hidden. With it a cell keeps a list of lamps in one table from frame to frame
+(`pathtrace/shaders/regir.glsl`):
+
+- 112 different lamps, each with its exact chance. Every frame 128 draws from
+  the grid may join, the best in place of the weakest.
+- 16 slots drawn anew every frame stand for all lamps outside the list. They
+  come from draws of their own: with the draws that fill the list, a lamp would
+  be outside only when it was not drawn, and its light would be missing.
+- Per lamp (and for the 16 slots together) the last 256 or so shadow rays from
+  seen surfaces and how many arrived. Hidden lamps are picked down to a tenth as
+  often, never not at all. The memory only moves picks: the light stays the same
+  on average.
+
+A cell is also told apart by the facing of its surface (the two sides of a thin
+wall have lists of their own), and cells grow with their distance from the eye
+beyond 20 cells, so that the table of 32,768 is enough. Unused cells go after 16
+frames. A cell seen for the first time walks the light tree for that frame. The
+memory is fixed (49 MB). After a rebuild of the light tree the lists' lamps are
+translated to their new places.
+
+`scene/light_grid.h` sorts the tree's leaves into cells of 8, 32 and 128 m; a
+draw is by power, from the cells around the light cell or from the list of all
+leaves, and its chance counts every list it is in.
+
+`rtx.native.pathtrace.regirPrimary` lets directly seen surfaces without ReSTIR
+use the cells: so many lamps are weighed for the point, for each of
+`sphereCandidates`, before the one shadow ray. 0 (the default): they walk the
+tree. The timings dump has a line `# light cells filled` with the cells filled,
+sampled picks and how many of them were black (hidden).
+
 ## Tests
 
+- `remix-light-cells-test` (GPU, also on a processor's Vulkan driver): the
+  shader of the light cells itself. The chances of every list add up, no lamp is
+  in it twice, and the light drawn equals the sum over all lamps for a tunnel,
+  8 km from zero, tiny and huge scenes, 60,000 lamps, one very bright far lamp,
+  fast and blinking lamps, thin walls and leaves that move.
 - `remix-micromap-test`: hardware-measured order anchors, table nesting, and a
   brute-force check that every point of an opaque (transparent) micro-triangle
   passes (fails) the shader's alpha model.

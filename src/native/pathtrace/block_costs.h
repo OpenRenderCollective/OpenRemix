@@ -17,6 +17,14 @@ namespace remix::trace {
     const char *reason = "";
   };
   inline SparseState g_sparseState;
+  // The light cells' lamp lists (regir.glsl) in a recent frame (diagnostics):
+  // one in 64 of the seen surfaces' picks, those of them nothing arrived from,
+  // and the cells filled; and the table's size.
+  struct LightCellState {
+    bool active = false;
+    uint32_t picks = 0, blackPicks = 0, cellsFilled = 0, capacity = 0;
+  };
+  inline LightCellState g_lightCellState;
   // Sheet tiles (sheet_tiles.cpp) in the last traced frame (diagnostics):
   // whether the sheet passes launched over their tiles, otherwise why not (a
   // string literal), and the error their pipelines failed with (0: none).

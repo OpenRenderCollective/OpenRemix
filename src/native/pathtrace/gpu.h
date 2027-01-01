@@ -20,6 +20,7 @@
 #include "scene/relief_shell.h"
 #include "scene/static_scene.h"
 #include "scene/up_axis.h"
+#include "scene/light_grid.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -339,7 +340,7 @@ namespace remix::trace::detail {
     // Compacted fallback pixel list written by sharcIndirectFastTemporal and
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
-    uint32_t indirectFallbackPad[2] = {};
+    uint32_t lightGrid[2] = {}; // regir.glsl's light grid: its address, low and high (0: walk the tree)
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
@@ -983,8 +984,23 @@ namespace remix {
       std::unique_ptr<Buffer> cells[2], pool;
       uint32_t writeIndex = 0;
       bool valid = false, active = false, pipelineFailed = false;
+      // With the light grid: the cells' table with its counters, the lamp
+      // lists (regir.glsl: 128 slots of three words a cell) and the leaves'
+      // new places after the light tree was built anew.
+      static constexpr uint32_t lampSlots = 128;
+      std::unique_ptr<Buffer> table, lists, moved, readback;
+      uint64_t builds = 0;
+      bool lamps = false, pending = false;
     } regir;
     void configureRegir(Frame &frame, const TraceOptions &options);
+    void completeRegir();
+    // The light grid the pools are filled from (scene/light_grid.h), of this
+    // generation of the light hierarchy.
+    scene::LightGrid lightGrid;
+    std::unique_ptr<Buffer> lightGridBuffer;
+    uint64_t lightGridGeneration = 0, lightGridInstance = 0;
+    float lightGridScale = 0;
+    void updateLightGrid(VkCommandBuffer command, const TraceOptions &options);
     // OpenXR eye visibility (xr_eyes.cpp): a camera ray per eye pixel after
     // the cache's update, for the eye resolve's disocclusions.
     struct XrEyePass {

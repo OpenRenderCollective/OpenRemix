@@ -257,6 +257,12 @@ namespace {
           std::snprintf(line, sizeof(line), "# local lights %u (active %u), light tree nodes %u, depth %u\n",
                         local.lightCount, local.activeLights, local.nodeCount, local.treeDepth);
           text += line;
+          if (const auto cells = remix::trace::g_lightCellState; cells.active) {
+            std::snprintf(line, sizeof(line), "# light cells filled %u of %u, sampled picks %u, black %u (%.1f%%)\n",
+                          cells.cellsFilled, cells.capacity, cells.picks, cells.blackPicks,
+                          cells.picks ? 100. * cells.blackPicks / cells.picks : 0.);
+            text += line;
+          }
           const auto cache = g_runtime.sharcStatistics();
           std::snprintf(line, sizeof(line), "# sharc update paths %u, query attempts %u, hits %u, entries %u\n",
                         cache.updatePaths, cache.queryAttempts, cache.queryHits, cache.occupiedEntries);

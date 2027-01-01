@@ -649,6 +649,7 @@ namespace remix {
       uploadLights(emissiveBvh, emissiveBufferGeneration, emissiveBufferInstance, emissiveNodes, emissiveEmitters);
     }
     uploadLights(lightBvh, lightBufferGeneration, lightBufferInstance, lightNodes, lightEmitters);
+    updateLightGrid(command, options);
     if (deviceLocalScene)
       barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |

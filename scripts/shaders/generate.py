@@ -77,6 +77,7 @@ BACKENDS = {
     'probe_batch': ('forward::probe_batch', 'vulkan1.1', ('gather',)),
     'sun_depth_test': ('forward::test::sun_depth_input', 'vulkan1.1', ('query',)),
     'cluster_test': ('forward::test::cluster_input', 'vulkan1.1', ('query',)),
+    'light_cells_test': ('trace::test::light_cells', 'vulkan1.2', ('query',)),
     'shadow_test': ('forward::test::shadow_input', 'vulkan1.1', ('query',)),
     'style_test': ('forward::test::style_input', 'vulkan1.1', ('query',)),
     'probe_test': ('forward::test::probe_input', 'vulkan1.1', ('reflection', 'reflectionCube')),
@@ -130,6 +131,8 @@ def shader_directory(backend):
         return ROOT / 'tests/forward/sun_depth_shaders'
     if backend == 'cluster_test':
         return ROOT / 'tests/forward/cluster_shaders'
+    if backend == 'light_cells_test':
+        return ROOT / 'tests/pathtrace/light_cells_shaders'
     if backend == 'shadow_test':
         return ROOT / 'tests/forward/shadow_shaders'
     if backend == 'probe_test':
@@ -174,7 +177,7 @@ def defines_for(backend, stage, stages):
         defines, source = defines_for(backend, SOFTWARE_STAGES[stage], stages)
         return defines + ['-DSOFTWARE_RAY_QUERY=1'], source
     directory = shader_directory(backend)
-    if backend in ('shadow_test', 'cluster_test', 'sun_depth_test', 'probe_batch_test'):
+    if backend in ('light_cells_test', 'shadow_test', 'cluster_test', 'sun_depth_test', 'probe_batch_test'):
         return [], directory / 'query.comp'
     if backend == 'probe_test':
         return (['-DNATIVE_PROBE_CUBE=1'] if stage == 'reflectionCube' else []), directory / 'reflection.comp'

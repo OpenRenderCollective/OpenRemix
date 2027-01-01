@@ -417,6 +417,8 @@ namespace remix::config {
         TRACE(restir, 0, 1);
         TRACE(regir, 0, 1);
         TRACE(regirCellSize, .125f, 16);
+        TRACE(regirGrid, 0, 1);
+        TRACE(regirPrimary, 0, 32);
         TRACE(sparseRendering, 0, 1);
         TRACE(sheetTiles, 0, 1);
         TRACE(sheetResolve, 0, 1);

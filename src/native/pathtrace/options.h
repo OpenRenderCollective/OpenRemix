@@ -331,6 +331,15 @@ namespace remix {
     // cell's pool instead of descending the light tree per sample.
     bool regir = true;
     float regirCellSize = 1.05f; // meters (see sceneScale)
+    // Instead of random slots every cell keeps a list of its strongest lamps
+    // from frame to frame, with exact chances and how much of their light
+    // arrives, filled from the light grid (scene/light_grid.h: lights by world
+    // cell, by power) without walking the light tree. Vulkan only.
+    bool regirGrid = false;
+    // Directly seen surfaces take their local light from the pools too: this
+    // many slots, weighed for the point and its normal, one of them traced.
+    // 0: they walk the light tree.
+    uint32_t regirPrimary = 0;
     // ORCA: a radiance cache rebuilt every frame from sparse full paths (one
     // per orcaTile x orcaTile pixels); other pixels read their first bounce
     // from it. No history: indirect light follows lighting changes at once.

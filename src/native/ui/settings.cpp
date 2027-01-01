@@ -1026,8 +1026,20 @@ namespace remix {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Each world cell gets a pool of light samples drawn once per frame. Bounce lighting,\n"
                             "the SHARC update and ReSTIR candidates pick from it instead of walking the light tree.");
-        if (options.regir)
+        if (options.regir) {
           ui::SliderFloat("Light cell size", &options.regirCellSize, .125f, 16.f, "%.2f m");
+          ui::Checkbox("Cells remember their lamps (light grid)", &options.regirGrid);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Each cell keeps a list of its strongest lamps and learns which of them are hidden,\n"
+                              "instead of drawing lights anew from the light tree every frame. The same light on\n"
+                              "average, with less flicker; meant for many lights. About 50 MB of video memory.");
+          int primaryPicks = int(options.regirPrimary);
+          if (ui::SliderInt("Cell lights weighed at seen surfaces", &primaryPicks, 0, 32))
+            options.regirPrimary = uint32_t(primaryPicks);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Directly seen surfaces weigh this many lights of their cell and trace one of them.\n"
+                              "0: they walk the light tree.");
+        }
         ui::Checkbox("Cull lights by visibility sets", &options.lightVisibilityCulling);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("When the host supplies its map's potentially visible sets, lights in rooms that\n"

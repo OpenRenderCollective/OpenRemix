@@ -353,7 +353,7 @@ vec3 volumeLocal(vec3 p,float size,inout uint state) {
   uint lights=nodes.data[0].links.w;
   bool every=lights<=64u;
   uint count=every?2u*lights-1u:32u;
-  uint pool=every?regirNone:regirPool(p,state);
+  uint pool=every?regirNone:regirPool(p,vec3(0),state);
   vec3 best=vec3(0),bestEndpoint=p,chosen=vec3(0),chosenEndpoint=p,endpoint;
   float bestWeight=0,chosenWeight=0,rest=0;
   bool bestCarried=false,chosenCarried=false;
@@ -363,7 +363,7 @@ vec3 volumeLocal(vec3 p,float size,inout uint state) {
       if(nodes.data[i].links.w!=1u)continue;
     } else {
       float u=(float(i)+lightRandom(state))/float(count);
-      if(pool==regirNone||!regirSample(pool,u,leaf,pmf)) {
+      if(pool==regirNone||(!regirSample(pool,u,leaf,pmf)&&!regirLists())) {
         leaf=0;pmf=1;
         while(nodes.data[leaf].links.w>1) {
           uvec4 links=nodes.data[leaf].links;
