@@ -2744,6 +2744,19 @@ namespace remix {
         g.commitMesh(command, g.conversions[g.instanceViews[index].conversion]);
       views[index] = g.instanceViews[index].view;
     }
+    // The conversions' storage is kept for the next frame, but not all that a
+    // load once filled: the first ones serve what deforms every frame.
+    if (pendingConversions) {
+      constexpr size_t kept = 64 * 1024 * 1024;
+      size_t bytes = 0;
+      for (auto &conversion : g.conversions) {
+        bytes += conversion.data.bytes();
+        if (bytes > kept) {
+          bytes -= conversion.data.bytes();
+          conversion.data = {};
+        }
+      }
+    }
     // SCCR shell data of these instances' displaced static surfaces, before
     // their tables are filled.
     g.requestShells(instances, views);
