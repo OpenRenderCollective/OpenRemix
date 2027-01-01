@@ -466,7 +466,6 @@ namespace remix {
       material->sourceHash = material->texture->getHash();
     }
     material->normalTexture = dataTexturePath(info.normalTexture);
-    // Light through a translucent surface is focused by its waves or bumps.
     // Water shares the packed remap fields (frame_tables.h materialFields).
     if (material->normalEncoding == 5 && (material->roughnessTexture || material->metallicTexture))
       throw invalid;

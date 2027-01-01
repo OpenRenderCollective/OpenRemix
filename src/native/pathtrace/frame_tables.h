@@ -95,7 +95,8 @@ namespace remix::trace::detail {
     float pbrSurface[4] = {0.f, 0.f, 0.f, 1.f};
     // SCCR displacement (reliefFields): the relief field's slot + 1 (bits
     // 0-15) | cones in G (bit 16) | shell eligible (bit 17), float bits of
-    // displace in and out; the shell data's address (0: none).
+    // displace in and out; what the instance does to the sun's light (fill), no
+    // part of the displacement; the shell data's address (0: none).
     uint32_t relief[4] = {};
     uint64_t shell = 0, shellReserved = 0;
     // The draw's object-to-world transform this frame: SCCR self-shadows and
@@ -1835,8 +1836,9 @@ namespace remix::trace {
             std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
             std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
             std::copy_n(entry.layers, 20, value.layers);
+            // (relief[3] is the instance's, not the material's: fill.)
             const uint32_t shellBit = value.relief[0] & 1u << 17;
-            std::copy_n(entry.relief, 4, value.relief);
+            std::copy_n(entry.relief, 3, value.relief);
             if (shellBit && (value.relief[0] & 0xffffu))
               value.relief[0] |= shellBit;
             else

@@ -311,6 +311,8 @@ int main(int argc, char **argv) {
     for (bool local : {false, true})
       for (const char *primary : {"ray", "raster"}) {
         sun = local ? pointLight : directional;
+        // A lamp's light refracts into a body, which brings it closer: straight shadow rays alone here.
+        configure("caustics", local ? "0" : "1");
         const auto prefix = std::string(local ? "point-" : "sun-") + primary;
         configure("primaryVisibility", primary);
         for (unsigned early : {0u, 1u}) {
