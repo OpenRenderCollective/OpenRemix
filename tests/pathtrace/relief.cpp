@@ -13,6 +13,7 @@
 #include "runtime/prepared.h"
 #include <SDL3/SDL.h>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -67,6 +68,8 @@ int main(int argc, char **argv) {
     ok(api.Shutdown());
     return 77;
   }
+  // The pipelines are made with displacement off: turned on later, all must follow.
+  ok(api.SetConfigVariable("rtx.displacement.mode", "0"));
   ok(api.SetConfigVariable("rtx.native.backend", "pathtrace"));
   ok(api.SetConfigVariable("rtx.native.vsync", "0"));
   auto config = [&](const char *key, const char *value) { ok(api.SetConfigVariable(key, value)); };
@@ -247,9 +250,19 @@ int main(int argc, char **argv) {
   require(near(centre(capture("off-cones", 16)), off, .05f), "Cone ratio view not 'off' with displacement off");
 
   config("rtx.displacement.mode", "SCCR");
-  for (const char *primary : {"raster", "ray"}) {
-    config("rtx.native.pathtrace.primaryVisibility", primary);
-    const std::string prefix = std::string("quad-") + primary;
+  for (const std::string primary : {"raster", "ray"}) {
+    config("rtx.native.pathtrace.primaryVisibility", primary.c_str());
+    const std::string prefix = "quad-" + primary;
+    // The displacement variants compile in the background: the quad is flat
+    // (black in the cone ratio view) until they are there.
+    const auto started = std::chrono::steady_clock::now();
+    for (;;) {
+      const auto pixel = centre(capture(prefix + "-waiting", 16));
+      if (!near(pixel, off, .05f) && !near(pixel, {0, 0, 0}, .01f))
+        break;
+      require(std::chrono::steady_clock::now() - started < std::chrono::minutes(4),
+              "Displacement turned on in a running tracer never reached the primary surfaces");
+    }
     const auto displaced = capture(prefix + "-albedo", 1);
     double moved = 0;
     for (size_t i = 0; i < displaced.size(); ++i)
@@ -260,7 +273,7 @@ int main(int argc, char **argv) {
     const auto error = capture(prefix + "-error", 17);
     require(mean(error, 0) < .25f && mean(error, 1) > .5f, "Cone error over a quarter of two texels on average");
     require(!near(centre(capture(prefix + "-scale", 18)), {1, 0, 1}, .05f), "Depth scale view reports no density");
-    std::printf("Layer 1 verified with %s primaries\n", primary);
+    std::printf("Layer 1 verified with %s primaries\n", primary.c_str());
   }
 
   // Layer 2: the boulder with shell tracing, rasterized primaries.

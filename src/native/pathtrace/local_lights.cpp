@@ -205,8 +205,41 @@ namespace remix {
     }
   }
 
+  // A stage without scene variants (LightingPipeline::variants false: mirrors,
+  // front guides, sheet compositions, the OpenXR eye pass...) is compiled for
+  // the settings of its creation: with displacement or subsurface scattering
+  // off, without their code. Once the frame needs what the stage lacks, its
+  // variant that has it takes over when it has compiled; the stage itself is
+  // bound until then. (They otherwise stayed flat for good when
+  // rtx.displacement.mode was turned on in a running game.)
+  VkPipeline PathTracer::Gpu::selectStagePipeline(VkPipeline pipeline) {
+    const auto found = lightingPipelines.find(pipeline);
+    if (found == lightingPipelines.end() || found->second.variants)
+      return pipeline;
+    auto &source = found->second;
+    const uint32_t compiledOut =
+        (source.baseNoSubsurface ? variantNoSubsurface : 0u) | (source.baseNoDisplacement ? variantNoDisplacement : 0u);
+    const uint32_t lacking = compiledOut & ~leanLighting;
+    if (!lacking)
+      return pipeline;
+    const uint32_t key = (source.baseEarlyOut ? variantEarlyOut : 0u) |
+                         (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) | (compiledOut & ~lacking);
+    auto &[variant, attempted] = source.specialized[key];
+    if (!attempted && sequence >= source.retryAt[key]) {
+      attempted = true;
+      const auto result = requestLightingVariant(source, key, &variant, false);
+      if (result == VK_NOT_READY) {
+        attempted = false;
+        source.retryAt[key] = sequence + LightingPipeline::retryFrames;
+      } else if (result == VK_ERROR_DEVICE_LOST)
+        throw result;
+    }
+    return variant ? variant : pipeline;
+  }
+
   void PathTracer::Gpu::bindTrace(VkCommandBuffer command, VkPipeline pipeline, VkPipelineLayout pipelineLayout,
                                   uint32_t features) {
+    pipeline = selectStagePipeline(pipeline);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vkCmdPushConstants(command, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, featuresOffset, sizeof(features),
                        &features);

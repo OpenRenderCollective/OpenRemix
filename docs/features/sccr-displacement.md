@@ -33,6 +33,10 @@ Cutouts (alpha-tested displaced materials) keep the mesh's UV for coverage, in
 the prepass, the stable-depth pass and ray any-hit tests: the cutout's outline
 does not move with the relief.
 
+Displacement can be turned on and off in a running game: the height fields are
+made then, and every tracing stage takes the variant that marches once it has
+compiled (the picture stays flat until then).
+
 ## Material inputs
 
 The RTX Remix inputs, on `AperturePBR_Opacity` in USD or on
