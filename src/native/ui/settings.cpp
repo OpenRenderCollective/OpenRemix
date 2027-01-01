@@ -1627,7 +1627,9 @@ namespace remix {
         else if (!surfaces)
           ImGui::TextDisabled("No displaced static surface in view.");
         else
-          ImGui::TextDisabled("%u of %u displaced surfaces ready%s, %.1f MB in use.", ready, surfaces,
+          ImGui::TextDisabled("%u of %u displaced surfaces have it, %u are being prepared%s, %.1f MB in use.\n"
+                              "Those far away get it as you come nearer.",
+                              ready, surfaces, shell.pending.load(std::memory_order_relaxed),
                               overBudget ? " (memory limit reached)" : "",
                               double(shell.bytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0));
       }
@@ -1815,10 +1817,11 @@ namespace remix {
         int shellMemory[] = {int(d.shell.maxMB), int(d.shell.buildTrianglesPerFrame)};
         if (ui::SliderInt("Silhouette memory (MB)", &shellMemory[0], 0, 4096))
           d.shell.maxMB = uint32_t(shellMemory[0]);
-        if (ui::DragInt("Triangles prepared per frame", &shellMemory[1], 1000.f, 1, 100000000))
+        if (ui::DragInt("Triangles copied to the card per frame", &shellMemory[1], 1000.f, 1, 100000000))
           d.shell.buildTrianglesPerFrame = uint32_t(std::max(shellMemory[1], 1));
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("Lower: smoother frames while new meshes are prepared, slower to finish.");
+          ImGui::SetTooltip("Meshes are prepared in the background and copied over a part a frame, never\n"
+                            "more than about a megabyte. Lower: smaller parts, slower to finish.");
         ImGui::EndDisabled();
       }
       ImGui::EndDisabled();

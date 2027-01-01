@@ -19,8 +19,8 @@ namespace remix::scene::shell {
     // The five phases over one mesh (weld, fold, edges, resolve, vertices), in the order the GPU build dispatches them.
     class Builder {
     public:
-      explicit Builder(const Mesh &mesh, float weldCell = 0.0f)
-          : m_mesh(mesh), m_weldCell(weldCell), m_numTriangles(mesh.triangleCount()),
+      explicit Builder(const Mesh &mesh, float weldCell = 0.0f, const std::atomic<bool> *cancel = nullptr)
+          : m_mesh(mesh), m_cancel(cancel), m_weldCell(weldCell), m_numTriangles(mesh.triangleCount()),
             m_numVertices(uint32_t(mesh.positions.size())), m_vertexTableSize(tableSize(2 * uint64_t(m_numVertices))),
             m_edgeTableSize(tableSize(3 * uint64_t(m_numTriangles))),
             m_vertexTable(size_t(m_vertexTableSize) * kVertexSlotDwords, 0u),
@@ -33,25 +33,28 @@ namespace remix::scene::shell {
       }
 
       const std::vector<uint32_t> &run() {
-        for (uint32_t t = 0; t < m_numTriangles; ++t) {
-          weld(t);
-        }
-        for (uint32_t t = 0; t < m_numTriangles; ++t) {
-          fold(t);
-        }
-        for (uint32_t e = 0; e < 3 * m_numTriangles; ++e) {
-          insertEdge(e);
-        }
-        for (uint32_t e = 0; e < 3 * m_numTriangles; ++e) {
-          resolveEdge(e);
-        }
-        for (uint32_t v = 0; v < m_numVertices; ++v) {
-          writeVertex(v);
+        if (!each(m_numTriangles, [&](uint32_t t) { weld(t); }) ||
+            !each(m_numTriangles, [&](uint32_t t) { fold(t); }) ||
+            !each(3 * m_numTriangles, [&](uint32_t e) { insertEdge(e); }) ||
+            !each(3 * m_numTriangles, [&](uint32_t e) { resolveEdge(e); }) ||
+            !each(m_numVertices, [&](uint32_t v) { writeVertex(v); })) {
+          m_output.clear();
         }
         return m_output;
       }
 
     private:
+      // False when cancelled on the way.
+      template <class Body> bool each(uint32_t count, Body &&body) {
+        for (uint32_t i = 0; i < count; ++i) {
+          if (i % 4096 == 0 && m_cancel && m_cancel->load(std::memory_order_relaxed)) {
+            return false;
+          }
+          body(i);
+        }
+        return true;
+      }
+
       uint32_t loadIndex(uint32_t indexIndex) const {
         return m_mesh.indices.empty() ? indexIndex : m_mesh.indices[indexIndex];
       }
@@ -454,6 +457,7 @@ namespace remix::scene::shell {
       }
 
       const Mesh &m_mesh;
+      const std::atomic<bool> *const m_cancel;
       const float m_weldCell;
       const uint32_t m_numTriangles;
       const uint32_t m_numVertices;
@@ -535,8 +539,8 @@ namespace remix::scene::shell {
     return asFloat(sign | ((exponent + 112u) << 23) | (mantissa << 13));
   }
 
-  Result build(const Mesh &mesh, float weldCell) {
-    Builder builder(mesh, weldCell);
+  Result build(const Mesh &mesh, float weldCell, const std::atomic<bool> *cancel) {
+    Builder builder(mesh, weldCell, cancel);
     Result result;
     result.data = builder.run();
     result.depthLimits = builder.m_depthLimits;
@@ -617,42 +621,15 @@ namespace remix::scene::shell {
     return found->second;
   }
 
-  void Cache::queue(const Key &key) {
-    if (m_entries.count(key) || m_unsupported.count(key)) {
-      return;
-    }
-    if (m_pending.try_emplace(key).second) {
-      m_order.push_back(key);
-    }
+  size_t Cache::room() const {
+    size_t held = 0;
+    for (const auto &[key, entry] : m_entries)
+      if (entry.use_count() > 1)
+        held += entry->bytes;
+    return m_maxBytes - std::min(m_maxBytes, held);
   }
 
-  std::vector<Key> Cache::take(uint64_t trianglesPerFrame, uint64_t frame) {
-    std::vector<Key> taken;
-    uint64_t triangles = 0;
-    // Each queued key at most once.
-    for (size_t remaining = m_order.size(); remaining > 0; --remaining) {
-      const Key key = m_order.front();
-      m_order.pop_front();
-      const auto found = m_pending.find(key);
-      if (found == m_pending.end()) {
-        continue;
-      }
-      if (found->second.overBudget && frame < found->second.retryFrame) {
-        m_order.push_back(key);
-        continue;
-      }
-      if (!taken.empty() && triangles + key.triangles > trianglesPerFrame) {
-        m_order.push_front(key);
-        break;
-      }
-      triangles += key.triangles;
-      taken.push_back(key);
-      m_pending.erase(found);
-    }
-    return taken;
-  }
-
-  bool Cache::reserve(size_t bytes, std::vector<std::shared_ptr<void>> &released) {
+  bool Cache::reserve(size_t bytes, std::vector<std::shared_ptr<void>> &released, std::vector<Key> *evicted) {
     if (m_bytes + bytes <= m_maxBytes) {
       return true;
     }
@@ -670,6 +647,8 @@ namespace remix::scene::shell {
       }
       m_bytes -= std::min(m_bytes, it->second->bytes);
       released.push_back(std::move(it->second->payload));
+      if (evicted)
+        evicted->push_back(it->first);
       m_entries.erase(it);
     }
     return m_bytes + bytes <= m_maxBytes;
@@ -688,17 +667,7 @@ namespace remix::scene::shell {
     }
     slot = entry;
     m_bytes += bytes;
-    m_pending.erase(key);
     return entry;
-  }
-
-  void Cache::defer(const Key &key, uint64_t frame) {
-    auto [found, inserted] = m_pending.try_emplace(key);
-    found->second.overBudget = true;
-    found->second.retryFrame = frame + retryFrames;
-    if (inserted) {
-      m_order.push_back(key);
-    }
   }
 
   void Cache::clear(std::vector<std::shared_ptr<void>> &released) {
@@ -706,20 +675,12 @@ namespace remix::scene::shell {
       released.push_back(std::move(entry->payload));
     }
     m_entries.clear();
-    m_pending.clear();
-    m_order.clear();
-    m_unsupported.clear();
     m_bytes = 0;
   }
 
   Cache::Statistics Cache::statistics() const {
     Statistics s;
     s.cached = uint32_t(m_entries.size());
-    s.pending = uint32_t(m_pending.size());
-    for (const auto &[key, pending] : m_pending) {
-      s.overBudget += pending.overBudget ? 1u : 0u;
-    }
-    s.unsupported = uint32_t(m_unsupported.size());
     s.bytes = m_bytes;
     return s;
   }

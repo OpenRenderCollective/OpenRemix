@@ -17,7 +17,7 @@
 #include "scene/light_bvh.h"
 #include "scene/light_gather.h"
 #include "scene/opacity.h"
-#include "scene/relief_shell.h"
+#include "scene/relief_shell_builds.h"
 #include "scene/static_scene.h"
 #include "scene/up_axis.h"
 #include <algorithm>
@@ -1171,10 +1171,15 @@ namespace remix {
       bool deform = false, pending = true, update = false;
       // SCCR shell data (scene/relief_shell.h) of a static geometry, per
       // surface: sized while shell tracing is on once a displaced draw uses it
-      // (requestShells), an entry of shellCache once built; and each surface's
-      // cache key, worked out once.
+      // (requestShells), an entry of the cache once built; and what each
+      // surface without one waits for.
+      struct ShellWant {
+        scene::shell::Builds::Ticket ticket = 0; // 0: not asked for
+        uint64_t retry = 0;                      // Gpu::shellFrame; did not fit before
+        bool unsupported = false;
+      };
       std::vector<std::shared_ptr<scene::shell::Cache::Entry>> shells;
-      std::vector<scene::shell::Key> shellKeys;
+      std::vector<ShellWant> shellWants;
       VkAccelerationStructureBuildSizesInfoKHR sizes = {
           .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     };
@@ -1281,28 +1286,61 @@ namespace remix {
     // Creates the micromap of a conversion's BLAS input (built by buildBottom).
     std::shared_ptr<Micromap> micromap(VkCommandBuffer command, const GeometryScratch &data);
     void commitMesh(VkCommandBuffer command, MeshConversion &conversion);
-    // SCCR shell tracing (geometry.cpp): the cache of built shell data, the
-    // surfaces each queued build is for, and this frame's settings.
-    scene::shell::Cache shellCache;
-    struct ShellSource {
-      std::weak_ptr<scene::Surface> surface;
-      std::vector<std::pair<std::weak_ptr<Geometry>, uint32_t>> targets;
+    // SCCR shell tracing (geometry.cpp): the shell data that is built and its
+    // builder's thread, the surfaces that wait for some, and this frame's
+    // settings.
+    scene::shell::Builds shellBuilds;
+    struct ShellTarget {
+      std::weak_ptr<Geometry> geometry;
+      uint32_t surface = 0;
     };
-    std::unordered_map<scene::shell::Key, ShellSource, scene::shell::KeyHash> shellSources;
+    std::unordered_map<scene::shell::Builds::Ticket, ShellTarget> shellTargets;
+    scene::shell::Builds::Ticket shellTicket = 0; // the last one given
+    // Finished ones that the surfaces are still to be given.
+    std::deque<std::pair<ShellTarget, std::shared_ptr<scene::shell::Cache::Entry>>> shellsFinished;
+    // The oldest built data on its way to the card, a part a frame.
+    struct {
+      std::shared_ptr<Buffer> buffer;
+      size_t copied = 0;
+    } shellUpload;
+    // What a frame may bring of it: what its new meshes leave of 8 MB
+    // (counted as 90 bytes a triangle), and never more than half a millisecond's worth of copying.
+    static constexpr size_t meshBytesPerFrame = size_t(8) << 20, shellBytesPerFrame = size_t(1) << 20;
+    // After this many frames without room beside the meshes a small part goes
+    // all the same.
+    static constexpr uint32_t shellPatience = 60;
+    static constexpr size_t shellBytesAtLeast = size_t(256) << 10;
+    // Kept instances that get a finished shell's address in a frame (more only
+    // if one mesh has more).
+    static constexpr size_t shellWritesPerFrame = 256;
+    static constexpr unsigned shellsPerFrame = 32;
+    size_t newMeshBytes = 0; // since the last deliverShells (commitMesh)
+    uint32_t shellCrowded = 0;
     bool shellActive = false;
-    float shellWeld = 0;
-    uint64_t shellFrame = 0, shellTriangles = 1;
+    // rtx.displacement.shell.buildTrianglesPerFrame, in bytes: a lower limit.
+    size_t shellBytesAsked = shellBytesPerFrame;
+    float shellWeld = 0, shellEye[3] = {};
+    scene::shell::Reach shellReach;
+    std::chrono::steady_clock::time_point shellClock{};
+    uint64_t shellFrame = 0, shellRound = 0;
+    uint32_t shellSweep = 0;                          // the static unit that is looked at next
+    size_t shellRoom = 0;                             // the cache's, this frame
+    uint32_t shellRefused = 0, shellRefusedRound = 0; // for want of room: in this round, in the last
+    uint32_t shellUnsupported = 0;
     uint64_t shellCountedVersion = 0;
     uint32_t shellPrefixSurfaces = 0, shellPrefixReady = 0;
     // Once per frame before the tables: settings, and everything dropped when
     // shell tracing stops or the weld tolerance changes.
-    void configureShells(const TraceOptions &options);
-    // From resolveViews: finds or queues the shell data of every displaced
-    // surface on static geometry, then builds queued meshes within the
-    // frame's triangle budget on the workers and uploads them.
+    void configureShells(const TraceOptions &options, const scene::Matrix &view);
+    // From resolveViews: asks for the shell data of the displaced surfaces on
+    // static geometry that are near enough to use it, of these instances and,
+    // a part a frame, of all kept static ones.
     void requestShells(const std::vector<scene::TraceFrame::InstanceList::ConstSpan> &instances,
                        const std::vector<const MeshView *> &views);
-    void buildShells(VkCommandBuffer command);
+    void requestShells(const scene::TraceFrame::InstanceList::ConstSpan &instance, const MeshView &view);
+    // Hands finished shell data over, within the frame's limits.
+    void deliverShells(VkCommandBuffer command);
+    void finishShell(scene::shell::Builds::Ticket ticket, const std::shared_ptr<scene::shell::Cache::Entry> &entry);
     void clearShells();
     // After the tables: publishes scene::shell::status.
     void publishShells();

@@ -236,13 +236,41 @@ and an inner offset copy of it instead, so the relief stays put on the mesh.
 ### Shell data
 
 Built on the CPU (`scene/relief_shell.{h,cpp}`) for static meshes drawn with a
-displaced material, on the worker pool during mesh conversion, at most
-`rtx.displacement.shell.buildTrianglesPerFrame` triangles a frame. Skinned and
-animated meshes keep layer 1. The data is cached by mesh content and weld
-setting, capped by `rtx.displacement.shell.maxMB` (least recently used out;
-over the cap, a mesh is retried after 60 frames), and read by the shaders
-through its device address (`Surface.shell`). Layout version 3, unchanged from
-Remix Plus:
+displaced material. Skinned and animated meshes keep layer 1. The data is cached
+by mesh content and weld setting, capped by `rtx.displacement.shell.maxMB`
+(least recently used out; over the cap, a mesh is retried after 60 frames), and
+read by the shaders through its device address (`Surface.shell`).
+
+No frame waits for it (`scene/relief_shell_builds.{h,cpp}`):
+
+- **One thread of its own**, at the lowest priority, reads the mesh, hashes and
+  builds it, the nearest first. Equal content is built once. The thread starts
+  with the first mesh that needs it. Until its data is there a surface has
+  layer 1.
+- **Only what is near enough:** no pixel reads the data beyond
+  `shell.maxDistance` (measured from the camera along the ray), so a mesh is
+  built when its box is within that distance, a tenth more, and the way the
+  camera goes in 1.5 seconds (at most `shell.maxDistance` once more). Each frame
+  looks at a sixteenth of the kept static instances (at most 2,048) and at all
+  others. What is built stays, under the cap, when the camera goes on.
+- **To the card a part a frame:** at most 32 meshes and 1 MB
+  (`shell.buildTrianglesPerFrame` can lower it), and only what the frame's new
+  meshes leave of 8 MB. After 60 frames without room 256 KB go all the same. It
+  is a storage buffer; there is no acceleration structure to build.
+- **Changes meanwhile:** a mesh that is gone is not built, or its data is thrown
+  away. Turning shell tracing off or changing the corner join ends the running
+  build and forgets the queue. A swapped replacement is a mesh of its own.
+
+**The change from layer 1 to the shell** happens unseen where the data is there
+before the mesh comes within the hand-off distance: from there on it changes
+with the distance as it always did. It can be seen where the camera starts or is
+put close to a mesh, after shell tracing is turned on, and when the builder is
+late. Then, in one frame, within the hand-off distance: the relief moves by up
+to its parallax near triangle edges and texture seams, the hit's depth follows
+the new position, and the relief's own shadow comes from the shell's march. Flat
+stretches, where both layers agree, keep their picture.
+
+Layout version 3, unchanged from Remix Plus:
 
 | Range | Content |
 |---|---|
@@ -392,7 +420,7 @@ only.
 | `shell.flatSkipMaxErrorPixels`, `shell.flatSkipShadows`, `shell.flatSkipShellFrame` | layer 1 where it looks the same within this many pixels; its shadows and direction there | 0 (off), on, on |
 | `shell.distortionLimit`, `shell.distortionKeepAngle` | layer 1 where the shell stretches the texture by more than this; the view angle under which the shell stays | 0 (off), 20 |
 | `shell.followWorldUnitDepth` | world-unit depth stays a choice with shell tracing | off |
-| `shell.weldEpsilon`, `shell.maxMB`, `shell.buildTrianglesPerFrame` | welding grid; memory cap; build rate | 0, 128, 500000 |
+| `shell.weldEpsilon`, `shell.maxMB`, `shell.buildTrianglesPerFrame` | welding grid; memory cap; the most triangles' data copied to the card a frame | 0, 128, 500000 |
 
 RTX Remix's `generateTexelsPerFrame`, `bakeTexelsPerFrame` and `bakeNow` have
 no equivalent: cones are made by worker jobs. `enableNEECache` and

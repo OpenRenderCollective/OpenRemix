@@ -172,7 +172,7 @@ namespace remix {
     // Geometry and texture uploads are recorded while the tables are built.
     gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)");
     assembleJobs.clear(); // Only this command buffer's copies feed its jobs.
-    configureShells(options);
+    configureShells(options, resources.view());
     TableViews views{this, command};
     const trace::FrameTables<TableViews>::Inputs tableInputs{prepared,        &statics,
                                                              history,         previousVertices,
@@ -2767,7 +2767,7 @@ namespace remix {
     // SCCR shell data of these instances' displaced static surfaces, before
     // their tables are filled.
     g.requestShells(instances, views);
-    g.buildShells(command);
+    g.deliverShells(command);
   }
 
   bool PathTracer::Gpu::TableViews::findViews(const std::vector<Span> &instances,

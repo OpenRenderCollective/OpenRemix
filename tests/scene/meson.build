@@ -86,3 +86,6 @@ test('SCCR fields, background cones and their disk cache', relief_maps_test, tim
 relief_shell_test = executable('remix-relief-shell-test', 'relief_shell.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR shell data: neighbours, welded directions and fold limits', relief_shell_test, timeout : 120)
+relief_shell_builds_test = executable('remix-relief-shell-builds-test', 'relief_shell_builds.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('SCCR shell data built on its own thread', relief_shell_builds_test, timeout : 240)

@@ -764,6 +764,9 @@ namespace remix {
       }
       g.pending = true;
       g.counts = data.counts;
+      if (!deform)
+        for (const uint32_t triangles : data.counts)
+          newMeshBytes += size_t(triangles) * 90;
       g.indexOffsets = data.indexOffsets;
       g.groups = data.groups;
       g.fingerprint = chainFingerprint(data.contentHash);
@@ -959,9 +962,9 @@ namespace remix {
     }
   } // namespace
 
-  void PathTracer::Gpu::configureShells(const TraceOptions &options) {
+  void PathTracer::Gpu::configureShells(const TraceOptions &options, const scene::Matrix &view) {
     const auto &d = options.displacement;
-    const bool active = d.on() && d.shellActive();
+    const bool active = d.on() && d.shellActive() && d.shell.maxDistance > 0;
     const float weld = std::max(d.shell.weldEpsilon, 0.f);
     if (active != shellActive || (active && weld != shellWeld)) {
       clearShells();
@@ -971,152 +974,215 @@ namespace remix {
     }
     shellActive = active;
     shellWeld = weld;
-    shellCache.setMaxBytes(size_t(d.shell.maxMB) << 20);
-    shellTriangles = std::max<uint64_t>(d.shell.buildTrianglesPerFrame, 1);
+    if (!active) {
+      newMeshBytes = 0;
+      return;
+    }
     ++shellFrame;
+    shellBuilds.setWeldEpsilon(weld);
+    shellBuilds.cache().setMaxBytes(size_t(d.shell.maxMB) << 20);
+    shellRoom = shellBuilds.cache().room();
+    // (A vertex for two triangles, as in a closed mesh.)
+    shellBytesAsked = size_t(std::max(d.shell.buildTrianglesPerFrame, 1u)) * 18;
+    const auto now = std::chrono::steady_clock::now();
+    const auto eye = scene::inverse(view);
+    std::copy_n(eye.data() + 12, 3, shellEye);
+    shellReach.move(shellEye, std::chrono::duration<float>(now - shellClock).count(), d.shell.maxDistance);
+    shellClock = now;
   }
 
   void PathTracer::Gpu::clearShells() {
     std::vector<std::shared_ptr<void>> released;
-    shellCache.clear(released);
+    shellBuilds.clear(released);
     for (auto &payload : released)
       if (payload)
         retiredBuffers.push_back(std::static_pointer_cast<Buffer>(std::move(payload)));
-    shellSources.clear();
+    if (shellUpload.buffer)
+      retiredBuffers.push_back(std::move(shellUpload.buffer));
+    shellUpload = {};
+    shellTargets.clear();
+    shellsFinished.clear();
     for (auto &[key, view] : meshes)
       if (view.geometry) {
         view.geometry->shells.clear();
-        view.geometry->shellKeys.clear();
+        view.geometry->shellWants.clear();
       }
     for (auto &[content, weak] : geometryCache)
       if (const auto geometry = weak.lock()) {
         geometry->shells.clear();
-        geometry->shellKeys.clear();
+        geometry->shellWants.clear();
       }
     shellCountedVersion = 0;
+    shellSweep = shellRefused = shellRefusedRound = shellUnsupported = shellCrowded = 0;
   }
 
   void PathTracer::Gpu::requestShells(const std::vector<scene::TraceFrame::InstanceList::ConstSpan> &instances,
                                       const std::vector<const MeshView *> &views) {
     if (!shellActive)
       return;
-    for (size_t i = 0; i < instances.size() && i < views.size(); ++i) {
-      const auto &geometryPointer = views[i]->geometry;
-      if (!geometryPointer)
-        continue;
-      auto &geometry = *geometryPointer;
-      for (const auto &prepared : instances[i]) {
-        const auto &draw = prepared.draw;
-        if (scene::shell::classify(scene::displacedMaterial(*draw.material), geometry.deform) !=
-            scene::shell::Eligibility::Eligible)
-          continue;
-        const size_t surfaces = draw.mesh->surfaces.size();
-        if (geometry.shells.size() != surfaces) {
-          geometry.shells.assign(surfaces, nullptr);
-          geometry.shellKeys.assign(surfaces, {});
-        }
-        const uint32_t s = draw.surfaceIndex;
-        if (s >= surfaces)
-          continue;
-        if (geometry.shells[s]) {
-          geometry.shells[s]->lastUse = shellFrame;
-          continue;
-        }
-        auto &key = geometry.shellKeys[s];
-        if (!key.vertices)
-          key = scene::shell::keyOf(shellMesh(*draw.surface), shellWeld);
-        if (!key.vertices || !key.triangles)
-          continue;
-        if (auto entry = shellCache.find(key, shellFrame)) {
-          geometry.shells[s] = std::move(entry);
-          continue;
-        }
-        if (shellCache.unsupported(key))
-          continue;
-        shellCache.queue(key);
-        auto &source = shellSources[key];
-        source.surface = draw.surface;
-        const bool known = std::any_of(source.targets.begin(), source.targets.end(), [&](const auto &target) {
-          return target.second == s && !target.first.owner_before(geometryPointer) &&
-                 !geometryPointer.owner_before(target.first);
-        });
-        if (!known)
-          source.targets.emplace_back(geometryPointer, s);
-      }
+    for (size_t i = 0; i < instances.size() && i < views.size(); ++i)
+      requestShells(instances[i], *views[i]);
+    // The kept static ones are not among the instances: all of them within 16
+    // frames, or more where there are over 32,768.
+    const auto count = uint32_t(std::clamp<size_t>(tables.unitSlots() / 16 + 1, 64, 2048));
+    shellSweep = tables.eachUnit(shellSweep, count,
+                                 [&](const auto &instance, const MeshView &view) { requestShells(instance, view); });
+    if (!shellSweep) {
+      ++shellRound;
+      shellRefusedRound = std::exchange(shellRefused, 0);
     }
   }
 
-  void PathTracer::Gpu::buildShells(VkCommandBuffer command) {
+  void PathTracer::Gpu::requestShells(const scene::TraceFrame::InstanceList::ConstSpan &instance,
+                                      const MeshView &view) {
+    if (!view.geometry || view.geometry->deform)
+      return;
+    auto &geometry = *view.geometry;
+    for (const auto &prepared : instance) {
+      const auto &draw = prepared.draw;
+      if (scene::shell::classify(scene::displacedMaterial(*draw.material), geometry.deform) !=
+          scene::shell::Eligibility::Eligible)
+        continue;
+      const size_t surfaces = draw.mesh->surfaces.size();
+      if (geometry.shells.size() != surfaces) {
+        geometry.shells.assign(surfaces, nullptr);
+        geometry.shellWants.assign(surfaces, {});
+      }
+      const uint32_t s = draw.surfaceIndex;
+      if (s >= surfaces)
+        continue;
+      if (geometry.shells[s]) {
+        geometry.shells[s]->lastUse = shellFrame;
+        continue;
+      }
+      auto &want = geometry.shellWants[s];
+      // (With a ticket that waits no more it is among shellsFinished.)
+      if (want.unsupported || shellFrame < want.retry || (want.ticket && !shellTargets.contains(want.ticket)))
+        continue;
+      // (The box of the whole mesh: never farther than the surface.)
+      const float distance =
+          scene::shell::boxDistance(draw.model.data(), geometry.buildLow.data(), geometry.buildHigh.data(), shellEye);
+      // Beyond the hand-off distance no pixel reads the data (shellMarch).
+      if (!(distance <= shellReach.distance()))
+        continue;
+      if (scene::shell::bytesFor(uint32_t(draw.surface->indices.size() / 3), uint32_t(draw.surface->vertices.size())) >
+          shellRoom) {
+        ++shellRefused;
+        continue;
+      }
+      if (!want.ticket) {
+        want.ticket = ++shellTicket;
+        shellTargets[want.ticket] = {view.geometry, s};
+      }
+      shellBuilds.ask(want.ticket, distance, shellRound,
+                      [surface = std::weak_ptr<scene::Surface>(draw.surface)](auto &mesh) {
+                        const auto held = surface.lock();
+                        if (held)
+                          mesh = shellMesh(*held);
+                        return held != nullptr;
+                      });
+    }
+  }
+
+  void PathTracer::Gpu::finishShell(scene::shell::Builds::Ticket ticket,
+                                    const std::shared_ptr<scene::shell::Cache::Entry> &entry) {
+    const auto target = shellTargets.find(ticket);
+    if (target == shellTargets.end())
+      return;
+    if (!target->second.geometry.expired())
+      shellsFinished.emplace_back(std::move(target->second), entry);
+    shellTargets.erase(target);
+  }
+
+  void PathTracer::Gpu::deliverShells(VkCommandBuffer command) {
     if (!shellActive)
       return;
-    const auto keys = shellCache.take(shellTriangles, shellFrame);
-    if (keys.empty())
-      return;
-    struct Job {
-      scene::shell::Key key;
-      std::shared_ptr<scene::Surface> surface;
-      scene::shell::Result result;
-      bool supported = false;
-    };
-    std::vector<Job> jobs;
-    jobs.reserve(keys.size());
-    for (const auto &key : keys) {
-      const auto found = shellSources.find(key);
-      if (found == shellSources.end())
-        continue;
-      auto &targets = found->second.targets;
-      std::erase_if(targets, [](const auto &target) { return target.first.expired(); });
-      auto surface = found->second.surface.lock();
-      // Nothing left to build it for: forgotten (queued again when asked).
-      if (!surface || targets.empty()) {
-        shellSources.erase(found);
-        continue;
-      }
-      jobs.push_back({key, std::move(surface)});
-    }
-    {
-      ScopedTicks time{geometryTicks};
-      workers->run(jobs.size(), [&](size_t i) {
-        auto &job = jobs[i];
-        const auto mesh = shellMesh(*job.surface);
-        // The surface changed since its key was taken: built again when asked.
-        job.supported = !mesh.indices.empty() && scene::shell::supported(mesh) &&
-                        scene::shell::keyOf(mesh, job.key.weldEpsilon) == job.key;
-        if (job.supported)
-          job.result = scene::shell::build(mesh, scene::shell::weldCell(mesh, job.key.weldEpsilon));
-      });
-    }
-    std::vector<std::shared_ptr<void>> released;
-    for (auto &job : jobs) {
-      const auto found = shellSources.find(job.key);
-      if (!job.supported) {
-        shellCache.reject(job.key);
-        if (found != shellSources.end())
-          shellSources.erase(found);
-        continue;
-      }
-      const size_t bytes = job.result.data.size() * sizeof(uint32_t);
-      if (!shellCache.reserve(bytes, released)) {
-        shellCache.defer(job.key, shellFrame);
-        continue;
-      }
-      std::shared_ptr<Buffer> buffer =
-          upload(command, job.result.data.data(), bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-      const uint64_t address = buffer->address;
-      auto entry = shellCache.insert(job.key, std::move(buffer), address, bytes, shellFrame);
-      if (found == shellSources.end())
-        continue;
-      for (const auto &[weak, s] : found->second.targets)
-        if (const auto geometry = weak.lock(); geometry && s < geometry->shells.size()) {
-          geometry->shells[s] = entry;
-          // Kept static tables take the new address (frame_tables.h readdress).
-          tables.compacted(geometry.get());
+    // A surface whose request came to nothing may ask again.
+    const auto forget = [&](scene::shell::Builds::Ticket ticket, auto &&change) {
+      if (const auto target = shellTargets.find(ticket); target != shellTargets.end()) {
+        if (const auto geometry = target->second.geometry.lock();
+            geometry && target->second.surface < geometry->shellWants.size()) {
+          auto &want = geometry->shellWants[target->second.surface];
+          want.ticket = 0;
+          change(want);
         }
-      shellSources.erase(found);
+        shellTargets.erase(target);
+      }
+    };
+    auto outcome = shellBuilds.exchange(shellFrame);
+    for (const auto ticket : outcome.dropped)
+      forget(ticket, [](auto &) {});
+    for (const auto ticket : outcome.unsupported)
+      forget(ticket, [&](auto &want) {
+        want.unsupported = true;
+        ++shellUnsupported;
+      });
+    for (const auto &[ticket, entry] : outcome.ready)
+      finishShell(ticket, entry);
+
+    // The data's way to the card, beside this frame's new meshes.
+    size_t budget = std::min(std::min(shellBytesPerFrame, shellBytesAsked),
+                             meshBytesPerFrame - std::min(meshBytesPerFrame, newMeshBytes));
+    newMeshBytes = 0;
+    if (shellBuilds.front() && budget < shellBytesAtLeast) {
+      if (++shellCrowded > shellPatience)
+        budget = std::min(shellBytesAtLeast, shellBytesAsked);
+    } else
+      shellCrowded = 0;
+    std::vector<std::shared_ptr<void>> released;
+    for (unsigned left = shellsPerFrame; budget && left && shellBuilds.front(); --left) {
+      const auto *built = shellBuilds.front();
+      const size_t bytes = built->bytes();
+      if (!shellUpload.buffer) {
+        const bool wanted = std::any_of(built->tickets.begin(), built->tickets.end(), [&](const auto ticket) {
+          const auto target = shellTargets.find(ticket);
+          return target != shellTargets.end() && !target->second.geometry.expired();
+        });
+        if (!wanted || !shellBuilds.reserve(bytes, released)) {
+          for (const auto ticket : built->tickets)
+            forget(ticket, [&](auto &want) { want.retry = shellFrame + scene::shell::Cache::retryFrames; });
+          shellBuilds.discard();
+          continue;
+        }
+        shellUpload.buffer =
+            buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, true);
+        shellUpload.copied = 0;
+      }
+      const size_t part = std::min(budget, bytes - shellUpload.copied);
+      const VkBufferCopy copy = {
+          .srcOffset = stage(reinterpret_cast<const char *>(built->data.data()) + shellUpload.copied, part),
+          .dstOffset = shellUpload.copied,
+          .size = part};
+      vkCmdCopyBuffer(command, staging.buffer->handle, shellUpload.buffer->handle, 1, &copy);
+      shellUpload.copied += part;
+      budget -= part;
+      if (shellUpload.copied < bytes)
+        break;
+      const uint64_t address = shellUpload.buffer->address;
+      scene::shell::Builds::Built settled;
+      const auto entry = shellBuilds.settle(std::move(shellUpload.buffer), address, shellFrame, settled);
+      shellUpload = {};
+      for (const auto ticket : settled.tickets)
+        finishShell(ticket, entry);
     }
     for (auto &payload : released)
       if (payload)
         retiredBuffers.push_back(std::static_pointer_cast<Buffer>(std::move(payload)));
+
+    // Kept static tables take the new address (frame_tables.h readdress).
+    for (size_t writes = 0; !shellsFinished.empty();) {
+      const auto &[target, entry] = shellsFinished.front();
+      if (const auto geometry = target.geometry.lock(); geometry && target.surface < geometry->shells.size()) {
+        const size_t units = tables.unitsWith(geometry.get());
+        if (writes && writes + units > shellWritesPerFrame)
+          break;
+        writes += units + 1;
+        geometry->shells[target.surface] = entry;
+        geometry->shellWants[target.surface].ticket = 0;
+        tables.compacted(geometry.get());
+      }
+      shellsFinished.pop_front();
+    }
   }
 
   void PathTracer::Gpu::publishShells() {
@@ -1146,14 +1212,14 @@ namespace remix {
     }
     uint32_t surfaces = shellPrefixSurfaces, ready = shellPrefixReady;
     count(tables.tail().surfaces, surfaces, ready);
-    const auto cache = shellCache.statistics();
+    const auto builds = shellBuilds.statistics();
     status.surfaces.store(surfaces, std::memory_order_relaxed);
     status.ready.store(ready, std::memory_order_relaxed);
-    status.pending.store(cache.pending, std::memory_order_relaxed);
-    status.overBudget.store(cache.overBudget, std::memory_order_relaxed);
-    status.unsupported.store(cache.unsupported, std::memory_order_relaxed);
-    status.cached.store(cache.cached, std::memory_order_relaxed);
-    status.bytes.store(cache.bytes, std::memory_order_relaxed);
+    status.pending.store(builds.pending + uint32_t(shellsFinished.size()), std::memory_order_relaxed);
+    status.overBudget.store(std::max(shellRefused, shellRefusedRound), std::memory_order_relaxed);
+    status.unsupported.store(shellUnsupported, std::memory_order_relaxed);
+    status.cached.store(builds.cache.cached, std::memory_order_relaxed);
+    status.bytes.store(builds.cache.bytes, std::memory_order_relaxed);
   }
 
 } // namespace remix

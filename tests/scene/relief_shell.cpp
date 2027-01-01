@@ -489,9 +489,8 @@ namespace {
     }
   }
 
-  // The content cache (Cache): keys follow the content and the weld tolerance; builds are taken in queue order within
-  // the triangle budget (at least one); the memory cap evicts entries only the cache holds, least recently used first,
-  // and defers a build that does not fit; rejected meshes stay out. Eligibility: displaced, static geometry.
+  // The content cache (Cache): keys follow the content and the weld tolerance; the memory cap evicts entries only the
+  // cache holds, least recently used first. Eligibility: displaced, static geometry.
   void testCache() {
     const Mesh a = makeBox({1, 1, 1}, 1), b = makeBox({1, 1, 1}, 2);
     Mesh moved = a;
@@ -514,19 +513,6 @@ namespace {
     const size_t bytesA = bytesFor(ka.triangles, ka.vertices), bytesB = bytesFor(kb.triangles, kb.vertices);
     check(bytesA == build(a).data.size() * 4 && bytesB == build(b).data.size() * 4, "cache: bytesFor is the size");
     Cache cache;
-    cache.queue(ka);
-    cache.queue(kb);
-    cache.queue(km);
-    cache.queue(ka); // once per key
-    check(cache.statistics().pending == 3, "cache: three queued");
-    // a has 12 triangles, b 2 x 2 x 2 x 6 = 48: both fit in 60, moved (12 more) does not.
-    check(kb.triangles == 48, "cache: b's triangles");
-    std::vector<Key> taken = cache.take(60, 1);
-    check(taken.size() == 2 && taken[0] == ka && taken[1] == kb, "cache: taken in order within the budget");
-    taken = cache.take(1, 1);
-    check(taken.size() == 1 && taken[0] == km, "cache: at least one per frame");
-    check(cache.statistics().pending == 0, "cache: nothing left");
-
     std::vector<std::shared_ptr<void>> released;
     cache.setMaxBytes(bytesA + bytesB);
     check(cache.reserve(bytesA, released), "cache: room for a");
@@ -536,15 +522,14 @@ namespace {
     check(cache.find(ka, 3) == entryA && entryA->lastUse == 3 && entryA->address == 0x1000, "cache: found");
     // Both held: no room for moved.
     check(!cache.reserve(bytesA, released) && released.empty(), "cache: entries in use are never evicted");
-    cache.defer(km, 3);
-    check(cache.statistics().overBudget == 1, "cache: deferred over the cap");
-    check(cache.take(1000, 3 + Cache::retryFrames - 1).empty(), "cache: a deferred build waits");
+    check(cache.room() == 0, "cache: no room");
     // b released by its geometry, a still held: b goes.
     entryB.reset();
-    check(cache.reserve(bytesA, released) && released.size() == 1, "cache: an unused entry is evicted for room");
+    check(cache.room() == bytesB, "cache: room for as much as nothing uses");
+    std::vector<Key> evicted;
+    check(cache.reserve(bytesA, released, &evicted) && released.size() == 1 && evicted == std::vector<Key>{kb},
+          "cache: an unused entry is evicted for room");
     check(!cache.find(kb, 4) && cache.find(ka, 4), "cache: the unused one went");
-    taken = cache.take(1000, 3 + Cache::retryFrames);
-    check(taken.size() == 1 && taken[0] == km, "cache: retried after its wait");
     // Least recently used first.
     released.clear();
     cache.setMaxBytes(size_t(1) << 30);
@@ -558,13 +543,9 @@ namespace {
     check(cache.reserve(bytesA, released) && released.size() == 2 && !cache.find(ka, 11) && !cache.find(km, 11) &&
               cache.find(kb, 11),
           "cache: the least recently used goes first");
-    cache.reject(km);
-    cache.queue(km);
-    check(cache.unsupported(km) && !cache.queued(km), "cache: a rejected mesh is not queued again");
     released.clear();
     cache.clear(released);
-    check(released.size() == 1 && cache.statistics().cached == 0 && cache.statistics().bytes == 0 &&
-              !cache.unsupported(km),
+    check(released.size() == 1 && cache.statistics().cached == 0 && cache.statistics().bytes == 0,
           "cache: clear releases everything");
   }
 
