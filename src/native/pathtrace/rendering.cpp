@@ -2782,6 +2782,28 @@ namespace remix {
       m_gpu->staticMismatchLogged = false;
   }
 
+  void PathTracer::Gpu::updateEffectsScene(const TraceOptions &options) {
+    auto &out = effectsScene;
+    out = {};
+    out.valid = true;
+    out.camera.view = temporalFrame.view;
+    out.camera.projection = pendingProjection;
+    out.camera.previousView = history.reset() ? temporalFrame.view : temporalFrame.previousView;
+    out.camera.previousProjection = history.reset() ? pendingProjection : previousProjection;
+    std::copy_n(temporalFrame.jitter, 2, out.camera.jitter);
+    std::copy_n(temporalFrame.jitter + 2, 2, out.camera.previousJitter);
+    out.camera.renderSize[0] = extent.width;
+    out.camera.renderSize[1] = extent.height;
+    if (denoiser) {
+      out.depth = denoiser->image(denoise::Depth).view;
+      out.motion = denoiser->image(denoise::Motion).view;
+    }
+    out.depthMiss = 1e10f; // pathtrace.comp, where no surface is
+    out.metersToWorld = options.sceneScale > 0 ? 1 / options.sceneScale : 1;
+    out.exposure = options.exposure * (options.autoExposure ? postProcessing->statistics().exposure : 1.f);
+    out.cameraCut = history.reset();
+  }
+
   void PathTracer::prepare(VkCommandBuffer command, RasterRenderer &resources, const TraceOptions &options,
                            scene::TraceFrame &scene) {
     auto &g = *m_gpu;
@@ -2810,6 +2832,20 @@ namespace remix {
                            {.shutter = options.motionBlurShutter,
                             .samples = options.motionBlurSamples,
                             .maskedOnly = options.motionBlurViewModelOnly});
+    }
+    // RemixFX effects for the linear frame, as motion blur: into the frame
+    // itself, once for each frame traced and not over a diagnostic view.
+    g.updateEffectsScene(options);
+    if (g.effects && g.rendered && !g.debugView && !options.debugView && !options.shadowDebug && !options.sharcDebug &&
+        !options.validation && g.effects->pending(postfx::RemixFx::Stage::Hdr)) {
+      const bool upscaled = bool(g.upscaler);
+      g.effects->record(command, postfx::RemixFx::Stage::Hdr,
+                        {.image = hdr.image,
+                         .view = hdr.view,
+                         .format = upscaled ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
+                         .layout = VK_IMAGE_LAYOUT_GENERAL,
+                         .extent = upscaled ? g.displayExtent : g.extent},
+                        g.effectsScene);
     }
     // The convolution bloom's sky mask: the NUMOS sky, where the camera ray
     // missed (the denoiser's opaque depth, as the NUMOS composite tests it),

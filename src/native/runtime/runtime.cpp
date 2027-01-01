@@ -328,6 +328,7 @@ namespace remix {
     m_ngx.reset();
     m_raster.shutdownGpu();
     m_hostPasses.destroy();
+    m_effects.destroy();
     m_particles.reset();
     m_particleFrame = {};
     m_particleClock = {};

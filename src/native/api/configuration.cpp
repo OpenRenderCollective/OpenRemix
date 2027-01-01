@@ -61,7 +61,8 @@ namespace remix::api {
         std::strcmp(key, "rtx.native.frameGenerationFrames") == 0 || std::strcmp(key, "rtx.native.lowLatency") == 0 ||
         std::strcmp(key, "rtx.native.gpuPassTimers") == 0 || std::strcmp(key, "rtx.native.xr.resolution") == 0 ||
         std::strcmp(key, "rtx.native.xr.forwardStereo") == 0 || std::strncmp(key, "rtx.native.sky.", 15) == 0 ||
-        std::strncmp(key, "rtx.native.particles.", 21) == 0 || std::strncmp(key, "rtx.atmosphere.", 15) == 0)
+        std::strncmp(key, "rtx.native.particles.", 21) == 0 || std::strncmp(key, "rtx.atmosphere.", 15) == 0 ||
+        std::strncmp(key, "rtx.postfx.external.", 20) == 0)
       return g_runtime.configureSetting(key, value);
     // Recognized legacy renderer namespace: accepted but ignored by the unlit renderer.
     return std::strncmp(key, "rtx.", 4) == 0 ? REMIXAPI_ERROR_CODE_SUCCESS : REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
@@ -77,7 +78,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetConfigDefaultEXT(const cha
   std::lock_guard lock(g_apiMutex);
   if (!g_runtime.isInitialized())
     return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
-  if (std::strncmp(key, "rtx.native.", 11) != 0)
+  if (std::strncmp(key, "rtx.native.", 11) != 0 && std::strncmp(key, "rtx.postfx.external.", 20) != 0)
     // Legacy renderer namespaces: accepted and ignored, as SetConfigVariable.
     return std::strncmp(key, "rtx.", 4) == 0 ? REMIXAPI_ERROR_CODE_SUCCESS : REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
   return g_runtime.configureDefault(key, value);

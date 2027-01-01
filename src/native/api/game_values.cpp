@@ -35,6 +35,10 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetGameValue(const char *key,
   std::lock_guard lock(g_apiMutex);
   try {
     g_gameValues[key] = value;
+#if !defined(REMIX_METAL)
+    // Settings of RemixFX effects may follow it.
+    g_runtime.effects().setGameValue(key, value);
+#endif
   } catch (...) {
     return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
   }

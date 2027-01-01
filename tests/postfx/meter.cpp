@@ -22,6 +22,17 @@ int main() {
               tracedPost.autoExposureMinEv == trace.autoExposureMinEv &&
               tracedPost.bloomRadius == trace.bloomRadius && tracedPost.contrastAmount == trace.contrastAmount,
           "Shared post-processing preserves path-traced exposure and effects");
+  // The RemixFX options, under Remix Plus's names.
+  config::Settings effects;
+  require(effects.effects.enabled && effects.effects.folder == "remix-shaders" &&
+              config::set(effects, "rtx.postfx.external.enabled", "0") == config::SetResult::Success &&
+              config::set(effects, "rtx.postfx.external.effectEnabledStates", "a=1;b=0") ==
+                  config::SetResult::Success &&
+              config::set(effects, "rtx.postfx.external.effectParameterValues", "a/tint=1 2\n3") ==
+                  config::SetResult::Success &&
+              !effects.effects.enabled && effects.effects.states == "a=1;b=0" &&
+              effects.effects.values == "a/tint=1 2 3" && !(effects == config::Settings{}),
+          "RemixFX options are read under their Remix Plus names");
   forward::Options forward;
   forward.exposure = .25f;
   forward.autoExposureTarget = .31f;

@@ -756,6 +756,10 @@ namespace remix {
     // TraceOptions::motionBlur: made by the first frame that asks for it.
     std::unique_ptr<postfx::MotionBlur> motionBlur;
     uint32_t motionBlurFrame = 0;
+    // The runtime's RemixFX effects (PathTracer::setEffects).
+    postfx::RemixFx *effects = nullptr;
+    postfx::RemixFxScene effectsScene;
+    void updateEffectsScene(const TraceOptions &options);
     bool retainPostExposure = false;
     VkDescriptorSetLayout postSetLayout{};
     using PrimaryDraw = trace::PrimaryDraw;
