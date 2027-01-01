@@ -91,13 +91,15 @@ namespace remix::scene {
     // is in the consumer's change list.
     uint64_t revision = 0, memberRevision = 0;
     uint64_t resolvedModGeneration = 0;
+    bool dismissed = false; // dismissRetained: draws no more
     bool staticEligible = false, member = false, logged = false;
     // What a replay need not look at (NativeResources::drawRetained). settled:
     // a member drawn frame after frame as it is, counted in RestingRetained.
     // awake: in the list of entries the next replay looks at. An entry that is
     // neither draws nothing and stays so. stale: something it was resolved from
     // was replaced or destroyed; it resolves again when next looked at.
-    bool settled = false, awake = false, stale = false;
+    // tracked: its becoming stale is told (trackRetained).
+    bool settled = false, awake = false, stale = false, tracked = false;
     bool staticEmissive = false; // a traced record has emission (Settings' local-light detection)
     uint64_t resolution = 0;     // which of NativeResources' resolves made the records (RetainedUsers)
     uint32_t surfaceCount = 0;

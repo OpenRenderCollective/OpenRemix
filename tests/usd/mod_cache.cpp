@@ -48,6 +48,7 @@ int main(int argc, char **argv) {
     mesh.doubleSided = i & 1;
     mesh.alphaState = std::make_shared<const Json>(i & 1 ? *cut : *opaque);
     mesh.bones = uint32_t(i);
+    mesh.drawDistance = float(i) * 100;
     mesh.parts.push_back({uint32_t(i) * 1000, key});
     meshes.meshes.push_back(mesh);
   }
@@ -74,7 +75,8 @@ int main(int argc, char **argv) {
     const auto &a = meshes.meshes[i], &b = read->meshes.meshes[i];
     require(a.id == b.id && std::memcmp(&a.transform, &b.transform, sizeof(a.transform)) == 0 &&
                 a.doubleSided == b.doubleSided && *a.alphaState == *b.alphaState && a.bones == b.bones &&
-                b.parts.size() == 1 && b.parts[0].key == key && b.parts[0].flags == a.parts[0].flags,
+                a.drawDistance == b.drawDistance && b.parts.size() == 1 && b.parts[0].key == key &&
+                b.parts[0].flags == a.parts[0].flags,
             "an instance");
   }
   require(read->meshes.meshes[0].alphaState == read->meshes.meshes[2].alphaState, "equal states are held once");

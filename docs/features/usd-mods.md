@@ -76,6 +76,9 @@ drawn for 300 frames return to their low mips, which frees their whole files onc
 them. Under budget nothing is evicted. Materials of scene instances are kept, because instance replay
 does not report use.
 
+A replacement that stands still can stay with the renderer: `rtx.native.scene.keepStillMods` in
+`gpu-optimizations.md`.
+
 ## Reloading
 
 A change to a mod's files loads that mod again. The others are kept as they are, on the graphics card

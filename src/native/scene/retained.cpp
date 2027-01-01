@@ -35,7 +35,7 @@
 // What a replay costs. With the static set on, most entries are drawn as they
 // were in the frame before. Such an entry is settled: counted in m_resting, its
 // caller identity in m_settledIds, and not looked at again. An entry that draws
-// nothing (hidden, say) is not looked at either. A replay goes through
+// nothing (hidden, dismissed) is not looked at either. A replay goes through
 // m_awake: what was added, changed, moved or shown, whose mesh or material was
 // replaced (disturbUsers, through the list of those made from it), whose
 // identity the host drew itself, and what has to be drawn or watched every
@@ -193,10 +193,17 @@ namespace remix {
       auto &e = m_retained[at->second];
       if (e.resolution != resolution)
         continue;
+      if (!e.stale && e.tracked)
+        m_disturbed.push_back(handle);
       e.stale = true;
       wake(e);
     }
     m_users.erase(found);
+  }
+
+  void NativeResources::trackRetained(uint64_t handle, bool tracked) {
+    if (const auto found = m_retainedIndex.find(handle); found != m_retainedIndex.end())
+      m_retained[found->second].tracked = tracked;
   }
 
   void NativeResources::settle(RetainedInstance &e) {
@@ -339,6 +346,7 @@ namespace remix {
       next.memberRevision = current->memberRevision;
       next.logged = current->logged;
       next.order = current->order;
+      next.tracked = current->tracked;
     }
     identify(next);
     // New placements for the same instances are motion; a changed instance
@@ -431,6 +439,21 @@ namespace remix {
       }
       m_retained.pop_back();
     }
+  }
+
+  void NativeResources::dismissRetained(const uint64_t *handles, uint32_t count) {
+    if (!count)
+      return;
+    if (!handles)
+      throw invalid;
+    freezeStatic();
+    for (uint32_t i = 0; i < count; ++i)
+      if (const auto found = m_retainedIndex.find(handles[i]); found != m_retainedIndex.end()) {
+        auto &e = m_retained[found->second];
+        wake(e);
+        e.visible = false;
+        e.dismissed = true;
+      }
   }
 
   // Whether the camera's cluster sees none of the entry's. The entry's
@@ -554,6 +577,8 @@ namespace remix {
       leaveStatic(e);
       return rests;
     };
+    if (e.dismissed)
+      return out(true);
     stats.moving += e.moving;
     if (!e.visible || !e.placed || e.records.empty())
       return out(!e.moving && !e.watch && !e.stale);
@@ -676,7 +701,8 @@ namespace remix {
       for (const uint32_t index : m_visit) {
         auto &e = m_retained[index];
         e.awake = false;
-        refreshRetained(e, replay);
+        if (!e.dismissed)
+          refreshRetained(e, replay);
         draws += e.records.size();
       }
       // Near the limit it matters who comes first: all of them, in order.
@@ -691,7 +717,7 @@ namespace remix {
       // From here on m_awake is kept, if entries can settle at all.
       m_allAwake = !replay.persistent;
       for (auto &e : m_retained) {
-        const bool unseen = refreshRetained(e, replay);
+        const bool unseen = !e.dismissed && refreshRetained(e, replay);
         if (!replayRetained(e, unseen, replay))
           wake(e);
       }
@@ -737,10 +763,10 @@ namespace remix {
     std::unordered_set<uint64_t> awake(m_awake.begin(), m_awake.end());
     for (const auto &e : m_retained) {
       const auto &d = e.description;
-      expect(!e.stale || awake.contains(e.handle), "an entry made from a replaced object rests");
-      expect(e.settled || awake.contains(e.handle) || !e.visible || !e.placed || e.records.empty(),
+      expect(e.dismissed || !e.stale || awake.contains(e.handle), "an entry made from a replaced object rests");
+      expect(e.settled || e.dismissed || awake.contains(e.handle) || !e.visible || !e.placed || e.records.empty(),
              "an entry that draws is not looked at");
-      bool drawn = e.visible && e.placed && !e.records.empty() && !d.halo && !d.maskSource;
+      bool drawn = !e.dismissed && e.visible && e.placed && !e.records.empty() && !d.halo && !d.maskSource;
       if (drawn && !e.watch) {
         const auto mesh = m_meshes.find(d.mesh);
         expect(mesh != m_meshes.end() && mesh->second == e.mesh, "an entry draws a mesh its handle no longer names");
@@ -783,6 +809,10 @@ namespace remix {
     expect(pending == pendingDrawCount() && emissive == m_staticEmissive && loose == m_looseDraws.size() &&
                pending - hostDraws == replay.stats.draws,
            "the frame's draws are counted wrong");
+    noteReplayCheck(wrong);
+  }
+
+  void NativeResources::noteReplayCheck(const char *wrong) {
     ++m_replayValidations;
     if (wrong && ++m_replayMismatches <= 8)
       std::fprintf(stderr, "Scene instances: a replay differs from a walk of all of them: %s (replay %llu)\n", wrong,

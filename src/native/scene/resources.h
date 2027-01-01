@@ -220,15 +220,28 @@ namespace remix {
     void updateRetained(uint64_t handle, const remixapi_InstanceInfo &info);
     void updateRetained(const remixapi_SceneInstanceChangeEXT *changes, uint32_t count);
     void destroyRetained(const uint64_t *handles, uint32_t count);
+    // They draw no more and are not looked at again, until destroyed: many at
+    // once leave the scene in one frame and memory over some.
+    void dismissRetained(const uint64_t *handles, uint32_t count);
     // Draws them all. What it costs follows what changed: an entry in the
     // persistent static set that nothing touched is not looked at, nor is one
     // that draws nothing (scene/retained.cpp).
     void drawRetained(const float *sceneOrigin);
     // The next replay looks at every entry.
     void wakeRetained();
+    // Told by takeDisturbed: the tracked instances whose mesh or material was
+    // replaced or destroyed since.
+    void trackRetained(uint64_t handle, bool tracked);
+    void takeDisturbed(std::vector<uint64_t> &out) {
+      out.clear();
+      out.swap(m_disturbed);
+    }
     // "rtx.native.scene.persistentStaticValidation": every replay is compared
     // with a walk of the whole table (RetainedStatistics::mismatches).
     void setRetainedValidation(bool enabled) { m_retainedValidation = enabled; }
+    bool retainedValidation() const { return m_retainedValidation; }
+    // Counts one more check; wrong: what it found (null: nothing).
+    void noteReplayCheck(const char *wrong);
     void setBakeScene(const remixapi_BakeSceneInfoEXT *info);
     void setReflectionVolumes(const remixapi_ReflectionVolumesInfoEXT *info);
     scene::ReflectionBinding materialReflection(uint64_t material) const {
@@ -256,6 +269,12 @@ namespace remix {
     };
     const BakeRequests &bakeRequests() const { return m_bakeRefusals; }
     size_t retainedCount() const { return m_retained.size(); }
+    // Whether drawRetained ran for the frame being submitted.
+    bool retainedReplayed() const { return m_retainedReplayed; }
+    // "rtx.native.scene.keepStillMods": replacements of draws that stand still
+    // are kept as scene instances (usd::Submission::keepStill).
+    bool keepStillMods() const { return m_keepStillMods; }
+    void setKeepStillMods(bool enabled) { m_keepStillMods = enabled; }
     const scene::RetainedStatistics &retainedStatistics() const { return m_retainedStats; }
     // DrawRetainedInstances calls after which a moved instance returns to static.
     static constexpr uint64_t retainedSettleFrames = 240;
@@ -457,6 +476,16 @@ namespace remix {
       const auto found = m_meshes.find(hash);
       return found == m_meshes.end() ? nullptr : found->second;
     }
+    // About what a mesh takes on the graphics card: its vertices for shading
+    // and for the acceleration structure, and that structure.
+    uint64_t meshGpuBytes(remixapi_MeshHandle mesh) const {
+      const auto found = m_meshes.find(uint64_t(reinterpret_cast<uintptr_t>(mesh)));
+      uint64_t bytes = 0;
+      if (found != m_meshes.end())
+        for (const auto &surface : found->second->surfaces)
+          bytes += surface->vertices.size() * 64 + surface->indices.size() * 30;
+      return bytes;
+    }
     // The material a mesh's first surface was created with (null: none, or
     // not a live mesh).
     remixapi_MaterialHandle meshMaterial(remixapi_MeshHandle mesh) const {
@@ -642,6 +671,7 @@ namespace remix {
     void addUser(const void *object, const scene::RetainedInstance &entry);
     std::unordered_map<const void *, scene::RetainedUsers> m_users;
     uint64_t m_resolutions = 0;
+    std::vector<uint64_t> m_disturbed;
     // Mod materials buildDraws put in the place of others, for a scene instance.
     std::vector<std::shared_ptr<scene::Material>> m_modSources;
     // A replay: what it looks at, and what it added.
@@ -699,7 +729,7 @@ namespace remix {
     }
     bool m_staticEnabled = false, m_staticDrawn = false;
     bool m_retainedCull = false;
-    bool m_retainedReplayed = false; // drawRetained ran for the frame being submitted
+    bool m_retainedReplayed = false, m_keepStillMods = false;
     std::vector<int32_t> m_clusterScratch;
     bool retainedUnseen(scene::RetainedInstance &entry, const scene::VisibilityPartition &partition, int32_t eye);
     uint64_t m_staticEpoch = 1;

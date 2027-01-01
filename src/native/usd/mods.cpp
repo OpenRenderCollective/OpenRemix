@@ -17,6 +17,8 @@
 #include <future>
 #include <optional>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace remix::usd {
@@ -121,6 +123,27 @@ namespace remix::usd {
         uint64_t id;
       };
       std::map<uint64_t, std::vector<PlacedInstance>> placed, placedBefore;
+      // Host instances whose replacement is held (Submission::Still), by
+      // handle; and by the replaced mesh and the place who holds it there.
+      // Others at the same place draw nothing of their own (a mesh drawn in two
+      // passes): they follow it, and are held as well.
+      struct Hold {
+        size_t submission = 0;
+        uint64_t kept = 0, mesh = 0, place = 0;
+        PlacedInstance instance{};
+        bool named = false; // the runtime named it (instanceIdentity)
+        bool follows = false;
+      };
+      struct HeldPlace {
+        uint64_t holder = 0;
+        std::vector<uint64_t> followers;
+      };
+      std::unordered_map<uint64_t, Hold> holds;
+      std::unordered_map<uint64_t, HeldPlace> heldPlaces;
+      std::unordered_set<uint64_t> heldNames;
+      std::vector<uint64_t> woken;
+      bool rebased = false; // beginOffers
+      bool offered = false; // this frame's offers are over: what is held drew
       uint64_t generation = 0;
       std::vector<std::unique_ptr<Submission>> submissions;
       Stamps stamps;
@@ -512,8 +535,40 @@ namespace remix::usd {
         }
       }
     }
+    // Lets go of what a host instance holds; those who followed it are woken.
+    void release(uint64_t holder) {
+      const auto found = state.holds.find(holder);
+      if (found == state.holds.end())
+        return;
+      const auto hold = found->second;
+      state.holds.erase(found);
+      const auto place = state.heldPlaces.find(hold.place);
+      if (hold.follows) {
+        std::erase(place->second.followers, holder);
+        return;
+      }
+      state.submissions[hold.submission]->release(hold.kept, state.offered);
+      // As if it had been drawn until now: a moved instance keeps its identity.
+      (state.offered ? state.placed : state.placedBefore)[hold.mesh].push_back(hold.instance);
+      if (hold.named)
+        state.heldNames.erase(hold.instance.id);
+      for (const auto follower : place->second.followers) {
+        state.holds.erase(follower);
+        state.woken.push_back(follower);
+      }
+      state.heldPlaces.erase(place);
+    }
+    void wake(uint64_t holder) {
+      release(holder);
+      state.woken.push_back(holder);
+    }
+    void wakeAll() {
+      while (!state.holds.empty())
+        wake(state.holds.begin()->first);
+    }
     void activate(NativeResources &resources) {
       auto published = std::exchange(state.publishing, nullptr);
+      wakeAll(); // The new set is asked for each.
       for (auto light : state.overriddenLights)
         resources.destroyLight(light);
       state.overriddenLights.clear();
@@ -523,8 +578,11 @@ namespace remix::usd {
           published->submissions[i] = std::move(state.submissions[*kept]);
       auto &leaving = state.leaving.emplace_back();
       for (auto &submission : state.submissions)
-        if (submission)
+        if (submission) {
+          // Out of the scene now, as the new set draws from this frame on.
+          submission->dismantle(Clock::now(), leaving.meshes);
           leaving.submissions.push_back(std::move(submission));
+        }
       state.submissions = std::move(published->submissions);
       leaving.set = std::move(state.active);
       state.active = std::move(published->set);
@@ -615,7 +673,8 @@ namespace remix::usd {
         // Unless a moved instance took that identity along with it.
         id = scene::hashBytes(&transform, sizeof(transform));
         const auto taken = [&](const auto &placed) { return placed.id == id; };
-        while (std::any_of(now.begin(), now.end(), taken) || std::any_of(before.begin(), before.end(), taken))
+        while (std::any_of(now.begin(), now.end(), taken) || std::any_of(before.begin(), before.end(), taken) ||
+               state.heldNames.contains(id))
           id = scene::hashBytes(&id, sizeof(id));
       }
       now.push_back({transform, id});
@@ -722,6 +781,8 @@ namespace remix::usd {
     for (size_t i = 0; i < state.submissions.size(); ++i) {
       state.submissions[i]->retireAttachments();
       state.submissions[i]->service(state.pressure);
+      if (state.submissions[i]->lightScale() != lightScale(i))
+        wakeAll(); // Their lights are made again.
       state.submissions[i]->setLightScale(lightScale(i));
     }
     const auto deadline = Clock::now() + publishSlice;
@@ -780,6 +841,7 @@ namespace remix::usd {
     }
     if (state.reindex) {
       state.reindex = false;
+      wakeAll();
       index(state.active, state.modParts, state.modsEnabled, state.partsVersion);
       ++meshGeneration;
       applyMaterials(resources);
@@ -831,6 +893,24 @@ namespace remix::usd {
       launch();
     }
   }
+  void drawKeptMods(NativeResources &resources) {
+    if (!state.enabled)
+      return;
+    // A frame the host did not draw its instances in: nor what they hold.
+    if (!state.offered)
+      wakeAll();
+    bool any = false;
+    for (auto &submission : state.submissions) {
+      any |= submission->settleKept();
+      if (resources.retainedValidation())
+        resources.noteReplayCheck(submission->checkHeld());
+    }
+    state.offered = false;
+    // (A host with scene instances of its own has replayed them, and these
+    // with them: DrawSceneInstancesEXT.)
+    if (any && !resources.staticDrawn() && !resources.retainedReplayed())
+      resources.drawRetained(nullptr);
+  }
   bool modNamesMesh(uint64_t key, const uint64_t *alternates, uint32_t alternateCount) {
     if (state.active.meshes.contains(key))
       return true;
@@ -840,8 +920,33 @@ namespace remix::usd {
     return false;
   }
   uint64_t modMeshGeneration() { return meshGeneration; }
+  void beginOffers(NativeResources &resources, bool rebased) {
+    state.rebased = rebased;
+    if (!state.enabled || state.offered)
+      return; // (The second replay of a frame: what is held drew.)
+    if (rebased || !resources.keepStillMods())
+      wakeAll();
+    for (auto &submission : state.submissions) {
+      submission->follow();
+      submission->drawHeldLights();
+    }
+  }
+  void endOffers() {
+    if (!state.offered)
+      for (auto &submission : state.submissions)
+        submission->hideUndrawn();
+    state.offered = state.enabled;
+    state.rebased = false;
+  }
+  void releaseHeld(uint64_t holder) { release(holder); }
+  void takeWoken(std::vector<uint64_t> &holders) {
+    holders.clear();
+    holders.swap(state.woken);
+  }
+  size_t heldInstances() { return state.holds.size(); }
+  void wakeHeld() { wakeAll(); }
   bool modInstance(NativeResources &resources, const remixapi_InstanceInfo &info, uint64_t originalHash,
-                   const uint64_t *alternates, uint32_t alternateCount) {
+                   const uint64_t *alternates, uint32_t alternateCount, Offer *offer) {
     auto it = state.active.meshes.find(originalHash ? originalHash : uint64_t(reinterpret_cast<uintptr_t>(info.mesh)));
     // remixapi_InstanceReplacementKeysEXT: the host's other keys for the draw.
     for (uint32_t i = 0; it == state.active.meshes.end() && i < alternateCount; ++i)
@@ -874,30 +979,82 @@ namespace remix::usd {
     if (!state.submissions[index]->ready(root))
       return false;
     const auto &parts = state.active.mods[index].parts;
+    // Nor does one whose geometry waits for its turn.
+    if (parts.meshes && !state.submissions[index]->affordable(root, info.transform))
+      return false;
     if (parts.meshes || parts.lights) {
       auto parent = info;
       const auto *own = static_cast<const remixapi_InstanceIdentityEXT *>(
           scene::extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT));
       remixapi_InstanceIdentityEXT identity{};
-      // A draw repeated where it already drew (a game's second pass over a
-      // mesh) is the same instance: its replacement draws once (dxvk-remix
-      // merges them).
-      bool again = false;
-      if (!own || !own->instanceId) {
-        identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
-        identity.pNext = info.pNext;
-        // A skinned draw's bones carry where it is: instances of a mesh can
-        // share their transform. The last bone is one the draw uses.
-        auto placed = info.transform;
+      // A skinned draw's bones carry where it is: instances of a mesh can
+      // share their transform. The last bone is one the draw uses.
+      const bool given = own && own->instanceId;
+      auto placed = info.transform;
+      if (!given)
         if (const auto *bones = static_cast<const remixapi_InstanceInfoBoneTransformsEXT *>(
                 scene::extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_TRANSFORMS_EXT));
             bones && bones->boneTransforms_count)
           placed = transformed(info.transform, bones->boneTransforms_values[bones->boneTransforms_count - 1]);
-        identity.instanceId = instanceIdentity(it->first, placed, again);
-        parent.pNext = &identity;
+      // (The host's own mesh in a mod's material, below, draws every frame.)
+      const bool holdable = offer && parts.meshes && !state.rebased &&
+                            !(parts.materials && entry.value("preserve", false) && entry.contains("material"));
+      // A draw repeated where it already drew (a game's second pass over a
+      // mesh) is the same instance: its replacement draws once (dxvk-remix
+      // merges them).
+      bool again = false;
+      const uint64_t place = scene::hashBytes(&placed, sizeof(placed), it->first);
+      if (const auto held = state.heldPlaces.find(place); held != state.heldPlaces.end()) {
+        const auto &leader = state.holds.at(held->second.holder);
+        if (leader.mesh == it->first && std::memcmp(&leader.instance.transform, &placed, sizeof(placed)) == 0) {
+          if (holdable) {
+            state.holds[offer->holder] = {.mesh = it->first, .place = place, .follows = true};
+            held->second.followers.push_back(offer->holder);
+            offer->held = again = true;
+          } else if (state.offered)
+            again = true;
+          else
+            wake(held->second.holder); // The host's own draw came first this frame.
+        }
       }
-      if (!again)
-        state.submissions[index]->draw(false, 1, &parent, root, parts.meshes, parts.lights);
+      if (!again) {
+        auto &now = state.placed[it->first];
+        const auto same = [&](const auto &other) {
+          return std::memcmp(&other.transform, &info.transform, sizeof(info.transform)) == 0;
+        };
+        uint64_t id = 0;
+        if (given) {
+          id = own->instanceId;
+          again = std::any_of(now.begin(), now.end(), same);
+          if (!again)
+            now.push_back({info.transform, id});
+        } else {
+          id = instanceIdentity(it->first, placed, again);
+          identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+          identity.pNext = info.pNext;
+          identity.instanceId = id;
+          parent.pNext = &identity;
+        }
+        if (!again) {
+          Submission::Still still;
+          still.holder = holdable && !state.heldPlaces.contains(place) ? offer->holder : 0;
+          still.offered = offer != nullptr;
+          still.allowed = !state.rebased;
+          state.submissions[index]->draw(false, 1, &parent, root, parts.meshes, parts.lights, &still);
+          if (still.lost)
+            wake(still.lost);
+          if (still.held) {
+            // From its place among this frame's to those held.
+            auto &drew = state.placed[it->first];
+            state.holds[offer->holder] = {index, still.kept, it->first, place, drew.back(), !given, false};
+            drew.pop_back();
+            state.heldPlaces[place] = {offer->holder, {}};
+            if (!given)
+              state.heldNames.insert(id);
+            offer->held = true;
+          }
+        }
+      }
     }
     if (entry.value("preserve", false)) {
       if (!parts.materials || !entry.contains("material"))

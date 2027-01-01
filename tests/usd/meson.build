@@ -36,7 +36,7 @@ test('USD mod files changed under a load', mod_stamps_test)
 submission_test = executable('remix-usd-submission-test', 'submission.cpp',
   include_directories : test_includes, cpp_args : usd_args,
   dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
-test('USD replacements published, drawn and taken apart', submission_test)
+test('USD replacements published, kept and taken apart', submission_test)
 mod_cache_test = executable('remix-usd-mod-cache-test', 'mod_cache.cpp',
   include_directories : test_includes, cpp_args : usd_args,
   dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
@@ -45,3 +45,7 @@ draw_distance_test = executable('remix-usd-draw-distance-test', 'draw_distance.c
   include_directories : test_includes, cpp_args : usd_args,
   dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
 test('USD PointInstancer copies and their distance', draw_distance_test)
+kept_test = executable('remix-usd-kept-test', 'kept.cpp',
+  include_directories : test_includes, cpp_args : usd_args,
+  dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
+test('USD replacements of scene instances held while still', kept_test, args : [meson.current_build_dir() / 'kept-mods'], timeout : 120)

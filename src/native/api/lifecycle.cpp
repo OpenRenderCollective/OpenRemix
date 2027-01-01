@@ -367,6 +367,11 @@ namespace {
                           (unsigned long long)retained.visited, (unsigned long long)retained.wholeWalks,
                           (unsigned long long)retained.validations, (unsigned long long)retained.mismatches);
             text += line;
+#if REMIX_HAS_USD
+            std::snprintf(line, sizeof(line), "# scene instances whose mod replacement is held: %zu\n",
+                          remix::usd::heldInstances());
+            text += line;
+#endif
             const auto &bake = g_runtime.raster().bakeRequests();
             std::snprintf(line, sizeof(line),
                           "# bake scene requests since launch: captured %llu, refused %llu (last at bake_scene.cpp:%d)\n",
@@ -721,6 +726,9 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_Presen
       std::lock_guard lock(g_apiMutex);
       const auto locked = Clock::now();
       call.mutex = ms(requested, locked);
+#if REMIX_HAS_USD
+      remix::usd::drawKeptMods(g_runtime.raster());
+#endif
       status = g_runtime.present(info);
       const auto presented = Clock::now();
       call.sleep = g_runtime.latencySleepMilliseconds();

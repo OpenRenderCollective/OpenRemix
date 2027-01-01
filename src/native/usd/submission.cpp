@@ -4,6 +4,7 @@
 #include "usd/render_categories.h"
 #include "platform/utf8_path.h"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -11,6 +12,8 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <utility>
 namespace remix::usd {
   namespace {
     // The replacement a prim belongs to: /RootNode/meshes/mesh_<hash> or
@@ -308,6 +311,52 @@ namespace remix::usd {
     std::lock_guard lock(mutex);
     meshes.insert(meshes.end(), std::make_move_iterator(placed.begin()), std::make_move_iterator(placed.end()));
   }
+  namespace {
+    // PreparedMod::Group::order: along a Z-order curve through the instances
+    // with a draw distance, so that a run of them is a small part of the place.
+    std::vector<uint32_t> placeOrder(const std::vector<size_t> &instances, const PreparedMod::Instances &all) {
+      std::vector<uint32_t> order(instances.begin(), instances.end());
+      const auto distant =
+          std::stable_partition(order.begin(), order.end(), [&](uint32_t i) { return !(all.distances[i] > 0); });
+      if (order.end() - distant <= 64)
+        return order;
+      float low[3], high[3];
+      std::fill_n(low, 3, std::numeric_limits<float>::max());
+      std::fill_n(high, 3, std::numeric_limits<float>::lowest());
+      for (auto i = distant; i != order.end(); ++i)
+        for (int c = 0; c < 3; ++c) {
+          low[c] = std::min(low[c], all.info[*i].transform.matrix[c][3]);
+          high[c] = std::max(high[c], all.info[*i].transform.matrix[c][3]);
+        }
+      const float size = std::max({high[0] - low[0], high[1] - low[1], high[2] - low[2]});
+      if (!(size > 0) || !std::isfinite(size))
+        return order;
+      std::vector<std::pair<uint64_t, uint32_t>> along;
+      along.reserve(size_t(order.end() - distant));
+      for (auto i = distant; i != order.end(); ++i) {
+        uint64_t code = 0;
+        for (int c = 0; c < 3; ++c) {
+          const auto cell =
+              uint32_t(std::clamp((all.info[*i].transform.matrix[c][3] - low[c]) / size, 0.f, 1.f) * 65535);
+          for (uint32_t bit = 0; bit < 16; ++bit)
+            code |= uint64_t(cell >> bit & 1) << (bit * 3 + c);
+        }
+        along.emplace_back(code, *i);
+      }
+      std::sort(along.begin(), along.end());
+      std::transform(along.begin(), along.end(), distant, [](const auto &entry) { return entry.second; });
+      return order;
+    }
+
+    // The camera as the host set it, for ComposedMesh::drawDistance.
+    std::array<float, 3> hostEye(const NativeResources &resources) {
+      const auto &view = resources.authoredView();
+      std::array<float, 3> eye;
+      for (int c = 0; c < 3; ++c)
+        eye[c] = -(view[c * 4] * view[12] + view[c * 4 + 1] * view[13] + view[c * 4 + 2] * view[14]);
+      return eye;
+    }
+  } // namespace
   PreparedMod prepareMod(const Snapshot &snapshot, PreparedMeshes &&meshes, PreparedTextures &&textures) {
     PreparedMod mod;
     mod.textures = std::move(textures);
@@ -383,6 +432,8 @@ namespace remix::usd {
             std::all_of(materials.begin(), materials.end(), [](const std::string &id) { return id == "default"; }));
       }
     }
+    for (auto &[path, own] : mod.groups)
+      own.order = placeOrder(own.instances, to);
     mod.streamed.reserve(mod.materials.size());
     for (const auto &[id, def] : mod.materials) {
       PreparedMod::Streamed stream;
@@ -410,6 +461,7 @@ namespace remix::usd {
     previews_ = std::move(mod.textures.previews);
     whole_ = std::move(mod.textures.whole);
     material_defs_ = std::move(mod.materials);
+    waiting_.clear(); // It points into them.
     groups_ = std::move(mod.groups);
     light_origins_ = std::move(mod.lights);
     streamed_ = std::move(mod.streamed);
@@ -548,14 +600,20 @@ namespace remix::usd {
       }
       pull_ready_.insert(pull_ready_.end(), pull.materials.begin(), pull.materials.end());
     }
-    const uint64_t uploadBudget = 32ull << 20;
+    // (8 MiB: half a millisecond of the card's time. One with larger textures
+    // comes alone.)
+    const uint64_t uploadBudget = 8ull << 20;
     uint64_t uploaded = 0;
     size_t given = 0;
-    for (; given < pull_ready_.size() && uploaded < uploadBudget; ++given) {
+    for (; given < pull_ready_.size(); ++given) {
       auto &stream = streamed_[pull_ready_[given]];
+      uint64_t size = 0;
       for (const auto &path : stream.paths)
         if (auto texture = pulled_[path].lock(); texture && texture->pixels.compressed)
-          uploaded += texture->pixels.compressed->upload.size();
+          size += texture->pixels.compressed->upload.size();
+      if (given && uploaded + size > uploadBudget)
+        break;
+      uploaded += size;
       try {
         createStreamed(stream, true);
         stream.full = true;
@@ -614,9 +672,16 @@ namespace remix::usd {
   }
   Submission::~Submission() { clear(); }
   void Submission::clear() {
+    for (auto &[key, kept] : kept_)
+      letGo(kept);
+    kept_.clear();
+    if (!leaving_.empty())
+      resources_.destroyRetained(leaving_.data(), uint32_t(leaving_.size()));
     for (auto mesh : meshes_)
       resources_.destroyMesh(mesh);
     for (auto light : attached_lights_)
+      resources_.destroyLight(light);
+    for (const auto &[light, count] : held_lights_)
       resources_.destroyLight(light);
     for (auto light : lights_)
       resources_.destroyLight(light);
@@ -625,7 +690,31 @@ namespace remix::usd {
   }
   bool Submission::dismantle(std::chrono::steady_clock::time_point deadline,
                              std::vector<std::shared_ptr<const scene::Mesh>> &gone) {
+    if (!dismissed_) {
+      dismissed_ = true;
+      leaving_.reserve(kept_count_);
+      for (const auto &[key, kept] : kept_)
+        for (const auto &place : kept.places)
+          if (place.handle)
+            leaving_.push_back(place.handle);
+      kept_.clear();
+      loose_.clear();
+      due_.clear();
+      waiting_.clear();
+      kept_count_ = held_count_ = 0;
+      for (const auto &[light, count] : held_lights_)
+        attached_lights_.insert(light);
+      held_lights_.clear();
+      resources_.dismissRetained(leaving_.data(), uint32_t(leaving_.size()));
+    }
     const auto expired = [&] { return std::chrono::steady_clock::now() >= deadline; };
+    while (!leaving_.empty()) {
+      if (expired())
+        return false;
+      const size_t count = std::min<size_t>(leaving_.size(), 256);
+      resources_.destroyRetained(leaving_.data() + leaving_.size() - count, uint32_t(count));
+      leaving_.resize(leaving_.size() - count);
+    }
     for (; !meshes_.empty(); meshes_.pop_back()) {
       if (expired())
         return false;
@@ -645,10 +734,510 @@ namespace remix::usd {
     }
     return true;
   }
+  void Submission::letGo(Kept &kept) {
+    std::vector<uint64_t> handles;
+    for (auto &place : kept.places)
+      if (place.handle)
+        handles.push_back(std::exchange(place.handle, 0));
+    if (!handles.empty())
+      resources_.destroyRetained(handles.data(), uint32_t(handles.size()));
+    kept_count_ -= handles.size();
+    kept.places.clear();
+    kept.still = 0;
+    kept.whole = kept.hidden = false;
+    kept.version = ++versions_;
+  }
+  void Submission::show(Kept &kept, bool visible) {
+    kept.hidden = !visible;
+    kept.version = ++versions_;
+    std::vector<remixapi_SceneInstanceChangeEXT> changes;
+    for (const auto &place : kept.places)
+      if (place.handle)
+        changes.push_back({place.handle, REMIXAPI_SCENE_INSTANCE_VISIBLE_EXT, visible, {}});
+    resources_.updateRetained(changes.data(), uint32_t(changes.size()));
+  }
+  void Submission::loosen(Kept &kept) {
+    if (!std::exchange(kept.loose, true))
+      loose_.push_back(&kept);
+  }
+  void Submission::release(uint64_t key, bool drawn) {
+    const auto found = kept_.find(key);
+    if (found == kept_.end() || !found->second.holder)
+      return;
+    auto &kept = found->second;
+    kept.holder = 0;
+    --held_count_;
+    kept.frame = std::max(kept.frame, drawn ? kept_frame_ : kept_frame_ - 1);
+    loosen(kept);
+    // Its lights live on as those of any draw: until a frame without it.
+    for (const auto light : std::exchange(kept.lights, {}))
+      if (const auto held = held_lights_.find(light); held != held_lights_.end() && !--held->second) {
+        held_lights_.erase(held);
+        attached_lights_.insert(light);
+        if (drawn)
+          used_attachments_.insert(light);
+      }
+  }
+  void Submission::follow() {
+    if (std::exchange(followed_, true))
+      return;
+    const auto eye = hostEye(resources_);
+    if (!std::isfinite(eye[0] + eye[1] + eye[2]))
+      return;
+    double step = 0;
+    for (int c = 0; c < 3; ++c) {
+      step += (double(eye[c]) - last_eye_[c]) * (double(eye[c]) - last_eye_[c]);
+      last_eye_[c] = eye[c];
+    }
+    travelled_ += std::sqrt(step);
+    const auto outdated = [&](const Due &due) {
+      const auto kept = kept_.find(due.kept);
+      return kept == kept_.end() || kept->second.version != due.version;
+    };
+    if (due_.size() > due_sweep_) {
+      std::erase_if(due_, outdated);
+      std::make_heap(due_.begin(), due_.end());
+      due_sweep_ = std::max<size_t>(4096, due_.size() * 2);
+    }
+    due_next_.clear();
+    while (!due_.empty() && due_.front().at <= travelled_) {
+      std::pop_heap(due_.begin(), due_.end());
+      due_next_.push_back(due_.back());
+      due_.pop_back();
+    }
+    std::erase_if(due_next_, outdated);
+    placeNearest(eye.data());
+    std::vector<uint64_t> gone;
+    for (const auto &due : due_next_)
+      if (!outdated(due)) {
+        auto &kept = kept_.at(due.kept);
+        await(kept, due.block, place(kept, due.block, eye.data(), gone));
+      }
+    drop(gone);
+  }
+  void Submission::placeNearest(const float *eye) {
+    struct Near {
+      float squared;
+      Kept *kept;
+      uint32_t place;
+    };
+    std::vector<Near> nearest;
+    for (const auto &due : due_next_) {
+      auto &kept = kept_.at(due.kept);
+      const size_t end = std::min<size_t>(kept.places.size(), (size_t(due.block) + 1) * Kept::block);
+      for (size_t n = due.block * Kept::block; n < end; ++n) {
+        const auto &place = kept.places[n];
+        if (place.handle || !(place.reach > 0))
+          continue;
+        float squared = 0;
+        for (int c = 0; c < 3; ++c)
+          squared += (place.at[c] - eye[c]) * (place.at[c] - eye[c]);
+        if (squared <= place.reach * place.reach)
+          nearest.push_back({squared, &kept, uint32_t(n)});
+      }
+    }
+    std::sort(nearest.begin(), nearest.end(), [](const Near &a, const Near &b) { return a.squared < b.squared; });
+    for (const auto &next : nearest) {
+      if (!kept_budget_)
+        break;
+      if (affordable(instances_[next.kept->group->order[next.place]].mesh, next.kept->places[next.place].at,
+                     next.squared))
+        place(*next.kept, next.place);
+    }
+  }
+  void Submission::hideUndrawn() {
+    for (auto *kept : loose_)
+      if (!kept->holder && kept->frame != kept_frame_) {
+        if (!kept->whole)
+          letGo(*kept);
+        else if (!kept->hidden)
+          show(*kept, false);
+      }
+  }
+  bool Submission::settleKept() {
+    hideUndrawn();
+    for (size_t n = 0; n < loose_.size();) {
+      auto &kept = *loose_[n];
+      const bool forgotten = !kept.holder && kept_frame_ - kept.frame > 600;
+      if (forgotten)
+        letGo(kept);
+      if (!kept.holder && !forgotten) {
+        ++n;
+        continue;
+      }
+      kept.loose = false;
+      if (!kept.holder)
+        kept_.erase(uint64_t(kept.key));
+      loose_[n] = loose_.back();
+      loose_.pop_back();
+    }
+    follow();
+    followed_ = false;
+    ++kept_frame_;
+    // Instances made a frame: a new stretch of a world costs a few milliseconds
+    // spread over some frames, during which the rest of it draws as before.
+    kept_budget_ = 800;
+    serveWaiting();
+    return kept_count_ != 0;
+  }
+  const char *Submission::checkHeld() const {
+    size_t held = 0, instances = 0, loose = 0;
+    std::unordered_map<remixapi_LightHandle, uint32_t> lights;
+    for (const auto &[key, kept] : kept_) {
+      loose += kept.loose;
+      for (const auto &place : kept.places)
+        instances += place.handle != 0;
+      if (!kept.holder) {
+        if (!kept.loose)
+          return "a replacement is neither held nor looked at";
+        continue;
+      }
+      ++held;
+      for (const auto light : kept.lights)
+        ++lights[light];
+      if (!kept.whole || kept.hidden)
+        return "a held replacement does not draw";
+      size_t waiting = 0;
+      for (const auto &place : kept.places) {
+        float squared = 0;
+        for (int c = 0; c < 3; ++c)
+          squared += (place.at[c] - last_eye_[c]) * (place.at[c] - last_eye_[c]);
+        const float reach = place.handle ? place.reach * 1.1f : place.reach;
+        const bool within = !(place.reach > 0) || !(squared > reach * reach);
+        if (place.handle && !within)
+          return "a held replacement draws beyond its distance";
+        waiting += !place.handle && within;
+        if (place.handle)
+          if (const auto *entry = resources_.retained(place.handle);
+              !entry || !entry->visible || std::memcmp(place.at, &entry->description.model[12], sizeof(place.at)) != 0)
+            return "a held replacement's scene instance is missing or hidden";
+      }
+      // (Those waiting for their share of a frame are due at once.)
+      if (waiting && std::none_of(due_.begin(), due_.end(),
+                                  [&](const Due &due) { return due.version == kept.version && due.at <= travelled_; }))
+        return "a held replacement lacks an instance within its distance";
+    }
+    if (held != held_count_ || instances != kept_count_ || loose != loose_.size() || lights != held_lights_)
+      return "held replacements are counted wrong";
+    for (const auto &[light, count] : held_lights_)
+      if (!resources_.lightSource(uint64_t(reinterpret_cast<uintptr_t>(light))))
+        return "a held replacement's light is gone";
+    return nullptr;
+  }
+  void Submission::take(remixapi_MeshHandle mesh) {
+    if (!drawn_meshes_.insert(mesh).second)
+      return;
+    fresh_budget_ -= int64_t(resources_.meshGpuBytes(mesh));
+    fresh_taken_ = true;
+  }
+  void Submission::take(const Group &group) {
+    // All of it, past what is left of the budget too: a part would be a hole.
+    for (const size_t i : group.instances)
+      if (instance_distances_[i] <= 0)
+        take(instances_[i].mesh);
+  }
+  int64_t Submission::freshBytes(const Waiting &one) const {
+    if (!one.group)
+      return drawn_meshes_.contains(one.mesh) ? 0 : int64_t(resources_.meshGpuBytes(one.mesh));
+    int64_t bytes = 0;
+    std::unordered_set<remixapi_MeshHandle> counted;
+    for (const size_t i : one.group->instances)
+      if (const auto mesh = instances_[i].mesh;
+          instance_distances_[i] <= 0 && !drawn_meshes_.contains(mesh) && counted.insert(mesh).second)
+        bytes += int64_t(resources_.meshGpuBytes(mesh));
+    return bytes;
+  }
+  bool Submission::affordable(remixapi_MeshHandle mesh, const float *at, float squared) {
+    if (!resources_.keepStillMods() || drawn_meshes_.contains(mesh))
+      return true;
+    const Waiting one{squared, mesh, nullptr};
+    if (!affords(freshBytes(one))) {
+      wait(one, at);
+      return false;
+    }
+    take(mesh);
+    return true;
+  }
+  void Submission::wait(Waiting one, const float *at) {
+    // What is behind the camera counts as twice as far away: it can be seen
+    // in mirrors and casts shadows, but what is ahead matters more.
+    const auto &view = resources_.authoredView();
+    const auto eye = hostEye(resources_);
+    float ahead = 0;
+    for (int c = 0; c < 3; ++c)
+      ahead += (at[c] - eye[c]) * view[c * 4 + 2];
+    if (resources_.projection()[11] < 0)
+      ahead = -ahead;
+    if (ahead < 0)
+      one.distance *= 4;
+    const void *key = one.group ? static_cast<const void *>(one.group) : one.mesh;
+    if (const auto [known, added] = waiting_.try_emplace(key, one); !added)
+      known->second.distance = std::min(known->second.distance, one.distance);
+  }
+  // The next frame's budget: first for what waited, the nearest before all.
+  void Submission::serveWaiting() {
+    fresh_budget_ = freshPerFrame;
+    fresh_taken_ = false;
+    if (waiting_.empty()) {
+      waited_.clear();
+      return;
+    }
+    struct Next {
+      Waiting one;
+      uint32_t waited;
+      int64_t bytes;
+    };
+    std::vector<Next> all;
+    int64_t bytes = 0;
+    for (const auto &[key, one] : waiting_) {
+      const auto before = waited_.find(key);
+      all.push_back({one, before == waited_.end() ? 1 : before->second + 1, freshBytes(one)});
+      bytes += all.back().bytes;
+    }
+    fresh_budget_ = std::clamp(bytes / 30, freshPerFrame, freshAtMost);
+    std::sort(all.begin(), all.end(), [](const Next &a, const Next &b) {
+      const bool late = a.waited >= freshPatience;
+      return late != (b.waited >= freshPatience) ? late : a.one.distance < b.one.distance;
+    });
+    waited_.clear();
+    for (const auto &next : all) {
+      if (affords(next.bytes)) {
+        if (next.one.group)
+          take(*next.one.group);
+        else
+          take(next.one.mesh);
+        continue;
+      }
+      // Nothing smaller or newer goes before it.
+      fresh_budget_ = 0;
+      waited_.emplace(next.one.group ? static_cast<const void *>(next.one.group) : next.one.mesh, next.waited);
+    }
+    waiting_.clear();
+  }
+  bool Submission::affordable(const std::string &root, const remixapi_Transform &at) {
+    const auto it = groups_.find(root);
+    if (!resources_.keepStillMods() || !prepared_ || it == groups_.end())
+      return true;
+    const auto waits = [&](size_t i) {
+      return instance_distances_[i] <= 0 && !drawn_meshes_.contains(instances_[i].mesh);
+    };
+    const auto &own = it->second.instances;
+    if (std::none_of(own.begin(), own.end(), waits))
+      return true;
+    Waiting one{0, nullptr, &it->second};
+    if (!affords(freshBytes(one))) {
+      const auto eye = hostEye(resources_);
+      const float place[] = {at.matrix[0][3], at.matrix[1][3], at.matrix[2][3]};
+      for (int c = 0; c < 3; ++c)
+        one.distance += (place[c] - eye[c]) * (place[c] - eye[c]);
+      wait(one, place);
+      return false;
+    }
+    take(it->second);
+    return true;
+  }
+  void Submission::place(Kept &kept, size_t n) {
+    const size_t i = kept.group->order[n];
+    auto &place = kept.places[n];
+    --kept_budget_;
+    auto instance = instances_[i];
+    instance.pNext = &blend_states_[instance_blends_[i]];
+    remixapi_InstanceInfoMaterialEXT inherited{};
+    if (instance_unbound_[i] && kept.material) {
+      inherited.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_EXT;
+      inherited.material = kept.material;
+      inherited.pNext = instance.pNext;
+      instance.pNext = &inherited;
+    }
+    instance.categoryFlags |= kept.flags;
+    // The identity its every-frame draw had: history goes on.
+    const uint64_t own[] = {kept.parent, instance_origin_hashes_[i], instance.categoryFlags};
+    remixapi_InstanceIdentityEXT identity{};
+    identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+    identity.pNext = instance.pNext;
+    identity.instanceId = scene::hashBytes(own, sizeof(own)) | 1;
+    identity.classification = REMIXAPI_INSTANCE_STATIC_EXT;
+    identity.rasterVisible = true;
+    instance.pNext = &identity;
+    instance.transform = transformed(kept.transform, instance.transform);
+    try {
+      place.handle = resources_.createRetained(instance);
+      ++kept_count_;
+    } catch (...) {
+      // As its draw would be refused: left out.
+      place.reach = std::numeric_limits<float>::min();
+    }
+  }
+  float Submission::place(Kept &kept, size_t block, const float *eye, std::vector<uint64_t> &gone) {
+    bool missing = false, distant = false;
+    float margin = std::numeric_limits<float>::max(), farthest = 0;
+    const size_t end = std::min(kept.places.size(), (block + 1) * Kept::block);
+    for (size_t n = block * Kept::block; n < end; ++n) {
+      auto &place = kept.places[n];
+      float squared = 0;
+      if (place.reach > 0) {
+        distant = true;
+        for (int c = 0; c < 3; ++c)
+          squared += (place.at[c] - eye[c]) * (place.at[c] - eye[c]);
+        // (Gone a little further out than it came: a camera at the edge does
+        // not make and drop it in turns.)
+        const float edge = place.reach * 1.1f, distance = std::sqrt(squared);
+        const float reach = place.handle ? edge : place.reach;
+        if (squared > reach * reach) {
+          if (place.handle)
+            gone.push_back(std::exchange(place.handle, 0));
+          margin = std::min(margin, distance - place.reach);
+          farthest = std::max(farthest, distance);
+          continue;
+        }
+        margin = std::min(margin, edge - distance);
+        farthest = std::max(farthest, distance);
+      }
+      if (place.handle)
+        continue;
+      if (!kept_budget_ || !affordable(instances_[kept.group->order[n]].mesh, place.at, squared))
+        missing = true;
+      else
+        this->place(kept, n);
+    }
+    if (missing)
+      return -1;
+    if (!distant)
+      return margin;
+    // (Less what the distances may be off by in single precision.)
+    margin = margin * .999f - 1e-6f * (farthest + std::max({std::abs(eye[0]), std::abs(eye[1]), std::abs(eye[2])}));
+    return margin > 0 ? margin : 0;
+  }
+  void Submission::await(const Kept &kept, size_t block, float margin) {
+    if (margin == std::numeric_limits<float>::max())
+      return; // All of it is always there.
+    due_.push_back({travelled_ + std::max(margin, 0.f), kept.key, kept.version, uint32_t(block)});
+    std::push_heap(due_.begin(), due_.end());
+  }
+  void Submission::place(Kept &kept, const float *eye) {
+    std::vector<uint64_t> gone;
+    margins_.clear();
+    for (size_t block = 0; block * Kept::block < kept.places.size(); ++block)
+      margins_.push_back(place(kept, block, eye, gone));
+    drop(gone);
+    // Later ones come in at the edge of their reach (follow).
+    kept.whole |= std::none_of(margins_.begin(), margins_.end(), [](float margin) { return margin < 0; });
+    kept.version = ++versions_;
+    for (size_t block = 0; kept.whole && block < margins_.size(); ++block)
+      await(kept, block, margins_[block]);
+  }
+  void Submission::drop(const std::vector<uint64_t> &gone) {
+    if (!gone.empty())
+      resources_.destroyRetained(gone.data(), uint32_t(gone.size()));
+    kept_count_ -= gone.size();
+  }
+  bool Submission::keepStill(const remixapi_InstanceInfo &parent, const Group &group, uint64_t parentId,
+                             const float *eye, Still *still, const Kept *&part) {
+    if (!resources_.keepStillMods() || !parentId || group.instances.empty())
+      return false;
+    // What a kept description cannot follow (bones, per-draw colours, masks,
+    // camera culling...) draws every frame. So does what the host draws itself
+    // after the replay of its scene instances, which could not know whether the
+    // draw comes: kept, it was missing or there twice for a frame whenever that
+    // changed.
+    remixapi_MaterialHandle material = nullptr;
+    struct Header {
+      remixapi_StructType sType;
+      const void *pNext;
+    };
+    for (auto *next = static_cast<const Header *>(parent.pNext); next;
+         next = static_cast<const Header *>(next->pNext)) {
+      const auto type = next->sType;
+      if (type == REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_EXT)
+        material = reinterpret_cast<const remixapi_InstanceInfoMaterialEXT *>(next)->material;
+      else if (type != REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT &&
+               type != REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT &&
+               type != REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_REPLACEMENT_HASH_EXT &&
+               type != REMIXAPI_STRUCT_TYPE_INSTANCE_REPLACEMENT_KEYS_EXT)
+        return false;
+    }
+    if (!material)
+      material = resources_.meshMaterial(parent.mesh);
+    const uint64_t names[] = {parentId, uint64_t(group.instances.front())};
+    auto &kept = kept_[scene::hashBytes(names, sizeof(names))];
+    if (!kept.group) {
+      kept.group = &group;
+      kept.key = scene::hashBytes(names, sizeof(names));
+      kept.parent = parentId;
+    }
+    if (kept.holder && still && kept.holder != still->holder)
+      still->lost = kept.holder;
+    if (!kept.holder)
+      loosen(kept);
+    kept.frame = kept_frame_;
+    if (kept.flags != parent.categoryFlags || kept.material != material || (still && !still->allowed) ||
+        (resources_.retainedReplayed() && !(still && still->offered)) ||
+        std::memcmp(&kept.transform, &parent.transform, sizeof(kept.transform)) != 0) {
+      letGo(kept);
+      kept.flags = parent.categoryFlags;
+      kept.material = material;
+      kept.transform = parent.transform;
+      return false;
+    }
+    // (A replacement of a hundred parts is a piece of a world: drawing it anew
+    // each frame costs the most, and it has never been seen to move.)
+    const uint32_t settled = group.order.size() >= 128 ? 4 : 12;
+    if (++kept.still < settled)
+      return false;
+    if (kept.places.empty()) {
+      if (!kept_budget_)
+        return false; // Its turn comes: until then it draws as before.
+      kept.places.resize(group.order.size());
+      for (size_t n = 0; n < group.order.size(); ++n) {
+        const size_t i = group.order[n];
+        if (instance_bones_[i]) {
+          kept.places.clear();
+          kept.still = 0;
+          return false;
+        }
+        const auto world = transformed(parent.transform, instances_[i].transform);
+        for (int c = 0; c < 3; ++c)
+          kept.places[n].at[c] = world.matrix[c][3];
+        kept.places[n].reach = instance_distances_[i];
+      }
+    }
+    // Until all are there, the rest draws as before. (All of it did until the
+    // last one was made: a piece of a world of 14,000 then came into the static
+    // set in one frame.) Those made after this frame's replay are in the next.
+    const auto drawn = [&] {
+      kept_drawn_.resize(kept.places.size());
+      for (size_t n = 0; n < kept.places.size(); ++n)
+        kept_drawn_[n] = kept.places[n].handle != 0;
+      part = &kept;
+    };
+    const bool replayed = resources_.retainedReplayed();
+    if (kept.hidden) {
+      if (replayed) {
+        letGo(kept); // Too late for this frame's scene instances: anew.
+        return false;
+      }
+      show(kept, true);
+      place(kept, eye);
+      if (!kept.whole)
+        drawn();
+    } else if (!kept.whole) {
+      if (replayed)
+        drawn();
+      place(kept, eye);
+      if (replayed)
+        return false;
+      if (!kept.whole)
+        drawn();
+    }
+    if (still && kept.whole)
+      still->kept = kept.key;
+    return kept.whole;
+  }
   void Submission::retireAttachments() {
     for (auto it = attached_lights_.begin(); it != attached_lights_.end();) {
       if (!used_attachments_.contains(*it)) {
         resources_.destroyLight(*it);
+        std::erase_if(made_lights_, [&](const auto &made) { return made.second.handle == *it; });
         it = attached_lights_.erase(it);
       } else
         ++it;
@@ -656,7 +1245,7 @@ namespace remix::usd {
     used_attachments_.clear();
   }
   void Submission::draw(bool camera, float aspect, const remixapi_InstanceInfo *parent, const std::string &root,
-                        bool meshes, bool lights) {
+                        bool meshes, bool lights, Still *still) {
     if (parent) {
       auto *batch = static_cast<const remixapi_InstanceInfoGpuInstancingEXT *>(
           scene::extension(parent->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_GPU_INSTANCING_EXT));
@@ -745,25 +1334,35 @@ namespace remix::usd {
         return;
       group = &it->second;
     }
-    // The camera as the host set it, for ComposedMesh::drawDistance.
-    const auto &view = resources_.authoredView();
-    float eye[3];
-    for (int c = 0; c < 3; ++c)
-      eye[c] = -(view[c * 4] * view[12] + view[c * 4 + 1] * view[13] + view[c * 4 + 2] * view[14]);
+    const auto eye = hostEye(resources_);
+    const Kept *part = nullptr; // Its scene instances draw a part of it.
+    if (meshes && parent && group && keepStill(*parent, *group, parentId, eye.data(), still, part))
+      meshes = false;
+    std::vector<remixapi_LightHandle> own;
     const size_t instanceCount = group ? group->instances.size() : instances_.size();
     for (size_t n = 0; meshes && n < instanceCount; ++n) {
-      const size_t i = group ? group->instances[n] : n;
+      if (part && kept_drawn_[n])
+        continue;
+      const size_t i = part ? part->group->order[n] : group ? group->instances[n] : n;
       if (!group && !root.empty() && instance_origins_[i].first != root &&
           !instance_origins_[i].first.starts_with(root + "/"))
         continue;
+      float squared = 0, at[3] = {eye[0], eye[1], eye[2]};
       if (const float reach = instance_distances_[i]; reach > 0) {
-        const auto placed = parent ? transformed(parent->transform, instances_[i].transform) : instances_[i].transform;
-        float squared = 0;
-        for (int c = 0; c < 3; ++c)
-          squared += (placed.matrix[c][3] - eye[c]) * (placed.matrix[c][3] - eye[c]);
+        const auto &own = instances_[i].transform.matrix;
+        for (int c = 0; c < 3; ++c) {
+          at[c] = own[c][3];
+          if (parent) {
+            const auto &p = parent->transform.matrix[c];
+            at[c] = p[0] * own[0][3] + p[1] * own[1][3] + p[2] * own[2][3] + p[3];
+          }
+          squared += (at[c] - eye[c]) * (at[c] - eye[c]);
+        }
         if (squared > reach * reach)
           continue;
       }
+      if (parent && !affordable(instances_[i].mesh, at, squared))
+        continue;
       auto instance = instances_[i];
       instance.pNext = &blend_states_[instance_blends_[i]];
       // A replacement mesh that binds no material keeps the material of the
@@ -899,14 +1498,38 @@ namespace remix::usd {
         const auto type = light_origins_[i].value("type", std::string());
         if (type == "DomeLight" || type == "DistantLight")
           continue;
-        auto data = light_origins_[i];
-        data["id"] = std::to_string(parentId) + ":" + id;
-        auto handle = create_light(data, transformed(parent->transform, transform(data["transform"])));
-        attached_lights_.insert(handle);
-        used_attachments_.insert(handle);
+        // Made again only when its host instance moved (or the mod's light
+        // scale changed): its JSON is not copied and read for every draw.
+        const uint64_t names[] = {parentId, uint64_t(i)};
+        auto &made = made_lights_[scene::hashBytes(names, sizeof(names))];
+        if (!made.handle || !(attached_lights_.contains(made.handle) || held_lights_.contains(made.handle)) ||
+            made.scale != lightScale_ || std::memcmp(&made.parent, &parent->transform, sizeof(made.parent)) != 0) {
+          auto data = light_origins_[i];
+          data["id"] = std::to_string(parentId) + ":" + id;
+          made = {parent->transform, lightScale_,
+                  create_light(data, transformed(parent->transform, transform(data["transform"])))};
+        }
+        auto handle = made.handle;
+        if (!held_lights_.contains(handle)) {
+          attached_lights_.insert(handle);
+          used_attachments_.insert(handle);
+        }
+        own.push_back(handle);
         resources_.drawLight(handle);
       } else if (!applyMods_ || !modLight(resources_, lights_[i], light_origins_[i].value("hash", uint64_t(0))))
         resources_.drawLight(lights_[i]);
+    }
+    if (still && still->kept && still->holder && !still->lost && !kept_.at(still->kept).holder) {
+      auto &kept = kept_.at(still->kept);
+      ++held_count_;
+      kept.holder = still->holder;
+      for (const auto light : own) {
+        ++held_lights_[light];
+        attached_lights_.erase(light);
+        used_attachments_.erase(light);
+      }
+      kept.lights = std::move(own);
+      still->held = true;
     }
   }
   remixapi_MaterialHandle Submission::materialHandle(const std::string &id) {

@@ -137,7 +137,9 @@ namespace {
             r.destroyRetained(gone, 3);
             std::erase(t.handles, gone[0]);
             std::erase(t.handles, gone[1]);
-          } else if (what < 17)
+          } else if (what == 15) {
+            r.dismissRetained(&some, 1);
+          } else if (what == 16)
             r.destroyMesh(reinterpret_cast<remixapi_MeshHandle>(uintptr_t(mesh)));
           else if (what < 19)
             quad(r, mesh, reinterpret_cast<remixapi_MaterialHandle>(uintptr_t(r.findMaterial(material) ? material : 0)),
@@ -299,6 +301,15 @@ namespace {
     require(r.retained(handles[100])->records[0].material->tint[2] == .5f, "They wear the new one");
     r.destroyRetained(handles.data(), 1);
     require(visited() == 0 && r.pendingDrawCount() == 999, "Removed: nothing to look at");
+    // Told who is made from what was replaced.
+    std::vector<uint64_t> told;
+    r.trackRetained(handles[200], true);
+    quad(r, 11, red);
+    r.takeDisturbed(told);
+    require(told == std::vector<uint64_t>{handles[200]}, "A tracked instance's mesh was replaced");
+    visited();
+    r.takeDisturbed(told);
+    require(told.empty(), "Told once");
     // An identity a scene instance has, drawn by the host first.
     remixapi_InstanceIdentityEXT identity{};
     identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;

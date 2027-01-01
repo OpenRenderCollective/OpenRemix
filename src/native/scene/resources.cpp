@@ -54,6 +54,7 @@ namespace remix {
     m_awake.clear();
     m_allAwake = true;
     m_users.clear();
+    m_disturbed.clear();
     m_retainedReplayed = false;
     ++m_staticEpoch;
     m_materials.clear();

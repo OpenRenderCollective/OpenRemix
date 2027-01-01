@@ -236,6 +236,26 @@ destroyed, or another set of mods. All are looked at again when the setting is
 off, when a frame draws them a second time or relative to an origin, and when
 they could pass 65,536 draws (`scene/retained.cpp`).
 
+`rtx.native.scene.keepStillMods` (off by default): a mod's replacement whose
+host draw stands still joins the persistent static set instead of being
+submitted again every frame.
+
+- It does so a part at a time, at most 800 instances a frame; the rest draws as
+  before until its turn, so that every frame has all of it once.
+- Replacements of scene instances are held the same way: the mods are asked for
+  one again only when the host changes it, its mesh or material is made anew, or
+  the mods change (`usd/replaceable.h`). Places with a draw distance are looked at
+  in blocks of 64, each when the camera has travelled as far as its nearest edge.
+- New replacement meshes are limited to 8 MB a frame (90 bytes a triangle), or a
+  thirtieth of all that waits while that is more, up to 24 MB. The nearest go
+  first, and what is behind the camera counts as twice as far away. Until its
+  turn a replacement shows the host's own mesh, whole. Only instances with a draw
+  distance have nothing in their place: they can appear some frames late.
+- A kept replacement goes a tenth beyond its draw distance before it leaves, so
+  that it does not flicker at the edge.
+- What a host with scene instances draws itself after `DrawSceneInstancesEXT` is
+  not kept: draw it before.
+
 `rtx.native.scene.persistentStaticValidation` also compares each replay with a
 look at all of them. What differs goes to the error output ("Scene instances: a
 replay differs from a walk of all of them: ..."), and the frame statistics count
