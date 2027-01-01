@@ -182,6 +182,7 @@ namespace remix::physics {
     uint64_t shownFrom = 0; // the first of its readbacks that is
     uint64_t version = 0, flushed = 0, decoded = 0;
     bool idle = true;
+    uint32_t unseen = 0; // steps since the grid began with no volume of it yet
     // The collision mesh in Flow's units, uploaded when its version changes.
     std::vector<NvFlowFloat3> collisionPositions;
     std::vector<int> collisionIndices, collisionCounts;
@@ -411,6 +412,7 @@ namespace remix::physics {
         s.draining = keptSteps + 4;
       }
       s.idle = true;
+      s.unseen = 0;
       if (s.draining && s.flowGrid)
         s.drain();
       m_volume.reset();
@@ -934,64 +936,79 @@ namespace remix::physics {
     }
     if (opened)
       opened(std::find(s.held.begin(), s.held.end(), target.id) != s.held.end());
-    const NvFlowUint64 completed = s.contextInterface.getLastGlobalFrameCompleted(s.context);
-    const NvFlowGridRenderDataBrickReadback *newest = nullptr;
-    const auto newer = [&](const NvFlowGridRenderDataBrickReadback *list, NvFlowUint64 count) {
-      for (NvFlowUint64 i = 0; i < count; ++i)
-        if (list[i].globalFrameCompleted <= completed && list[i].globalFrameCompleted > s.decoded &&
-            list[i].globalFrameCompleted >= s.shownFrom && list[i].data &&
-            (!newest || list[i].globalFrameCompleted > newest->globalFrameCompleted))
-          newest = &list[i];
-    };
-    newer(render.bricks.records, render.bricks.recordCount);
-    const bool records = newest != nullptr;
-    if (!records)
-      newer(render.bricks.readbacks, render.bricks.readbackCount);
-    if (newest && newest->count)
-      s.bricks = std::max(newest->data[0], s.bricks - s.bricks / 64);
     uint32_t bytes = m_report.volumeBytes;
-    {
-      std::lock_guard guard(s.builder.lock);
-      // The last finished volume, if it is of this grid.
-      if (s.builder.ready) {
-        s.builder.ready = false;
-        if (s.builder.resultGeneration == s.generation) {
-          m_volume = std::move(s.builder.result);
-          bytes = s.builder.resultBytes;
-        }
-        s.builder.result.reset();
-      }
-      // The newest readback to the builder, if it is free.
-      if (newest && !s.builder.queued && !s.builder.busy) {
-        auto &job = s.builder.job;
-        (records ? job.records : job.bricks).assign(newest->data, newest->data + newest->count);
-        job.target = {};
-        if (records) {
-          // Its buffer; those of the steps before it, done too, are free.
-          while (!s.written.empty() && !job.target.id) {
-            if (uint32_t(s.written.front().id) == newest->data[2])
-              job.target = std::move(s.written.front());
-            s.written.pop_front();
+    const auto collect = [&] {
+      const NvFlowUint64 completed = s.contextInterface.getLastGlobalFrameCompleted(s.context);
+      const NvFlowGridRenderDataBrickReadback *newest = nullptr;
+      const auto newer = [&](const NvFlowGridRenderDataBrickReadback *list, NvFlowUint64 count) {
+        for (NvFlowUint64 i = 0; i < count; ++i)
+          if (list[i].globalFrameCompleted <= completed && list[i].globalFrameCompleted > s.decoded &&
+              list[i].globalFrameCompleted >= s.shownFrom && list[i].data &&
+              (!newest || list[i].globalFrameCompleted > newest->globalFrameCompleted))
+            newest = &list[i];
+      };
+      newer(render.bricks.records, render.bricks.recordCount);
+      const bool records = newest != nullptr;
+      if (!records)
+        newer(render.bricks.readbacks, render.bricks.readbackCount);
+      if (newest && newest->count)
+        s.bricks = std::max(newest->data[0], s.bricks - s.bricks / 64);
+      {
+        std::lock_guard guard(s.builder.lock);
+        // The last finished volume, if it is of this grid.
+        if (s.builder.ready) {
+          s.builder.ready = false;
+          if (s.builder.resultGeneration == s.generation) {
+            m_volume = std::move(s.builder.result);
+            bytes = s.builder.resultBytes;
           }
+          s.builder.result.reset();
         }
-        job.cellSize = layer.densityCellSize / unitsPerWorld;
-        auto &limits = job.limits;
-        limits = {};
-        limits.maxBoxes = settings.maxBoxes;
-        limits.temperatureContrast = settings.temperatureContrast;
-        limits.emission = settings.emission;
-        limits.metersPerUnit = frame.metersPerUnit;
-        job.generation = s.generation;
-        s.builder.queued = !records || job.target.id; // (else its buffer is gone)
-        s.decoded = newest->globalFrameCompleted;
-        if (s.builder.queued)
-          s.builder.wake.notify_one();
+        // The newest readback to the builder, if it is free.
+        if (newest && !s.builder.queued && !s.builder.busy) {
+          auto &job = s.builder.job;
+          (records ? job.records : job.bricks).assign(newest->data, newest->data + newest->count);
+          job.target = {};
+          if (records) {
+            // Its buffer; those of the steps before it, done too, are free.
+            while (!s.written.empty() && !job.target.id) {
+              if (uint32_t(s.written.front().id) == newest->data[2])
+                job.target = std::move(s.written.front());
+              s.written.pop_front();
+            }
+          }
+          job.cellSize = layer.densityCellSize / unitsPerWorld;
+          auto &limits = job.limits;
+          limits = {};
+          limits.maxBoxes = settings.maxBoxes;
+          limits.temperatureContrast = settings.temperatureContrast;
+          limits.emission = settings.emission;
+          limits.metersPerUnit = frame.metersPerUnit;
+          job.generation = s.generation;
+          s.builder.queued = !records || job.target.id; // (else its buffer is gone)
+          s.decoded = newest->globalFrameCompleted;
+          if (s.builder.queued)
+            s.builder.wake.notify_one();
+        }
       }
-    }
+    };
+    collect();
     const auto beforeFlush = std::chrono::steady_clock::now();
     NvFlowUint64 flushed = 0;
     s.device->flush(s.queue, &flushed, nullptr, nullptr);
     s.flushed = flushed;
+    // Nothing to be seen yet of what burns: a blast's first volume is not left
+    // for the next step to find, which showed it three frames late. This is
+    // beside the frame (runtime/physics.cpp StepThread).
+    // (A few steps at most: a source may never show at all.)
+    s.unseen = m_volume ? 0 : s.unseen + 1;
+    const bool starting = s.unseen && s.unseen <= 6 &&
+                          (!frame.sources.empty() || std::any_of(frame.explosions.begin(), frame.explosions.end(),
+                                                                 [](const scene::Explosion &e) { return e.emitting; }));
+    if (starting && s.device->waitForFrame) {
+      s.device->waitForFrame(s.queue, flushed);
+      collect();
+    }
     if (s.catchUp > 0 && (s.catchUp -= steps) <= 0)
       s.shownFrom = flushed;
     if (profile && (s.version <= 3 || s.version % 60 == 0)) {

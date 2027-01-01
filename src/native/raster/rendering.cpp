@@ -323,13 +323,26 @@ namespace remix {
       }
       const bool tested = silhouette && silhouette->depthTest && draw.camera == REMIXAPI_CAMERA_TYPE_WORLD;
       // A sprite overlay (raster/sprite.cpp): a blended draw that is not masked.
-      const bool sprite = !silhouette && draw.spriteFlags && draw.blend.enabled && !draw.maskGroup && !draw.cutGroup &&
-                          !draw.ui && g.sprite.layout && g.sprite.vertex && g.sprite.fragment && !g.sprite.failed;
+      // One that smoke can hide takes those stages too (smokeMode).
+      const uint32_t smoke = silhouette ? 0u : smokeMode(draw, tracing && !forward);
+      bool sprite = !silhouette && (draw.spriteFlags || smoke) && draw.blend.enabled && !draw.maskGroup &&
+                    !draw.cutGroup && !draw.ui && g.sprite.layout && g.sprite.vertex && g.sprite.fragment &&
+                    !g.sprite.failed;
       // A gradient-mapped material, a portal rim or a wound cut
       // (raster/infected.cpp); a masked or sprite draw is drawn plainly.
       const bool infected = !silhouette && slot < 0 && !sprite && (draw.wound || mat.gradient || mat.portalRim) &&
                             !draw.ui && g.infected.layout && g.infected.vertex && g.infected.fragment &&
                             !g.infected.failed;
+      if (sprite && !draw.spriteFlags) {
+        // Drawn plainly, over the smoke, until that variant has compiled.
+        try {
+          g.pipeline(*state, false, true);
+        } catch (VkResult result) {
+          if (result != VK_NOT_READY)
+            throw;
+          sprite = false;
+        }
+      }
       try {
         out.pipeline = silhouette ? silhouette->pipelines[tested] : g.pipeline(*state, slot >= 0, sprite, infected);
       } catch (VkResult result) {
@@ -445,7 +458,7 @@ namespace remix {
       out.push.state[3] = uint32_t(draw.ignoreAlpha) |
                           (g.encodeOutput && !(g.skyPass && draw.camera == REMIXAPI_CAMERA_TYPE_SKY) ? 2u : 0u) |
                           (g.textures.at(draw.material->texture.get()).srgb ? 4u : 0u) |
-                          (slot >= 0 && outside ? 16u : 0u) | spriteFlags << 5;
+                          (slot >= 0 && outside ? 16u : 0u) | spriteFlags << 5 | (sprite ? smoke << 16 : 0u);
       out.push.factor[0] = linear(float((b.factor >> 16) & 255) / 255);
       out.push.factor[1] = linear(float((b.factor >> 8) & 255) / 255);
       out.push.factor[2] = linear(float(b.factor & 255) / 255);

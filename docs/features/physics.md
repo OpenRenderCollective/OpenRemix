@@ -46,13 +46,19 @@ Each Present, before the frame's snapshot (`runtime/physics.cpp`):
    bytes a cell (smoke, temperature, and the sun's and the sky's transmittance
    through the smoke), into a buffer the renderer shares with Flow
    (`runtime/flow_targets.cpp`). Only a record of 64 bytes a brick is read
-   back, typically two frames later. A worker thread
+   back, typically two frames later (while nothing of a new blast is seen yet
+   the step's thread waits for it: the next frame has it). A worker thread
    (`physics/flow_volume.cpp`) groups the bricks into at most eight boxes, each
    with a map to its bricks, and sums a glow for each. Where memory cannot be
    shared, or with `sharedMemory` 0, the bricks are read back whole.
 5. The boxes go into the frame (`Frame.flowBoxes`, a device-local per-slot
    buffer of maps, uploaded when the volume changes); a sphere light per glow, or
    a flash at an explosion before its first volume, joins the frame's lights.
+
+Raster overlays (light beams, glows, sprites) are drawn over the finished
+frame. The camera fog pass leaves each pixel's share hidden by smoke and that
+smoke's depth, and a blended overlay of the world fades by it where it lies
+behind (`raster/shaders/raster.frag` `smokeKept`; Vulkan only).
 
 The path tracer marches camera rays through the boxes in the camera fog pass
 (`pathtrace/shaders/flow_volume.glsl`), a cell a step and over empty bricks at
