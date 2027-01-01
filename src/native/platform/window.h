@@ -90,7 +90,9 @@ namespace remix {
     void setMenuShortcut(remixapi_Key key, uint32_t modifiers);
     // The next key pressed, with the modifiers held, becomes the shortcut
     // (takeCapturedMenuShortcut); Escape keeps the current one.
-    void captureMenuShortcut() { m_capturingMenu = true, m_capturingScene = m_capturingScreenshot = false; }
+    void captureMenuShortcut() {
+      m_capturingMenu = true, m_capturingScene = m_capturingScreenshot = m_capturingHud = false;
+    }
     void cancelMenuShortcutCapture() { m_capturingMenu = false; }
     bool capturingMenuShortcut() const { return m_capturingMenu && !m_capturingScene; }
     bool takeCapturedMenuShortcut(remixapi_Key &key, uint32_t &modifiers);
@@ -99,18 +101,32 @@ namespace remix {
     // The USD scene capture shortcut (usd/capture.h), kept like the panel's:
     // set (no key: none), taken from the next key pressed, and its presses.
     void setSceneCaptureShortcut(remixapi_Key key, uint32_t modifiers);
-    void captureSceneCaptureShortcut() { m_capturingMenu = m_capturingScene = true, m_capturingScreenshot = false; }
+    void captureSceneCaptureShortcut() {
+      m_capturingMenu = m_capturingScene = true, m_capturingScreenshot = m_capturingHud = false;
+    }
     bool capturingSceneCaptureShortcut() const { return m_capturingMenu && m_capturingScene; }
     bool takeCapturedSceneCaptureShortcut(remixapi_Key &key, uint32_t &modifiers);
     bool takeSceneCapturePress() { return std::exchange(m_scenePresses, 0) != 0; }
     // The screenshot shortcut, kept from ImGui and the host the same way; its
     // presses are counted (takeScreenshotPresses).
     void setScreenshotShortcut(remixapi_Key key, uint32_t modifiers);
-    void captureScreenshotShortcut() { m_capturingScreenshot = true, m_capturingMenu = m_capturingScene = false; }
+    void captureScreenshotShortcut() {
+      m_capturingScreenshot = true, m_capturingMenu = m_capturingScene = m_capturingHud = false;
+    }
     void cancelScreenshotShortcutCapture() { m_capturingScreenshot = false; }
     bool capturingScreenshotShortcut() const { return m_capturingScreenshot; }
     bool takeCapturedScreenshotShortcut(remixapi_Key &key, uint32_t &modifiers);
     uint32_t takeScreenshotPresses() { return std::exchange(m_screenshotPresses, 0u); }
+    // The performance overlay's shortcut (ui/hud.h), kept the same way.
+    void setHudShortcut(remixapi_Key key, uint32_t modifiers);
+    void captureHudShortcut() {
+      m_capturingHud = true, m_capturingMenu = m_capturingScene = m_capturingScreenshot = false;
+    }
+    void cancelHudShortcutCapture() { m_capturingHud = false; }
+    bool capturingHudShortcut() const { return m_capturingHud; }
+    bool takeCapturedHudShortcut(remixapi_Key &key, uint32_t &modifiers);
+    // Whether it was pressed an odd number of times since the last call.
+    bool takeHudToggle() { return (std::exchange(m_hudPresses, 0u) & 1) != 0; }
     static std::string shortcutName(remixapi_Key key, uint32_t modifiers);
     void requestClose() { m_closeRequested = true; }
 
@@ -206,6 +222,10 @@ namespace remix {
 #endif
     bool m_capturingScreenshot = false, m_screenshotCaptured = false;
     uint32_t m_screenshotPresses = 0;
+    // The overlay's; no key until setHudShortcut.
+    SDL_Scancode m_hudScancode = SDL_SCANCODE_UNKNOWN;
+    uint32_t m_hudModifiers = 0, m_hudPresses = 0;
+    bool m_capturingHud = false, m_hudCaptured = false;
     mutable std::string m_lastError;
   };
 

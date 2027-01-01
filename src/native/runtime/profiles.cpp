@@ -141,6 +141,10 @@ namespace remix::config {
     return false;
   }
 
+  namespace {
+    constexpr const char *hudCorners[] = {"top-left", "top-right", "bottom-left", "bottom-right"};
+  }
+
   void Profiles::startup(const std::filesystem::path &directory) {
     *this = Profiles{};
     m_directory = directory;
@@ -169,6 +173,19 @@ namespace remix::config {
           const auto end = value.data() + value.size();
           if (std::from_chars(value.data() + 1, end, color, 16).ptr == end)
             (key == "panel.background" ? m_panel.background : m_panel.accent) = color;
+        } else if (key == "panel.hud") {
+          m_panel.hud = value == "on" ? HudShown::On : value == "off" ? HudShown::Off : HudShown::Automatic;
+        } else if (key == "panel.hudItems") {
+          if (value != "auto" && value.size() <= 200)
+            m_panel.hudItems = value;
+        } else if (key == "panel.hudSize") {
+          float size = 0;
+          if (parseFloat(value, size) && std::isfinite(size))
+            m_panel.hudSize = std::clamp(size, .5f, 3.f);
+        } else if (key == "panel.hudCorner") {
+          for (uint32_t i = 0; i < std::size(hudCorners); ++i)
+            if (value == hudCorners[i])
+              m_panel.hudCorner = i;
         } else if (key == "panel.tab") {
           int tab = 0;
           const auto end = value.data() + value.size();
@@ -178,7 +195,7 @@ namespace remix::config {
           tabLayout = value;
         else if (key == "panel.menuKey" || key == "panel.menuModifiers" || key == "panel.sceneCaptureKey" ||
                  key == "panel.sceneCaptureModifiers" || key == "panel.screenshotKey" ||
-                 key == "panel.screenshotModifiers") {
+                 key == "panel.screenshotModifiers" || key == "panel.hudKey" || key == "panel.hudModifiers") {
           uint32_t number = 0;
           const auto end = value.data() + value.size();
           if (std::from_chars(value.data(), end, number).ptr != end)
@@ -197,6 +214,10 @@ namespace remix::config {
             m_panel.screenshotKey = number;
           else if (key == "panel.screenshotModifiers" && number <= 15)
             m_panel.screenshotModifiers = number;
+          else if (key == "panel.hudKey" && validKey)
+            m_panel.hudKey = number;
+          else if (key == "panel.hudModifiers" && number <= 15)
+            m_panel.hudModifiers = number;
         }
       }
       // State written before the tabs were regrouped (no panel.tabs): Rendering, Lighting, Sky,
@@ -430,7 +451,15 @@ namespace remix::config {
         "\npanel.sceneCaptureKey = " + std::to_string(m_panel.sceneCaptureKey) +
         "\npanel.sceneCaptureModifiers = " + std::to_string(m_panel.sceneCaptureModifiers) +
         "\npanel.screenshotKey = " + std::to_string(m_panel.screenshotKey) +
-        "\npanel.screenshotModifiers = " + std::to_string(m_panel.screenshotModifiers) + "\n";
+        "\npanel.screenshotModifiers = " + std::to_string(m_panel.screenshotModifiers) + "\npanel.hud = " +
+        (m_panel.hud == HudShown::On    ? "on"
+         : m_panel.hud == HudShown::Off ? "off"
+                                        : "auto") +
+        "\npanel.hudItems = " + (m_panel.hudItems.empty() ? "auto" : m_panel.hudItems) +
+        "\npanel.hudSize = " + std::to_string(m_panel.hudSize) +
+        "\npanel.hudCorner = " + hudCorners[m_panel.hudCorner & 3] +
+        "\npanel.hudKey = " + std::to_string(m_panel.hudKey) +
+        "\npanel.hudModifiers = " + std::to_string(m_panel.hudModifiers) + "\n";
     if (!atomicWrite(m_directory / "state.conf", text, true, error)) {
       if (!m_message.empty())
         m_message += '\n';

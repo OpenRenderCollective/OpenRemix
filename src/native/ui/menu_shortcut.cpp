@@ -63,4 +63,24 @@ namespace remix::ui {
         RemixSdlWindow::shortcutName(static_cast<remixapi_Key>(panel.screenshotKey), panel.screenshotModifiers);
     return window.takeScreenshotPresses() != 0;
   }
+
+  bool hudShortcut(RemixSdlWindow &window, config::Profiles &profiles, ProfileUi &ui, bool panelOpen) {
+    auto panel = profiles.panel();
+    remixapi_Key key{};
+    uint32_t modifiers = 0;
+    if (window.takeCapturedHudShortcut(key, modifiers)) {
+      panel.hudKey = key;
+      panel.hudModifiers = modifiers;
+      profiles.savePanel(panel);
+    }
+    if (ui.captureHudShortcut && panelOpen)
+      window.captureHudShortcut();
+    else if (!panelOpen)
+      window.cancelHudShortcutCapture();
+    ui.captureHudShortcut = false;
+    window.setHudShortcut(static_cast<remixapi_Key>(panel.hudKey), panel.hudModifiers);
+    ui.capturingHudShortcut = window.capturingHudShortcut();
+    ui.hudShortcut = RemixSdlWindow::shortcutName(static_cast<remixapi_Key>(panel.hudKey), panel.hudModifiers);
+    return window.takeHudToggle();
+  }
 } // namespace remix::ui

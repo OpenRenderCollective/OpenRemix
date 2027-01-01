@@ -10,6 +10,7 @@ runtime_sources = files(
   'frame_snapshot.cpp',
   'hdr_output.cpp',
   'host_passes.cpp',
+  'hud.cpp',
   'particles.cpp',
   'presentation.cpp',
   'raster_sky.cpp',
