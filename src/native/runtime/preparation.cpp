@@ -12,7 +12,7 @@ namespace remix::pipeline {
     if (value != State::Complete)
       throw std::runtime_error("Preparation cancelled or incomplete");
   }
-  PreparationQueue::PreparationQueue(unsigned count) {
+  PreparationQueue::PreparationQueue(unsigned count) : backgroundLimit(std::max(1u, count / 2)) {
     workers.reserve(std::max(count, 1u));
     workers.emplace_back([this] { run(true); });
     for (unsigned i = 1; i < count; ++i)
@@ -181,8 +181,7 @@ namespace remix::pipeline {
         // Keep half the workers free from Background work, so a compile wanted
         // now (scene variants, frame-1 passes) never waits behind prewarms.
         auto takeBackground = [&] {
-          const auto limit = std::max<size_t>(1, workers.size() / 2);
-          return !background.empty() && active.size() - foregroundActive < limit &&
+          return !background.empty() && active.size() - foregroundActive < backgroundLimit &&
                  (!primary || std::none_of(
                                   pending.begin(), pending.end(),
                                   [](const Ticket &queued) { return queued->state == State::Queued; }));

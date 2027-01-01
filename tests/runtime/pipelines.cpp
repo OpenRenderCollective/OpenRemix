@@ -183,8 +183,8 @@ int main(int argc, char **argv) {
             PreparationQueue::Kind::Background));
       for (int i = 0; i < 12; ++i) {
         ++unfinished;
-        jobs.push_back(queue.request("wanted-" + std::to_string(i), [&] { --unfinished; },
-                                     PreparationQueue::Kind::Parallel));
+        jobs.push_back(
+            queue.request("wanted-" + std::to_string(i), [&] { --unfinished; }, PreparationQueue::Kind::Parallel));
         if (i % 4 == 3) {
           jobs.push_back(queue.request("serial-" + std::to_string(i), [&] { early = early || unfinished != 0; }));
           await(jobs.back());

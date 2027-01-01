@@ -78,6 +78,7 @@ namespace remix::pipeline {
     unsigned foregroundActive = 0; // of `active`, the Serial and Parallel jobs
     std::unordered_map<std::string, Ticket> jobs;
     bool stopping = false;
+    const unsigned backgroundLimit; // (not asked of `workers`, which still grows when the first run)
     std::vector<std::thread> workers;
     static thread_local PreparationQueue *current;
     // Jobs executing on this thread, innermost last (inline dependencies nest).
