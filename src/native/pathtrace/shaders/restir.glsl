@@ -59,7 +59,7 @@ vec3 restirContribution(Hit hit,LightEmitter light,vec2 uv,out vec3 specular,out
   float attenuation=emitterFalloff(light,centre2)*clearanceFade(light,centre2);
   vec3 scale=emitterRadiance(light,-w)*(cosS*cosX*attenuation/(3.14159265359*d2))*frame.localScale.x;
   vec3 physical=materialResponse(hit,w,specular);
-  if(light.radiance.w!=0&&pathEmissiveSpecular(hit)){physical-=specular;specular=vec3(0);} // a triangle: paths find it
+  if(pathFindsLight(light,hit)){physical-=specular;specular=vec3(0);}
   physical*=scale;
   specular*=scale;
   // Sphere lights are not geometry; triangle emitters are, so stop short of them.
