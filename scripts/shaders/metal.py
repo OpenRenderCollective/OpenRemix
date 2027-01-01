@@ -34,8 +34,10 @@ STAGES = {
     # HDR10 output (runtime/hdr_output.cpp): the PQ encode and the UI brightness scale.
     'hdr10': ('upscale', 'hdr10'), 'hdrUi': ('upscale', 'hdrUi'),
     'compositeVert': ('pathtrace', 'vert'), 'compositeFrag': ('pathtrace', 'frag'),
-    'gbufferVert': ('pathtrace', 'gbufferVert'), 'gbufferFrag': ('pathtrace', 'gbufferFrag'),
-    'depthFrag': ('pathtrace', 'depthFrag'),
+    # (No displacement in Metal's G-buffer: its functions are loaded without constants.)
+    'gbufferVert': ('pathtrace', 'gbufferVert'),
+    'gbufferFrag': ('pathtrace', 'gbufferFrag', ['-DRELIEF_LEFT_OUT=1']),
+    'depthFrag': ('pathtrace', 'depthFrag', ['-DRELIEF_LEFT_OUT=1']),
     'trace': ('pathtrace', 'comp'), 'transparency': ('pathtrace', 'transparency', INLINE_FOG),
     'singleTransparency': ('pathtrace', 'singleTransparency', INLINE_FOG),
     'postMeter': ('postfx', 'meter'), 'postResolve': ('postfx', 'resolve'),

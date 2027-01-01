@@ -1586,12 +1586,16 @@ namespace remix {
       int quality = int(displacementQuality(d));
       constexpr int qualityCount = int(std::size(displacementQualities));
       if (ui::Combo("Quality", &quality,
-                    quality == qualityCount ? "High\0Medium\0Low\0Custom\0" : "High\0Medium\0Low\0") &&
+                    quality == qualityCount ? "High\0Medium\0Low\0Max\0Custom\0" : "High\0Medium\0Low\0Max\0") &&
           quality < qualityCount)
         applyDisplacementQuality(d, uint32_t(quality));
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("How many steps the relief may take per pixel. Lower is faster and softer at\n"
-                          "steep angles. Custom: the step counts below were changed by hand.");
+                          "steep angles.\n"
+                          "Max: relief across corners, softer shadows, rounder edges and\n"
+                          "clearer steep sides, all at once. Parts of it change the look on purpose.\n"
+                          "Choosing High, Medium or Low turns all of that off again, silhouette tracing too.\n"
+                          "Custom: something below was changed by hand.");
       ui::SliderFloat("Depth", &d.displacementFactor, 0.f, 4.f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Multiplies every material's relief depth (1: as authored).");
@@ -1606,9 +1610,9 @@ namespace remix {
       ui::Checkbox("Relief in reflections and bounced light (slow)", &d.enableIndirectHit);
       ui::Checkbox("Trace relief silhouettes on static meshes", &d.shell.enable);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Deep relief follows static meshes around their corners and changes their\n"
-                          "outline, so edges show the bumps instead of a flat cut. Uses some memory per\n"
-                          "mesh. Moving and animated meshes keep the simple relief.");
+        ImGui::SetTooltip("Deep relief follows static meshes around their corners and stays in place as\n"
+                          "you move. Uses some memory per mesh. Moving and animated meshes keep the\n"
+                          "simple relief.");
       if (d.shell.enable) {
         const auto &shell = scene::shell::status;
         const uint32_t surfaces = shell.surfaces.load(std::memory_order_relaxed);
@@ -1626,6 +1630,60 @@ namespace remix {
           ImGui::TextDisabled("%u of %u displaced surfaces ready%s, %.1f MB in use.", ready, surfaces,
                               overBudget ? " (memory limit reached)" : "",
                               double(shell.bytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0));
+      }
+      ui::SliderFloat("Softer relief shadows (degrees)", &d.shadowSoftness, 0.f, 15.f, "%.1f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Blurs the edges of the shadows bumps cast on their own surface, as if the light\n"
+                          "were this much larger. For the look: 0 is true to the light.");
+      bool walls = d.wallProjection != 0;
+      if (ui::Checkbox("Surface detail on steep sides", &walls))
+        d.wallProjection = walls ? 3u : 0u;
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Steep sides of bumps get fine detail of their own instead of a stretched smear.\n"
+                          "Only their shading; colours stay stretched. Not in reflections.");
+      if (ui::Panel shapes{"Height map changes"}) {
+        // Each change makes every height map again: taken when the mouse lets go.
+        static DisplacementOptions::ConeMap held;
+        static bool holding = false;
+        if (!holding)
+          held = d.coneMap;
+        ImGui::TextWrapped("These change the shape of the relief itself, for the look. All height maps are made "
+                           "again after a change; until then they show unchanged.");
+        ImGui::BeginDisabled(!d.coneMap.enable);
+        holding |= ui::Checkbox("Turn steep edges into slopes", &held.softenSteepEdges);
+        ImGui::BeginDisabled(!held.softenSteepEdges);
+        holding |= ui::SliderFloat("Steepest slope (degrees)", &held.softenMaxAngle, 1.f, 89.f, "%.0f");
+        holding |= ui::SliderFloat("Keep edges lower than", &held.softenMinHeight, 0.f, 1.f, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("As a part of the full depth: 0.1 keeps edges up to a tenth of it sharp.");
+        holding |= ui::SliderFloat("Slope shape", &held.softenCurve, .25f, 4.f, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("1: straight. Below 1: steep at the top and flat at the foot. Above 1: round at\n"
+                            "the top and steep at the foot.");
+        holding |= ui::SliderFloat("Take the slope from the top", &held.softenCut, 0.f, 1.f, "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("0: the slope fills the ground beside the edge. 1: it is cut from the top.");
+        ImGui::EndDisabled();
+        holding |= ui::Checkbox("Even out grooves on steep sides", &held.smoothWallFaces);
+        ImGui::BeginDisabled(!held.smoothWallFaces);
+        holding |= ui::SliderFloat("Sides steeper than (degrees)", &held.smoothWallAngle, 1.f, 89.f, "%.0f");
+        int reach = int(held.smoothWallRadius);
+        if (ui::SliderInt("Reach along the side (texels)", &reach, 1, 32)) {
+          held.smoothWallRadius = uint32_t(reach);
+          holding = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!d.worldUnitDepth());
+        holding |= ui::DragFloat("Usual texture size (world units, 0: the reference)", &held.worldUnitsPerUv, 1.f, 0.f,
+                                 1e7f, "%.0f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("How large textures are usually drawn. Slopes are measured at this size.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (holding && !ImGui::IsAnyItemActive()) {
+          d.coneMap = held;
+          holding = false;
+        }
       }
       if (const auto progress = m_raster.reliefMaps().progress(); progress.maps)
         ImGui::TextDisabled("Cone maps: %u of %u finished%s", progress.full, progress.maps,
@@ -1649,6 +1707,11 @@ namespace remix {
         ImGui::BeginDisabled(!d.enableStepLod);
         ui::SliderFloat("Detail scale", &d.stepLodScale, 0.f, 4.f, "%.2f");
         ImGui::EndDisabled();
+        ui::SliderFloat("Fade out below (pixels of relief)", &d.distanceFadeStartPixels, 0.f, 16.f, "%.1f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Far surfaces turn flat as their relief shrinks from this size to the next one.\n"
+                            "Faster, with an error of up to this many pixels. Off unless above the next one.");
+        ui::SliderFloat("Flat below (pixels of relief)", &d.distanceFadeEndPixels, 0.f, 16.f, "%.1f");
         ui::Checkbox("Follow the curve of smooth meshes", &d.enableCurvatureCorrection);
         ImGui::BeginDisabled(!d.enableCurvatureCorrection);
         ui::SliderFloat("Curve strength", &d.curvatureScale, 0.f, 4.f, "%.2f");
@@ -1699,6 +1762,39 @@ namespace remix {
           d.shell.maxSteps = uint32_t(shellBudgets[0]);
         if (ui::SliderInt("Triangles a silhouette ray may cross", &shellBudgets[1], 1, 255))
           d.shell.maxPrisms = uint32_t(shellBudgets[1]);
+        int grazing = int(d.shell.grazingMaxSteps);
+        if (ui::SliderInt("Steps for views along a surface", &grazing, 0, 512))
+          d.shell.grazingMaxSteps = uint32_t(grazing);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Such views need the most steps. 0, or no more than the steps per pixel: no\n"
+                            "extra steps.");
+        ImGui::BeginDisabled(d.shell.grazingMaxSteps <= d.shell.maxSteps);
+        ui::SliderFloat("Along a surface: below (degrees)", &d.shell.grazingAngle, 0.f, 89.f, "%.0f");
+        ImGui::EndDisabled();
+        ui::SliderFloat("Simple relief below (pixels deep)", &d.shell.minDepthPixels, 0.f, 64.f, "%.1f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Relief that covers fewer pixels than this uses the simple relief, which is faster.");
+        ui::SliderFloat("Simple relief where it looks the same (pixels off)", &d.shell.flatSkipMaxErrorPixels, 0.f, 8.f,
+                        "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Faster: the simple relief is used where it lies within this many pixels of the\n"
+                            "exact one. 0: never.");
+        ImGui::BeginDisabled(!(d.shell.flatSkipMaxErrorPixels > 0));
+        ui::Checkbox("There, lean the relief as on the mesh", &d.shell.flatSkipShellFrame);
+        ui::Checkbox("There, keep shadows across corners", &d.shell.flatSkipShadows);
+        ImGui::EndDisabled();
+        ui::SliderFloat("Simple relief where the texture stretches (times)", &d.shell.distortionLimit, 0.f, 4.f,
+                        "%.2f");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Small curved parts squeeze or stretch deep relief. Past this factor the simple\n"
+                            "relief is used there. 1 or less: never.");
+        ImGui::BeginDisabled(!(d.shell.distortionLimit > 1));
+        ui::SliderFloat("But not for views below (degrees)", &d.shell.distortionKeepAngle, 0.f, 89.f, "%.0f");
+        ImGui::EndDisabled();
+        ui::Checkbox("Depth by each surface's own texture size", &d.shell.followWorldUnitDepth);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Off: relief is equally deep everywhere. On: \"Depth matches the texture's size\"\n"
+                            "decides, and without it the depth jumps where the texture's size changes.");
         ui::Checkbox("Prevent folds at sharp corners", &d.shell.foldGuard);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Makes the relief shallower where it would turn inside out at sharp corners.");

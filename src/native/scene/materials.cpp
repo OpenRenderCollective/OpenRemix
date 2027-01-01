@@ -145,7 +145,7 @@ namespace remix {
       }
       // What the backends sample: a derived height + cone field, or nothing
       // while displacement is off (scene/relief_maps.h).
-      const auto field = m_relief.field(material->heightTexture);
+      const auto field = m_relief.field(material->heightTexture, material->displaceIn, material->displaceOut);
       material->reliefField = field.texture;
       material->reliefCones = field.cones;
       if (const auto *remap = static_cast<const remixapi_MaterialPbrRemapEXT *>(
@@ -774,7 +774,7 @@ namespace remix {
     for (auto &[hash, material] : m_materials) {
       if (!material->heightTexture)
         continue;
-      const auto field = m_relief.field(material->heightTexture);
+      const auto field = m_relief.field(material->heightTexture, material->displaceIn, material->displaceOut);
       if (field.texture == material->reliefField && field.cones == material->reliefCones)
         continue;
       auto fresh = std::make_shared<Material>(*material);

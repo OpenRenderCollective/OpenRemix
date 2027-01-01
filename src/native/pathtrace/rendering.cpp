@@ -219,15 +219,18 @@ namespace remix {
     decalMaterialsActive = flags.decal;
     subsurfaceActive = flags.subsurface && options.subsurface;
     const bool displacementActive = flags.displacement && options.displacement.on();
-    // Without paint or subsurface scattering in the scene, the lighting
-    // stages compile those out (selectLightingPipeline): prewarmed on a change.
-    // With software ray queries the full stages stay: a lean variant compiles
-    // for as long as the full one there (minutes) and traces no faster.
-    if (const uint32_t lean = software ? 0u
-                                       : (decalMaterialsActive ? 0u : uint32_t(variantNoPaint)) |
-                                             (subsurfaceActive ? 0u : uint32_t(variantNoSubsurface)) |
-                                             (displacementActive ? 0u : uint32_t(variantNoDisplacement));
-        lean != leanLighting) {
+    // Without paint, subsurface scattering or displacement in the scene, the
+    // lighting stages compile those out (selectLightingPipeline): prewarmed
+    // on a change. With software ray queries only the displacement settings
+    // count (leanFor): a lean variant compiles for as long as the full one
+    // there (minutes) and traces no faster.
+    uint32_t lean = software ? (options.displacement.on() ? 0u : uint32_t(variantNoDisplacement))
+                             : (decalMaterialsActive ? 0u : uint32_t(variantNoPaint)) |
+                                   (subsurfaceActive ? 0u : uint32_t(variantNoSubsurface)) |
+                                   (displacementActive ? 0u : uint32_t(variantNoDisplacement));
+    // Its parts for the look follow their settings alone, and go with it.
+    lean |= lean & variantNoDisplacement ? uint32_t(variantNoRelief) : reliefSettingsOff;
+    if (lean != leanLighting) {
       leanLighting = lean;
       prewarmPending = true;
       if (std::getenv("REMIX_LEAN_DIAGNOSTICS"))
@@ -1010,8 +1013,8 @@ namespace remix {
       frame.pathConfig[3] |= 0x10000u; // reflection-only instances cast shadows (scene.glsl shadowMask)
     // SCCR displacement (relief.glsl). Off, or without a displaced material
     // in the scene, every word stays zero. With shell tracing on, layer 1
-    // takes world-unit depth and a zero plane at the top of the field, as the
-    // shell's prisms do.
+    // takes world-unit depth (unless followWorldUnitDepth) and a zero plane
+    // at the top of the field, as the shell's prisms do.
     if (const auto &d = options.displacement; displacementActive) {
       const bool shell = d.shellActive();
       frame.reliefConfig[0] = 1u | (d.enableDepthOffset ? 2u : 0u) | (d.enableStableFrame ? 4u : 0u) |
@@ -1024,6 +1027,23 @@ namespace remix {
       // registry seen here may be a frame copy without the maps.
       if (shell && (d.coneMap.quality == 1 || d.coneMap.rayStepsPerCandidate == 0))
         frame.reliefConfig[0] |= 256u;
+      const auto sine = [](float degrees) { return std::sin(std::clamp(degrees, 0.f, 89.f) * .01745329252f); };
+      if (shell) {
+        const float flatSkip = std::clamp(d.shell.flatSkipMaxErrorPixels, 0.f, 64.f);
+        frame.reliefConfig[0] |= (flatSkip > 0 && d.shell.flatSkipShadows ? 4096u : 0u) |
+                                 (flatSkip > 0 && d.shell.flatSkipShellFrame ? 8192u : 0u) |
+                                 (d.shell.followWorldUnitDepth ? 16384u : 0u);
+        frame.reliefShell[1] = float(d.shell.grazingMaxSteps);
+        frame.reliefTrim[0] = std::max(d.shell.minDepthPixels, 0.f);
+        frame.reliefTrim[1] = flatSkip;
+        frame.reliefTrim[2] = d.shell.distortionLimit > 1 ? std::min(d.shell.distortionLimit, 100.f) : 0.f;
+        frame.reliefTrim[3] = sine(d.shell.distortionKeepAngle);
+        frame.reliefSoft[3] = sine(d.shell.grazingAngle);
+      }
+      frame.reliefConfig[0] |= d.wallProjection ? 32768u : 0u;
+      frame.reliefSoft[0] = std::tan(std::clamp(d.shadowSoftness, 0.f, 45.f) * .01745329252f);
+      frame.reliefSoft[1] = std::max(d.distanceFadeStartPixels, 0.f);
+      frame.reliefSoft[2] = std::max(d.distanceFadeEndPixels, 0.f);
       frame.reliefConfig[1] = std::min(d.coneSteps, 255u) | std::min(d.binarySteps, 255u) << 8 |
                               std::min(d.coneShadowSteps, 255u) << 16 | std::min(d.indirectShadowSteps, 255u) << 24;
       frame.reliefConfig[2] = std::clamp(d.maxIterations, 1u, 0xffffu) | std::min(d.shell.maxSteps, 0xffffu) << 16;
@@ -1031,7 +1051,7 @@ namespace remix {
       frame.reliefDepth[0] = d.displacementFactor * d.displacementInFactor;
       frame.reliefDepth[1] = d.displacementFactor * d.displacementOutFactor;
       frame.reliefDepth[2] = d.referenceWorldUnitsPerUv;
-      frame.reliefDepth[3] = d.enableWorldUnitDepth || shell ? d.maxWorldUnitDepthScale : 1.f;
+      frame.reliefDepth[3] = d.worldUnitDepth() ? d.maxWorldUnitDepthScale : 1.f;
       frame.reliefParams[0] = d.enableStepLod ? d.stepLodScale : 0.f;
       frame.reliefParams[1] = d.enableCurvatureCorrection ? d.curvatureScale : 0.f;
       frame.reliefParams[2] = shell ? 1.f : d.zeroPlane;

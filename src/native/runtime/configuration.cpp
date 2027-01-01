@@ -170,6 +170,17 @@ namespace remix {
       relief.diskCache = d.coneMap.enableDiskCache;
       relief.cacheDirectory = utf8Path(d.coneMap.cachePath);
       relief.cacheMaxBytes = uint64_t(d.coneMap.cacheMaxMB) << 20;
+      const float depth = d.editDepthScale();
+      relief.edges = {.soften = d.coneMap.softenSteepEdges,
+                      .maxAngle = d.coneMap.softenMaxAngle,
+                      .minHeight = d.coneMap.softenMinHeight,
+                      .curve = d.coneMap.softenCurve,
+                      .cut = d.coneMap.softenCut,
+                      .smooth = d.coneMap.smoothWallFaces,
+                      .smoothAngle = d.coneMap.smoothWallAngle,
+                      .smoothRadius = d.coneMap.smoothWallRadius,
+                      .inScale = depth * d.displacementInFactor,
+                      .outScale = depth * d.displacementOutFactor};
       m_raster.setReliefSettings(relief);
       m_raster.serviceRelief();
     }

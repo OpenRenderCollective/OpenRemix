@@ -6,6 +6,13 @@ SCCR displacement (Silhouette Curvature-Corrected Cone Relief): the cone map
 kernel, the relief march, its self-shadows and the shell data, adapted from
 Remix Plus (RemixProjGroup/dxvk-remix) at commit 8086a7a1528.
 
+Copyright (c) 2026 TommyCreo21 (Remix Plus pull request 100)
+
+Its update, adapted from Remix Plus at commit 6c07677fd38: the exit distance,
+grazing steps, the flat skip, the distortion limit, the hand-off by depth and
+the shell's own depth choice; soft self-shadows, the distance fade and the wall
+projection; the height map edits; and the Max quality level.
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
