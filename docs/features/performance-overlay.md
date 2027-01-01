@@ -14,16 +14,16 @@ Vulkan builds only. The Metal backend has no overlay.
 
 | Name | What it shows | Standard |
 | --- | --- | --- |
-| `device` | the graphics card, its driver, and Vulkan's version | |
-| `resolution` | the size rendered and the size shown, the upscaler, the renderer | |
+| `device` | the graphics card, its driver, and Vulkan's version | yes |
+| `resolution` | the size rendered and the size shown, the upscaler, the renderer | yes |
 | `fps` | the last second's frame rate and average frame time; the time 95 % and 99 % of the frames stayed under | yes |
 | `frametimes` | the last 240 frames, a bar each, with a line at 16.7 ms; bars above it are orange | yes |
 | `gpu` | how long the card worked on a frame, and the share of the time it had work | yes |
 | `cpu` | how long a frame took in the game, and how long OpenRemix took to prepare, record and submit it | yes |
 | `limit` | the slowest part of the last frames | yes |
 | `memory` | the card's memory the game uses, and what the driver allows it; colored from 90 % | yes |
-| `scene` | the game's meshes, the objects and surfaces traced (or draws), the lights | |
-| `textures` | how many are loaded | |
+| `scene` | the game's meshes, the objects and surfaces traced (or draws), the lights | yes |
+| `textures` | how many are loaded | yes |
 | `compiler` | shaders done, of those asked for | |
 | `passes` | the ten slowest parts of the newest measured frame on the card | |
 

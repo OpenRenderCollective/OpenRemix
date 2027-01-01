@@ -7,9 +7,9 @@
 namespace remix::ui {
   namespace {
     constexpr HudItemInfo items[] = {
-        {"device", "Graphics card and driver", "Their names, as the driver gives them, and the graphics API.", false},
+        {"device", "Graphics card and driver", "Their names, as the driver gives them, and the graphics API.", true},
         {"resolution", "Resolution and upscaler",
-         "The size rendered, the size shown, and what turns one into the other.", false},
+         "The size rendered, the size shown, and what turns one into the other.", true},
         {"fps", "Frame rate and frame times",
          "The last second's frame rate and average frame time, and the times that 95 % and 99 % of\n"
          "the last frames stayed under (up to ten seconds of them).",
@@ -20,8 +20,8 @@ namespace remix::ui {
          "How long a frame took in the game, and how long OpenRemix took to prepare and submit it.", true},
         {"limit", "What limits the frame rate", "The slowest part of the last frames.", true},
         {"memory", "Graphics card's memory", "What the game uses of it, and what the driver lets it use.", true},
-        {"scene", "Meshes, objects and lights", "What is in the scene now.", false},
-        {"textures", "Textures", "How many are loaded.", false},
+        {"scene", "Meshes, objects and lights", "What is in the scene now.", true},
+        {"textures", "Textures", "How many are loaded.", true},
         {"compiler", "Shaders being compiled", "How many are done, and how many were asked for.", false},
         {"passes", "Slowest parts on the graphics card",
          "The ten that took longest in the newest measured frame. Needs the GPU pass timers.", false},
