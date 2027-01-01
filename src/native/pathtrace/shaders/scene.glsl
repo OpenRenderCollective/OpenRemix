@@ -324,6 +324,15 @@ float cloudShadow(vec3 p) {
   float b=textureLod(textures[nonuniformEXT(index)],vec2((u+lower+1)/slices,box.y),0).r;
   return mix(a,b,clamp(slice-lower,0,1));
 }
+// The distant light as a disc in the sky, for what reflects or passes the sky
+// without light sampling (mirrors, smooth glass): the NUMOS environment leaves
+// its sun to that light, and a dome's light comes on top of the dome, as in
+// every highlight of it. direction: unit; p: where it is seen from (clouds).
+vec3 sunDisc(vec3 direction,vec3 p) {
+  float radius=max(frame.sun.x,.008);
+  if(!any(greaterThan(frame.lightRadiance.rgb,vec3(0)))||dot(direction,-frame.lightDirection.xyz)<=cos(radius))return vec3(0);
+  return frame.lightRadiance.rgb*(cloudShadow(p)/(3.14159265*radius*radius));
+}
 // Perceptual roughness and metalness; albedo is the linear material colour.
 // A roughness (map 0) or metallic (1) texel's value (frame_tables.h
 // materialFields: remixapi_MaterialPbrRemapEXT).

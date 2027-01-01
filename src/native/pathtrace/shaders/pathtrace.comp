@@ -4586,14 +4586,8 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
 }
 // Secondary sky evaluation for translucent PSR reflections (environment dome,
 // plus analytic sun disc when no glossy analytic sun glint handles it).
-vec3 psrSecondarySky(vec3 dir,bool includeSun) {
-  vec3 sky=environmentRadiance(dir);
-  if(includeSun&&frame.skyRadiance.w==0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
-    float sunRadius=max(frame.sun.x,.008);
-    if(dot(dir,-frame.lightDirection.xyz)>cos(sunRadius))
-      sky+=frame.lightRadiance.rgb/(3.14159265*sunRadius*sunRadius);
-  }
-  return sky;
+vec3 psrSecondarySky(vec3 dir,vec3 p,bool includeSun) {
+  return environmentRadiance(dir)+(includeSun?sunDisc(dir,p):vec3(0));
 }
 // Lean secondary surface shading for translucent PSR (shallow water fog,
 // diffuse glass coat, intermediate blended sheets, and SHARC fallback): zero
@@ -4923,7 +4917,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
 
     if(phase==1u) {
       // Phase 1: secondary reflection trace (PSRR, up to 4 layers).
-      if(hit.t>=1e30){secondaryRadiance+=secAtten*psrSecondarySky(qDir,!secAnalyticSun);hasSecondary=true;break;}
+      if(hit.t>=1e30){secondaryRadiance+=secAtten*psrSecondarySky(qDir,qOrigin,!secAnalyticSun);hasSecondary=true;break;}
       if(additiveLayer(hit)){secondaryRadiance+=secAtten*hit.emission;hasSecondary=true;qOrigin=offsetRay(hit.p,-hit.ng);if(++secSteps>=4u)break;continue;}
       if(hit.blended) {
         if(hit.sheetIndex!=0u) {
@@ -7207,7 +7201,8 @@ void main() {
     Screen screen=loadScreen(pixel);
     if(mirror.replaced) {
       vec3 skyDir=mirror.planar?mirrorVector(mirror,direction):mirror.n;
-      vec3 env=environmentRadiance(skyDir);
+      // (With the sun: the surface's own highlight of it went with the surface.)
+      vec3 env=environmentRadiance(skyDir)+sunDisc(skyDir,origin);
       if(!mirror.planar&&dot(skyDir,direction)>.999) {
         if(frame.skyRadiance.w==0)env=imageLoad(rawSky,pixel).rgb;
         else {
