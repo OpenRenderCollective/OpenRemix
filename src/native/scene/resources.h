@@ -5,6 +5,7 @@
 #include <remix/remix_reflection_ext.h>
 #include "scene/light_visibility.h"
 #include "scene/retained.h"
+#include "scene/linked_texture.h"
 #include "scene/temporal.h"
 #include "scene/material_overrides.h"
 #include "scene/relief_maps.h"
@@ -136,6 +137,13 @@ namespace remix {
     // Stores pixels prepared outside the API mutex (see scene::compressTexture).
     void createTexture(const remixapi_TextureInfo &info, scene::Pixels &&pixels, remixapi_TextureHandle &handle);
     // remixapi_UpdateTextureEXT: rewrites a region of a dynamic texture.
+    // Textures whose texels are only on the card (runtime/texture_link.h).
+    // average: as the texels are stored, for what reads textures on the processor.
+    void createLinkedTexture(const remixapi_LinkedTextureInfoEXT &info, const scene::LinkFormat &format,
+                             const float average[4], std::shared_ptr<scene::LinkedImage> image,
+                             remixapi_TextureHandle &handle);
+    std::shared_ptr<scene::Texture> linkedTexture(remixapi_TextureHandle handle) const; // or null
+    void updateLinkedTexture(scene::Texture &texture, const float average[4]);
     void updateTexture(remixapi_TextureHandle handle, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                        remixapi_Format format, const void *pixels, uint32_t rowPitch);
     void destroyTexture(remixapi_TextureHandle handle);

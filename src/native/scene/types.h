@@ -158,6 +158,7 @@ namespace remix {
         return *this;
       }
     };
+    struct LinkedImage; // raster/linked_image.h
     struct Texture {
       Pixels pixels;
       std::shared_ptr<TextureUpdates> updates; // Set for updatable textures only.
@@ -166,6 +167,12 @@ namespace remix {
       // its lock guards the texels. Its fingerprint is its identity, not its
       // contents; CPU consumers of the texels follow the rules in the header.
       bool dynamic = false;
+      // remixapi_CreateLinkedTextureEXT: the texels are in this image on the
+      // card and nowhere else (remix_texture_link_ext.h). `dynamic` is set too;
+      // `pixels` holds only the size, the format's traits and the host's
+      // average colour as a one-texel preview. linkedFormat: remixapi_Format.
+      std::shared_ptr<LinkedImage> linked;
+      uint32_t linkedFormat = 0;
       // Keep CPU mips/hdrMips after GPU upload (height maps read asynchronously by relief_maps).
       CopyableAtomic<bool> pinCpuPixels{false};
       mutable std::weak_ptr<Texture> linear;

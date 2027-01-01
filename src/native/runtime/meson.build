@@ -17,6 +17,7 @@ runtime_sources = files(
   'jxr_writer.cpp',
   'screenshot.cpp',
   'swapchain.cpp',
+  'texture_link.cpp',
   'ui_status.cpp',
   'xr_eyes.cpp',
   'xr_frame.cpp',

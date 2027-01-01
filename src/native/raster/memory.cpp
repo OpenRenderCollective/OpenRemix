@@ -113,7 +113,7 @@ namespace remix {
   void RasterRenderer::Gpu::recycle(std::unique_ptr<Image> image) {
     // Called after the image's last-use fence. Only large images are worth
     // keeping; a few suffice for a per-frame overlay in flight.
-    if (!image || image->bytes < 1024 * 1024)
+    if (!image || image->keep || image->bytes < 1024 * 1024)
       return;
     reusableImages.push_back(std::move(image));
     if (reusableImages.size() > 4)

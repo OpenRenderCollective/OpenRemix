@@ -53,6 +53,9 @@ test('Material PBR overrides, persistence and viewport picking', material_overri
 opacity_test = executable('remix-opacity-test', 'opacity.cpp',
   include_directories : test_includes, link_with : scene_library, cpp_args : test_cpp_args)
 test('Opaque traversal atlas coverage and snapshot ownership', opacity_test)
+linked_texture_test = executable('remix-linked-texture-test', 'linked_texture.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Linked textures: formats, copies and what the scene knows of them', linked_texture_test)
 micromap_test = executable('remix-micromap-test', 'micromap.cpp',
   include_directories : test_includes, link_with : scene_library, cpp_args : test_cpp_args)
 test('Opacity micromap order, nesting and soundness', micromap_test)

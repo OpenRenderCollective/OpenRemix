@@ -1,4 +1,5 @@
 #include "raster/gpu.h"
+#include "raster/linked_image.h"
 #include "runtime/pipelines.h"
 #include "scene/images.h"
 #include <remix/remix_native_ext.h>
@@ -157,6 +158,10 @@ namespace remix {
     if (updates.revision == value.revision)
       return;
     value.revision = updates.revision;
+    if (source.linked) { // its copy was sent to the card with the call
+      ++dynamicTextureUploads;
+      return;
+    }
     const uint32_t x0 = updates.dirty[0], y0 = updates.dirty[1], x1 = updates.dirty[2], y1 = updates.dirty[3];
     std::fill_n(updates.dirty, 4, 0u);
     const auto &p = source.pixels;
@@ -274,6 +279,19 @@ namespace remix {
                                                                       VkCommandBuffer command) {
     CounterTicks time{textureCounters.gpuCreateTicks};
     textureCounters.gpuTexturesCreated.fetch_add(1, std::memory_order_relaxed);
+    if (const auto &linked = source->linked) {
+      auto image = std::make_unique<Image>();
+      image->device = device;
+      image->format = linked->format;
+      image->levels = source->pixels.levels();
+      image->bytes = linked->bytes;
+      image->width = source->pixels.width;
+      image->height = source->pixels.height;
+      image->keep = linked;
+      TextureGpu value{source, std::move(image), linked->view};
+      value.srgb = source->pixels.srgb;
+      return textures.emplace(source.get(), std::move(value)).first->second;
+    }
     struct Staged {
       const uint64_t &bytes, before = bytes;
       ~Staged() { textureCounters.gpuCreateBytes.fetch_add(bytes - before, std::memory_order_relaxed); }

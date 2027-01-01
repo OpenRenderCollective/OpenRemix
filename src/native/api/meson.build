@@ -14,6 +14,7 @@ api_sources = files(
   'retained.cpp',
   'sky.cpp',
   'state.cpp',
+  'texture_link.cpp',
   'ui.cpp',
   'usd.cpp',
   'xr.cpp',

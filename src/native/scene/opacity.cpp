@@ -73,7 +73,8 @@ namespace remix::scene {
     auto next = std::make_shared<TextureEntries>();
     next->owner = texture;
     next->width = p.width;
-    if (texture->dynamic) {
+    // (A linked texture its host calls opaque stays so: below.)
+    if (texture->dynamic && !(texture->linked && !p.hasAlpha)) {
       next->dynamic = true;
       cache = std::move(next);
       return cache;

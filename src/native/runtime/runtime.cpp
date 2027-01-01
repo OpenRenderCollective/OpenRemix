@@ -57,6 +57,8 @@ namespace remix {
     forward::probes::capture_cache::sharedPersistence().stop();
 #endif
     if (m_device && !m_deviceLost) {
+      if (m_textureLinks)
+        m_textureLinks->finish();
       vkDeviceWaitIdle(m_device);
     }
     m_latencySleeper.shutdown(); // before the device and the swapchain it sleeps on go
@@ -207,6 +209,8 @@ namespace remix {
     m_asyncCaller = m_previousAsyncCaller = m_asyncRender = {};
     m_renderedMemory = {};
     if (m_device && !m_deviceLost) {
+      if (m_textureLinks)
+        m_textureLinks->finish();
       vkDeviceWaitIdle(m_device);
     }
     m_latencySleeper.shutdown(); // before the device and the swapchain it sleeps on go
@@ -327,6 +331,7 @@ namespace remix {
     m_failedPostKey.clear();
     m_ngx.reset();
     m_raster.shutdownGpu();
+    m_textureLinks.reset();
     m_hostPasses.destroy();
     m_particles.reset();
     m_particleFrame = {};
