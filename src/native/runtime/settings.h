@@ -120,6 +120,9 @@ namespace remix::config {
     // them, updated only where they change, instead of rebuilding their
     // frame tables every frame. Output-identical.
     bool persistentStatic = true;
+    // Disk space for mods kept ready to load (usd/mod_cache.h): those unused the
+    // longest go first. 0 keeps none.
+    uint32_t modCacheMaxMB = 16384;
     // The raster backend leaves out scene instances the camera's cluster of
     // the host's visibility partition cannot see
     // (NativeResources::setRetainedVisibilityCull).

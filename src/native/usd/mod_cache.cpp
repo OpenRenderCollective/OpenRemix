@@ -6,18 +6,29 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 namespace remix::usd {
   namespace {
     // Bump when what a mod's load makes of the same USD changes, or how it is
     // stored: a file from an older build is used as long as this is the same.
-    constexpr uint32_t format = 3;
+    constexpr uint32_t format = 4;
+    // The oldest format still read. 3: each mesh with its alphaState in full.
+    constexpr uint32_t oldestFormat = 3;
     constexpr uint32_t magic = 0x434d524f; // "ORMC"
     constexpr uint32_t endMagic = 0x444e4543;
     // Keep this much of a disk free: a cache is never worth filling one.
@@ -65,11 +76,8 @@ namespace remix::usd {
     // made every new one load each mod from its USD again (minutes, for a large
     // one under a running game). A change to what is stored, or to how a mod is
     // read into it, raises `format`.
-    Json identity(double meters, uint32_t axis) {
-      Json key = {{"format", format},
-                  {"vertex", sizeof(scene::Vertex)},
-                  {"meters", meters},
-                  {"axis", axis}};
+    Json identity(double meters, uint32_t axis, uint32_t version = format) {
+      Json key = {{"format", version}, {"vertex", sizeof(scene::Vertex)}, {"meters", meters}, {"axis", axis}};
       if (const auto reader = scene::textureReaderKey())
         key["textureReader"] = reader;
       return key;
@@ -110,6 +118,7 @@ namespace remix::usd {
     // are the same are held once, as a mod's million instances have a handful.
     void readMeshes(CborReader in, PreparedMeshes &meshes) {
       std::unordered_map<std::string_view, std::shared_ptr<const Json>> states;
+      std::vector<std::shared_ptr<const Json>> order; // as they first appeared
       const uint64_t count = in.array();
       // (No more than the file can hold: its count is not proven yet.)
       meshes.meshes.reserve(size_t(std::min<uint64_t>(count, 1u << 24)));
@@ -129,13 +138,15 @@ namespace remix::usd {
                 value = in.real();
           } else if (name == "doubleSided")
             mesh.doubleSided = in.boolean();
+          else if (name == "alphaState" && in.atNumber())
+            mesh.alphaState = order.at(size_t(in.number()));
           else if (name == "alphaState") {
             const auto *begin = in.position();
             in.skip();
             const auto *end = in.position();
             auto &state = states[{reinterpret_cast<const char *>(begin), size_t(end - begin)}];
             if (!state)
-              state = std::make_shared<const Json>(Json::from_cbor(begin, end));
+              order.push_back(state = std::make_shared<const Json>(Json::from_cbor(begin, end)));
             mesh.alphaState = state;
           } else if (name == "bones")
             mesh.bones = uint32_t(in.number());
@@ -161,9 +172,113 @@ namespace remix::usd {
       }
     }
     template <class T> uint64_t arrayBytes(const std::vector<T> &values) { return values.size() * sizeof(T); }
+    uint64_t geometryBytes(const scene::Surface &surface) {
+      return arrayBytes(surface.vertices) + arrayBytes(surface.indices) + arrayBytes(surface.weights) +
+             arrayBytes(surface.bones);
+    }
+    template <class T> bool sameArray(const std::vector<T> &a, const std::vector<T> &b) {
+      return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), size_t(arrayBytes(a))) == 0);
+    }
+    bool sameGeometry(const scene::Surface &a, const scene::Surface &b) {
+      return sameArray(a.indices, b.indices) && sameArray(a.vertices, b.vertices) && sameArray(a.weights, b.weights) &&
+             sameArray(a.bones, b.bones);
+    }
+
+    // Says that a file is being read or written, for as long as it lives. On
+    // Windows the open file itself says so: it cannot be removed.
+    class InUse {
+    public:
+#ifdef _WIN32
+      explicit InUse(const std::filesystem::path &) {}
+#else
+      explicit InUse(const std::filesystem::path &file) : m_file(::open(file.c_str(), O_RDONLY | O_CLOEXEC)) {
+        if (m_file >= 0)
+          ::flock(m_file, LOCK_SH);
+      }
+      ~InUse() {
+        if (m_file >= 0)
+          ::close(m_file);
+      }
+      InUse(const InUse &) = delete;
+      InUse &operator=(const InUse &) = delete;
+
+    private:
+      int m_file;
+#endif
+    };
+    // Removes the file unless it is in use, or was used since `lastUse` was read.
+    bool removeUnused(const std::filesystem::path &file, std::filesystem::file_time_type lastUse) {
+      std::error_code error;
+#ifndef _WIN32
+      const int held = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+      if (held < 0)
+        return false;
+      const bool free = ::flock(held, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK;
+#else
+      const bool free = true;
+#endif
+      const bool removed = free && std::filesystem::last_write_time(file, error) == lastUse && !error &&
+                           std::filesystem::remove(file, error) && !error;
+#ifndef _WIN32
+      ::close(held);
+#endif
+      return removed;
+    }
+
+    enum class Condition { Whole, Older, Newer, Damaged, Unreadable };
+    // Reads the header and looks whether the file was written whole.
+    Condition examine(std::ifstream &in, Header &header) {
+      in.seekg(0, std::ios::end);
+      if (!in)
+        return Condition::Unreadable;
+      const uint64_t length = uint64_t(in.tellg());
+      if (length < sizeof(header) + sizeof(endMagic))
+        return Condition::Damaged;
+      in.seekg(0);
+      if (!in.read(reinterpret_cast<char *>(&header), sizeof(header)))
+        return Condition::Unreadable;
+      if (header.magic != magic)
+        return Condition::Damaged;
+      if (header.format < oldestFormat)
+        return Condition::Older;
+      if (header.format > format)
+        return Condition::Newer;
+      const uint64_t body = length - sizeof(header) - sizeof(endMagic);
+      if (header.tables > body || header.blob != body - header.tables)
+        return Condition::Damaged;
+      // The last thing written: a file ending in it was written whole.
+      uint32_t end = 0;
+      in.seekg(std::streamoff(length - sizeof(end)));
+      if (!in.read(reinterpret_cast<char *>(&end), sizeof(end)))
+        return Condition::Unreadable;
+      return end == endMagic ? Condition::Whole : Condition::Damaged;
+    }
+    std::string gigabytes(uint64_t bytes) {
+      char text[32];
+      std::snprintf(text, sizeof(text), "%.2f GB", double(bytes) / 1e9);
+      return text;
+    }
+    std::string files(size_t count) { return std::to_string(count) + (count == 1 ? " file" : " files"); }
+    // A name no other write has, in this program or another.
+    std::filesystem::path temporaryName(const std::filesystem::path &file) {
+      static std::atomic<uint32_t> count{0};
+#ifdef _WIN32
+      const auto process = uint64_t(GetCurrentProcessId());
+#else
+      const auto process = uint64_t(::getpid());
+#endif
+      // (Two games in Proton prefixes of their own can have the same process number.)
+      const auto moment = uint64_t(std::chrono::system_clock::now().time_since_epoch().count());
+      auto name = file;
+      name += "." + std::to_string(process) + "-" + std::to_string(moment) + "-" + std::to_string(count++) + ".tmp";
+      return name;
+    }
+    // A write adds to its file all the time: one untouched for this long was left
+    // by a crash.
+    constexpr auto abandoned = std::chrono::minutes(10);
   } // namespace
 
-  std::filesystem::path modCacheFile(const std::string &modPath) {
+  std::filesystem::path modCacheFolder() {
     const char *setting = std::getenv("OPENREMIX_USD_CACHE");
     if (setting && std::strcmp(setting, "0") == 0)
       return {};
@@ -172,10 +287,17 @@ namespace remix::usd {
     const char *directory = std::getenv("REMIX_CONFIG_DIR");
     const auto config =
         directory && *directory ? utf8Path(directory) : (error ? std::filesystem::path(".") : working) / "openremix";
+    return config / "cache" / "usd";
+  }
+
+  std::filesystem::path modCacheFile(const std::string &modPath) {
+    const auto folder = modCacheFolder();
+    if (folder.empty())
+      return {};
     auto name = scene::hashBytes(modPath.data(), modPath.size());
     if (const auto content = rootContent(utf8Path(modPath)))
       name = scene::hashBytes(&*content, sizeof(*content), name);
-    return config / "cache" / "usd" / (std::to_string(name) + ".bin");
+    return folder / (std::to_string(name) + ".bin");
   }
 
   std::optional<ModFiles> modFiles(const std::set<std::string> &dependencies,
@@ -204,21 +326,10 @@ namespace remix::usd {
     if (file.empty())
       return std::nullopt;
     try {
-      std::ifstream in(file, std::ios::binary | std::ios::ate);
-      if (!in)
-        return std::nullopt;
-      const uint64_t length = uint64_t(in.tellg());
+      const InUse reading(file);
+      std::ifstream in(file, std::ios::binary);
       Header header{};
-      if (length < sizeof(header) + sizeof(endMagic))
-        return std::nullopt;
-      in.seekg(0);
-      if (!in.read(reinterpret_cast<char *>(&header), sizeof(header)) || header.magic != magic ||
-          header.format != format || length != sizeof(header) + header.tables + header.blob + sizeof(endMagic))
-        return std::nullopt;
-      // The last thing written: a file ending in it was written whole.
-      uint32_t end = 0;
-      in.seekg(std::streamoff(length - sizeof(end)));
-      if (!in.read(reinterpret_cast<char *>(&end), sizeof(end)) || end != endMagic)
+      if (!in || examine(in, header) != Condition::Whole)
         return std::nullopt;
       std::vector<uint8_t> bytes(static_cast<size_t>(header.tables));
       in.seekg(sizeof(header));
@@ -240,7 +351,7 @@ namespace remix::usd {
       }
       if (!meshes)
         return std::nullopt;
-      if (tables.at("identity") != identity(meters, axis))
+      if (tables.at("identity") != identity(meters, axis, header.format))
         return std::nullopt;
       CachedMod mod;
       for (const auto &entry : tables.at("stamps")) {
@@ -249,6 +360,10 @@ namespace remix::usd {
           return std::nullopt;
         mod.snapshot.dependencies.insert(path);
       }
+      // Used now, before the long part: no other game picks it as the one unused
+      // the longest meanwhile. (Where it may not be written, it just looks older.)
+      std::error_code error;
+      std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now(), error);
       mod.snapshot.scene = std::move(tables.at("scene"));
       const uint64_t blobStart = sizeof(header) + header.tables;
       struct Job {
@@ -359,7 +474,6 @@ namespace remix::usd {
     to.text("bytes");
     to.number(meshes.bytes);
     write.file = file;
-    uint64_t offset = 0;
     to.text("parts");
     to.array(meshes.parts.size());
     for (const auto &[key, part] : meshes.parts) {
@@ -373,25 +487,34 @@ namespace remix::usd {
         to.map(8);
         to.text("material");
         to.text(part.second[i]);
-        const std::pair<const char *, uint64_t> counts[] = {
-            {"vertices", surface->vertices.size()},      {"indices", surface->indices.size()},
-            {"weights", surface->weights.size()},        {"bones", surface->bones.size()},
-            {"bonesPerVertex", surface->bonesPerVertex}, {"offset", offset}};
+        const std::pair<const char *, uint64_t> counts[] = {{"vertices", surface->vertices.size()},
+                                                            {"indices", surface->indices.size()},
+                                                            {"weights", surface->weights.size()},
+                                                            {"bones", surface->bones.size()},
+                                                            {"bonesPerVertex", surface->bonesPerVertex}};
         for (const auto &[name, count] : counts) {
           to.text(name);
           to.number(count);
         }
+        // Eight bytes, which writeModCache fills in.
+        to.text("offset");
+        write.tables.push_back(0x1b);
+        write.offsets.push_back(write.tables.size());
+        write.tables.insert(write.tables.end(), 8, 0);
         to.text("center");
         to.array(3);
         for (const float value : surface->center)
           to.real(value);
-        offset += arrayBytes(surface->vertices) + arrayBytes(surface->indices) + arrayBytes(surface->weights) +
-                  arrayBytes(surface->bones);
+        write.bytes += geometryBytes(*surface);
         write.surfaces.push_back(surface);
       }
     }
     to.text("meshes");
     to.array(meshes.meshes.size());
+    // Each state in full where it first appears, then its number: a million
+    // instances have a handful, and it was most of what the file says of each.
+    std::unordered_map<const Json *, uint64_t> known;
+    std::unordered_map<std::string, uint64_t> states;
     for (const auto &mesh : meshes.meshes) {
       to.map(6);
       to.text("id");
@@ -404,7 +527,18 @@ namespace remix::usd {
       to.text("doubleSided");
       to.boolean(mesh.doubleSided);
       to.text("alphaState");
-      to.json(*mesh.alphaState);
+      if (const auto it = known.find(mesh.alphaState.get()); it != known.end())
+        to.number(it->second);
+      else {
+        std::vector<uint8_t> bytes;
+        Cbor{bytes}.json(*mesh.alphaState);
+        const auto [state, added] = states.emplace(std::string(bytes.begin(), bytes.end()), states.size());
+        known.emplace(mesh.alphaState.get(), state->second);
+        if (added)
+          write.tables.insert(write.tables.end(), bytes.begin(), bytes.end());
+        else
+          to.number(state->second);
+      }
       to.text("bones");
       to.number(mesh.bones);
       to.text("parts");
@@ -415,30 +549,64 @@ namespace remix::usd {
         to.number(part.flags);
       }
     }
-    write.bytes = offset;
     return write;
   }
 
-  void writeModCache(ModCacheWrite write, const std::atomic<bool> &cancel) {
-    auto temporary = write.file;
-    temporary += ".tmp";
+  std::string writeModCache(ModCacheWrite write, const std::atomic<bool> &cancel, const std::atomic<uint64_t> &limit) {
+    // Surfaces that are the same go in once: a mod's trees under every mesh they
+    // replace, each with a material of its own, were half of one file. Here,
+    // where no load waits for the comparison.
+    std::vector<const scene::Surface *> once;
+    uint64_t blob = 0;
+    {
+      std::unordered_multimap<uint64_t, std::pair<const scene::Surface *, uint64_t>> seen;
+      for (size_t i = 0; i < write.surfaces.size() && !cancel; ++i) {
+        const auto &surface = *write.surfaces[i];
+        // A few vertices tell most apart; the rest is compared.
+        const uint64_t counts[] = {surface.vertices.size(), surface.indices.size(), surface.weights.size(),
+                                   surface.bones.size()};
+        const auto key = scene::hashBytes(surface.vertices.data(),
+                                          std::min<size_t>(surface.vertices.size(), 16) * sizeof(scene::Vertex),
+                                          scene::hashBytes(counts, sizeof(counts)));
+        uint64_t offset = blob;
+        const auto [from, to] = seen.equal_range(key);
+        const auto same = std::find_if(from, to, [&](const auto &s) { return sameGeometry(*s.second.first, surface); });
+        if (same != to)
+          offset = same->second.second;
+        else {
+          seen.emplace(key, std::pair{&surface, offset});
+          once.push_back(&surface);
+          blob += geometryBytes(surface);
+        }
+        for (int byte = 0; byte < 8; ++byte)
+          write.tables[write.offsets[i] + byte] = uint8_t(offset >> (56 - 8 * byte));
+      }
+    }
+    if (cancel)
+      return {};
+    const uint64_t size = sizeof(Header) + write.tables.size() + blob + sizeof(endMagic);
+    if (size > limit)
+      return limit ? "a prepared mod of " + gigabytes(size) + " is not kept: over the limit of " + gigabytes(limit)
+                   : std::string();
+    const auto temporary = temporaryName(write.file);
     std::error_code error;
     try {
       std::filesystem::create_directories(write.file.parent_path(), error);
       const auto space = std::filesystem::space(write.file.parent_path(), error);
-      if (error || space.available < write.bytes + write.tables.size() + spareDisk)
-        return;
+      if (error || space.available < size + spareDisk)
+        return {};
       bool good = false;
       {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        const Header header{magic, format, write.tables.size(), write.bytes};
+        const InUse writing(temporary);
+        const Header header{magic, format, write.tables.size(), blob};
         out.write(reinterpret_cast<const char *>(&header), sizeof(header));
         out.write(reinterpret_cast<const char *>(write.tables.data()), std::streamsize(write.tables.size()));
         const auto put = [&](const auto &values) {
           if (!values.empty())
             out.write(reinterpret_cast<const char *>(values.data()), std::streamsize(arrayBytes(values)));
         };
-        for (const auto &surface : write.surfaces) {
+        for (const auto *surface : once) {
           if (cancel)
             break;
           put(surface->vertices);
@@ -452,10 +620,93 @@ namespace remix::usd {
       }
       if (good)
         std::filesystem::rename(temporary, write.file, error);
-      if (!good || error)
+      if (!good || error) {
         std::filesystem::remove(temporary, error);
+        return {};
+      }
+      // Only now that it is in place: a write that fails costs no other file.
+      return trimModCache(write.file.parent_path(), limit, write.file);
     } catch (...) {
       std::filesystem::remove(temporary, error);
     }
+    return {};
+  }
+
+  std::string trimModCache(const std::filesystem::path &folder, uint64_t limit, const std::filesystem::path &keep) {
+    struct File {
+      std::filesystem::path path;
+      std::filesystem::file_time_type lastUse;
+      uint64_t size;
+    };
+    struct Removed {
+      size_t count = 0;
+      uint64_t bytes = 0;
+      void add(const File &file) { ++count, bytes += file.size; }
+    } unused, damaged, older, leftover;
+    std::vector<File> kept;
+    uint64_t total = 0;
+    try {
+      std::error_code error;
+      const auto now = std::filesystem::file_time_type::clock::now();
+      for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+        std::error_code fileError;
+        File file{it->path(), {}, 0};
+        // Only what this cache writes: <number>.bin and <number>.bin.<more>.tmp.
+        const auto name = file.path.filename().string();
+        const auto digits = name.find_first_not_of("0123456789");
+        if (digits == 0 || digits == std::string::npos || !it->is_regular_file(fileError))
+          continue;
+        file.lastUse = std::filesystem::last_write_time(file.path, fileError);
+        if (!fileError)
+          file.size = std::filesystem::file_size(file.path, fileError);
+        if (fileError)
+          continue; // gone meanwhile
+        const std::string_view rest = std::string_view(name).substr(digits);
+        if (rest.starts_with(".bin") && rest.ends_with(".tmp")) {
+          if (now - file.lastUse > abandoned && removeUnused(file.path, file.lastUse))
+            leftover.add(file);
+          continue;
+        }
+        if (rest != ".bin")
+          continue;
+        if (file.path.filename() != keep.filename()) {
+          Header header{};
+          auto condition = Condition::Unreadable;
+          if (std::ifstream in(file.path, std::ios::binary); in)
+            condition = examine(in, header);
+          if ((condition == Condition::Damaged || condition == Condition::Older) &&
+              removeUnused(file.path, file.lastUse)) {
+            (condition == Condition::Older ? older : damaged).add(file);
+            continue;
+          }
+          kept.push_back(file);
+        }
+        total += file.size;
+      }
+    } catch (...) {
+      // (A folder that cannot be gone through: what was seen of it counts.)
+    }
+    std::sort(kept.begin(), kept.end(), [](const File &a, const File &b) { return a.lastUse < b.lastUse; });
+    for (const auto &file : kept) {
+      if (total <= limit)
+        break;
+      if (removeUnused(file.path, file.lastUse)) {
+        unused.add(file);
+        total -= file.size;
+      }
+    }
+    std::string text;
+    const auto say = [&](const Removed &removed, const std::string &why) {
+      if (removed.count)
+        text += (text.empty() ? "removed " : ", ") + files(removed.count) + " with " + gigabytes(removed.bytes) + " (" +
+                why + ")";
+    };
+    say(unused, "unused the longest, over the limit of " + gigabytes(limit));
+    say(damaged, "damaged");
+    say(older, "from an older version");
+    say(leftover, "left by a write that never finished");
+    if (!text.empty())
+      text += "; " + gigabytes(total) + " stay";
+    return text;
   }
 } // namespace remix::usd

@@ -51,8 +51,22 @@ stored of it, must raise `format` in `usd/mod_cache.cpp`, or old files go on bei
 
 It is written in the background, after a reload under a running game too, unless one of the mod's
 files changed in the two seconds before that load began.
-It takes about as much disk as the mod's geometry in memory, and is left out if that would leave under
-10 GiB free. Deleting it is always safe. `OPENREMIX_USD_CACHE=0` turns it off.
+It takes at most about as much disk as the mod's geometry in memory, less where the same surface occurs
+with several materials (stored once), and is left out if that would leave under 10 GiB free. Deleting it
+is always safe. `OPENREMIX_USD_CACHE=0` turns it off.
+
+A mod whose small `mod.usd*` names other layers each time (one per level, say) has a file for each choice.
+`rtx.native.scene.modCacheMaxMB` (default 16384, that is 16 GiB; developer panel: **Disk space for
+prepared mods**) limits what all of them take together; 0 keeps none. When it is passed, the files unused
+the longest are removed. Reading a file sets its time, so the order does not depend on whether the file
+system notes the last access. Removed too:
+
+- files that are damaged, or of a version this one no longer reads
+- what a crash left of a write, once nothing has been added to it for ten minutes
+
+This happens in the background, at the start, after a file is written and when the limit changes. A file
+some program is reading or writing stays, so two games can share the folder. A file that alone is over the
+limit is not written. What was removed, and why, goes to the error output.
 
 ## Streaming
 

@@ -16,6 +16,7 @@ namespace remix::usd {
     uint64_t map() { return expect(5); }
     uint64_t array() { return expect(4); }
     uint64_t number() { return expect(0); }
+    bool atNumber() const { return m_at < m_end && *m_at >> 5 == 0; }
     std::string_view text() {
       const uint64_t size = expect(3);
       const auto *begin = take(size);

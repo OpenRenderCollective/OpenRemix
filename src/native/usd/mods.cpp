@@ -22,6 +22,7 @@
 namespace remix::usd {
   namespace {
     using Clock = std::chrono::steady_clock;
+    std::atomic<uint64_t> cacheLimit{uint64_t(16384) << 20}; // setModCacheLimit
     // One mod as its load left it: never changed, so a later set shares it while
     // its files stay as they are.
     struct Loaded {
@@ -55,7 +56,7 @@ namespace remix::usd {
       uint64_t partsVersion = 0; // of the toggles index applied
       std::string undecodable;   // The first texture left out for not decoding.
       bool fromCache = false;    // Every mod came from its cache file.
-      std::vector<std::future<void>> cacheWrites;
+      std::vector<std::future<std::string>> cacheWrites;
       // Parse failures travel in-band: an exception_ptr crossing threads is
       // destroyed early under mixed MSVC runtimes (Proton's builtin vcruntime).
       std::optional<std::string> error;
@@ -109,8 +110,10 @@ namespace remix::usd {
       uint64_t partsVersion = 0;  // Bumped by the toggles.
       std::deque<Leaving> leaving;
       std::future<void> retiring; // A previous set's memory going, off the Present thread.
-      std::vector<std::future<void>> cacheWrites;
+      std::vector<std::future<std::string>> cacheWrites;
       std::shared_ptr<std::atomic<bool>> cacheCancel = std::make_shared<std::atomic<bool>>(false);
+      std::optional<uint64_t> trimmedTo; // the limit the cache was last trimmed to
+      std::future<std::string> trimming;
       Set active;
       std::set<std::string> failedDependencies;
       std::set<remixapi_LightHandle> overriddenLights;
@@ -387,12 +390,12 @@ namespace remix::usd {
           // Worth a file when it saves a wait. Under a running game too: one that
           // chooses its layers by rewriting mod.usda comes back to each choice.
           // (Files just edited are left out: prepareModCacheWrite's time limit.)
-          if (cacheAlways || Clock::now() - loadStarted >= std::chrono::seconds(2))
+          if (cacheLimit && (cacheAlways || Clock::now() - loadStarted >= std::chrono::seconds(2)))
             if (auto write =
                     prepareModCacheWrite(cacheFile, snapshot, prepared, options.meters, options.axis, fileLoadStarted))
               result.cacheWrites.push_back(
                   std::async(std::launch::async, [write = std::move(*write), cacheCancel]() mutable {
-                    writeModCache(std::move(write), *cacheCancel);
+                    return writeModCache(std::move(write), *cacheCancel, cacheLimit);
                   }));
         }
         auto textures = prepareTextures(snapshot, *progress);
@@ -717,6 +720,13 @@ namespace remix::usd {
   void modBoundary(NativeResources &resources) {
     if (!state.enabled)
       return;
+    // At the start, and when the limit changes. (Writing a file trims too.)
+    if (const auto limit = cacheLimit.load(); state.trimmedTo != limit && !state.trimming.valid()) {
+      state.trimmedTo = limit;
+      if (auto folder = modCacheFolder(); !folder.empty())
+        state.trimming =
+            std::async(std::launch::async, [folder = std::move(folder), limit] { return trimModCache(folder, limit); });
+    }
     state.placedBefore.swap(state.placed);
     state.placed.clear();
     for (size_t i = 0; i < state.submissions.size(); ++i) {
@@ -1023,6 +1033,25 @@ namespace remix::usd {
     return text;
   }
   void setModMemoryPressure(bool pressure) { state.pressure = pressure; }
+  void setModCacheLimit(uint64_t bytes) { cacheLimit = bytes; }
+  std::string takeModCacheNote() {
+    const auto done = [](const auto &work) {
+      return work.valid() && work.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    };
+    try {
+      if (done(state.trimming))
+        return state.trimming.get();
+      for (auto it = state.cacheWrites.begin(); it != state.cacheWrites.end(); ++it)
+        if (done(*it)) {
+          auto write = std::move(*it);
+          state.cacheWrites.erase(it);
+          return write.get();
+        }
+    } catch (...) {
+      // (No memory for its text, say: the cache is only a help.)
+    }
+    return {};
+  }
   ModStatus modStatus() {
     ModStatus status;
     status.active = state.enabled;
