@@ -25,6 +25,16 @@ int main() {
   require(settings.sky.atmosphere.at("rtx.atmosphere.cloudEnabled") == "False", "NUMOS bool normalised");
   require(set(settings, "rtx.atmosphere.sunSize", "warm") == SetResult::Invalid, "invalid NUMOS value");
   require(set(settings, "rtx.atmosphere.noSuchSetting", "1") == SetResult::Unknown, "unknown NUMOS key");
+  // An empty value takes a setting back.
+  require(set(settings, "rtx.atmosphere.moonlightGainStops", "") == SetResult::Success,
+          "taking back what was never set");
+  require(set(settings, "rtx.atmosphere.moonlightGainStops", "2") == SetResult::Success &&
+              settings.sky.atmosphere.contains("rtx.atmosphere.moonlightGainStops"),
+          "NUMOS setting to take back");
+  require(set(settings, "rtx.atmosphere.moonlightGainStops", "") == SetResult::Success &&
+              !settings.sky.atmosphere.contains("rtx.atmosphere.moonlightGainStops"),
+          "NUMOS setting taken back");
+  require(set(settings, "rtx.atmosphere.noSuchSetting", "") == SetResult::Unknown, "unknown NUMOS key taken back");
   require(isAtmosphereKey("rtx.atmosphere.sunSize") && !isAtmosphereKey("rtx.native.sky.enabled"), "key prefix");
 
   // The profile round-trips.

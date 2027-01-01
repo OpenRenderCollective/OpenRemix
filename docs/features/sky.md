@@ -45,7 +45,8 @@ The **Sky** tab shows the common settings with ranges for each, a weather
 preset menu, and every NUMOS setting under **All NUMOS settings** (the tooltip
 of each is NUMOS's description). All of them are `rtx.atmosphere.*` keys,
 NUMOS's own names, saved in the profile and settable with
-`SetConfigVariable`.
+`SetConfigVariable`. An empty value takes a setting back: NUMOS's default holds
+again (for a host whose weather ends).
 
 | Setting | Default | |
 |---|---|---|

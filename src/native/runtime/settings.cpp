@@ -77,18 +77,26 @@ namespace remix::config {
               }};
     }
     // Stores one NUMOS setting in its normalised form; without NUMOS, as given.
+    // An empty value takes the setting back: NUMOS's default holds again.
     SetResult setAtmosphere(std::map<std::string, std::string> &atmosphere, std::string_view key,
                             std::string_view value) {
 #if REMIX_HAS_NUMOS
       const auto *info = numos::findSetting(key);
       if (!info)
         return SetResult::Unknown;
+      if (value.empty()) {
+        atmosphere.erase(std::string(key));
+        return SetResult::Success;
+      }
       numos::Settings scratch;
       if (!numos::setSetting(scratch, key, value))
         return SetResult::Invalid;
       atmosphere[std::string(key)] = numos::formatSetting(scratch, *info);
 #else
-      atmosphere[std::string(key)] = std::string(value);
+      if (value.empty())
+        atmosphere.erase(std::string(key));
+      else
+        atmosphere[std::string(key)] = std::string(value);
 #endif
       return SetResult::Success;
     }
