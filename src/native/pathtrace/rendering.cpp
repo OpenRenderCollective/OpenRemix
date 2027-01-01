@@ -433,11 +433,11 @@ namespace remix {
     };
     trace::TableCosts tableCosts;
     tableCosts.bytes = tableBytes;
-    // A table that no longer fits grows by half again, not to the size asked:
+    // A table that no longer fits grows by a quarter more, not to the size asked:
     // a scene gaining instances one at a time (props, ragdolls, NPCs spawned
     // in play) would otherwise replace both buffers of every slot at each
     // one. The old buffers go to the idle cache, not back to the driver.
-    const size_t tableCapacity = (tableBytes + tableBytes / 2 + 65535) & ~size_t(65535);
+    const size_t tableCapacity = (tableBytes + tableBytes / 4 + 65535) & ~size_t(65535);
     // Changed entries this close to each other are written with what is between.
     constexpr uint32_t rangeGap = 14;
     if (deviceLocalScene) {
@@ -514,7 +514,7 @@ namespace remix {
         // (Room to spare and part of a block, as hostBuffer's.)
         if (table)
           retiredBuffers.push_back(std::move(table));
-        table = buffer(tableBytes + tableBytes / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
+        table = buffer(tableCapacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
       }
       std::vector<trace::Range> ranges;
       const bool partly = !kept && !grown && tables.changedSurfaces(tableVersion, rangeGap, ranges);

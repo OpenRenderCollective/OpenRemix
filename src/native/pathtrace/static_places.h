@@ -88,15 +88,25 @@ namespace remix::trace {
     // Beyond this many surfaces to move for one spot, all are laid out again.
     constexpr size_t widest = 4096;
 
-    // Lays all out; `loose` leaves a free entry for every four used. Returns
-    // the table's size.
+    // The free entries `used` surfaces get beside them: a new stretch of a
+    // world may bring as many surfaces as there are within a few frames. (With
+    // a quarter of `used` the list was full after a sixth more, and all of it
+    // was laid out again several times on the way.)
+    inline size_t room(size_t used) { return used + std::min<size_t>(used, 6000); }
+
+    // Lays all out; `loose` spreads room() through the table. Returns the
+    // table's size.
     inline size_t layOut(std::vector<Place> &places, bool loose) {
       size_t used = 0;
-      for (auto &place : places) {
-        place.surface = uint32_t(used + (loose ? used / 4 : 0));
+      for (const auto &place : places)
         used += place.surfaces;
+      const size_t size = used + (loose ? room(used) : 0);
+      size_t before = 0;
+      for (auto &place : places) {
+        place.surface = uint32_t(uint64_t(before) * size / std::max<size_t>(used, 1));
+        before += place.surfaces;
       }
-      return used + (loose ? used / 4 : 0);
+      return size;
     }
 
     struct Moved {
@@ -106,7 +116,7 @@ namespace remix::trace {
     // Gives those without a place one (unplaced: their indices, ascending),
     // moving others where there is no room between the neighbours. The table
     // may grow at its end. False: too many would move; some places are changed
-    // then, and all need laying out again.
+    // then (named in moved), and all need laying out again. settle() moved then.
     inline bool fit(std::vector<Place> &places, const std::vector<uint32_t> &unplaced, size_t &size,
                     std::vector<Moved> &moved) {
       const size_t count = places.size();
@@ -156,12 +166,89 @@ namespace remix::trace {
           place.surface = at;
         }
       }
-      // (One may have moved twice, for two neighbours: its first place counts.)
+      return true;
+    }
+    // One may have moved several times: its first place counts.
+    inline void settle(std::vector<Moved> &moved) {
       std::stable_sort(moved.begin(), moved.end(), [](const Moved &x, const Moved &y) { return x.index < y.index; });
       moved.erase(
           std::unique(moved.begin(), moved.end(), [](const Moved &x, const Moved &y) { return x.index == y.index; }),
           moved.end());
-      return true;
+    }
+
+    // The free entries, brought back to an even spread a part a frame, before
+    // there are too few: opening goes from the table's (new) end down, closing
+    // from its start up. Between two parts anything may be put in or taken out.
+    struct Sweep {
+      enum class Way : uint8_t { none, open, close };
+      Way way = Way::none;
+      size_t front = 0; // where it has come to: a place or the table's end
+    };
+    // Begins one where it is time to; the table may become longer.
+    inline void begin(Sweep &sweep, size_t &size, size_t used, size_t largest) {
+      const size_t wanted = std::min(used + room(used), largest);
+      if (sweep.way != Sweep::Way::none)
+        return;
+      if (size - used < room(used) / 2 && wanted > size) {
+        size = wanted;
+        sweep = {Sweep::Way::open, size};
+      } else if (size > 2 * wanted + 1024)
+        sweep = {Sweep::Way::close, 0};
+    }
+    // How many surfaces to move this frame: a megabyte and a half to write and
+    // to copy to the card, more while many are coming in, which would else use
+    // up the free entries the sweep has yet to reach.
+    constexpr size_t leastPace = 2048;
+    inline size_t pace(size_t added, size_t least = leastPace) { return std::max(least, added * 3); }
+    // Moves about `budget` surfaces. All have places.
+    inline void advance(Sweep &sweep, std::vector<Place> &places, size_t &size, size_t budget,
+                        std::vector<Moved> &moved) {
+      if (sweep.way == Sweep::Way::none)
+        return;
+      const size_t count = places.size();
+      size_t k = std::lower_bound(places.begin(), places.end(), sweep.front,
+                                  [](const Place &place, size_t front) { return place.surface < front; }) -
+                 places.begin();
+      size_t before = 0; // surfaces up to k
+      for (size_t i = 0; i < k; ++i)
+        before += places[i].surfaces;
+      const auto put = [&](size_t i, size_t at) {
+        auto &place = places[i];
+        if (place.surface == at)
+          return;
+        moved.push_back({uint32_t(i), place.surface});
+        place.surface = uint32_t(at);
+        budget -= std::min<size_t>(budget, place.surfaces);
+      };
+      if (sweep.way == Sweep::Way::open) {
+        // What is left shares the room below the front evenly.
+        const uint64_t room = k < count ? places[k].surface : size, share = before;
+        for (; k && budget; --k) {
+          before -= places[k - 1].surfaces;
+          put(k - 1, std::max<size_t>(uint64_t(before) * room / share, k > 1 ? places[k - 2].end() : 0));
+        }
+        if (k)
+          sweep.front = places[k].surface;
+        else
+          sweep = {};
+      } else {
+        size_t used = before;
+        for (size_t i = k; i < count; ++i)
+          used += places[i].surfaces;
+        const uint64_t wanted = used + room(used);
+        for (; k < count && budget; ++k) {
+          const size_t limit = (k + 1 < count ? places[k + 1].surface : size) - places[k].surfaces;
+          put(k,
+              std::max<size_t>(std::min<size_t>(uint64_t(before) * wanted / used, limit), k ? places[k - 1].end() : 0));
+          before += places[k].surfaces;
+        }
+        if (k < count)
+          sweep.front = places[k].surface;
+        else {
+          size = std::max<size_t>(wanted, count ? places.back().end() : 0);
+          sweep = {};
+        }
+      }
     }
   } // namespace places
 } // namespace remix::trace

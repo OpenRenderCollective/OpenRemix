@@ -233,10 +233,15 @@ in front of the surface table and stay there from frame to frame
 
 - Every instance has a place (`pathtrace/static_places.h`). Places rise in
   trace order, because the shaders walk layers at one distance in the order of
-  their surface numbers. The table has one free entry for every four used,
-  spread through it. A new instance takes free entries between its neighbours;
+  their surface numbers. The table has a free entry for every one used (two in
+  a small one), spread through it: a new stretch of a world brings thousands of
+  surfaces within a few frames. A new instance takes free entries between its neighbours;
   where there are none, the neighbours up to the nearest ones move. One that
   goes leaves its entries free (all zero; no instance points at them).
+- When half of that room is used up, the table becomes longer and the free
+  entries are spread through it again a part a frame (`places::Sweep`), about
+  2048 surfaces or three times what came in. When most surfaces are gone, the
+  table becomes shorter in the same way.
 - Materials keep their texture slots while an instance uses them, and share
   the slots of their maps. A slot without a user is free for the next material
   and shows the default texture until then.
@@ -247,10 +252,9 @@ in front of the surface table and stay there from frame to frame
   sum of one hash for each, not all their bytes.
 - A compacted structure changes one address in the list.
 
-All is laid out again when more than 4096 surfaces would have to move for one
-spot, when less than half of the table or two thirds of the texture slots are
-used (with some allowance), when texture slots run out, and when the static
-set was not drawn for a frame.
+All is laid out again when texture slots run out, when the static set was not
+drawn for a frame and after a frame that was given up halfway. When more than
+4096 surfaces would have to move for one spot, all move, in place.
 
 What still goes through the whole list after a change, though only through
 small records: the order of the instances and of the draws from the first

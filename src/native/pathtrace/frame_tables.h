@@ -42,6 +42,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <tuple>
@@ -680,6 +681,7 @@ namespace remix::trace {
       // and the requests free slots (without a material). Not with `digest`,
       // whose value depends on the places.
       bool fixedPlaces = false;
+      size_t sweepPace = places::leastPace; // (tests go slower)
     };
     // The static prefix: every traced unit of the persistent static set, laid
     // out as the rebuild path lays out a frame's first (static) instances.
@@ -716,7 +718,8 @@ namespace remix::trace {
       };
       std::unordered_map<const scene::Material *, Use> uses; // of each in materials
       std::map<MapKey, uint32_t> mapUses;
-      std::vector<uint32_t> freeRequests;
+      std::set<uint32_t> freeRequests;
+      places::Sweep sweep; // of the surfaces' free entries
     };
     // The frame's other instances (all of them without the static set).
     struct Tail {
@@ -779,9 +782,8 @@ namespace remix::trace {
         updateTemporal(in);
         const bool fixed = in.fixedPlaces && !in.digest;
         bool whole = !m_current || m_current->fixed != fixed || m_torn || (m_layoutDirty && !fixed);
-        if (!whole && m_layoutDirty) {
+        if (!whole && (m_layoutDirty || m_current->sweep.way != places::Sweep::Way::none))
           whole = !patch(env, in, dirty);
-        }
         if (whole) {
           if (fixed)
             layoutFixed(env, in);
@@ -972,10 +974,12 @@ namespace remix::trace {
     // The prefix's surfaces, or its requests, that changed after a version
     // (prefixVersion()). False: all of them may have.
     bool changedSurfaces(uint64_t version, uint32_t gap, std::vector<Range> &out) const {
-      return m_current && m_current->fixed && version && m_surfaceLog.since(version, gap, out);
+      return m_current && m_current->fixed && version && m_surfaceLog.since(version, gap, out) &&
+             within(out, m_current->surfaces.size());
     }
     bool changedRequests(uint64_t version, std::vector<Range> &out) const {
-      return m_current && m_current->fixed && version && m_requestLog.since(version, 0, out);
+      return m_current && m_current->fixed && version && m_requestLog.since(version, 0, out) &&
+             within(out, m_current->requests.size());
     }
     const std::vector<uint8_t> &dynamicBytes() const { return m_tail.dynamicBytes; }
     // Nonzero while the static inputs and bytes are those of one kept prefix:
@@ -1029,6 +1033,13 @@ namespace remix::trace {
     size_t woundVertices() const { return m_woundVertices; }
 
   private:
+    // (A table may have become shorter since a change.)
+    static bool within(std::vector<Range> &ranges, size_t size) {
+      for (auto &range : ranges)
+        range.count = range.first < size ? std::min(range.count, uint32_t(size - range.first)) : 0;
+      std::erase_if(ranges, [](const Range &range) { return !range.count; });
+      return true;
+    }
     size_t prefixPrimaries() const {
       return !m_current ? 0 : m_current->fixed ? m_current->primaryOrder.size() : m_current->primary.size();
     }
@@ -1141,7 +1152,7 @@ namespace remix::trace {
       std::map<MapKey, uint32_t> &maps;
       size_t base = 0, limit = 0;
       const std::map<MapKey, uint32_t> *prefixMaps = nullptr;
-      std::vector<uint32_t> *free = nullptr;  // slots to take, from the end, before the list grows
+      std::set<uint32_t> *free = nullptr;     // slots to take, the lowest first, before the list grows
       std::vector<uint32_t> *taken = nullptr; // the slots only this material uses
       std::vector<MapKey> *shared = nullptr;  // its maps, each once
     };
@@ -1154,8 +1165,8 @@ namespace remix::trace {
       };
       auto place = [&](DescriptorRequest request) {
         if (out.free && !out.free->empty()) {
-          const uint32_t index = out.free->back();
-          out.free->pop_back();
+          const uint32_t index = *out.free->begin();
+          out.free->erase(out.free->begin());
           out.requests[index] = std::move(request);
           return index;
         }
@@ -2079,7 +2090,7 @@ namespace remix::trace {
         return;
       const auto drop = [&](uint32_t slot) {
         p.requests[slot] = {};
-        p.freeRequests.push_back(slot);
+        p.freeRequests.insert(slot);
         m_requestLog.add(m_prefixVersion + 1, slot, 1);
       };
       for (const uint32_t slot : found->second.slots)
@@ -2111,8 +2122,9 @@ namespace remix::trace {
     }
 
     // Puts this frame's changes into the prefix: units gone (m_gone), and
-    // `changed`, the ones built (in trace order). False when all must be laid
-    // out again: no room, or too much of it.
+    // `changed`, the ones built (in trace order); and goes on with spreading
+    // the free entries. False when all must be laid out again: more texture
+    // slots or surfaces than can be numbered.
     bool patch(Env &env, const Inputs &in, const std::vector<uint32_t> &changed) {
       auto &p = *m_current;
       constexpr uint32_t none = Place::none;
@@ -2215,7 +2227,29 @@ namespace remix::trace {
       for (const uint32_t index : written)
         used += p.places[index].surfaces;
       std::vector<places::Moved> moved;
-      if (!places::fit(p.places, unplaced, size, moved) || size > 2 * used + 1024 || size > 0xffffffu)
+      size_t arriving = 0;
+      for (const uint32_t index : unplaced)
+        arriving += p.places[index].surfaces;
+      if (places::fit(p.places, unplaced, size, moved)) {
+        places::begin(p.sweep, size, used, 0xffffffu);
+        places::advance(p.sweep, p.places, size, places::pace(arriving, in.sweepPace), moved);
+        places::settle(moved);
+      } else {
+        // No room left near one of them: all move, in place.
+        places::settle(moved);
+        std::vector<uint32_t> before(p.places.size());
+        for (size_t i = 0; i < before.size(); ++i)
+          before[i] = p.places[i].surface;
+        for (const auto &move : moved)
+          before[move.index] = move.before;
+        size = places::layOut(p.places, true);
+        moved.clear();
+        for (size_t i = 0; i < before.size(); ++i)
+          if (before[i] != p.places[i].surface)
+            moved.push_back({uint32_t(i), before[i]});
+        p.sweep = {};
+      }
+      if (size > 0xffffffu)
         return false;
       // The new ones' materials first: what the old ones shared with them stays.
       for (const uint32_t index : written)
@@ -2224,12 +2258,18 @@ namespace remix::trace {
       for (const auto &material : m_releasing)
         release(p, material);
       m_releasing.clear();
-      if (p.requests.size() > in.textureLimit || p.freeRequests.size() > p.requests.size() / 3 + 256)
+      while (!p.freeRequests.empty() && *p.freeRequests.rbegin() + 1 == p.requests.size()) {
+        p.freeRequests.erase(std::prev(p.freeRequests.end()));
+        p.requests.pop_back();
+      }
+      if (p.requests.size() > in.textureLimit)
         return false;
-      // (A frame slot's copy may have moving surfaces there.)
-      m_surfaceLog.add(m_prefixVersion + 1, uint32_t(p.surfaces.size()), uint32_t(size - p.surfaces.size()));
-      p.surfaces.resize(size);
-      p.primary.resize(size);
+      if (size > p.surfaces.size()) {
+        // (A frame slot's copy may have moving surfaces there.)
+        m_surfaceLog.add(m_prefixVersion + 1, uint32_t(p.surfaces.size()), uint32_t(size - p.surfaces.size()));
+        p.surfaces.resize(size);
+        p.primary.resize(size);
+      }
       std::vector<uint32_t> writes = written;
       for (const auto &move : moved) {
         lowest = std::min<size_t>(lowest, move.index);
@@ -2246,6 +2286,12 @@ namespace remix::trace {
         std::fill_n(p.surfaces.begin() + range.first, range.count, TraceSurface{});
         std::fill_n(p.primary.begin() + range.first, range.count, PrimaryDraw{});
         m_surfaceLog.add(m_prefixVersion + 1, range.first, range.count);
+      }
+      if (size < p.surfaces.size()) {
+        // (The moving surfaces follow lower down.)
+        p.surfaces.resize(size);
+        p.primary.resize(size);
+        m_prefixPatched = true;
       }
       std::sort(writes.begin(), writes.end());
       writes.erase(std::unique(writes.begin(), writes.end()), writes.end());
@@ -2298,7 +2344,12 @@ namespace remix::trace {
     void layoutFixed(Env &env, const Inputs &in) {
       auto next = sparePrefix();
       auto &p = *next;
+      // (Its memory is used again: tens of megabytes.)
+      auto surfaces = std::move(p.surfaces);
+      auto primary = std::move(p.primary);
       p = {};
+      p.surfaces = std::move(surfaces);
+      p.primary = std::move(primary);
       p.fixed = true;
       p.generation = ++m_generation;
       p.first.assign(m_units.size(), Place::none);
@@ -2320,6 +2371,13 @@ namespace remix::trace {
         size = places::layOut(p.places, false);
       if (!p.places.empty() && p.places.back().surface > 0xffffffu)
         env.tooManyObjects();
+      if (size > p.surfaces.capacity()) {
+        // The list grows as a world comes in: not a copy of it at each step.
+        p.surfaces = {};
+        p.primary = {};
+        p.surfaces.reserve(size + size / 2);
+        p.primary.reserve(size + size / 2);
+      }
       p.surfaces.resize(size);
       p.primary.resize(size);
       p.inputs.resize(p.places.size());
@@ -2330,6 +2388,11 @@ namespace remix::trace {
           const auto &place = p.places[i];
           auto &unit = m_units[place.slot];
           writePlace(p, place);
+          std::fill_n(p.primary.begin() + place.surface + place.primaries, place.surfaces - place.primaries,
+                      PrimaryDraw{});
+          const size_t next = i + 1 < p.places.size() ? p.places[i + 1].surface : size;
+          std::fill(p.surfaces.begin() + place.end(), p.surfaces.begin() + next, TraceSurface{});
+          std::fill(p.primary.begin() + place.end(), p.primary.begin() + next, PrimaryDraw{});
           p.first[place.slot] = place.surface;
           p.inputs[i] = unit.input;
           p.inputs[i].customIndex = place.surface;
@@ -2489,7 +2552,8 @@ namespace remix::trace {
         auto requests = p.requests;
         auto maps = p.maps;
         std::vector<uint8_t> bytes;
-        std::vector<uint32_t> free(use.slots.rbegin(), use.slots.rend()), taken;
+        std::set<uint32_t> free(use.slots.begin(), use.slots.end());
+        std::vector<uint32_t> taken;
         std::vector<MapKey> shared;
         const auto entry = assign(source,
                                   {.requests = requests,

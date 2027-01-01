@@ -147,7 +147,7 @@ namespace {
     bool persistent = false;
     bool reuse = true, digest = true; // the digest is for tests, off in a game
     bool fixed = false;               // FrameTables::Inputs::fixedPlaces, as the Vulkan tracer has it
-    size_t textureLimit = 4096;
+    size_t textureLimit = 4096, sweepPace = trace::places::leastPace;
     scene::StaticScene statics;
     scene::OpacityCache opacity;
     scene::SurfaceEmissionCache emission;
@@ -255,6 +255,7 @@ namespace {
       trace::FrameTables<FakeEnv>::Inputs in{frame,   &statics, history, previous, pending,
                                              workers, ++serial, reuse,   digest,   textureLimit};
       in.fixedPlaces = fixed;
+      in.sweepPace = sweepPace;
       tables.build(env, in);
       validation = tables.validate(env, in);
       signature = {};
@@ -1438,6 +1439,7 @@ void placeRules() {
     for (unsigned i = 0, n = random() % 300; i < n; ++i)
       all.push_back({i, trace::Place::none, 1 + uint32_t(random() % 10 ? random() % 3 : random() % 90)});
     size_t size = trace::places::layOut(all, round % 2);
+    trace::places::Sweep sweep;
     for (int step = 0; step < 40; ++step) {
       std::vector<uint32_t> unplaced;
       std::vector<trace::Place> next;
@@ -1455,8 +1457,15 @@ void placeRules() {
       if (!trace::places::fit(next, unplaced, size, moved)) {
         size = trace::places::layOut(next, true);
         moved.clear();
+        sweep = {};
       } else {
-        require(size >= old, "The table only grows");
+        require(size >= old, "The table only grows here");
+        size_t used = 0;
+        for (const auto &place : next)
+          used += place.surfaces;
+        trace::places::begin(sweep, size, used, 0xffffff);
+        trace::places::advance(sweep, next, size, random() % 100, moved);
+        trace::places::settle(moved);
         std::vector<uint8_t> told(next.size(), 0);
         for (const auto &move : moved) {
           require(!told[move.index]++, "Told once of each");
@@ -1473,6 +1482,87 @@ void placeRules() {
       require(end <= size, "Places keep to the table");
       all = std::move(next);
     }
+    // Left alone, a sweep ends, with the free entries spread evenly.
+    std::vector<trace::places::Moved> moved;
+    size_t used = 0, steps = 0;
+    for (const auto &place : all)
+      used += place.surfaces;
+    for (trace::places::begin(sweep, size, used, 0xffffff); sweep.way != trace::places::Sweep::Way::none; ++steps) {
+      require(steps < 20000, "A sweep ends");
+      trace::places::advance(sweep, all, size, 50, moved);
+      trace::places::begin(sweep, size, used, 0xffffff); // (one that things came in during)
+    }
+    size_t end = 0;
+    for (const auto &place : all) {
+      require(place.surface >= end, "Places rise after a sweep");
+      end = place.end();
+    }
+    require(end <= size && size - used >= trace::places::room(used) / 2 &&
+                size <= 2 * (used + trace::places::room(used)) + 1024,
+            "A table after a sweep has room, and not too much");
+    all.resize(all.size() / 8);
+  }
+  // A new stretch of a world: half a list more within ten frames, anywhere in
+  // it, and gone again. No frame lays out all.
+  for (const unsigned widest : {3u, 40u}) {
+    std::vector<trace::Place> all;
+    size_t used = 0;
+    const auto grow = [&](size_t surfaces, std::vector<uint32_t> &unplaced) {
+      std::vector<trace::Place> added;
+      for (size_t n = 0; n < surfaces;) {
+        added.push_back({1, trace::Place::none, 1 + uint32_t(random() % widest)});
+        n += added.back().surfaces;
+      }
+      used = 0;
+      std::vector<trace::Place> next;
+      std::vector<size_t> where;
+      for (size_t i = 0; i < added.size(); ++i)
+        where.push_back(random() % (all.size() + 1));
+      std::sort(where.begin(), where.end());
+      for (size_t i = 0, n = 0; i <= all.size(); ++i) {
+        for (; n < where.size() && where[n] == i; ++n) {
+          unplaced.push_back(uint32_t(next.size()));
+          next.push_back(added[n]);
+        }
+        if (i < all.size())
+          next.push_back(all[i]);
+      }
+      for (const auto &place : next)
+        used += place.surfaces;
+      all = std::move(next);
+    };
+    std::vector<uint32_t> unplaced;
+    grow(12000, unplaced);
+    size_t size = trace::places::layOut(all, true), most = 0;
+    trace::places::Sweep sweep;
+    for (int step = 0; step < 60; ++step) {
+      std::vector<trace::places::Moved> moved;
+      unplaced.clear();
+      if (step < 10)
+        grow(1700, unplaced);
+      require(trace::places::fit(all, unplaced, size, moved), "There is room for a new stretch of a world");
+      trace::places::begin(sweep, size, used, 0xffffff);
+      trace::places::advance(sweep, all, size, trace::places::pace(step < 10 ? 1700 : 0), moved);
+      trace::places::settle(moved);
+      size_t surfaces = 0;
+      for (const auto &move : moved)
+        surfaces += all[move.index].surfaces;
+      most = std::max(most, surfaces);
+    }
+    require(sweep.way == trace::places::Sweep::Way::none, "The sweep ended");
+    std::printf("a new stretch: at most %zu of %zu surfaces written in one frame, places in all %zu\n", most, used,
+                size);
+    all.resize(all.size() / 4);
+    used = 0;
+    for (const auto &place : all)
+      used += place.surfaces;
+    std::vector<trace::places::Moved> moved;
+    for (int step = 0; step < 40; ++step) {
+      trace::places::begin(sweep, size, used, 0xffffff);
+      trace::places::advance(sweep, all, size, 2048, moved);
+    }
+    require(size < 2 * (used + trace::places::room(used)) + 1024,
+            "A table that lost most of its surfaces gets shorter");
   }
   trace::ChangeLog log;
   std::vector<uint32_t> table(5000, 0), copies[3] = {table, table, table};
@@ -1564,7 +1654,8 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
   kept.persistent = kept.fixed = true;
   kept.digest = rebuilt.digest = false;
   kept.textureLimit = textureLimit;
-  uint64_t layouts = 0, moved = 0, changes = 0, written = 0, unitFrames = 0, thrown = 0;
+  kept.sweepPace = 60;
+  uint64_t layouts = 0, opening = 0, closing = 0, moved = 0, changes = 0, written = 0, unitFrames = 0, thrown = 0;
   for (int frame = 0; frame < frames; ++frame) {
     // Quiet, a few, or a crowd.
     unsigned count = random() % 4 == 0 ? 0 : random() % 12;
@@ -1621,6 +1712,16 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
         break;
       }
     }
+    // A new stretch of a world within a few frames, and a cut away from it.
+    if (frame % 100 >= 40 && frame % 100 < 50)
+      for (int i = 0; i < 160; ++i)
+        handles.push_back(r.createRetained(somewhere()));
+    if (frame % 100 == 85) {
+      std::shuffle(handles.begin(), handles.end(), random);
+      const size_t left = std::min<size_t>(handles.size(), 150);
+      r.destroyRetained(handles.data() + left, uint32_t(handles.size() - left));
+      handles.resize(left);
+    }
     if (random() % 6 == 0 && !handles.empty())
       if (const auto *entry = r.retained(any(handles)); entry && entry->mesh) {
         const auto *mesh = entry->mesh.get();
@@ -1654,6 +1755,9 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
     const auto &s = kept.tables.statistics();
     if (kept.frame.staticUnits) {
       ++unitFrames;
+      const auto way = kept.tables.prefix()->sweep.way;
+      opening += way == trace::places::Sweep::Way::open;
+      closing += way == trace::places::Sweep::Way::close;
       layouts += s.relayouts;
       moved += s.movedSurfaces;
       written += s.prefixWrites;
@@ -1666,10 +1770,12 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
     r.finishFrame();
   }
   std::printf("random %u: %llu frames from the set, %llu units built, %llu surfaces written, %llu moved, %llu whole "
-              "layouts\n",
+              "layouts, %llu frames making room, %llu taking it back\n",
               seed, (unsigned long long)unitFrames, (unsigned long long)changes, (unsigned long long)written,
-              (unsigned long long)moved, (unsigned long long)layouts);
-  require(unitFrames > uint64_t(frames) * 8 / 10 && moved && thrown && layouts * 6 < unitFrames, "Random coverage");
+              (unsigned long long)moved, (unsigned long long)layouts, (unsigned long long)opening,
+              (unsigned long long)closing);
+  require(opening && closing && unitFrames > uint64_t(frames) * 8 / 10 && moved && thrown && layouts * 6 < unitFrames,
+          "Random coverage");
 }
 
 // "cost [instances] [added]": how much work one more static instance and many
