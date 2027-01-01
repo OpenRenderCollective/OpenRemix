@@ -28,12 +28,9 @@ namespace remix {
   } // namespace
 
   namespace {
-    template <class T> bool samePayload(const std::vector<T> &a, const std::vector<T> &b) {
-      return a.size() == b.size() && (a.empty() || !std::memcmp(a.data(), b.data(), a.size() * sizeof(T)));
-    }
     bool sameSurface(const Surface &a, const Surface &b) {
-      return a.material == b.material && a.bonesPerVertex == b.bonesPerVertex && samePayload(a.vertices, b.vertices) &&
-             a.indices == b.indices && a.weights == b.weights && a.bones == b.bones && samePayload(a.sprite, b.sprite);
+      return a.material == b.material && a.bonesPerVertex == b.bonesPerVertex && sameGeometry(a, b) &&
+             sameValues(a.sprite, b.sprite);
     }
   } // namespace
   std::shared_ptr<Surface> NativeResources::shareSurface(std::shared_ptr<Surface> surface) {
@@ -90,11 +87,12 @@ namespace remix {
     if (spriteVertices)
       surface->sprite.resize(size_t(source.vertices_count));
     std::array<float, 3> low{INFINITY, INFINITY, INFINITY}, high{-INFINITY, -INFINITY, -INFINITY};
-    for (size_t v = 0; v < surface->vertices.size(); ++v) {
+    const auto vertices = surface->vertices.edit();
+    for (size_t v = 0; v < vertices.size(); ++v) {
       const auto &src = source.vertices_values[v];
       finite(src.position, 3);
       finite(src.texcoord, 2);
-      auto &dst = surface->vertices[v];
+      auto &dst = vertices[v];
       std::copy_n(src.position, 3, dst.position);
       std::copy_n(src.texcoord, 2, dst.uv);
       // Legacy callers may omit normals. Invalid/zero normals retain flat
@@ -133,7 +131,8 @@ namespace remix {
       }
     } else {
       surface->indices.resize(size_t(source.vertices_count));
-      std::iota(surface->indices.begin(), surface->indices.end(), 0u);
+      const auto indices = surface->indices.edit();
+      std::iota(indices.begin(), indices.end(), 0u);
     }
     if (source.skinning_hasvalue) {
       const auto &skin = source.skinning_value;
@@ -300,8 +299,9 @@ namespace remix {
       const auto &u = updates[i];
       auto surface = std::make_shared<Surface>(*old.surfaces[u.surface]);
       std::array<float, 3> low{INFINITY, INFINITY, INFINITY}, high{-INFINITY, -INFINITY, -INFINITY};
-      for (size_t v = 0; v < surface->vertices.size(); ++v) {
-        auto &dst = surface->vertices[v];
+      const auto vertices = surface->vertices.edit(); // its own from here on
+      for (size_t v = 0; v < vertices.size(); ++v) {
+        auto &dst = vertices[v];
         const float *position = u.positions + v * 3;
         std::copy_n(position, 3, dst.position);
         for (int c = 0; c < 3; ++c) {

@@ -346,7 +346,7 @@ int main() {
     // from the one bake in flight.
     auto moved = draw;
     moved.surface = std::make_shared<Surface>(*draw.surface);
-    for (auto &vertex : moved.surface->vertices)
+    for (auto &vertex : moved.surface->vertices.edit())
       vertex.position[2] += 1;
     const auto copied = async.partition(moved, identity);
     require(copied->micromap == ready->micromap && !copied->micromapPending, "A moved copy baked its micromap again");

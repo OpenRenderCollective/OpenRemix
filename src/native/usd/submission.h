@@ -31,9 +31,16 @@ namespace remix::usd {
     // Surfaces, and each one's material.
     std::map<uint64_t, std::pair<std::vector<std::shared_ptr<scene::Surface>>, std::vector<std::string>>> parts;
     std::set<std::string> failed; // replacements with a mesh that could not be made
-    uint64_t bytes = 0;           // of the geometry
+    uint64_t bytes = 0;           // of the geometry, each once
+    // One surface of each geometry, by a hash of it. Others that are the same (a
+    // tree under every mesh it replaces, each time with a material of its own)
+    // share its vertices and indices.
+    std::unordered_multimap<uint64_t, std::shared_ptr<const scene::Surface>> geometry;
     // Any thread, with `mutex` guarding all of this.
     void add(ComposedMesh &&mesh, std::mutex &mutex);
+
+  private:
+    void share(scene::Surface &surface, uint64_t hash, uint64_t size, std::mutex &mutex);
   };
   // A mod's textures as its load read them: each file's low levels, and in full
   // the few that lights use.

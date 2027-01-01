@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
   require(!cache::read(file, 42, changed, config, {}), "Changed unit scale rejects local radiance");
   changed = std::make_shared<remix::scene::BakeScene>(*current);
   changed->draws[0].surface = std::make_shared<remix::scene::Surface>(*current->draws[0].surface);
-  changed->draws[0].surface->vertices[1].position[0] += .125f;
+  changed->draws[0].surface->vertices.edit()[1].position[0] += .125f;
   require(!cache::read(file, 42, changed, config, {}), "Receiver geometry fingerprint is independent of the supplied content hash");
   changed = std::make_shared<remix::scene::BakeScene>(*current); changed->reflectionHints.push_back({1,2,3});
   require(!cache::read(file, 42, changed, config, {}), "Changed reflection hints reject stale candidate origins");

@@ -177,12 +177,12 @@ int main(int argc, char **argv) {
   auto tree = std::make_shared<scene::Surface>();
   tree->vertices.resize(5000);
   for (size_t i = 0; i < tree->vertices.size(); ++i)
-    tree->vertices[i].position[0] = float(i);
+    tree->vertices.edit()[i].position[0] = float(i);
   tree->indices = {0, 1, 4999};
   auto twin = std::make_shared<scene::Surface>(*tree), alike = std::make_shared<scene::Surface>(*tree),
        skinned = std::make_shared<scene::Surface>(*tree);
   twin->center = {7, 8, 9};
-  alike->vertices.back().uv[1] = .5f;
+  alike->vertices.edit().back().uv[1] = .5f;
   skinned->weights.assign(5000, 1.f);
   skinned->bones.assign(5000, 3);
   skinned->bonesPerVertex = 1;
@@ -233,6 +233,11 @@ int main(int argc, char **argv) {
                 forest.second[i] == std::string(1, char('a' + i)),
             "surfaces stored once and shared");
   }
+  require(forest.first[1]->vertices.shares(forest.first[0]->vertices) &&
+              forest.first[1]->indices.shares(forest.first[0]->indices) && forest.first[0]->vertices.users() == 2 &&
+              forest.first[4]->vertices.shares(forest.first[2]->vertices) &&
+              !forest.first[2]->vertices.shares(forest.first[0]->vertices),
+          "and are in memory once");
   require(std::filesystem::file_size(file) < whole - 2 * 5000 * sizeof(scene::Vertex) + 100000,
           "equal surfaces are stored once");
   require(read->meshes.meshes.size() == meshes.meshes.size(), "every instance");

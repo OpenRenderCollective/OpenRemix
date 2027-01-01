@@ -33,7 +33,7 @@ namespace {
     draw.surface = std::make_shared<s::Surface>();
     auto &surface = *draw.surface;
     surface.vertices.resize(vertices);
-    for (auto &vertex : surface.vertices) {
+    for (auto &vertex : surface.vertices.edit()) {
       for (auto &value : vertex.position) input >> value;
       for (auto &value : vertex.normal) input >> value;
       for (auto &value : vertex.uv) input >> value;
@@ -91,9 +91,10 @@ namespace {
     draw.classification = REMIXAPI_INSTANCE_STATIC_EXT;
     draw.surface = std::make_shared<s::Surface>();
     draw.surface->vertices.resize(3);
-    draw.surface->vertices[1].position[0] = 1;
-    draw.surface->vertices[2].position[1] = 1;
-    for (auto &v : draw.surface->vertices) v.normal[2] = 1;
+    draw.surface->vertices.edit()[1].position[0] = 1;
+    draw.surface->vertices.edit()[2].position[1] = 1;
+    for (auto &v : draw.surface->vertices.edit())
+      v.normal[2] = 1;
     draw.surface->indices = {0, 1, 2};
     scene.charts = {{0, 0, 2, 2, {{0, 0}, {1, 0}, {0, 1}}}};
     return scene;

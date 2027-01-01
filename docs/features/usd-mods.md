@@ -15,6 +15,9 @@ All of it runs off the Present thread (`usd/mods.cpp` `parse`):
    composed, welded and hashed once however many points it has (`ComposedMesh::copies`). Geometry goes straight to
    `scene::Surface`, never through JSON, and stays in host memory as RTX Remix keeps it; the renderer
    uploads what is drawn. The USD stage is released when the load ends.
+   Surfaces with the same geometry and different materials hold its vertices and indices once in
+   main memory (`scene/shared_array.h`); equal ones are found by a hash and then a full comparison.
+   One that gets other vertices while the game runs has its own from then on.
 3. **Materials.** Replacements, lights and materials are read into small tables.
 4. **Textures.** Only each file's mips up to 128 pixels are read (`scene::loadTexturePreview`); a
    mipped block-compressed DDS needs just its end. Textures that lights use are read whole.

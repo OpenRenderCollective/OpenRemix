@@ -201,7 +201,7 @@ void curvedLightmapTests() {
   std::printf("Warped wall fan: %ux%u at %.3g m luxels, all six triangles retained\n",
               warpedLayout.mappings[0].width, warpedLayout.mappings[0].height, warpedLayout.luxelMetres);
   auto reorderedFan = warpedBoundaryFan();
-  auto &fanIndices = reorderedFan.draws[0].surface->indices;
+  const auto fanIndices = reorderedFan.draws[0].surface->indices.edit();
   auto &fanUvs = reorderedFan.charts[0].texcoords;
   std::rotate(fanIndices.begin(), fanIndices.begin() + 6, fanIndices.end());
   std::rotate(fanUvs.begin(), fanUvs.begin() + 6, fanUvs.end());
@@ -246,7 +246,7 @@ void curvedLightmapTests() {
   require(layout.mappings[0].texcoords == rescaled.mappings[0].texcoords,
           "Intrinsic geometry density is independent of authored UV scale and shear");
   auto reordered = patch();
-  auto &indices = reordered.draws[0].surface->indices;
+  const auto indices = reordered.draws[0].surface->indices.edit();
   auto &coordinates = reordered.charts[0].texcoords;
   std::rotate(indices.begin(), indices.begin() + 18, indices.end());
   std::rotate(coordinates.begin(), coordinates.begin() + 18, coordinates.end());
@@ -291,7 +291,7 @@ void curvedLightmapTests() {
   // displacement) owns no atlas area; it never fails the whole bake.
   auto degenerate = patch(true);
   auto flat = std::make_shared<scene::Surface>(*degenerate.draws[0].surface);
-  for (auto &vertex : flat->vertices)
+  for (auto &vertex : flat->vertices.edit())
     vertex.position[0] = vertex.position[1] = vertex.position[2] = 1;
   degenerate.draws[0].surface = flat;
   degenerate.charts.push_back(wave.charts[0]);

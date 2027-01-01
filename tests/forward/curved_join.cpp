@@ -167,13 +167,13 @@ void curvedJoinTests() {
   }
   auto separated = scene;
   separated.draws[1].surface = std::make_shared<scene::Surface>(*scene.draws[1].surface);
-  for (auto &vertex : separated.draws[1].surface->vertices)
+  for (auto &vertex : separated.draws[1].surface->vertices.edit())
     vertex.position[0] += .01f;
   require(lm::plan(separated, options).curvedSeamSamples == 0,
           "A nearby curved surface cannot bridge an open gap");
   auto opposite = scene;
   opposite.draws[1].surface = std::make_shared<scene::Surface>(*scene.draws[1].surface);
-  for (auto &vertex : opposite.draws[1].surface->vertices)
+  for (auto &vertex : opposite.draws[1].surface->vertices.edit())
     for (auto &c : vertex.normal)
       c = -c;
   require(lm::plan(opposite, options).curvedSeamSamples == 0,
@@ -205,7 +205,7 @@ void curvedJoinTests() {
   scaled.sceneScale = .0254f;
   for (auto &draw : scaled.draws) {
     draw.surface = std::make_shared<scene::Surface>(*draw.surface);
-    for (auto &vertex : draw.surface->vertices)
+    for (auto &vertex : draw.surface->vertices.edit())
       for (auto &c : vertex.position)
         c /= scaled.sceneScale;
   }

@@ -151,6 +151,29 @@ namespace remix::usd {
       return h;
     }
   } // namespace
+  // Compared in full outside the lock: a hash alone never makes two surfaces one.
+  void PreparedMeshes::share(scene::Surface &surface, uint64_t hash, uint64_t size, std::mutex &mutex) {
+    std::vector<std::shared_ptr<const scene::Surface>> compared;
+    std::unique_lock lock(mutex);
+    for (;;) {
+      std::shared_ptr<const scene::Surface> other;
+      const auto [from, to] = geometry.equal_range(hash);
+      for (auto it = from; it != to && !other; ++it)
+        if (std::find(compared.begin(), compared.end(), it->second) == compared.end())
+          other = it->second;
+      if (!other)
+        break;
+      lock.unlock();
+      if (scene::sameGeometry(surface, *other)) {
+        scene::shareGeometry(surface, *other);
+        return;
+      }
+      compared.push_back(std::move(other));
+      lock.lock();
+    }
+    geometry.emplace(hash, std::make_shared<const scene::Surface>(surface));
+    bytes += size;
+  }
   void PreparedMeshes::add(ComposedMesh &&composed, std::mutex &mutex) {
     PreparedMesh mesh;
     mesh.id = std::move(composed.id);
@@ -171,6 +194,7 @@ namespace remix::usd {
       std::vector<std::pair<std::vector<remixapi_HardcodedVertex>, std::vector<uint32_t>>> welded;
       std::vector<std::vector<uint32_t>> joints;
       std::vector<std::vector<float>> weights;
+      std::vector<uint64_t> hashes; // of each surface's geometry
       PreparedMesh::Part part;
       part.flags = flags;
       uint64_t key = flags + 1;
@@ -247,11 +271,13 @@ namespace remix::usd {
           std::swap(indices[i + 1], indices[i + 2]);
         for (uint32_t joint : joints.back())
           mesh.bones = std::max(mesh.bones, joint + 1);
+        uint64_t hash = mixBytes(vertices.data(), vertices.size() * sizeof(remixapi_HardcodedVertex), influences + 1);
+        hash = mixBytes(indices.data(), indices.size() * sizeof(uint32_t), hash);
+        hash = mixBytes(joints.back().data(), joints.back().size() * sizeof(uint32_t), hash);
+        hash = mixBytes(weights.back().data(), weights.back().size() * sizeof(float), hash);
+        hashes.push_back(hash);
         key = mixBytes(source.material.data(), source.material.size(), key);
-        key = mixBytes(vertices.data(), vertices.size() * sizeof(remixapi_HardcodedVertex), key);
-        key = mixBytes(indices.data(), indices.size() * sizeof(uint32_t), key);
-        key = mixBytes(joints.back().data(), joints.back().size() * sizeof(uint32_t), key);
-        key = mixBytes(weights.back().data(), weights.back().size() * sizeof(float), key);
+        key = mixBytes(&hash, sizeof(hash), key);
         std::vector<float>().swap(source.vertices);
       }
       part.key = key ? key : 1;
@@ -280,12 +306,13 @@ namespace remix::usd {
             info.skinning_value.blendIndices_values = joints[i].data();
             info.skinning_value.blendIndices_count = uint32_t(joints[i].size());
           }
+          const uint64_t before = size;
           surfaces.push_back(NativeResources::prepareSurface(info, false, size));
+          share(*surfaces.back(), hashes[i], size - before, mutex);
           materials.push_back(source.material);
         }
         std::lock_guard lock(mutex);
-        if (parts.emplace(part.key, std::pair{std::move(surfaces), std::move(materials)}).second)
-          bytes += size;
+        parts.emplace(part.key, std::pair{std::move(surfaces), std::move(materials)});
       }
       mesh.parts.push_back(part);
     }
@@ -309,6 +336,7 @@ namespace remix::usd {
   PreparedMod prepareMod(const Snapshot &snapshot, PreparedMeshes &&meshes, PreparedTextures &&textures) {
     PreparedMod mod;
     mod.textures = std::move(textures);
+    meshes.geometry.clear(); // Nothing more to compare; only its users hold it now.
     // Composed in parallel: instances number the same in every load.
     std::sort(meshes.meshes.begin(), meshes.meshes.end(),
               [](const PreparedMesh &a, const PreparedMesh &b) { return a.id < b.id; });

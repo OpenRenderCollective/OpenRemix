@@ -102,9 +102,10 @@ namespace remix {
     auto surface = std::make_shared<Surface>();
     surface->vertices.resize(info->vertexCount);
     surface->indices.assign(info->pIndices, info->pIndices + info->indexCount);
+    const auto vertices = surface->vertices.edit();
     for (uint32_t i = 0; i < info->vertexCount; ++i) {
       const auto &src = info->pVertices[i];
-      auto &dst = surface->vertices[i];
+      auto &dst = vertices[i];
       const float values[] = {src.x, src.y, src.z, src.u, src.v};
       finite(values, 5);
       std::copy_n(values, 3, dst.position);

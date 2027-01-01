@@ -171,17 +171,10 @@ namespace remix::usd {
         meshes.meshes.push_back(std::move(mesh));
       }
     }
-    template <class T> uint64_t arrayBytes(const std::vector<T> &values) { return values.size() * sizeof(T); }
+    template <class A> uint64_t arrayBytes(const A &values) { return values.size() * sizeof(*values.data()); }
     uint64_t geometryBytes(const scene::Surface &surface) {
       return arrayBytes(surface.vertices) + arrayBytes(surface.indices) + arrayBytes(surface.weights) +
              arrayBytes(surface.bones);
-    }
-    template <class T> bool sameArray(const std::vector<T> &a, const std::vector<T> &b) {
-      return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), size_t(arrayBytes(a))) == 0);
-    }
-    bool sameGeometry(const scene::Surface &a, const scene::Surface &b) {
-      return sameArray(a.indices, b.indices) && sameArray(a.vertices, b.vertices) && sameArray(a.weights, b.weights) &&
-             sameArray(a.bones, b.bones);
     }
 
     // Says that a file is being read or written, for as long as it lives. On
@@ -371,23 +364,37 @@ namespace remix::usd {
         uint64_t offset;
       };
       std::vector<Job> jobs;
+      // What the file holds once is read once, for all who use it.
+      std::unordered_map<uint64_t, std::shared_ptr<scene::Surface>> places;
+      std::vector<std::pair<std::shared_ptr<scene::Surface>, std::shared_ptr<scene::Surface>>> copies; // of the second
       for (const auto &part : tables.at("parts")) {
         std::vector<std::shared_ptr<scene::Surface>> surfaces;
         std::vector<std::string> materials;
         for (const auto &source : part.at("surfaces")) {
           auto surface = std::make_shared<scene::Surface>();
-          surface->vertices.resize(source.at("vertices").get<size_t>());
-          surface->indices.resize(source.at("indices").get<size_t>());
-          surface->weights.resize(source.at("weights").get<size_t>());
-          surface->bones.resize(source.at("bones").get<size_t>());
+          const size_t counts[] = {source.at("vertices").get<size_t>(), source.at("indices").get<size_t>(),
+                                   source.at("weights").get<size_t>(), source.at("bones").get<size_t>()};
           surface->bonesPerVertex = source.at("bonesPerVertex").get<uint32_t>();
           surface->center = source.at("center").get<std::array<float, 3>>();
           const auto offset = source.at("offset").get<uint64_t>();
-          if (offset > header.blob || arrayBytes(surface->vertices) + arrayBytes(surface->indices) +
-                                              arrayBytes(surface->weights) + arrayBytes(surface->bones) >
-                                          header.blob - offset)
-            return std::nullopt;
-          jobs.push_back({surface, offset});
+          uint64_t room = offset > header.blob ? 0 : header.blob - offset;
+          const uint64_t sizes[] = {sizeof(scene::Vertex), sizeof(uint32_t), sizeof(float), sizeof(uint32_t)};
+          for (int i = 0; i < 4; ++i) {
+            if (offset > header.blob || counts[i] > room / sizes[i])
+              return std::nullopt;
+            room -= counts[i] * sizes[i];
+          }
+          const auto &first = places.try_emplace(offset, surface).first->second;
+          if (first != surface && first->vertices.size() == counts[0] && first->indices.size() == counts[1] &&
+              first->weights.size() == counts[2] && first->bones.size() == counts[3])
+            copies.emplace_back(surface, first);
+          else {
+            surface->vertices.resize(counts[0]);
+            surface->indices.resize(counts[1]);
+            surface->weights.resize(counts[2]);
+            surface->bones.resize(counts[3]);
+            jobs.push_back({surface, offset});
+          }
           surfaces.push_back(std::move(surface));
           materials.push_back(source.at("material").get<std::string>());
         }
@@ -405,7 +412,7 @@ namespace remix::usd {
           auto &surface = *jobs[i].surface;
           const auto read = [&](auto &values) {
             return values.empty() ||
-                   bool(blob.read(reinterpret_cast<char *>(values.data()), std::streamsize(arrayBytes(values))));
+                   bool(blob.read(reinterpret_cast<char *>(values.edit().data()), std::streamsize(arrayBytes(values))));
           };
           blob.seekg(std::streamoff(blobStart + jobs[i].offset));
           bool good = read(surface.vertices) && read(surface.indices) && read(surface.weights) && read(surface.bones);
@@ -428,6 +435,8 @@ namespace remix::usd {
         thread.join();
       if (bad)
         return std::nullopt;
+      for (const auto &[surface, first] : copies)
+        scene::shareGeometry(*surface, *first);
       mod.meshes.failed = tables.at("failed").get<std::set<std::string>>();
       mod.meshes.bytes = tables.at("bytes").get<uint64_t>();
       return mod;
@@ -570,7 +579,8 @@ namespace remix::usd {
                                           scene::hashBytes(counts, sizeof(counts)));
         uint64_t offset = blob;
         const auto [from, to] = seen.equal_range(key);
-        const auto same = std::find_if(from, to, [&](const auto &s) { return sameGeometry(*s.second.first, surface); });
+        const auto same =
+            std::find_if(from, to, [&](const auto &s) { return scene::sameGeometry(*s.second.first, surface); });
         if (same != to)
           offset = same->second.second;
         else {

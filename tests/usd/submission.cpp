@@ -38,9 +38,103 @@ namespace {
     require(false, "it ends");
     return 0;
   }
+
+  // One tree under three materials: its vertices and indices are there once,
+  // all else apart, however one of them changes, until the last one is gone.
+  void sharedGeometry() {
+    const std::string root = "/RootNode/meshes/mesh_0000000000000001";
+    PreparedMeshes meshes;
+    std::mutex mutex;
+    auto bark = quad(root + "/a", "bark", 1), leaf = quad(root + "/b", "leaf", 1), snow = quad(root + "/c", "snow", 1);
+    leaf.alphaState = {{"alphaTestEnabled", true}, {"alphaTestReferenceValue", 77}, {"alphaTestCompareOp", 6}};
+    snow.alphaState = {{"alphaBlendEnabled", true}};
+    meshes.add(std::move(bark), mutex);
+    const auto once = meshes.bytes;
+    meshes.add(std::move(leaf), mutex);
+    meshes.add(std::move(snow), mutex);
+    require(meshes.bytes == once && meshes.parts.size() == 3, "three parts, the geometry counted once");
+    auto other = quad(root + "/d", "bark", 1);
+    other.surfaces[0].vertices[6] = .25f; // one texture coordinate
+    meshes.add(std::move(other), mutex);
+    require(meshes.bytes > once && meshes.parts.size() == 4, "nearly the same is not the same");
+    Snapshot snapshot;
+    snapshot.scene = {{"materials",
+                       {{{"id", "bark"}, {"albedo", {.4, .3, .2}}},
+                        {{"id", "leaf"}, {"albedo", {.1, .5, .1}}},
+                        {{"id", "snow"}, {"albedo", {.9, .9, .9}}}}},
+                      {"lights", Json::array()},
+                      {"replacements", {{"meshes", {{{"path", root}}}}, {"lights", Json::array()}}}};
+    NativeResources resources;
+    Submission submission(resources, prepareMod(snapshot, std::move(meshes), {}), 0x4d4f440000300000ull);
+    require(submission.publish(Clock::now() + std::chrono::hours(1)) && submission.ready(root), "published");
+    const auto surface = [&](size_t i) {
+      return resources.findMesh(uint64_t(reinterpret_cast<uintptr_t>(submission.instances()[i].mesh)))->surfaces[0];
+    };
+    auto geometry = surface(0)->vertices;
+    require(geometry.users() == 4 && surface(1)->vertices.shares(geometry) && surface(2)->vertices.shares(geometry) &&
+                surface(1)->indices.shares(surface(0)->indices) && !surface(3)->vertices.shares(geometry),
+            "held once by the three, and here");
+    require(surface(0) != surface(1) && surface(0)->material != surface(1)->material &&
+                surface(1)->material != surface(2)->material,
+            "each with its own material");
+    remixapi_InstanceInfo parent{};
+    parent.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+    for (int i = 0; i < 3; ++i)
+      parent.transform.matrix[i][i] = 1;
+    submission.draw(false, 1, &parent, root);
+    const auto draws = resources.draws();
+    const auto cut = [](const scene::Draw &draw) { return draw.alphaOverride && draw.compare != 7; };
+    require(draws.size() == 4 && !cut(draws[0]) && cut(draws[1]) && draws[1].reference == 77 / 255.f &&
+                !cut(draws[2]) && draws[2].blend.enabled && !draws[0].blend.enabled,
+            "each with its own alpha state");
+
+    // One of them gets other vertices while the game runs.
+    const auto before = surface(1);
+    std::vector<float> positions(before->vertices.size() * 3, 5.f);
+    remixapi_MeshVerticesEXT update{};
+    update.vertexCount = uint32_t(before->vertices.size());
+    update.positions = positions.data();
+    resources.updateMeshVertices(submission.instances()[1].mesh, 1, &update);
+    require(surface(1)->vertices[0].position[0] == 5 && !surface(1)->vertices.shares(geometry) &&
+                surface(1)->indices.shares(surface(0)->indices),
+            "the changed one has vertices of its own, and still the common indices");
+    require(surface(0)->vertices.shares(geometry) && surface(2)->vertices.shares(geometry) &&
+                before->vertices.shares(geometry) && geometry[1].position[0] != 5,
+            "the others and what was drawn are as they were");
+  }
+  void sharedGeometryGoes() {
+    const std::string root = "/RootNode/meshes/mesh_0000000000000001";
+    PreparedMeshes meshes;
+    std::mutex mutex;
+    meshes.add(quad(root + "/a", "default", 1), mutex);
+    auto second = quad(root + "/b", "default", 1);
+    second.surfaces[0].categoryFlags = 1; // another part of the same geometry
+    meshes.add(std::move(second), mutex);
+    Snapshot snapshot;
+    snapshot.scene = {{"materials", Json::array()},
+                      {"lights", Json::array()},
+                      {"replacements", {{"meshes", {{{"path", root}}}}, {"lights", Json::array()}}}};
+    NativeResources resources;
+    Submission submission(resources, prepareMod(snapshot, std::move(meshes), {}), 0x4d4f440000400000ull);
+    submission.publish(Clock::now() + std::chrono::hours(1));
+    const auto first = submission.instances()[0].mesh, last = submission.instances()[1].mesh;
+    require(first != last, "two meshes");
+    const auto geometry = resources.findMesh(uint64_t(reinterpret_cast<uintptr_t>(first)))->surfaces[0]->vertices;
+    require(geometry.users() == 3, "both, and here");
+    resources.destroyMesh(first);
+    resources.finishFrame();
+    require(geometry.users() == 2 &&
+                resources.findMesh(uint64_t(reinterpret_cast<uintptr_t>(last)))->surfaces[0]->vertices.shares(geometry),
+            "the other one keeps it");
+    resources.destroyMesh(last);
+    resources.finishFrame();
+    require(geometry.users() == 1, "gone with the last one");
+  }
 } // namespace
 
 int main() {
+  sharedGeometry();
+  sharedGeometryGoes();
   const std::string a = "/RootNode/meshes/mesh_0000000000000001", b = "/RootNode/meshes/mesh_0000000000000002";
   PreparedMeshes meshes;
   std::mutex mutex;

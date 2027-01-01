@@ -5,11 +5,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <type_traits>
 #include <remix/remix_c.h>
+#include "scene/shared_array.h"
 #include <unordered_map>
 #include <vector>
 
@@ -540,11 +542,12 @@ namespace remix {
       float weight2;
     };
     struct Surface {
-      std::vector<Vertex> vertices;
+      // Surfaces of one geometry with different materials share these.
+      SharedArray<Vertex> vertices;
+      SharedArray<uint32_t> indices;
+      SharedArray<float> weights;
+      SharedArray<uint32_t> bones;
       std::vector<SpriteVertex> sprite; // empty, or one per vertex
-      std::vector<uint32_t> indices;
-      std::vector<float> weights;
-      std::vector<uint32_t> bones;
       uint32_t bonesPerVertex = 0;
       remixapi_MaterialHandle material = nullptr;
       std::array<float, 3> center = {};
@@ -552,6 +555,22 @@ namespace remix {
       mutable std::array<float, 3> boundsMin = {};
       mutable std::array<float, 3> boundsMax = {};
     };
+    // Byte for byte; at once where they share it already.
+    template <class T> bool sameValues(const T &a, const T &b) {
+      return a.size() == b.size() &&
+             (a.data() == b.data() || !std::memcmp(a.data(), b.data(), a.size() * sizeof(*a.data())));
+    }
+    // The geometry without the material (a mod's surfaces have no sprite data).
+    inline bool sameGeometry(const Surface &a, const Surface &b) {
+      return sameValues(a.indices, b.indices) && sameValues(a.vertices, b.vertices) &&
+             sameValues(a.weights, b.weights) && sameValues(a.bones, b.bones);
+    }
+    inline void shareGeometry(Surface &to, const Surface &from) {
+      to.vertices = from.vertices;
+      to.indices = from.indices;
+      to.weights = from.weights;
+      to.bones = from.bones;
+    }
     struct MeshUpdateStream {};
     // Counts destroyed Mesh objects: a consumer holding weak references to
     // meshes (the tracer's views) need not look for expired ones while it has

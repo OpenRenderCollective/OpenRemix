@@ -2,6 +2,8 @@ scene_test = executable('remix-scene-test', 'resources.cpp',
   include_directories : test_includes, link_with : scene_library)
 configure_file(input : 'fixtures/colors.png', output : 'raster-colors.png', copy : true)
 test('Scene resources and image decoding', scene_test, args : [meson.current_build_dir() / 'resources'])
+shared_array_test = executable('remix-shared-array-test', 'shared_array.cpp', include_directories : test_includes)
+test('Surface lists: shared until one copy changes', shared_array_test)
 retained_test = executable('remix-retained-test', 'retained.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Retained instance registration, replay and lifetimes', retained_test)

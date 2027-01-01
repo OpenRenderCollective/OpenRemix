@@ -179,8 +179,8 @@ int main(int argc, char **argv) {
   grid.header.settings[2] = 1;
   for (auto &probe : grid.probes) probe.irradiance[2][3] = 4.4f;
   auto blocker = triangle(3);
-  blocker.surface->vertices[1].position[0] = 100;
-  blocker.surface->vertices[2].position[1] = 100;
+  blocker.surface->vertices.edit()[1].position[0] = 100;
+  blocker.surface->vertices.edit()[2].position[1] = 100;
   source.draws.push_back(blocker);
   b::dumpProbeReceiverReport(source, grid);
   const auto blockedOutput = readOutput();
@@ -227,7 +227,8 @@ int main(int argc, char **argv) {
     vertex.position[0] += 100;
     large.vertices.push_back(vertex);
   }
-  for (size_t i = 0; i < large.indices.size() - 3; ++i) large.indices[i] = 3 + uint32_t(i % 3);
+  for (size_t i = 0; i < large.indices.size() - 3; ++i)
+    large.indices.edit()[i] = 3 + uint32_t(i % 3);
   b::dumpProbeReceiverReport(source, grid);
   const auto lateHit = readOutput();
   const auto topology = lateHit.substr(lateHit.find("\"triangles\":["));
