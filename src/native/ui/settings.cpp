@@ -2018,6 +2018,10 @@ namespace remix {
                           "the draw list, scene preparation, surface table, temporal history or scene\n"
                           "signature. The same output as without it. Path tracing only; applies from the\n"
                           "next frame.");
+      ui::Checkbox("Read textures in the background", &settings.streamTextures);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A new material shows small versions of its texture files at once and the whole\n"
+                          "ones a moment later, instead of holding the game up while they are read.");
       ui::Checkbox("Raster: draw only what the camera's area can see", &settings.rasterVisibilityCulling);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("With the raster backend, scene instances in areas the host's visibility data\n"

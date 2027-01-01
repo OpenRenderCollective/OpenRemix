@@ -120,6 +120,9 @@ namespace remix::config {
     // them, updated only where they change, instead of rebuilding their
     // frame tables every frame. Output-identical.
     bool persistentStatic = true;
+    // File textures of the host's materials are read in the background, small
+    // stand-ins in their place until then.
+    bool streamTextures = false;
     // The raster backend leaves out scene instances the camera's cluster of
     // the host's visibility partition cannot see
     // (NativeResources::setRetainedVisibilityCull).

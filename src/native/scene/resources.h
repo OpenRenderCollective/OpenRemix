@@ -8,6 +8,7 @@
 #include "scene/temporal.h"
 #include "scene/material_overrides.h"
 #include "scene/relief_maps.h"
+#include "scene/texture_stream.h"
 #include "scene/types.h"
 
 #include <array>
@@ -106,7 +107,19 @@ namespace remix {
     void uncacheTexturePath(const std::string &path) {
       m_paths.erase(std::filesystem::absolute(utf8Path(path)).lexically_normal());
     }
-    void createMaterial(const remixapi_MaterialInfo &info, remixapi_MaterialHandle &handle);
+    // streamed: file textures not read before may start as stand-ins
+    // (setStreamTextures), for a plain material without displacement.
+    void createMaterial(const remixapi_MaterialInfo &info, remixapi_MaterialHandle &handle, bool streamed = false);
+    // "rtx.native.scene.streamTextures" (scene/texture_stream.h).
+    void setStreamTextures(bool enabled) {
+      m_streamTextures = enabled;
+      // At once: it reads ahead what the last run's materials used.
+      if (enabled)
+        textureStream();
+    }
+    // Once a frame: puts whole textures in the place of their stand-ins, as a
+    // repeated remixapi_CreateMaterial would.
+    void serviceTextureStream();
     void setMaterialStreamUse(remixapi_MaterialHandle handle, std::shared_ptr<uint8_t> use) {
       auto it = m_materials.find(uint64_t(reinterpret_cast<uintptr_t>(handle)));
       if (it != m_materials.end())
@@ -472,6 +485,14 @@ namespace remix {
   protected:
     std::shared_ptr<scene::Texture> texturePath(remixapi_Path path);
     std::shared_ptr<scene::Texture> dataTexturePath(remixapi_Path path);
+    std::shared_ptr<scene::Texture> dataTexture(const std::shared_ptr<scene::Texture> &source);
+    bool m_streamTextures = false;
+    bool m_streaming = false; // within a createMaterial whose textures may stream
+    std::unordered_map<std::filesystem::path, std::weak_ptr<scene::Texture>> m_standIns;
+    std::unique_ptr<scene::TextureStream> m_textureStream;
+    scene::TextureStream &textureStream();
+    // Has a material's stand-ins that are not there yet read side by side.
+    void prepareStandIns(std::initializer_list<remixapi_Path> paths);
     // A material that only names how its texture is sampled (filter and
     // wrap, Material's encodings): one per combination
     // (remixapi_MaterialGradientMapEXT, remixapi_InstanceInfoWoundCutEXT).

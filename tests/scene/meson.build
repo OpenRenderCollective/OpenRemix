@@ -23,6 +23,10 @@ test('Temporal submitted-frame ownership and correspondence', temporal_test)
 light_bvh_test = executable('remix-light-bvh-test', 'light_bvh.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Analytic lights and importance hierarchy', light_bvh_test)
+texture_stream_test = executable('remix-texture-stream-test', 'texture_stream.cpp',
+  include_directories : test_includes, link_with : scene_library, dependencies : threads_dep)
+test('Stand-ins read ahead, side by side and from the last run\'s folders', texture_stream_test,
+  args : [meson.current_build_dir() / 'texture-stream'], timeout : 60)
 light_gather_test = executable('remix-light-gather-test', 'light_gather.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Light gather kept from frame to frame', light_gather_test)

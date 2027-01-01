@@ -1,3 +1,4 @@
+#include "platform/utf8_path.h"
 #include "scene/images.h"
 #include "scene/resources.h"
 #include "scene/validation.h"
@@ -135,6 +136,37 @@ namespace remix {
     }
   } // namespace scene
 
+  TextureStream &NativeResources::textureStream() {
+    if (!m_textureStream) {
+      const char *config = std::getenv("REMIX_CONFIG_DIR");
+      std::error_code error;
+      const auto directory = config && *config ? utf8Path(config) : std::filesystem::current_path(error) / "openremix";
+      m_textureStream = std::make_unique<TextureStream>(directory / "cache" / "texture-folders.txt");
+    }
+    return *m_textureStream;
+  }
+
+  void NativeResources::prepareStandIns(std::initializer_list<remixapi_Path> paths) {
+    std::vector<std::filesystem::path> files;
+    for (const auto *path : paths) {
+      if (!path || !*path)
+        continue;
+      const std::filesystem::path name(path);
+      // (A name that starts with 0x is a texture's hash: texturePath.)
+      const auto text = name.u8string();
+      if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))
+        continue;
+      auto normalized = std::filesystem::absolute(name).lexically_normal();
+      const auto known = m_paths.find(normalized);
+      if ((known == m_paths.end() || known->second.expired()) &&
+          std::find(files.begin(), files.end(), normalized) == files.end())
+        files.push_back(std::move(normalized));
+    }
+    // (One alone is read as fast by the caller.)
+    if (files.size() > 1)
+      textureStream().prepare(files);
+  }
+
   std::shared_ptr<Texture> NativeResources::texturePath(remixapi_Path path) {
     if (!m_white) {
       auto white = std::make_shared<Texture>();
@@ -172,15 +204,23 @@ namespace remix {
     const auto normalized = std::filesystem::absolute(name).lexically_normal();
     if (auto it = m_paths.find(normalized); it != m_paths.end()) {
       if (auto existing = it->second.lock()) {
-        return existing;
+        // A stand-in serves only materials whose textures stream.
+        const auto standIn = m_streaming ? m_standIns.end() : m_standIns.find(normalized);
+        if (standIn == m_standIns.end() || standIn->second.lock() != existing)
+          return existing;
       }
     }
-    auto texture = std::make_shared<Texture>();
-    texture->pixels = loadTexture(normalized);
-    generateMips(texture->pixels);
-    texture->hash = texture->fingerprint();
-    (void)texture->cutout();
-    texture->cpuBytesCached.store(texture->pixels.cpuBytes(), std::memory_order_relaxed);
+    if (m_streaming) {
+      auto standIn = std::make_shared<Texture>();
+      standIn->pixels = textureStream().standIn(normalized);
+      standIn->hash = standIn->fingerprint();
+      (void)standIn->cutout();
+      standIn->cpuBytesCached.store(standIn->pixels.cpuBytes(), std::memory_order_relaxed);
+      m_textureStream->add(normalized, standIn);
+      m_paths[normalized] = m_standIns[normalized] = standIn;
+      return standIn;
+    }
+    auto texture = TextureStream::load(normalized);
     m_paths[normalized] = texture;
     return texture;
   }
@@ -188,7 +228,10 @@ namespace remix {
   std::shared_ptr<Texture> NativeResources::dataTexturePath(remixapi_Path path) {
     if (!path || !*path)
       return {};
-    auto source = texturePath(path);
+    return dataTexture(texturePath(path));
+  }
+
+  std::shared_ptr<Texture> NativeResources::dataTexture(const std::shared_ptr<Texture> &source) {
     if (!source->pixels.srgb)
       return source;
     if (auto linear = source->linear.lock())
