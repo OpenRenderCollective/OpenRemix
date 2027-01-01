@@ -244,6 +244,8 @@ namespace remix {
     const bool firstLoss = result == VK_ERROR_DEVICE_LOST && !m_deviceLost;
     m_deviceLost |= result == VK_ERROR_DEVICE_LOST;
     SDL_Log("Remix Vulkan failure: %d", static_cast<int>(result));
+    if (firstLoss && m_device)
+      logCardPosition("the device is lost");
     if (firstLoss && m_deviceFault && m_device) {
       // The driver's account of the loss, once.
       const auto query =
@@ -351,6 +353,8 @@ namespace remix {
             vkDestroySemaphore(m_device, semaphore, nullptr);
         if (frame.presented)
           vkDestroyFence(m_device, frame.presented, nullptr);
+        if (frame.imageReady)
+          vkDestroyFence(m_device, frame.imageReady, nullptr);
         frame = {};
       }
       if (m_commandPool) {

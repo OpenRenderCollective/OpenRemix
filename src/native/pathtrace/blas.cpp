@@ -102,6 +102,7 @@ namespace remix {
         geometry.accel = std::move(compact);
         tables.compacted(&geometry); // Kept TLAS inputs follow the new address.
         ++stats.blasCompactions;
+        perf::count("structures compacted");
       }
       compactPending.clear();
     }
@@ -182,6 +183,7 @@ namespace remix {
   void PathTracer::Gpu::buildBottom(VkCommandBuffer command) {
     ScopedMilliseconds time{performance.accelerationMilliseconds};
     ScopedMilliseconds whole{trace::g_accelNow.bottom};
+    perf::Zone part("looking for meshes to build");
     std::vector<std::shared_ptr<Geometry>> work;
     VkDeviceSize scratchBytes = 0;
     for (auto &[key, view] : meshes)
@@ -192,6 +194,10 @@ namespace remix {
       }
     if (work.empty())
       return;
+    const auto refits = uint64_t(std::count_if(work.begin(), work.end(), [](const auto &g) { return g->update; }));
+    perf::count("structures built", work.size() - refits);
+    perf::count("structures refitted", refits);
+    part.next("setting up the builds");
     if (software) {
       // commitMesh built and uploaded them.
       for (auto &g : work) {
@@ -251,10 +257,12 @@ namespace remix {
       g->pending = false;
     }
     trace::g_accelNow.bottomBuilds += uint32_t(builds.size());
+    part.next("the driver recording the builds");
     {
       ScopedMilliseconds record{trace::g_accelNow.record};
       buildAs(command, uint32_t(builds.size()), builds.data(), ranges.data());
     }
+    part.next("asking for their compact sizes");
     barrier(command, buildStage, asWrite, buildStage, asRead);
     if (!compactPending.empty()) {
       ScopedMilliseconds pool{trace::g_accelNow.queryPool};

@@ -464,6 +464,11 @@ namespace remix {
         features.pNext = &antiLag;
       }
     }
+    // VK_AMD_buffer_marker: the pass a hanging card is in (gpu_markers.h), used
+    // at the performance log's detailed level. Other vendors have it too.
+    const bool bufferMarker = supportsDeviceExtension(selection.physicalDevice, VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
+    if (bufferMarker)
+      extensions.push_back(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
     // VK_EXT_device_fault: what the driver knows about a lost device (the
     // faulting address, its own description), logged by fail().
     VkPhysicalDeviceFaultFeaturesEXT deviceFault = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
@@ -613,7 +618,10 @@ namespace remix {
             ? reinterpret_cast<PFN_vkAntiLagUpdateAMD>(vkGetDeviceProcAddr(m_device, "vkAntiLagUpdateAMD"))
             : nullptr;
     m_antiLagSupported = m_antiLagUpdate != nullptr;
-    m_gpuTimers.initialize(m_physicalDevice, m_device, m_queueFamily);
+    m_gpuTimers.initialize(m_physicalDevice, m_device, m_queueFamily,
+                           bufferMarker ? reinterpret_cast<PFN_vkCmdWriteBufferMarkerAMD>(
+                                              vkGetDeviceProcAddr(m_device, "vkCmdWriteBufferMarkerAMD"))
+                                        : nullptr);
     m_frameStamps.initialize(
         m_physicalDevice, m_device, m_queueFamily,
         !calibratedExtension ? nullptr

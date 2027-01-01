@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/watch.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -68,6 +69,7 @@ namespace remix {
       m_wake.notify_all();
       drain();
       std::unique_lock lock(m_mutex);
+      const watch::Wait wait("the scene workers to finish their part");
       m_done.wait(lock, [this] { return m_active == 0; });
       m_body = nullptr;
       if (m_error)
@@ -88,11 +90,15 @@ namespace remix {
       }
     }
     void work() {
+      const watch::Enter here("a scene worker");
       uint64_t seen = 0;
       for (;;) {
         {
           std::unique_lock lock(m_mutex);
-          m_wake.wait(lock, [&] { return m_stop || m_generation != seen; });
+          {
+            const watch::Wait wait("work");
+            m_wake.wait(lock, [&] { return m_stop || m_generation != seen; });
+          }
           if (m_stop)
             return;
           seen = m_generation;
@@ -100,6 +106,7 @@ namespace remix {
           _mm_setcsr(m_csr);
 #endif
         }
+        watch::step("a part of the scene");
         drain();
         std::lock_guard lock(m_mutex);
         if (--m_active == 0)

@@ -7,6 +7,7 @@
 // transitions, history resets and uncommitted frames. CPU only: the mesh
 // views are stand-ins with addresses derived from their content.
 #include "pathtrace/frame_tables.h"
+#include "platform/perf_zones.h"
 #include "platform/render_thread.h"
 #include "scene/fixtures.h"
 #include "scene/static_scene.h"
@@ -144,6 +145,7 @@ namespace {
   // One tracer: its temporal history, opacity cache and frame tables.
   struct Pipeline {
     bool persistent = false;
+    bool reuse = true, digest = true; // the digest is for tests, off in a game
     scene::StaticScene statics;
     scene::OpacityCache opacity;
     scene::SurfaceEmissionCache emission;
@@ -186,7 +188,7 @@ namespace {
       pending.clear();
       history.setFallback(&statics);
       const trace::FrameTables<FakeEnv>::Inputs in{frame,   &statics, history, previous, pending,
-                                                   workers, ++serial, true,    true,     4096};
+                                                   workers, ++serial, reuse,   digest,   4096};
       tables.build(env, in);
       validation = tables.validate(env, in);
       signature = {};
@@ -1229,7 +1231,126 @@ void callerIdentities() {
   require(unitFrames == 10 && reused > 0, "Caller-identity static set did not reuse surfaces");
 }
 
-int main() {
+// What the performance log is told of a frame: how much there was to do, why,
+// and the parts it was done in.
+struct Recorded {
+  std::shared_ptr<const perf::ZoneTimes> times = perf::takeZones();
+  uint64_t count(std::string_view name) const {
+    for (const auto &c : times->counts)
+      if (name == c.name)
+        return c.value;
+    return 0;
+  }
+  double milliseconds(std::string_view name) const {
+    uint64_t all = 0;
+    for (const auto &zone : times->zones)
+      if (name == zone.name)
+        all += zone.ticks;
+    return tickMilliseconds(all);
+  }
+};
+
+void recorded() {
+  perf::recordZones();
+  NativeResources r;
+  camera(r);
+  const auto red = material(r, 1, 1, 0, 0), blue = material(r, 3, 0, 0, 1);
+  const auto mesh = quad(r, 2, red);
+  std::vector<uint64_t> handles;
+  for (int i = 0; i < 40; ++i)
+    handles.push_back(r.createRetained(placed(mesh, float(i))));
+  r.setPersistentStatic(true);
+  Pipeline p;
+  p.persistent = true;
+  const auto frame = [&] {
+    perf::takeZones();
+    r.drawRetained(nullptr);
+    p.prepare(r);
+    p.commit();
+    r.finishFrame();
+    return Recorded();
+  };
+  auto f = frame();
+  require(f.count("static surfaces new") == 40 && f.count("whole static list laid out again") == 1 &&
+              f.count("static surfaces written") == 40 && f.count("surfaces in all") == 40,
+          "A first frame writes everything");
+  frame();
+  f = frame();
+  require(f.count("static surfaces new") == 0 && f.count("whole static list laid out again") == 0 &&
+              f.count("static surfaces written") == 0 && f.count("surfaces in all") == 40,
+          "An unchanged frame writes nothing");
+  handles.push_back(r.createRetained(placed(mesh, 50)));
+  f = frame();
+  require(f.count("static surfaces new") == 1 && f.count("static surfaces written") == 1 &&
+              f.count("whole static list laid out again") == 1 && f.count("static surfaces copied by that") == 41,
+          "One more instance lays all of them out again");
+  quad(r, 2, blue);
+  f = frame();
+  require(f.count("static surfaces with another mesh") + f.count("static surfaces with another material") == 41,
+          "Why they were made again");
+  r.destroyRetained(&handles[3], 1);
+  f = frame();
+  require(f.count("static instances removed") == 1 && f.count("static surfaces copied by that") == 40, "One gone");
+  for (const auto &zone : f.times->zones)
+    if (zone.parent != perf::ZoneTimes::none)
+      require(zone.ticks <= f.times->zones[zone.parent].ticks, "A part is no longer than the one around it");
+}
+
+// "cost [instances] [added]": what a crash asks of the processor here, the
+// meshes' own work (stand-ins in this test) left out.
+void cost(int count, int added) {
+  perf::recordZones();
+  NativeResources r;
+  camera(r);
+  const auto red = material(r, 1, 1, 0, 0);
+  std::vector<remixapi_MeshHandle> meshes;
+  for (int i = 0; i < 2000; ++i)
+    meshes.push_back(quad(r, 100 + i, red));
+  for (int i = 0; i < count; ++i)
+    r.createRetained(placed(meshes[i % 1000], float(i)));
+  r.setPersistentStatic(true);
+  Pipeline p;
+  p.persistent = true;
+  p.digest = false;
+  const auto frame = [&] {
+    perf::takeZones();
+    r.drawRetained(nullptr);
+    p.prepare(r);
+    p.commit();
+    r.finishFrame();
+    return Recorded();
+  };
+  for (int i = 0; i < 5; ++i)
+    frame();
+  const auto print = [](const char *name, const Recorded &f) {
+    std::printf("%s: sorting all %.2f, which changed %.2f, changed surfaces %.2f, whole list again %.2f (light reuse "
+                "signature %.2f), changed "
+                "members %.2f ms | written %llu, copied by the layout %llu\n",
+                name, f.milliseconds("static list: sorting all of it"), f.milliseconds("which static ones changed"),
+                f.milliseconds("writing the changed static surfaces"),
+                f.milliseconds("laying out the whole static list again"),
+                f.milliseconds("light reuse signature of every surface"),
+                f.milliseconds("static list: changed members"), (unsigned long long)f.count("static surfaces written"),
+                (unsigned long long)f.count("static surfaces copied by that"));
+  };
+  print("unchanged", frame());
+  // (The first few layouts also touch new memory.)
+  for (int i = 0; i < 6; ++i) {
+    r.createRetained(placed(meshes[0], float(-1 - i)));
+    print("one more", frame());
+    frame();
+  }
+  for (int i = 0; i < added; ++i)
+    r.createRetained(placed(meshes[1000 + i % 1000], float(count + i)));
+  print("many more", frame());
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && !std::strcmp(argv[1], "cost")) {
+    cost(argc > 2 ? std::atoi(argv[2]) : 15000, argc > 3 ? std::atoi(argv[3]) : 1066);
+    return 0;
+  }
+  recorded();
   callerIdentities();
   shellTables();
   normalAnimation();

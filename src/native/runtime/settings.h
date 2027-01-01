@@ -153,6 +153,12 @@ namespace remix::config {
     // Diagnostics (and GetGpuPassTimingsEXT). Off by default; off records no
     // additional queries.
     bool gpuPassTimers = false;
+    // With the pass timers (or the detailed performance log): the barriers,
+    // fills, copies and argument dispatches between the passes too.
+    bool gpuPassTimerParts = false;
+    // The performance log's detailed level (docs/features/performance-log.md),
+    // under Remix Plus's option name.
+    bool detailedLogging = false;
     // The host's screen-space passes with its own shaders
     // (remixapi_SubmitHostPassesEXT): off, submissions are dropped and the
     // frame is composed as without them. Experimental, so off by default.
@@ -175,6 +181,11 @@ namespace remix::config {
   // A NUMOS setting key (rtx.atmosphere.*).
   bool isAtmosphereKey(std::string_view key);
   bool validate(const Settings &settings, std::string &error);
+  // A setting's value as SetConfigVariable takes it; empty for an unknown key.
+  std::string read(const Settings &settings, std::string_view key);
+  // "key=value, ..." for what is not at its default. A value that could be a
+  // path is only named: the text goes into a log that players hand on.
+  std::string changedSettings(const Settings &settings);
   std::string serialize(const Settings &settings, const UnknownSettings &unknown = {});
   // Transactional: all output arguments stay untouched on failure.
   bool parse(std::string_view text, Settings &settings, UnknownSettings &unknown, std::vector<std::string> &warnings,

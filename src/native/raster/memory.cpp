@@ -79,6 +79,7 @@ namespace remix {
                                              .memoryTypeIndex = memoryType(requirements.memoryTypeBits, flags)};
     if (flags == VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
       stagingMemoryFlags = memory.memoryTypes[allocation.memoryTypeIndex].propertyFlags;
+    perf::Timed step(perf::Cause::Allocate, requirements.size);
     check(vkAllocateMemory(device, &allocation, nullptr, &out->memory));
     check(vkBindBufferMemory(device, out->buffer, out->memory, 0));
     return out;
@@ -96,6 +97,7 @@ namespace remix {
     stagingAllocated += reusableBuffers.size() == pooled; // not taken from the pool
     ++stagingBuffers;
     uploadBytes += size;
+    perf::count("bytes copied for textures and drawn meshes", size);
     void *mapped;
     check(vkMapMemory(device, out->memory, 0, VK_WHOLE_SIZE, 0, &mapped));
     const auto mappedAt = std::chrono::steady_clock::now();
@@ -139,6 +141,7 @@ namespace remix {
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = size, .memoryTypeIndex = type};
     // Out of memory: no block, and the image gets memory of its own (or its
     // caller's smaller mip chain).
+    perf::Timed step(perf::Cause::Allocate, size); // with its first use, below
     if (vkAllocateMemory(device, &allocation, nullptr, &block->memory) != VK_SUCCESS)
       return nullptr;
     block->free.emplace(0, size);
@@ -200,6 +203,7 @@ namespace remix {
       const VkMemoryAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                                .allocationSize = requirements.size,
                                                .memoryTypeIndex = type};
+      perf::Timed step(perf::Cause::Allocate, requirements.size);
       check(vkAllocateMemory(device, &allocation, nullptr, &arena->memory));
       check(vkBindBufferMemory(device, arena->buffer, arena->memory, 0));
       if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
@@ -253,6 +257,7 @@ namespace remix {
         check(vkFlushMappedMemoryRanges(device, 1, &flush));
       }
       uploadBytes += size;
+      perf::count("bytes copied for textures and drawn meshes", size);
       ++stagingBuffers;
       uploads.push_back(std::move(staged));
     } else
@@ -369,7 +374,8 @@ namespace remix {
       out->blockOffset = offset;
       out->blockBytes = requirements.size;
     } else
-      check(vkAllocateMemory(device, &allocation, nullptr, &out->memory));
+      check(perf::timed(perf::Cause::Allocate, requirements.size,
+                        [&] { return vkAllocateMemory(device, &allocation, nullptr, &out->memory); }));
     const auto t2 = Clock::now();
     out->bytes = requirements.size;
     check(vkBindImageMemory(device, out->image, out->block ? out->block->memory : out->memory, offset));

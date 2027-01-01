@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/watch.h"
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -35,6 +36,7 @@ namespace remix {
 
     void wait(size_t atMost = 0) {
       std::unique_lock lock(m_mutex);
+      watch::Wait wait("frame generation's thread to show its pictures");
       m_done.wait(lock, [&] { return m_unfinished <= atMost; });
     }
 
@@ -55,16 +57,19 @@ namespace remix {
 
   private:
     void run() {
+      const watch::Enter here("frame generation's presenter");
       for (;;) {
         std::function<void()> job;
         {
           std::unique_lock lock(m_mutex);
+          const watch::Wait wait("pictures to show");
           m_wake.wait(lock, [this] { return m_stop || !m_jobs.empty(); });
           if (m_jobs.empty())
             return;
           job = std::move(m_jobs.front());
           m_jobs.pop_front();
         }
+        watch::step("showing pictures");
         try {
           job();
         } catch (...) {

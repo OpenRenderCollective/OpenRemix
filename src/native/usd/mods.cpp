@@ -1,5 +1,7 @@
+#include "platform/perf_steps.h"
 #include "usd/mods.h"
 #include "platform/utf8_path.h"
+#include "platform/watch.h"
 #include "usd/material_overrides_usd.h"
 #include "usd/mod_cache.h"
 #include "usd/submission.h"
@@ -282,6 +284,7 @@ namespace remix::usd {
               std::shared_ptr<std::atomic<bool>> cacheCancel) {
       Set result;
       result.fromCache = true;
+      perf::Timed step(perf::Cause::ModLoad);
       const char *cacheSetting = std::getenv("OPENREMIX_USD_CACHE");
       const bool cacheAlways = cacheSetting && std::strcmp(cacheSetting, "always") == 0;
       // RTX Remix's mod load: every replacement's geometry and material now, off
@@ -328,6 +331,7 @@ namespace remix::usd {
                     prepareModCacheWrite(cacheFile, snapshot, prepared, options.meters, options.axis, fileLoadStarted))
               result.cacheWrites.push_back(
                   std::async(std::launch::async, [write = std::move(*write), cacheCancel]() mutable {
+                    const watch::Enter here("the writer of the mods' cache");
                     writeModCache(std::move(write), *cacheCancel);
                   }));
         }
@@ -404,6 +408,7 @@ namespace remix::usd {
                                  [directory = state.directory, options = state.options, progress = state.progress,
                                   toggles = Toggles{state.modParts, state.modsEnabled, state.partsVersion}, edited,
                                   cancel = state.cacheCancel] {
+                                   const watch::Enter here("the mod loader");
                                    try {
                                      return parse(directory, options, progress, toggles, edited, cancel);
                                    } catch (const LoadError &e) {
@@ -430,7 +435,10 @@ namespace remix::usd {
       state.overriddenLights.clear();
       state.submissions = std::move(published->submissions);
       // A set's tables and JSON are large: the Present thread does not free them.
-      state.retiring = std::async(std::launch::async, [old = std::move(state.active)] {});
+      state.retiring = std::async(std::launch::async, [old = std::move(state.active)]() mutable {
+        const watch::Enter here("the freeing of replaced mods");
+        const Set gone = std::move(old);
+      });
       state.active = std::move(published->set);
       ++meshGeneration;
       state.generation = published->generation;
@@ -619,6 +627,7 @@ namespace remix::usd {
   void modBoundary(NativeResources &resources) {
     if (!state.enabled)
       return;
+    perf::Zone part("serving the mods in use");
     state.placedBefore.swap(state.placed);
     state.placed.clear();
     for (size_t i = 0; i < state.submissions.size(); ++i) {
@@ -626,6 +635,7 @@ namespace remix::usd {
       state.submissions[i]->service(state.pressure);
       state.submissions[i]->setLightScale(lightScale(i));
     }
+    part.next("making a mod's meshes, materials and textures");
     if (state.publishing) {
       try {
         const auto deadline = Clock::now() + publishSlice;
@@ -643,6 +653,7 @@ namespace remix::usd {
         state.publishing.reset();
       }
     }
+    part.next("taking over a loaded mod, looking for changed files");
     if (state.pending.valid() && state.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       try {
         auto next = state.pending.get();
@@ -695,6 +706,7 @@ namespace remix::usd {
     if (!state.scan.valid()) {
       state.scan = std::async(std::launch::async,
                               [directory = state.directory, deps = watchedDependencies(), epoch = state.scanEpoch] {
+                                const watch::Enter here("the check for changed mod files");
                                 Scan scan{.epoch = epoch};
                                 const auto started = Clock::now();
                                 try {

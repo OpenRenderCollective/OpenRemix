@@ -25,6 +25,14 @@ namespace remix::gpu {
     double milliseconds = 0;     // inclusive of nested passes
     double selfMilliseconds = 0; // exclusive of nested passes
   };
+  // Time inside a pass that has passes of its own (or inside the frame), which
+  // none of them covers: from the end of one to the start of the next.
+  struct GapTiming {
+    uint32_t parent = noPass; // noPass: the frame
+    uint32_t after = noPass;  // noPass: from the parent's start
+    uint32_t before = noPass; // noPass: to the parent's end
+    double milliseconds = 0;
+  };
   struct FrameTimings {
     bool available = false;
     uint32_t truncated = 0; // passes dropped for lack of queries
@@ -36,6 +44,7 @@ namespace remix::gpu {
     double timestampPeriod = 0;     // nanoseconds per tick
     uint32_t renderWidth = 0, renderHeight = 0, outputWidth = 0, outputHeight = 0;
     std::vector<PassTiming> passes; // recording order
+    std::vector<GapTiming> gaps;    // with the passes that hold no others, they add up to the frame
   };
 
   // Converts a frame's raw timestamps. stamps[i] is query i; frameBegin and
@@ -71,6 +80,28 @@ namespace remix::gpu {
     for (auto &pass : out.passes)
       pass.selfMilliseconds = std::max(0.0, pass.selfMilliseconds);
     out.untimedMilliseconds = std::max(0.0, out.frameMilliseconds - out.passMilliseconds);
+    // Where each parent's own time lies: walk its passes in recording order.
+    struct Walk {
+      uint32_t at = 0, after = noPass;
+      bool any = false;
+    };
+    std::vector<Walk> walks(ranges.size() + 1);
+    const auto walk = [&](uint32_t parent) -> Walk & { return walks[parent < ranges.size() ? parent : ranges.size()]; };
+    for (size_t i = 0; i < ranges.size(); ++i)
+      walks[i].at = ranges[i].begin;
+    walks.back().at = frameBegin;
+    for (uint32_t i = 0; i < ranges.size(); ++i) {
+      const auto &range = ranges[i];
+      if (range.end == range.begin)
+        continue;
+      auto &w = walk(range.parent);
+      out.gaps.push_back({range.parent, w.after, i, elapsed(w.at, range.begin)});
+      w = {range.end, i, true};
+    }
+    for (uint32_t i = 0; i <= ranges.size(); ++i)
+      if (const auto &w = walks[i]; w.any)
+        out.gaps.push_back({i < ranges.size() ? i : noPass, w.after, noPass,
+                            elapsed(w.at, i < ranges.size() ? ranges[i].end : frameEnd)});
     return out;
   }
 

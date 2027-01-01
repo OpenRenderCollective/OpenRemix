@@ -37,6 +37,7 @@ namespace remix {
       return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
     };
     auto phase = Clock::now();
+    perf::Zone zone("giving back buffers");
     g.stagingAllocateMs = g.stagingWriteMs = 0;
     g.createPipelineMs = g.createMeshMs = g.createTextureMs = g.createMaterialMs = 0;
     g.pipelinesCreated = g.texturesCreated = 0;
@@ -51,6 +52,7 @@ namespace remix {
     g.uploads.clear();
     g.recycle(std::move(g.skin));
     m_profile.recycleMilliseconds = since(phase);
+    zone.next("looking for unused materials, textures and meshes");
     auto part = Clock::now();
     m_profile.materialCount = g.materials.size();
     m_profile.textureCount = g.textures.size();
@@ -78,6 +80,7 @@ namespace remix {
         if (it->second.updatable)
           if (const auto owner = it->second.owner.lock()) {
             const auto begin = Clock::now();
+            const perf::Zone refresh("textures rewritten in place");
             g.refreshTexture(it->second, *owner, command);
             m_profile.refreshMilliseconds += since(begin);
             ++m_profile.texturesRefreshed;
@@ -99,6 +102,7 @@ namespace remix {
     prune(m_paths, [](const auto &entry) { return entry.second.expired(); });
     m_profile.retirePathsMilliseconds = since(part);
     m_profile.retireMilliseconds = since(phase) - m_profile.refreshMilliseconds;
+    zone.next("sorting the draws");
     phase = Clock::now();
     auto layer = [forward](const Draw &d) {
       return d.ui                                                                      ? 3
@@ -195,6 +199,8 @@ namespace remix {
       for (const auto &draw : *list)
         ordered.push_back({0, false, 0, &draw});
     m_profile.draws = ordered.size();
+    zone.next("building the draws");
+    perf::count("draws rasterized", ordered.size());
     m_profile.orderMilliseconds = since(phase);
     std::vector<Vertex> skinned;
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g.epoch).count();

@@ -1,4 +1,5 @@
 #include "pathtrace/gpu.h"
+#include "platform/perf_parts.h"
 #if REMIX_HAS_NUMOS
 #include "sky/renderer.h"
 #endif
@@ -70,6 +71,8 @@ namespace remix {
 
   void PathTracer::Gpu::prepare(VkCommandBuffer command, RasterRenderer &resources,
                                 const TraceOptions &requestedOptions, scene::TraceFrame &prepared) {
+    // Named parts between the passes (GpuScope names those).
+    perf::Zone part("settings and history");
     // FrameBreakdownEXT phases: each lap charges the time since the previous one.
     auto lapStart = std::chrono::steady_clock::now();
     auto lap = [&](double &phase) {
@@ -95,7 +98,9 @@ namespace remix {
       vkCmdResetQueryPool(command, timestamps, 0, 12);
       vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamps, 0);
     }
+    part.next("compacting structures built before");
     complete(command);
+    part.next("settings and history");
     configureProfile(options);
     if (options.localDirectClamp != previousDirectClamp || options.indirectClamp != previousIndirectClamp ||
         options.localFireflyFilter != previousFireflyFilter || options.relativeClamps != previousRelativeClamps) {
@@ -170,7 +175,8 @@ namespace remix {
     // only changed units are built again (frame_tables.h).
     history.setFallback(&statics);
     // Geometry and texture uploads are recorded while the tables are built.
-    gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)");
+    part.close();
+    gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)", 0, 0, "surfaces");
     assembleJobs.clear(); // Only this command buffer's copies feed its jobs.
     configureShells(options);
     TableViews views{this, command};
@@ -240,6 +246,7 @@ namespace remix {
     // again only when the prefix changes) and the frame's other materials.
     {
       ScopedTicks time{materialTicks};
+      perf::Zone slots("textures of moving objects");
       auto sampled = [&](const trace::DescriptorRequest &request) {
         switch (request.kind) {
         case trace::DescriptorRequest::Albedo:
@@ -260,6 +267,8 @@ namespace remix {
       textures.reserve(tables.requestCount() + 1);
       if (const auto *prefix = tables.prefix()) {
         if (prefixTexturesGeneration != prefix->generation) {
+          slots.next("looking up every static texture again");
+          perf::count("static textures looked up again", prefix->requests.size());
           prefixTextures.clear();
           prefixSrgbSlots.clear();
           for (const auto &request : prefix->requests) {
@@ -269,6 +278,7 @@ namespace remix {
           }
           prefixTexturesGeneration = prefix->generation;
         }
+        slots.next("textures of moving objects");
         textures = prefixTextures;
         srgbSlots = prefixSrgbSlots;
       }
@@ -279,6 +289,7 @@ namespace remix {
       }
     }
     uploadTime.close();
+    part.next("unused meshes and the geometry budget");
     breakdown.traceInstances += tables.instanceCount();
     lap(breakdown.traceSurfacesMilliseconds);
     breakdown.traceSurfaces += tables.surfaceCount();
@@ -321,6 +332,7 @@ namespace remix {
         ++it;
     }
     lap(breakdown.retireMilliseconds);
+    part.close();
     {
       gpu::GpuScope scope(command, "Delta vertex assembly");
       recordAssemble(command);
@@ -355,6 +367,7 @@ namespace remix {
           command, software ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
           timestamps, 1);
     lap(breakdown.traceAccelerationMilliseconds);
+    part.next("the scene's signature");
     trace::g_accelNow.total = trace::g_accelNow.bottom + trace::g_accelNow.top;
     if (trace::g_accelNow.total > trace::g_accelCosts.total)
       trace::g_accelCosts = trace::g_accelNow;
@@ -403,7 +416,9 @@ namespace remix {
       }
     }
     lap(breakdown.signatureMilliseconds);
+    part.close();
     gpu::GpuScope tableTime(command, "Surface table and light uploads");
+    perf::Zone uploading("surface table: making room");
     // A diagnostic placement switch replaces only this completed slot's table.
     if (table && table->host == deviceLocalScene) {
       table.reset();
@@ -441,9 +456,11 @@ namespace remix {
       const size_t held = tableShadow.size();
       const bool kept = held >= prefixBytes && tableVersion && tableVersion == tables.prefixVersion();
       const size_t from = kept ? prefixBytes : 0;
+      uploading.next("surface table: writing");
       const auto writeBegan = TableClock::now();
       write(*tableUpload, {{prefixData, prefixBytes}, {tailData, tableBytes - prefixBytes}}, from);
       tableCosts.write = tableSince(writeBegan);
+      uploading.next("surface table: comparing with the card's");
       const auto compareBegan = TableClock::now();
       if (tableShadow.size() < tableBytes)
         tableShadow.resize(tableBytes);
@@ -488,10 +505,13 @@ namespace remix {
       write(*table, {{prefixData, prefixBytes}, {tailData, tableBytes - prefixBytes}}, kept ? prefixBytes : 0);
       tableVersion = tables.prefixVersion();
     }
+    perf::count("surface table grown", tableCosts.grown);
+    perf::count("bytes of the surface table copied", deviceLocalScene ? tableCosts.copied : tableBytes);
     tableCosts.total = tableSince(tableBegan);
     if (tableCosts.total > trace::g_tableCosts.total)
       trace::g_tableCosts = tableCosts;
     lap(breakdown.tableMilliseconds);
+    uploading.next("lights");
     // Emission constants, UVs and texture fingerprints already participate in
     // the scene signature above. Do not duplicate every triangle's reduction.
     auto &lighting = prepared.lighting;
@@ -657,7 +677,9 @@ namespace remix {
     // remixapi_InstanceInfoWoundCutEXT: the wounded surfaces' vertices, from
     // their records in the table just written.
     const VkDeviceAddress woundAddress = evaluateWounds(command);
+    uploading.close();
     tableTime.close();
+    part.next("lighting constants");
     Frame frame = {};
     frame.woundVertices = woundAddress;
     frame.localConfig[0] = options.localLights && options.localIntensity > 0 ? lightBvh.active : 0;
@@ -1073,9 +1095,11 @@ namespace remix {
     const auto temporalEpoch = resources.temporalEpoch();
     append(&temporalEpoch, sizeof(temporalEpoch));
     lap(breakdown.lightingMilliseconds);
+    part.next("light cache settings");
     configureSharc(frame, options, temporalEpoch, tables.staticBytes(), tables.staticGeneration(),
                    tables.dynamicBytes(), hasCacheReceivers);
     lap(breakdown.sharcMilliseconds);
+    part.next("comparing the scene's signature");
     // Equal signatures stay interchangeable: keep the newest, whose prefix is
     // the one kept (an older prefix would otherwise stay alive with it).
     const bool sceneChanged = !signature.equal(lastScene);
@@ -1103,6 +1127,7 @@ namespace remix {
       frame.sheetMaterials = sheetMaterials->address;
     }
     lap(breakdown.signatureMilliseconds);
+    part.next("frame constants");
     if (options.accumulate != bool(stats.accumulationEnabled))
       stats.accumulationCount = 0;
     if (!options.accumulate || stats.accumulationCount >= 1048576)
@@ -1454,6 +1479,7 @@ namespace remix {
     // The radiance that displays as middle grey (0.18) at the current exposure,
     // the automatic part from the meter's latest readback. Set after the scene
     // signature: exposure drifts while the meter adapts.
+    gpu::area("frame constants");
     const float exposure = options.exposure * (options.autoExposure ? postProcessing->statistics().exposure : 1.f);
     frame.firefly[3] = .18f / std::max(exposure, 1e-12f);
     // The backdrop's radiance: what displays as its colour at this exposure.
@@ -1474,6 +1500,7 @@ namespace remix {
       if (!uniform)
         uniform = buffer(sizeof(frame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
       const VkBufferCopy copy{.srcOffset = stage(&frame, sizeof(frame)), .size = sizeof(frame)};
+      gpu::GpuPart part(command, "Copy");
       vkCmdCopyBuffer(command, staging.buffer->handle, uniform->handle, 1, &copy);
     } else {
       // (Written by the GPU too: recordVolume swaps the volume fields for LIT sprites' cells.)
@@ -1494,6 +1521,7 @@ namespace remix {
         options.accumulate || debugView ||
         (sharc.stats.active && sharc.hasReceivers && sharc.warmFrames < 2 * options.sharcAccumulationFrames);
     lap(breakdown.traceSetupMilliseconds);
+    part.next("descriptors");
     if (textures.empty())
       textures.push_back(resources.sampledMaterial(resources.defaultMaterial(), command));
     breakdown.textureDescriptors += textures.size();
@@ -1568,6 +1596,7 @@ namespace remix {
               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     lap(breakdown.descriptorMilliseconds);
+    part.close();
     VkClearValue clear[2] = {};
     clear[0].color.float32[0] = .025f;
     clear[0].color.float32[1] = .035f;
@@ -1607,18 +1636,23 @@ namespace remix {
     };
     lap(breakdown.passesMilliseconds);
     pickPrimary = options.lightingScaleDebug != 5;
+    gpu::area("G-buffer");
     recordPrimary(command, options.rasterPrimary);
     lap(breakdown.primaryMilliseconds);
     stageTime(4);
+    gpu::area("light cells, volume");
     recordRegir(command);
     recordVolume(command);
+    gpu::area("light cache");
     recordSharc(command);
+    gpu::area("lighting setup");
     recordXrEyes(command);
     recordOrca(command, extent);
     recordSparse(command, extent);
     if (denoiser) {
       denoiser->setLocalTuning({options.localAntilagSigma, options.localAntilagSensitivity, options.localHistoryFrames,
                                 options.indirectHistoryFrames});
+      gpu::GpuPart part(command, "Denoiser start");
       denoiser->begin(command, temporalFrame, pendingProjection,
                       history.reset() ? pendingProjection : previousProjection, world->view, sky->view,
                       options.localFireflyFilter && (postLocalDenoise || options.bounces > 0));
@@ -1664,7 +1698,10 @@ namespace remix {
     const bool consumerAlone = !indirectPass.active && opaquePipeline == opaqueSource && indirectPass.results &&
                                opaqueEntry != lightingPipelines.end() && opaqueEntry->second.baseSeparateIndirect;
     if (consumerAlone) {
-      vkCmdFillBuffer(command, indirectPass.results->handle, 0, VK_WHOLE_SIZE, 0);
+      {
+        gpu::GpuPart part(command, "Fill");
+        vkCmdFillBuffer(command, indirectPass.results->handle, 0, VK_WHOLE_SIZE, 0);
+      }
       barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
@@ -1697,6 +1734,7 @@ namespace remix {
       auto inputs = denoiser->inputs();
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 1, 1, &inputs, 0, nullptr);
     }
+    gpu::area("primary surfaces");
     // Also with mirrors off: it resolves painted raster pixels once (replaceMirror).
     if (denoiser && psrCompute && options.rasterPrimary) {
       if (psrShadeActive) {
@@ -1704,7 +1742,10 @@ namespace remix {
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         const uint32_t header[4] = {0, 0, 1, 1};
-        vkCmdUpdateBuffer(command, psrShadeQueue->handle, 0, sizeof(header), header);
+        {
+          gpu::GpuPart part(command, "Fill");
+          vkCmdUpdateBuffer(command, psrShadeQueue->handle, 0, sizeof(header), header);
+        }
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
       }
@@ -1736,6 +1777,7 @@ namespace remix {
     // The wavefront kernels' turn over the frame (0), and again for the front
     // sheets' paths (featureSheetRound: before the sheet lighting pass).
     std::function<void(uint32_t)> wavefrontRound;
+    gpu::area("indirect");
     if (indirectPass.active) {
       // Scratch is queue-ordered across frame slots. Publish last frame's reads
       // before overwriting, then publish this producer to the opaque consumer.
@@ -1842,7 +1884,10 @@ namespace remix {
           // The queue's counters start at zero (last frame's kernels done with them).
           barrier(command, compute | indirect, computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-          vkCmdFillBuffer(command, paths, header, IndirectPass::wavefrontQueueHeader, 0);
+          {
+            gpu::GpuPart part(command, "Fill");
+            vkCmdFillBuffer(command, paths, header, IndirectPass::wavefrontQueueHeader, 0);
+          }
           barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, compute, computeAccess);
           // (The sheets' start and finish: over the sheet tiles, as the sheet
           // lighting pass; the lean start alone, a front sheet being the
@@ -1881,8 +1926,11 @@ namespace remix {
           // The start's sky rays: their arguments (pushed bit 31), then the sky
           // kernel over the paths that have them.
           barrier(command, compute, computeWrite, compute, computeAccess);
-          bindTrace(command, arguments, temporalLayout, 0x80000000u);
-          vkCmdDispatch(command, 1, 1, 1);
+          {
+            gpu::GpuPart part(command, "Arguments");
+            bindTrace(command, arguments, temporalLayout, 0x80000000u);
+            vkCmdDispatch(command, 1, 1, 1);
+          }
           barrier(command, compute, computeWrite, compute | indirect,
                   computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
           {
@@ -1908,8 +1956,11 @@ namespace remix {
                          std::min(bounces + (hasBlendedGeometry ? 1u : 0u), IndirectPass::wavefrontMaxBounces));
           for (uint32_t bounce = 0;; ++bounce) {
             barrier(command, compute, computeWrite, compute, computeAccess);
-            bindTrace(command, arguments, temporalLayout, defaultFeatures);
-            vkCmdDispatch(command, 1, 1, 1);
+            {
+              gpu::GpuPart part(command, "Arguments");
+              bindTrace(command, arguments, temporalLayout, defaultFeatures);
+              vkCmdDispatch(command, 1, 1, 1);
+            }
             barrier(command, compute, computeWrite, compute | indirect,
                     computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
             const uint32_t argument = std::min(bounce, IndirectPass::wavefrontMaxBounces - 1);
@@ -2005,7 +2056,10 @@ namespace remix {
             (decalMaterialsActive ? featureDecals : 0u) | (!hasBlendedGeometry ? (1u << 17) : 0u);
         barrier(command, compute | indirectStage, computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        vkCmdFillBuffer(command, indirectPass.fallback->handle, 0, 16, 0);
+        {
+          gpu::GpuPart part(command, "Fill");
+          vkCmdFillBuffer(command, indirectPass.fallback->handle, 0, 16, 0);
+        }
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, compute, computeAccess);
         {
           gpu::GpuScope scope(command, "Trace indirect (SHARC fast path)", extent);
@@ -2030,6 +2084,7 @@ namespace remix {
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
     {
+      gpu::area("opaque lighting");
       // One dispatch: surface shading, sun and local-light shadow rays,
       // emissive sampling, water and (unless separate) the indirect path.
       const char *name = indirectPass.active ? "Trace opaque: direct, sun, local, emissive"
@@ -2054,7 +2109,10 @@ namespace remix {
         // the list), then the rest from the producer's results.
         const VkDeviceSize listOffset = VkDeviceSize(extent.width) * extent.height * 48;
         const uint32_t listArguments[4] = {0, 1, 1, 0};
-        vkCmdUpdateBuffer(command, primaryLocal->handle, listOffset, sizeof(listArguments), listArguments);
+        {
+          gpu::GpuPart part(command, "Fill");
+          vkCmdUpdateBuffer(command, primaryLocal->handle, listOffset, sizeof(listArguments), listArguments);
+        }
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         {
@@ -2097,6 +2155,7 @@ namespace remix {
     }
     stageTime(7);
     stageTime(10);
+    gpu::area("denoiser");
     if (denoiser) {
       denoiser->beginConfidence(command);
       if (postReblur) {
@@ -2118,6 +2177,7 @@ namespace remix {
       stageTime(8);
     }
     stageTime(11);
+    gpu::area("composition");
     // The host's paint on the opaque surfaces, lit by now and composed below:
     // their depth is still in the guide, which the front sheets' replaces.
     bool painted = false;
@@ -2215,9 +2275,11 @@ namespace remix {
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+      gpu::area("sheet paths");
       wavefrontRound(featureSheetRound | (!multiSheetPipeline ? featureMultiSheetFallback : 0u));
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+      gpu::area("composition");
     }
     {
       // The front sheet's light (direct, paths, reused GI), for the
@@ -2336,6 +2398,7 @@ namespace remix {
         numosSky->recordPostDepth(command, depth.image, depth.view);
       });
 #endif
+    gpu::area("denoiser");
     if (denoiser)
       denoiser->record(command);
 #if REMIX_HAS_NUMOS
@@ -2433,15 +2496,22 @@ namespace remix {
       frameGeneration.reset = temporalFrame.flags[0] != 0;
       frameGeneration.valid = frameGeneration.images.valid && !debugView;
     }
-    captureLinear(command);
-    finishPbrReuse(command);
-    finishRayProfile(command);
-    finishPathInspector(command);
-    finishLightGuiding(command);
-    finishSharc(command);
+    part.next("finishing the passes");
+    gpu::area("readback");
+    {
+      gpu::GpuPart part(command, "Copies for the processor");
+      captureLinear(command);
+      finishPbrReuse(command);
+      finishRayProfile(command);
+      finishPathInspector(command);
+      finishLightGuiding(command);
+      finishSharc(command);
+    }
+    gpu::area("end");
     rendered = true;
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    gpu::area(nullptr);
     stats.accelerationBytes = 0;
     for (const auto &arena : arenas)
       stats.accelerationBytes += arena->buffer->size;
@@ -2484,6 +2554,8 @@ namespace remix {
 
   scene::TraceFrame PathTracer::prepareScene(RasterRenderer &resources, const TraceOptions &options) const {
     using Clock = std::chrono::steady_clock;
+    const perf::Stage stage(perf::partName(perf::Part::Scene));
+    perf::Zone part("settings, new opacity maps, view models");
     auto &g = *m_gpu;
     const char *profile = std::getenv("REMIX_OPACITY_PROFILE");
     const auto start = Clock::now();
@@ -2520,6 +2592,7 @@ namespace remix {
     // the tracer and the raster overlays see the frame's draws.
     if (options.viewModel)
       resources.applyViewModel(options.viewModelScale);
+    part.next("instances");
     Clock::time_point prepared{};
     scene::TraceFrame frame;
     if (profile) {
@@ -2534,6 +2607,7 @@ namespace remix {
                                        filterEmission, g.surfaceEmissionCache);
     }
     const auto classified = Clock::now();
+    part.next("forgetting unused opacity");
     m_gpu->opacityCache.prune();
     const auto pruned = Clock::now();
     if (std::getenv("REMIX_OPACITY_DIAGNOSTICS")) {
@@ -2574,6 +2648,7 @@ namespace remix {
                    static_cast<unsigned long long>(g.opacityCache.micromapInstallCount()));
     }
     const auto stageStart = Clock::now();
+    part.next("gathering lights");
     auto &staged = frame.lighting;
     staged.combined = std::move(m_gpu->lightBvh);
     staged.history = std::move(m_gpu->emissionHistory);
@@ -2600,6 +2675,8 @@ namespace remix {
     staged.hasEmissive = lights.size() > sphereCount;
     const auto gathered = Clock::now();
     const auto lightCount = uint32_t(lights.size());
+    perf::count("lights in all", lightCount);
+    part.next("light trees of each kind");
     // Per-family trees also for torch-only scenes: a split denoiser needs them.
     if (options.separateLocalLighting && options.separateLocalLighting != 3) {
       staged.torch = std::move(m_gpu->torchBvh);
@@ -2624,6 +2701,7 @@ namespace remix {
       staged.emissive.update(std::span(lights).subspan(sphereCount), family(uint32_t(sphereCount), lightCount));
     }
     const auto split = Clock::now();
+    part.next("light tree");
     staged.combined.setClusterSize(options.emissiveClusterSize);
     staged.combined.setPowerExponent(options.lightPowerExponent);
     staged.combined.update(lights, &changes);
@@ -2635,6 +2713,7 @@ namespace remix {
       }
     }
     const auto treed = Clock::now();
+    part.next("which lights are visible");
     staged.visibility.update(resources.visibilityPartition(), staged.combined,
                              options.lightVisibilityCulling && options.localLights, .1f / options.sceneScale);
     {
@@ -2700,6 +2779,7 @@ namespace remix {
                                                  std::vector<const MeshView *> &views) {
     auto &g = *gpu;
     const size_t count = instances.size();
+    perf::Zone part("finding known meshes");
     size_t partitionTotal = 0;
     g.partitionOffsets.resize(count);
     for (size_t index = 0; index < count; ++index) {
@@ -2722,6 +2802,7 @@ namespace remix {
         }
       });
     }
+    part.next("entering new and deformed meshes");
     size_t pendingConversions = 0;
     for (size_t index = 0; index < count; ++index) {
       if (g.instanceViews[index].view)
@@ -2734,10 +2815,13 @@ namespace remix {
                               g.conversions[pendingConversions], convert);
       g.instanceViews[index] = {&view, convert ? int32_t(pendingConversions++) : -1};
     }
+    perf::count("meshes new or deformed", pendingConversions);
+    part.next("converting them (on the workers)");
     if (pendingConversions) {
       ScopedTicks time{g.geometryTicks};
       g.workers->run(pendingConversions, [&](size_t i) { convertMesh(g.conversions[i]); });
     }
+    part.next("their buffers and uploads");
     views.resize(count);
     for (size_t index = 0; index < count; ++index) {
       if (g.instanceViews[index].conversion >= 0)
@@ -2746,6 +2830,7 @@ namespace remix {
     }
     // SCCR shell data of these instances' displaced static surfaces, before
     // their tables are filled.
+    part.next("displacement shells");
     g.requestShells(instances, views);
     g.buildShells(command);
   }

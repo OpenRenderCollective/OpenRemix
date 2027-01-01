@@ -13,6 +13,7 @@ namespace remix::denoise {
       throw result;
   }
   inline void synchronize(VkCommandBuffer command) {
+    const gpu::GpuPart part(command, "Barrier");
     VkMemoryBarrier b{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                       .srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
                                        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,

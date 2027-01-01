@@ -197,6 +197,7 @@ namespace remix {
   }
 
   remixapi_ErrorCode RemixNativeRuntime::recreateSwapchain() {
+    perf::Timed step(perf::Cause::Swapchain);
     finishDeferredPresent(); // the presenter still shows images of this swapchain
     VkResult result = vkDeviceWaitIdle(m_device);
     if (result != VK_SUCCESS) {

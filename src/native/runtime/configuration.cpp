@@ -181,6 +181,8 @@ namespace remix {
     syncMaterialEditorOverrides();
     // Read by the frame's recording (the render thread with asynchronous presentation).
     m_gpuTimersEnabled = settings.gpuPassTimers;
+    m_gpuTimerParts = settings.gpuPassTimerParts;
+    perf::log().setDetailed(settings.detailedLogging);
     // Startup needs the requested presenter settings before there is a target.
     // Tracing settings activate in prepareSettings only after preflight
     // succeeds.
@@ -583,7 +585,7 @@ namespace remix {
   bool RemixNativeRuntime::videoMemoryShort() {
     // Read a few times a second: over 90% of what the driver says this process
     // may use (RTX Remix's textures start giving way at their own budget).
-    if (!m_memoryBudget || ++m_memoryShortFrames % 30)
+    if (!m_memoryBudget || m_memoryShortFrames++ % 30)
       return m_memoryShort;
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
@@ -597,6 +599,8 @@ namespace remix {
         allowed += budget.heapBudget[i];
       }
     m_memoryShort = allowed && used > allowed / 10 * 9;
+    if (allowed)
+      m_videoMemory = {used, allowed};
     return m_memoryShort;
   }
 

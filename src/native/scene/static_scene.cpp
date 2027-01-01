@@ -68,6 +68,23 @@ namespace remix::scene {
     m_handles.erase(found);
   }
 
+  // Why a unit is made again, as the performance log counts it.
+  const char *StaticScene::whatChanged(const StaticUnit &unit, const Draw *records, uint32_t surfaces) {
+    if (unit.surfaces.size() != surfaces)
+      return "static surfaces with another mesh";
+    const char *why = nullptr;
+    for (uint32_t s = 0; s < surfaces; ++s) {
+      const auto &before = unit.surfaces[s].draw;
+      if (before.surface != records[s].surface)
+        return "static surfaces with another mesh";
+      if (before.model != records[s].model)
+        why = "static surfaces moved";
+      else if (!why && before.material != records[s].material)
+        why = "static surfaces with another material";
+    }
+    return why ? why : "static surfaces otherwise changed";
+  }
+
   void StaticScene::build(const RetainedInstance &entry, SurfaceEmissionCache &emission,
                           const NativeResources *resources) {
     auto &slots = m_handles[entry.handle];
@@ -92,6 +109,7 @@ namespace remix::scene {
       if (i >= slots.size())
         slots.push_back(slot);
       auto &unit = m_units[slot];
+      perf::count(reuse ? whatChanged(unit, records, surfaces) : "static surfaces new", surfaces);
       if (reuse) {
         // Rebuilt in place: the key is unchanged, so the order stays.
         if (!unit.singular) {
@@ -167,6 +185,7 @@ namespace remix::scene {
     if (!resources.staticDrawn())
       return false;
     const auto start = std::chrono::steady_clock::now();
+    perf::Zone part("static list: changed members");
     resources.takeStaticChanges(m_changes);
     m_statistics.changes += m_changes.size();
     if (resources.staticEpoch() != m_epoch) {
@@ -176,6 +195,7 @@ namespace remix::scene {
           removeUnit(slot);
       m_handles.clear();
       m_epoch = resources.staticEpoch();
+      perf::count("static list made anew from every member");
       resources.forEachStatic([&](const RetainedInstance &entry) { build(entry, emission, &resources); });
       ++m_statistics.resyncs;
     } else {
@@ -189,6 +209,7 @@ namespace remix::scene {
     }
     // Opacity partitions of the (re)built units: cached ones found on workers,
     // the rest proved serially, as prepareScene does for the frame's draws.
+    part.next("static list: opacity of changed members");
     if (!m_partitionPending.empty()) {
       std::sort(m_partitionPending.begin(), m_partitionPending.end());
       m_partitionPending.erase(std::unique(m_partitionPending.begin(), m_partitionPending.end()),
@@ -213,6 +234,7 @@ namespace remix::scene {
     // (OpacityCache::setAsyncMicromaps): units holding a pending partition
     // take its replacement and, when it brought a micromap, are built again so
     // their BLAS carries it.
+    part.next("static list: new opacity maps");
     if (opacity.micromapInstallCount() != m_micromapInstalls) {
       m_micromapInstalls = opacity.micromapInstallCount();
       for (uint32_t slot = 0; slot < m_units.size(); ++slot) {
@@ -239,8 +261,10 @@ namespace remix::scene {
           m_rebuilt.push_back(slot);
         }
         ++m_statistics.micromapUnits;
+        perf::count("static surfaces with a new opacity map", unit.surfaces.size());
       }
     }
+    part.next("static list: sorting all of it");
     if (m_orderDirty)
       sort();
     if (m_emittingDirty) {
@@ -448,6 +472,7 @@ namespace remix::scene {
     bool units = statics && !opacityProfile && statics->sync(resources, opacity, emissionCache, workers);
     const auto synced = now();
     costs.sync += ms(began, synced);
+    perf::Zone part("moving objects");
     if (units) {
       // Frame-local static instances would interleave with the set, and
       // colliding set keys make prepareTraceFrame reject the frame: trace
@@ -469,6 +494,7 @@ namespace remix::scene {
     // replaced entries) go through partition() in draw order, as before. The
     // profile's lookup and hit counters need every lookup in partition().
     const auto found = now();
+    part.next("moving objects: opacity");
     if (!opacityProfile && workers) {
       constexpr size_t instancesPerTask = 512;
       const size_t count = frame.instances.size();

@@ -1,5 +1,6 @@
 #include "runtime/host_passes.h"
 #if !defined(REMIX_METAL)
+#include "platform/perf_steps.h"
 #include "runtime/pipelines.h"
 #include "upscale/shaders/embedded.h"
 #endif
@@ -388,6 +389,16 @@ namespace remix {
   }
 
 #if !defined(REMIX_METAL)
+  VkDeviceMemory HostPasses::allocate(const VkMemoryRequirements &requirements, VkMemoryPropertyFlags flags) const {
+    const VkMemoryAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                          .allocationSize = requirements.size,
+                                          .memoryTypeIndex = memoryType(requirements.memoryTypeBits, flags)};
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    const perf::Timed step(perf::Cause::Allocate, requirements.size, "host passes"); // in [VramGrowth] and [Spike]
+    check(vkAllocateMemory(m_device, &allocation, nullptr, &memory));
+    return memory;
+  }
+
   HostPasses::Target &HostPasses::target(remixapi_HostTargetHandleEXT handle, VkFormat format, VkExtent2D extent,
                                          uint32_t channels, uint32_t depth) {
     auto &t = m_targets[handle];
@@ -419,11 +430,7 @@ namespace remix {
       check(vkCreateImage(m_device, &image, nullptr, &t.image));
       VkMemoryRequirements requirements{};
       vkGetImageMemoryRequirements(m_device, t.image, &requirements);
-      const VkMemoryAllocateInfo allocation{
-          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-          .allocationSize = requirements.size,
-          .memoryTypeIndex = memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-      check(vkAllocateMemory(m_device, &allocation, nullptr, &t.memory));
+      t.memory = allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
       check(vkBindImageMemory(m_device, t.image, t.memory, 0));
       const VkImageViewCreateInfo view{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                        .image = t.image,
@@ -542,11 +549,7 @@ namespace remix {
       check(vkCreateImage(m_device, &image, nullptr, &t.image));
       VkMemoryRequirements requirements{};
       vkGetImageMemoryRequirements(m_device, t.image, &requirements);
-      const VkMemoryAllocateInfo allocation{
-          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-          .allocationSize = requirements.size,
-          .memoryTypeIndex = memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-      check(vkAllocateMemory(m_device, &allocation, nullptr, &t.memory));
+      t.memory = allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
       check(vkBindImageMemory(m_device, t.image, t.memory, 0));
       const VkImageViewCreateInfo view{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                        .image = t.image,
@@ -854,12 +857,7 @@ namespace remix {
     check(vkCreateBuffer(m_device, &buffer, nullptr, &slot.buffer));
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(m_device, slot.buffer, &requirements);
-    const VkMemoryAllocateInfo allocation{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memoryType(requirements.memoryTypeBits,
-                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-    check(vkAllocateMemory(m_device, &allocation, nullptr, &slot.memory));
+    slot.memory = allocate(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     check(vkBindBufferMemory(m_device, slot.buffer, slot.memory, 0));
     void *mapped = nullptr;
     check(vkMapMemory(m_device, slot.memory, 0, VK_WHOLE_SIZE, 0, &mapped));

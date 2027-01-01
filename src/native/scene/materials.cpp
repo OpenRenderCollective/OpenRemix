@@ -61,6 +61,7 @@ namespace remix {
     if (!info.hash) {
       throw invalid;
     }
+    perf::count("materials created by the game");
     auto material = std::make_shared<Material>();
     if (auto *normal = static_cast<const remixapi_MaterialNormalEncodingEXT *>(
             extension(info.pNext, REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_ENCODING_EXT))) {

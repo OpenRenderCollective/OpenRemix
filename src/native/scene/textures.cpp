@@ -272,6 +272,7 @@ namespace remix {
     if (!info.hash) {
       throw invalid;
     }
+    perf::Zone part("decoding a texture");
     bool withMips = false;
     if (dynamicTexture(info, withMips)) {
       auto pixels = decodeTexture(info);
@@ -319,6 +320,8 @@ namespace remix {
   }
 
   void NativeResources::storeTexture(uint64_t hash, scene::Pixels &&pixels, remixapi_TextureHandle &handle) {
+    perf::count("textures created by the game");
+    const perf::Zone part("a texture's hash and cutout");
     auto texture = std::make_shared<Texture>();
     texture->pixels = std::move(pixels);
     texture->hash = hash;
@@ -356,6 +359,7 @@ namespace remix {
 
   void NativeResources::updateTexture(remixapi_TextureHandle handle, uint32_t x, uint32_t y, uint32_t width,
                                       uint32_t height, remixapi_Format format, const void *pixels, uint32_t rowPitch) {
+    perf::count("textures rewritten in place by the game");
     textureCounters.updateCalls.fetch_add(1, std::memory_order_relaxed);
     CounterTicks time{textureCounters.updateTicks};
     const bool bgra = format == REMIXAPI_FORMAT_B8G8R8A8_UNORM || format == REMIXAPI_FORMAT_B8G8R8A8_SRGB;

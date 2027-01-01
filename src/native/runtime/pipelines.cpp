@@ -1,6 +1,8 @@
 #include "runtime/pipelines.h"
+#include "platform/perf_steps.h"
 #include "runtime/pipeline_cache.h"
 #include "platform/utf8_path.h"
+#include "platform/watch.h"
 #include <algorithm>
 #include <atomic>
 #include <compare>
@@ -210,7 +212,7 @@ namespace remix::pipeline {
     VkPipelineCache cache{};
     CacheIdentity identity;
     std::filesystem::path path;
-    mutable std::mutex mutex;
+    mutable watch::Mutex<std::mutex> mutex{watch::Lock::Pipelines};
     Statistics stats;
     // Immutable objects are retained until the compiler and GPU have stopped.
     struct Object {
@@ -452,7 +454,8 @@ namespace remix::pipeline {
           records.push_back({.queued = since(), .name = std::move(name)});
           result->job = queue.request(
               key,
-              [this, result, record, compile = std::move(compile)] {
+              [this, result, record, compile = std::move(compile), label = records[record].name] {
+                perf::Timed step(perf::Cause::Compile, 0, label);
                 const auto start = std::chrono::steady_clock::now();
                 {
                   std::lock_guard lock(mutex);

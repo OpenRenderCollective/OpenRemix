@@ -120,6 +120,7 @@ namespace remix::scene {
     };
     void build(const struct RetainedInstance &entry, SurfaceEmissionCache &emission,
                const class NativeResources *resources = nullptr);
+    static const char *whatChanged(const StaticUnit &unit, const struct Draw *records, uint32_t surfaces);
     void remove(uint64_t handle);
     void removeUnit(uint32_t slot);
     uint32_t allocate();

@@ -1,4 +1,6 @@
 #pragma once
+#include "platform/perf_steps.h"
+#include "platform/watch.h"
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -47,15 +49,23 @@ namespace remix {
       return *self;
     }
     void run() {
+      const watch::Enter here("the freeing of card memory");
       std::unique_lock lock(m_mutex);
       for (;;) {
-        m_wake.wait(lock, [&] { return m_stop || !m_queue.empty(); });
+        {
+          const watch::Wait wait("memory to free");
+          m_wake.wait(lock, [&] { return m_stop || !m_queue.empty(); });
+        }
         if (m_queue.empty())
           return;
         const auto [device, memory] = m_queue.front();
         m_queue.pop_front();
         lock.unlock();
-        vkFreeMemory(device, memory, nullptr);
+        {
+          perf::Timed step(perf::Cause::Free);
+          watch::step("vkFreeMemory");
+          vkFreeMemory(device, memory, nullptr);
+        }
         lock.lock();
       }
     }

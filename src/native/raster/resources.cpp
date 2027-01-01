@@ -109,6 +109,8 @@ namespace remix {
       std::chrono::steady_clock::time_point begin;
       ~Timed() { total += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count(); }
     } timed{createMeshMs, begin};
+    const perf::Zone zone("making meshes for drawing");
+    perf::count("meshes for drawing created");
     const size_t offset = source->vertices.size() * sizeof(Vertex);
     // Sprite vertices (remixapi_MeshInfoSpriteVerticesEXT) follow the indices.
     const size_t spriteOffset = offset + source->indices.size() * sizeof(uint32_t);
@@ -137,6 +139,8 @@ namespace remix {
       std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
       ~Timed() { total += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count(); }
     } timed{createTextureMs};
+    const perf::Zone zone("making textures");
+    perf::count("textures created");
     ++texturesCreated;
     if (!source->updates)
       return createTexture(source, command);
@@ -511,6 +515,8 @@ namespace remix {
       std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
       ~Timed() { total += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count(); }
     } timed{createMaterialMs};
+    const perf::Zone zone("making materials");
+    perf::count("materials created");
     auto &tex = texture(source->texture, command);
     CounterTicks time{textureCounters.gpuCreateTicks};
     textureCounters.gpuMaterialsCreated.fetch_add(1, std::memory_order_relaxed);

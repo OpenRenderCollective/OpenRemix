@@ -191,6 +191,8 @@ namespace remix {
     if (sprites && sprites->enabled > 1)
       throw invalid;
     const bool spriteVertices = sprites && sprites->enabled;
+    perf::count("meshes created by the game");
+    perf::Zone part("checking and copying vertices");
     auto mesh = std::make_shared<Mesh>();
     mesh->motionCorrespondence = motion && motion->enabled;
     uint64_t bytes = 0;
@@ -201,6 +203,7 @@ namespace remix {
       }
       mesh->surfaces.push_back(shareSurface(prepareSurface(source, spriteVertices, bytes)));
     }
+    part.next("comparing with the mesh of that name");
     auto previous = m_meshes.find(info.hash);
     if (update && update->enabled && std::none_of(mesh->surfaces.begin(), mesh->surfaces.end(), [](const auto &s) {
           return s->bonesPerVertex != 0;
@@ -277,6 +280,7 @@ namespace remix {
     if (count > old.surfaces.size())
       throw invalid;
     // Every check first: an invalid call changes nothing.
+    perf::Zone part("checking vertices");
     std::vector<bool> seen(old.surfaces.size());
     for (uint32_t i = 0; i < count; ++i) {
       const auto &u = updates[i];
@@ -288,6 +292,7 @@ namespace remix {
       if (u.texcoords)
         finite(u.texcoords, size_t(u.vertexCount) * 2);
     }
+    part.next("deforming vertices");
     auto mesh = std::make_shared<Mesh>();
     mesh->surfaces = old.surfaces; // Unchanged surfaces are shared: they are immutable.
     // Same topology by construction: the lineage continues, as MeshInfoDeformEXT's would.

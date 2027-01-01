@@ -14,6 +14,7 @@ namespace remix {
   std::unique_ptr<Buffer> PathTracer::Gpu::buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host,
                                                   bool reusable) {
     ScopedMilliseconds time{performance.allocationMilliseconds};
+    const perf::Zone zone("buffers");
     auto out = std::make_unique<Buffer>();
     out->device = device;
     out->size = align(std::max(size, VkDeviceSize(16)), 4096);
@@ -36,6 +37,7 @@ namespace remix {
                                .usage = out->usage,
                                .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     ++buffersCreated;
+    perf::count("buffers created");
     {
       const auto began = std::chrono::steady_clock::now();
       check(vkCreateBuffer(device, &info, nullptr, &out->handle));
@@ -83,6 +85,8 @@ namespace remix {
         std::shared_ptr<BufferMemory> block;
         const bool standard = out->allocationSize <= bufferBlockSize;
         const auto began = std::chrono::steady_clock::now();
+        const perf::Zone memoryTime("a block of memory from the driver");
+        perf::count("blocks of memory taken");
         uint32_t how = standard ? 2 : 3;
         if (standard)
           for (auto it = spareBufferMemory.begin(); it != spareBufferMemory.end(); ++it)
@@ -140,7 +144,8 @@ namespace remix {
                                                   .buffer = out->handle};
       if (dedicated.requiresDedicatedAllocation)
         flags.pNext = &dedicatedInfo;
-      check(vkAllocateMemory(device, &allocate, nullptr, &out->memory));
+      check(perf::timed(perf::Cause::Allocate, requirements.size,
+                        [&] { return vkAllocateMemory(device, &allocate, nullptr, &out->memory); }));
       ++performance.memoryAllocations;
       performance.memoryAllocationBytes += allocate.allocationSize;
     }
@@ -186,6 +191,7 @@ namespace remix {
                                            .pNext = &flags,
                                            .allocationSize = size,
                                            .memoryTypeIndex = type};
+    perf::Timed step(perf::Cause::Allocate, size); // with its first use, below
     if (vkAllocateMemory(device, &allocate, nullptr, &block->memory) != VK_SUCCESS)
       return nullptr;
     block->free.emplace_back(0, size);
@@ -218,6 +224,7 @@ namespace remix {
     if (!size)
       return;
     ScopedMilliseconds time{performance.uploadMilliseconds};
+    perf::count("bytes copied for the path tracer", size);
     performance.uploadBytes += size;
     // Slot ownership already protects host writes. Keep reusable staging mapped
     // through its lifetime, including time in the bounded idle allocation cache.
@@ -241,6 +248,7 @@ namespace remix {
       return;
     ScopedMilliseconds time{performance.uploadMilliseconds};
     performance.uploadBytes += size - offset;
+    perf::count("bytes copied for the path tracer", size - offset);
     if (!buffer.mapped)
       check(vkMapMemory(device, buffer.memory, 0, VK_WHOLE_SIZE, 0, &buffer.mapped));
     size_t position = 0;
@@ -285,6 +293,8 @@ namespace remix {
     }
     ScopedMilliseconds time{performance.uploadMilliseconds};
     performance.uploadBytes += size;
+    const perf::Zone zone("copying for the card");
+    perf::count("bytes copied for the path tracer", size);
     auto &target = *staging.buffer;
     if (!target.mapped)
       check(vkMapMemory(device, target.memory, 0, VK_WHOLE_SIZE, 0, &target.mapped));
@@ -335,6 +345,7 @@ namespace remix {
 
   std::shared_ptr<Accel> PathTracer::Gpu::acceleration(VkDeviceSize size, VkAccelerationStructureTypeKHR type) {
     size = align(size, 256);
+    const perf::Zone zone("room for structures");
     std::shared_ptr<Arena> arena;
     VkDeviceSize offset = 0;
     for (auto &candidate : arenas) {
