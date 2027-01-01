@@ -28,15 +28,7 @@ float sheetReflectionProbability(DielectricSheet optics) {
   return reflected / max(reflected + transmitted, 1e-20);
 }
 vec3 offsetRay(vec3 point, vec3 normal);
-// Where a ray goes on behind a layer: behind a thin wall's whole thickness, as
-// through a slab of glass, or (thickPanes off) right at it, as in RTX Remix.
-// There the thickness is for the tint alone, and mods set it so: 1 on shop
-// glass whose room begins right behind it.
-vec3 sheetOrigin(Hit hit, vec3 direction) {
-  vec3 point = hit.p;
-  if (hit.sheetIndex != 0u && (frame.target.z & 512u) != 0u) {
-    vec4 parameters = sheetParameters(hit);
-    point += dielectricSheetPath(direction, hit.n, parameters.y, 1, parameters.x).exitOffset;
-  }
-  return offsetRay(point, -hit.ng);
-}
+// Where a ray goes on behind a layer: right at it. As in RTX Remix a thin wall
+// is a surface without extent, its thickness for the tint alone. Mods set it
+// so: 1 on shop glass, with the room right behind it.
+vec3 sheetOrigin(Hit hit, vec3 direction) { return offsetRay(hit.p, -hit.ng); }

@@ -560,10 +560,6 @@ namespace remix {
     // remixapi_InstanceInfoCameraCullingEXT: honour the instances' flags.
     // Camera rays only; lighting is the same either way.
     bool cameraBackFaceCulling = true, cameraVisibilityCulling = true;
-    // Whether a ray goes on behind the whole thickness of a thin-walled
-    // translucent surface, shifted as by a slab of glass, or right at it
-    // (docs/features/thin-walled-glass.md). The tint is the same either way.
-    bool thickPanes = true;
     // Meters per world unit. Scales meter-based defaults: denoiser hit
     // distances and guiding cells (Source engine inches: 0.0254).
     float sceneScale = 1;
