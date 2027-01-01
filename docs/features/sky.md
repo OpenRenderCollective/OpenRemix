@@ -93,3 +93,8 @@ and composites before the upscaler. The shaders are Slang, compiled at build
 time with a pinned slangc (`scripts/shaders/toolchain.py --slang`) and checked
 against NUMOS's pass table; their SPIR-V translates to MSL with the pinned
 SPIRV-Cross. The Sky tab's GPU time needs **GPU pass timers** (Diagnostics).
+
+With Vulkan, a frame in which nothing changed is not traced again: the last
+picture is shown once the denoisers and upscaler have settled. While the sky is
+on every frame is traced, as the sky changes by itself (wind, the clock,
+weather, lightning).
