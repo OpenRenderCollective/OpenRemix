@@ -7019,7 +7019,9 @@ void main() {
     current+=light/float(frame.config.x);
   }
   vec3 old=imageLoad(previousLighting,fullPixel).rgb;
-  float delta=dot(abs(current-old),vec3(.2126,.7152,.0722));
+  // The filter's last step judges the change by a film curve (denoise.comp):
+  // of the light as it is displayed (middle grey .18), not in the game's unit.
+  float delta=dot(abs(current-old),vec3(.2126,.7152,.0722))*(.18/max(frame.firefly.w,1e-12));
   float z=hit.t<1e30?abs((temporal.previousView*vec4(previousPoint,1)).z):65000;
   float prevZ=imageLoad(previousDepth,fullPixel).x;
   vec3 normal=hit.t<1e30?normalize(mat3(temporal.previousView)*hit.n):vec3(0,0,1);
