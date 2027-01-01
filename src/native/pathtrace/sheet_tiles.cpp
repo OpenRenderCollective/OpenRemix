@@ -88,7 +88,7 @@ namespace remix {
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    const uint32_t dispatches[12] = {0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0};
+    const uint32_t dispatches[12] = {0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0};
     vkCmdUpdateBuffer(command, s.buffer->handle, 0, sizeof(dispatches), dispatches);
     barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
