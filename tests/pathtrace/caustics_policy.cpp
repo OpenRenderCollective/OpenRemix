@@ -301,6 +301,76 @@ int main() try {
   require(seen > .85 * all, "A lake's rays go where nobody looks");
   require(kept > .95 * total, "The rays move with the camera");
   require(fastest < .04f, "The spacing changes at once");
+  // Lamps. Every direction in which a lamp meets a body has a tile, once (or a
+  // hole or a seam would show), wherever the lamp is: beside, above or within.
+  {
+    std::vector<scene::LightEmitter> emitters(1);
+    auto &bulb = emitters[0];
+    bulb.positionRadius[3] = .05f;
+    bulb.radiance[0] = bulb.radiance[1] = bulb.radiance[2] = 1000;
+    bulb.directionCone[3] = -1;
+    InstanceInput pool = body(4, 0, 12);
+    pool.causticBounds = {-8, -8, -2, 8, 8, -2};
+    const std::vector<InstanceInput> around = {body(1, 1, .3f), body(2, -2, 1), pool};
+    std::vector<trace::CausticBody> bodies;
+    for (const auto &in : around)
+      bodies.push_back(trace::causticBounds(in));
+    std::vector<trace::CausticLamp> lamps;
+    trace::CausticDetails kept;
+    float unit = 0;
+    for (const auto &at : std::vector<std::array<float, 3>>{{0, 0, 0}, {1, .2f, 3}, {-2, 0, .3f}, {.4f, .4f, -1.9f}}) {
+      std::copy(at.begin(), at.end(), bulb.positionRadius);
+      trace::causticLamps(emitters, bodies, eye, 1, 1, 0, lamps, unit);
+      require(lamps.size() == 1 && lamps[0].share == 1 && unit > 0, "A lamp beside glass is left out");
+      casters.clear();
+      kept.clear();
+      const uint32_t used =
+          trace::causticLampCasters(bodies, lamps, emitters, eye, 1, trace::causticRays(1), false, true, casters, kept);
+      require(used > 1000 && used <= 2 * trace::causticRays(1), "A lamp has too few rays, or too many");
+      for (int i = 0; i < 6000; ++i) {
+        const float z = 1 - 2 * (float(i) + .5f) / 6000, turn = 2.39996323f * float(i), flat = std::sqrt(1 - z * z);
+        const float d[3] = {flat * std::cos(turn), flat * std::sin(turn), z};
+        for (const auto &b : bodies) {
+          // (Its box, a little smaller.)
+          float from = 0, to = 1e30f;
+          for (int c = 0; c < 3; ++c) {
+            const float half = std::hypot(b.half[0][c], b.half[1][c], b.half[2][c]) * .999f + 1e-5f;
+            const float one = (b.center[c] - half - at[c]) / d[c], other = (b.center[c] + half - at[c]) / d[c];
+            from = std::max(from, std::min(one, other)), to = std::min(to, std::max(one, other));
+          }
+          float shares = 0;
+          for (const auto &c : casters) {
+            if (c.range[0] != b.input->customIndex || (c.rays[3] & 31) != 3)
+              continue;
+            const auto f = trace::causticFace(c.rays[3] >> 24);
+            float out = 0, u = 0, v = 0;
+            for (size_t k = 0; k < 3; ++k)
+              out += d[k] * f.out[k], u += d[k] * f.u[k], v += d[k] * f.v[k];
+            if (out > 0 && std::abs(u) <= out && std::abs(v) <= out && u / out >= c.area[0] &&
+                u / out < c.area[0] + c.area[2] && v / out >= c.area[1] && v / out < c.area[1] + c.area[2])
+              shares += c.area[3];
+          }
+          require(from <= to ? std::abs(shares - 1) < .01f : shares < 1.01f, "A lamp's rays leave a hole, or overlap");
+        }
+      }
+    }
+    // More lamps than there is room for: none comes or goes at once as they grow brighter and dimmer.
+    emitters.assign(24, bulb);
+    std::vector<float> before(emitters.size());
+    for (int step = 0; step < 400; ++step) {
+      for (size_t i = 0; i < emitters.size(); ++i) {
+        emitters[i].positionRadius[0] = float(i) * .1f;
+        emitters[i].radiance[1] = 1000 * (1 + .9f * std::sin(.01f * float(step) * (1 + .1f * float(i)) + float(i)));
+      }
+      trace::causticLamps(emitters, bodies, eye, 1, 1, 0, lamps, unit);
+      std::vector<float> now(emitters.size());
+      for (const auto &l : lamps)
+        now[l.emitter] = l.share;
+      for (size_t i = 0; step && i < now.size(); ++i)
+        require(std::abs(now[i] - before[i]) < .12f, "A lamp comes or goes at once");
+      before = now;
+    }
+  }
   std::puts("Caustic rays passed");
   return 0;
 } catch (const std::exception &error) {

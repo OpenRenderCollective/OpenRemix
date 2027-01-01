@@ -2179,6 +2179,13 @@ float causticTraced(Hit hit) {
      (surfaces[hit.surface].state.w&causticReflects)==0u)return 0;
   return (hit.blended?causticSmooth(hit.rm.x):causticMetal(hit.rm))*causticWindow(hit.p);
 }
+// The same of the lamps'.
+float causticLampsTraced(Hit hit) {
+  if(!causticActive()||!hit.pbr||hit.surface<0||(surfaces[hit.surface].state.w&causticReflects)==0u)return 0;
+  CausticFrame c=CausticFrame(frame.causticMap);
+  if((c.counts.z&1u)==0u||c.unit.z==0)return 0;
+  return (hit.blended?causticSmooth(hit.rm.x):causticMetal(hit.rm))*(1-smoothstep(.85,1.,distance(hit.p,frame.eye.xyz)/(40*c.window.x)));
+}
 // The light the rays brought to the pixel (causticSplat), as its surface sends it on.
 vec3 causticPixelIrradiance(ivec2 pixel) {
   CausticFrame c=CausticFrame(frame.causticMap);
@@ -2190,10 +2197,11 @@ vec3 causticPixelLight(ivec2 pixel,Hit hit) {
   vec3 light=causticPixelIrradiance(pixel);
   if(all(equal(light,vec3(0))))return vec3(0);
   // (From about where the sun is, as most of it is bent little, if that is in front of the surface.)
+  CausticFrame c=CausticFrame(frame.causticMap);
   vec3 from=-frame.lightDirection.xyz,diffuse,specular;
-  materialLobes(hit,dot(hit.n,from)>.1?from:hit.n,diffuse,specular);
+  materialLobes(hit,c.unit.w>0&&dot(hit.n,from)>.1?from:hit.n,diffuse,specular);
   // A rough surface's gloss spreads it as widely; a smooth one's would need each ray's own direction.
-  return (diffuse+specular*smoothstep(.4,.7,hit.rm.x))*light*frame.lightRadiance.rgb;
+  return (diffuse+specular*smoothstep(.4,.7,hit.rm.x))*light*c.unit.x;
 }
 vec3 causticDebug(Hit hit,ivec2 pixel) {
   if(!causticActive())return vec3(0);
@@ -2243,6 +2251,7 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
     regirLookup=true;
 #endif
     specular*=materialFactor(hit);
+    if(causticDiffusePath){vec3 traced=specular*causticLampsTraced(hit);local-=traced;specular-=traced;}
 #ifdef WAVEFRONT_DEFER_SHADOWS
     wavefrontLocal=materialFactor(hit)*wavefrontLocalEstimate;
 #endif
@@ -6144,6 +6153,7 @@ void opaqueLocal(Hit lit,bool sssMoved,vec3 sssTint,float sssSpecular,out vec3 l
   vec3 emissive=vec3(0),emissiveSpecular=vec3(0);
   // The primary's paths (traceIndirect) follow whenever bounces are on.
   emissiveSpecularFromPaths=frame.config.y>0u;
+  causticLocal=true;
 #ifdef SPLIT_LOCAL_PASS
   // Split direct lighting runs separately to keep its reservoirs out of the
   // opaque/indirect kernel's register footprint.
@@ -6156,7 +6166,7 @@ void opaqueLocal(Hit lit,bool sssMoved,vec3 sssTint,float sssSpecular,out vec3 l
     local=localLighting(lit,rng,frame.localConfig.y,localDistance,true,localSpecular);
   local+=emissive;localSpecular+=emissiveSpecular;
 #endif
-  emissiveSpecularFromPaths=false;
+  emissiveSpecularFromPaths=false;causticLocal=false;
   if(sssMoved) {
     vec3 diffuse=sssTint*max(local-localSpecular,vec3(0));
     localSpecular*=sssSpecular;
@@ -6940,6 +6950,7 @@ void main() {
     ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
     uint passed;Hit hit=primarySurface(pixel,origin,direction,true,passed);
     uint state=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x52455354u));
+    causticLocal=true;
     initial=restirInitial(hit,state,imageLoad(guideDepth,pixel).x,pixel);
   }
   Reservoirs(frame.restirCurrent).data[uint(pixel.x)+uint(pixel.y)*frame.target.x]=initial;
@@ -6968,8 +6979,10 @@ void main() {
     // The runtime check also keeps the unspecialized fallback correct if the
     // dedicated combined pipeline cannot be created.
 #ifdef RESTIR_SPATIAL
+    causticLocal=true;
     torch=restirShade(lit,pixel,hash(state^0x53504154u),imageLoad(guideDepth,pixel).x,torchDistance,torchSpecular);
 #else
+    causticLocal=true;
     localProbing=frame.localProbeWrite!=0;
     if(!enableSplitLighting||frame.splitLocal.x==3)
       torch=localLighting(lit,state,frame.localConfig.y,torchDistance,true,torchSpecular);

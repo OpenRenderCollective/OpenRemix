@@ -6,23 +6,26 @@ namespace remix {
   using namespace trace::detail;
 
   namespace {
-    // caustics.glsl CausticFrame, then the casters.
+    // caustics.glsl CausticFrame, then the lamps and the casters.
     struct Header {
       uint32_t counts[4]; // casters, rays, flags, the most pixels a landing visits
       float u[4], v[4];
       float window[4]; // a metre, half, dispersion, a pixel's size over the camera's w
-      uint64_t casters = 0, landings = 0, receivers = 0, light = 0, cells = 0, reserved = 0;
+      uint64_t casters = 0, landings = 0, receivers = 0, light = 0, cells = 0, lamps = 0;
       float planes[5][4]; // of the view, facing in
+      float unit[4];      // what the light is given in, its inverse, lamps, whether the sun is traced
     };
-    static_assert(sizeof(Header) == 192);
+    static_assert(sizeof(Header) == 208);
+    // Where the casters start: past the lamps.
+    constexpr size_t casterOffset = sizeof(Header) + trace::causticLampLimit * sizeof(trace::CausticLamp);
     constexpr VkDeviceSize landingBytes = 48;
     constexpr uint32_t splatVisits = 128;
     constexpr VkDeviceSize cellBytes = (VkDeviceSize(16) << 20) + 16; // caustics.glsl causticCellCount, and one
   } // namespace
 
-  // The sun's light that glass and water bend and metal and glass reflect
-  // (caustics.glsl): rays traced from the sun each frame, which light the
-  // pixels they land on.
+  // The light that glass and water bend and metal and glass reflect
+  // (caustics.glsl): rays traced from the sun and the lamps each frame, which
+  // light the pixels they land on.
   void PathTracer::Gpu::configureCaustics(Frame &frame, const TraceOptions &options, VkExtent2D extent) {
     auto &c = caustics;
     frame.causticMap = 0;
@@ -30,9 +33,10 @@ namespace remix {
     c.rays = 0;
     c.pending = false;
     const float *d = frame.direction;
+    const bool lampLit = options.causticsLocalLights && frame.localConfig[0] != 0;
     const bool sunlit =
         std::hypot(d[0], d[1], d[2]) > 0 && (frame.radiance[0] > 0 || frame.radiance[1] > 0 || frame.radiance[2] > 0);
-    if (!options.caustics || options.causticsBrightness <= 0 || software || !sunlit)
+    if (!options.caustics || options.causticsBrightness <= 0 || software || !(sunlit || lampLit))
       return;
     // The static set is searched again only when it changes.
     const uint64_t generation = tables.staticGeneration();
@@ -72,14 +76,32 @@ namespace remix {
     // What a pixel spans.
     const auto &view = frame.camera;
     const float pixel = 2 / (float(extent.height) * std::max(std::hypot(view[1], view[5], view[9]), 1e-20f));
-    trace::CausticWindow window(d, frame.eye, 1 / options.sceneScale);
+    const float metre = 1 / options.sceneScale, down[3] = {0, 0, -1};
+    trace::CausticWindow window(sunlit ? d : down, frame.eye, metre);
     window.view(&frame.camera[0]);
     const uint32_t budget = trace::causticRays(options.causticsQuality);
     const float dispersion = std::clamp(options.causticsDispersion, 0.f, 1.f);
-    c.rays =
-        trace::causticCasters(c.bodies, window, budget, dispersion > 0, options.causticsMirrors, c.casters, c.details);
+    // The light is given in the brightest's: the sun's or a lamp's.
+    float unit = sunlit ? std::max({frame.radiance[0], frame.radiance[1], frame.radiance[2]}) : 0;
+    c.lamps.clear();
+    if (lampLit)
+      trace::causticLamps(lightBvh.emitters(), c.bodies, frame.eye, metre, frame.localScale[0], unit, c.lamps, unit);
+    c.casters.clear();
+    c.rays = 0;
+    if (sunlit)
+      c.rays = trace::causticCasters(c.bodies, window, c.lamps.empty() ? budget : budget / 10 * 7, dispersion > 0,
+                                     options.causticsMirrors, c.casters, c.details);
+    if (!c.lamps.empty())
+      c.rays += trace::causticLampCasters(c.bodies, c.lamps, lightBvh.emitters(), frame.eye, metre,
+                                          sunlit ? budget / 10 * 3 : budget, dispersion > 0, options.causticsMirrors,
+                                          c.casters, c.lampDetails);
     if (!c.rays)
       return;
+    uint32_t first = 0;
+    for (auto &caster : c.casters) {
+      caster.rays[0] = first;
+      first += caster.rays[1] * caster.rays[1];
+    }
     const auto need = [&](std::unique_ptr<Buffer> &held, VkDeviceSize bytes) {
       if (held && held->size >= bytes)
         return;
@@ -90,7 +112,7 @@ namespace remix {
     };
     const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
     try {
-      need(c.frame, sizeof(Header) + trace::causticCasterLimit * sizeof(trace::CausticCaster));
+      need(c.frame, casterOffset + trace::causticCasterLimit * sizeof(trace::CausticCaster));
       need(c.landings, VkDeviceSize(std::max(c.rays, budget * 2)) * landingBytes);
       need(c.receivers, pixels * 16);
       VkDeviceSize texels = 0; // of the view's picture and the smaller ones (caustics.glsl causticLevels)
@@ -121,14 +143,20 @@ namespace remix {
     header.window[3] = pixel;
     for (size_t i = 0; i < 5; ++i)
       std::copy(window.planes[i].begin(), window.planes[i].end(), header.planes[i]);
-    header.casters = c.frame->address + sizeof(Header);
+    header.casters = c.frame->address + casterOffset;
+    header.lamps = c.frame->address + sizeof(Header);
+    header.unit[0] = unit;
+    header.unit[1] = 1 / unit;
+    header.unit[2] = float(c.lamps.size());
+    header.unit[3] = sunlit ? 1.f : 0.f;
     header.landings = c.landings->address;
     header.receivers = c.receivers->address;
     header.light = c.light->address;
     header.cells = c.cells->address;
-    c.upload.resize(sizeof(header) + c.casters.size() * sizeof(trace::CausticCaster));
+    c.upload.assign(casterOffset + c.casters.size() * sizeof(trace::CausticCaster), 0);
     std::memcpy(c.upload.data(), &header, sizeof(header));
-    std::memcpy(c.upload.data() + sizeof(header), c.casters.data(), c.casters.size() * sizeof(trace::CausticCaster));
+    std::memcpy(c.upload.data() + sizeof(header), c.lamps.data(), c.lamps.size() * sizeof(trace::CausticLamp));
+    std::memcpy(c.upload.data() + casterOffset, c.casters.data(), c.casters.size() * sizeof(trace::CausticCaster));
     c.pixels[0] = extent.width;
     c.pixels[1] = extent.height;
     frame.causticMap = c.frame->address;
@@ -139,7 +167,7 @@ namespace remix {
     auto &c = caustics;
     if (!c.rays)
       return;
-    gpu::GpuScope scope(command, "Caustics: rays from the sun");
+    gpu::GpuScope scope(command, "Caustics: rays");
     // Last frame's lighting has read what is written here.
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,

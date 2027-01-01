@@ -590,6 +590,7 @@ namespace remix {
     float causticsBrightness = 1;
     uint32_t causticsQuality = 1;
     bool causticsMirrors = true;
+    bool causticsLocalLights = true; // lamps' and flashlights' light too, not the sun's alone
     float causticsDispersion = 0;
     // Thin-film iridescence of materials that have it (remixapi_MaterialIridescenceEXT).
     bool iridescence = true;

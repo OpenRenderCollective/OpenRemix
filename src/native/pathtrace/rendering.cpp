@@ -1045,6 +1045,7 @@ namespace remix {
     append(&options.causticsQuality, sizeof(options.causticsQuality));
     append(&options.causticsDispersion, sizeof(options.causticsDispersion));
     append(&options.causticsMirrors, sizeof(options.causticsMirrors));
+    append(&options.causticsLocalLights, sizeof(options.causticsLocalLights));
     append(&options.localGuiding, sizeof(options.localGuiding));
     append(&options.shadowEarlyOut, sizeof(options.shadowEarlyOut));
     append(&options.emissiveSolidAngleSampling, sizeof(options.emissiveSolidAngleSampling));

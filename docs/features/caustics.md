@@ -4,7 +4,7 @@ Light through glass and water is bent together into bright spots and lines, and
 leaves shadow where it is bent away from. Smooth metal, and faintly glass, throws
 light onto what is around it. A path from the camera all but never finds the small
 sun through glass, so the path tracer also traces paths the other way: from the
-sun, through and off these bodies, onto the pixels where they land.
+sun and from lamps, through and off these bodies, onto the pixels where they land.
 
 Every frame stands alone. Nothing is accumulated or stored in maps, so the light
 has the picture's own resolution and moves with whatever moves it in the same
@@ -12,7 +12,8 @@ frame. Its noise is Ray Reconstruction's or the denoiser's to remove, as any
 other light's.
 
 It needs hardware ray queries; the raster and Metal backends have no caustics.
-Only the sun's light is traced so far, not lamps'.
+Glowing surfaces (emissive triangles) are not traced so, only the sun and sphere
+lights: lamps, spot lights, flashlights.
 
 ## What takes part
 
@@ -46,7 +47,8 @@ material's off.
 | Brightness; 1 is physical | `causticsBrightness` | 1 |
 | Quality 0-2: 131, 262 or 524 thousand rays a frame | `causticsQuality` | 1 |
 | Dispersion 0-1: colour fringes; about 0.1 is real glass | `causticsDispersion` | 0 |
-| Reflected sunlight | `causticsMirrors` | on |
+| Reflected light | `causticsMirrors` | on |
+| Lamps and flashlights | `causticsLocalLights` | on |
 
 The debug view **Object caustics** colours each body that takes part, and shows
 the light they throw on what is around them.
@@ -58,8 +60,9 @@ the light they throw on what is around them.
    the frame's rays by its size and, past some 15 m, its distance. What it bends,
    what it reflects where a ray first meets it, and what it reflects after that
    have grids of their own; where light can part into colours there is one for
-   each colour, all from the same places, so white light stays white. Wide water
-   spends its rays on its ripples instead: its colours go together. The rays
+   each third of the spectrum, all from the same places, so white light stays
+   white. Wide water spends its rays on its ripples instead: each has the whole
+   spectrum. The rays
    refract by Snell's law, lose what Fresnel's reflection and the glass's colour
    take, and go on through whatever else they meet. A roughness past what widens
    a patch (below) turns them by the GGX lobe. Where a ray could go either way,
@@ -80,9 +83,12 @@ the light they throw on what is around them.
    a surface without gaps where the light spreads, and make it sharp where it is
    focused. Bumps are read at the corners of each ray's cell, which it shares
    with the rays beside it, so that their patches join even where the bumps are
-   finer than the rays; what a patch cannot follow of them softens it. The sun's
-   own size, the width of a colour's band and a gloss widen the patch as well,
-   rather than turn each ray by chance.
+   finer than the rays; what a patch cannot follow of them softens it. The light's
+   own size and a gloss widen the patch as well, rather than turn each ray by chance.
+
+   The patch also carries how far its part of the spectrum lands apart. Where
+   that is wider than the patch it is drawn as slices, each in its own colour
+   (the CIE 1931 observer's, by index): a prism throws one continuous spectrum.
 3. **Receivers** (causticReceive). The place and direction of what each pixel
    shows, behind the glass in front of it.
 4. **Light** (causticSplat, causticMerge). Each landing is projected into the view
@@ -98,6 +104,22 @@ the light they throw on what is around them.
 5. The opaque pass adds it, times the surface's diffuse colour. Glossy surfaces
    show no sharp reflection of it, and bounced light does not carry it on.
 
+## Lamps
+
+Of the sphere lights around the camera the 16 that matter most to the bodies near
+it have rays (`causticLamps`): by how brightly they light one, how large it is
+and how far it is from the camera. As others come near them in strength the last
+of them fade, so none comes or goes at once. Each lamp and body it reaches has
+grids over the faces of a cube about the lamp, each of one spacing as above, and
+only where the lamp's cone and the body are. A ray has the lamp's light in its
+direction (cone, IES profile, cookie) and its falloff over the whole way; the
+lamp's size blurs it past the body.
+
+With the sun, lamps get three tenths of the rays. A body next to a lamp (within
+0.2 m, or within its shadow clearance) is its own bulb or cover, and passes its
+light as any sheet. Light is counted in steps of the brightest's around, the
+sun's or a lamp's on a body.
+
 Rays start within 40 m of the camera. Glass outside passes
 the sun as any sheet does, and the two blend at the edge.
 
@@ -106,6 +128,8 @@ the sun as any sheet does, and the two blend at the edge.
 What the rays bring, the other estimators leave out (`caustics.glsl`):
 
 - Surfaces that bend the sun block the sun's shadow rays of the pixels.
+- They block a lamp's shadow rays of the pixels as far as that lamp's light is
+  traced there (`causticLampReach`), and pass the rest as any sheet does.
 - Single sheets and panes bend nothing: shadow rays pass them, dimmed.
 - A path that left a surface diffusely takes no reflection of the sun off a body
   whose reflections are traced; it would find them by chance, as fireflies.

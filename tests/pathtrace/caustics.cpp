@@ -308,6 +308,12 @@ int main(int argc, char **argv) {
   bulbInfo.radiance = {2500, 2500, 2500};
   remixapi_LightHandle lamp{};
   ok(api.CreateLight(&bulbInfo, &lamp));
+  // The same as a spot light down onto what is below it.
+  bulb.shaping_hasvalue = 1;
+  bulb.shaping_value = {.direction = {0, 0, 1}, .coneAngleDegrees = 12, .coneSoftness = .2f, .focusExponent = 0};
+  bulbInfo.hash = next++;
+  remixapi_LightHandle spot{}, also{};
+  ok(api.CreateLight(&bulbInfo, &spot));
 
   struct Placed {
     remixapi_MeshHandle mesh;
@@ -323,6 +329,8 @@ int main(int argc, char **argv) {
     ok(api.PumpEvents());
     ok(api.SetupCamera(&camera));
     ok(api.DrawLightInstance(sun));
+    if (also)
+      ok(api.DrawLightInstance(also));
     for (const auto &placed : scene) {
       remixapi_InstanceIdentityEXT identity{};
       identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
@@ -450,7 +458,7 @@ int main(int argc, char **argv) {
   };
   constexpr float floorDepth = .2f, ballDepth = -.41f;
 
-  // REMIX_TEST_CAUSTICS_ONLY: glass, metal, domes, many or water, without the rest.
+  // REMIX_TEST_CAUSTICS_ONLY: glass, metal, domes, many, water or lamps, without the rest.
   const char *only = std::getenv("REMIX_TEST_CAUSTICS_ONLY");
   const auto part = [&](const char *name) { return !only || !*only || !std::strcmp(only, name); };
 
@@ -594,6 +602,14 @@ int main(int argc, char **argv) {
       return least;
     };
     require(between(0, 1) > .35f && between(1, 2) > .35f, "The spectrum has gaps between its colours");
+    float palest = 0; // the least of the three colours to the most, where there is light
+    for (const auto &colour : row) {
+      const float most = std::max({colour[0], colour[1], colour[2]});
+      if (most > .25f)
+        palest = std::max(palest, std::min({colour[0], colour[1], colour[2]}) / most);
+    }
+    std::printf("prism: palest %.2f\n", palest);
+    require(palest < .45f, "The spectrum is three colours over one another, pale where they meet");
     trace("causticsDispersion", "0");
   }
 
@@ -776,6 +792,72 @@ int main(int argc, char **argv) {
     std::printf("moving sun: light around the ball %.3f to %.3f\n", *low, *high);
     check(*high / *low < 1.06f, "The light flickers while the sun moves");
     sun = above;
+  }
+
+  if (part("lamps")) {
+    // A lamp above the floor, no sun. (The frames kept fresh leave the denoiser of
+    // lamps' light no history, and it nearly nothing of them.)
+    trace("localDenoiser", "0");
+    sun = lamp;
+    scene = {{floor, 0, floorDepth, false}};
+    const auto dark = capture("lamp-bare", 60);
+    // A flat mirror beside it throws the light of the lamp's image behind it.
+    scene.push_back({mirror, -.3f, -.5f, true});
+    image = capture("lamp-mirror", 150);
+    double got = 0, due = 0;
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x) {
+        const float u = (float(x) + .5f) / width * 2 - 1, v = (float(y) + .5f) / height * 2 - 1;
+        if (u < -.14f || u > -.05f || std::abs(v) > .15f)
+          continue;
+        const size_t at = size_t(y) * width + size_t(x);
+        const float from = u * u + v * v + 3.24f, image2 = (u + .58f) * (u + .58f) + v * v + 3.24f;
+        got += image[at][1] - dark[at][1];
+        due += dark[at][1] * std::pow(from / image2, 1.5f);
+      }
+    std::printf("lamp: %.3f of the light its image in a mirror sheds\n", got / due);
+    check(std::abs(got / due - 1) < .06, "A lamp's reflected light is not as bright as the lamp");
+    // Through a ball: gathered, and none of it lost or made.
+    const auto through = [&](const Image &with, const Image &without) {
+      return mean(with, -.95f, .95f, -.95f, .95f) / mean(without, -.95f, .95f, -.95f, .95f);
+    };
+    const auto at = [&](const Image &with, const Image &without, float x) {
+      return mean(with, x - .04f, x + .04f, -.04f, .04f) / mean(without, x - .04f, x + .04f, -.04f, .04f);
+    };
+    scene = {{floor, 0, floorDepth, false}, {solidBall, 0, ballDepth, true}};
+    const auto ballLit = capture("lamp-ball", 150);
+    std::printf("lamp through a ball: centre %.3f, in its shadow %.3f, in all %.3f\n", at(ballLit, dark, 0),
+                at(ballLit, dark, .5f), through(ballLit, dark));
+    check(at(ballLit, dark, 0) > 3 && at(ballLit, dark, .5f) < .35f, "A ball does not gather a lamp's light");
+    check(through(ballLit, dark) > .85f && through(ballLit, dark) < 1.02f, "A ball loses or makes a lamp's light");
+    // With the sun: as much as both alone.
+    also = above;
+    const auto both = capture("lamp-and-sun", 150);
+    also = nullptr;
+    sun = above;
+    const auto sunLit = capture("lamp-sun-alone", 150);
+    double apart = 0, all = 0;
+    for (size_t i = 0; i < both.size(); ++i)
+      apart += std::abs(both[i][1] - sunLit[i][1] - ballLit[i][1]), all += both[i][1];
+    std::printf("lamp and sun: %.3f off both alone\n", apart / all);
+    check(apart / all < .04, "The lamp's and the sun's light do not add up");
+    // A spot light whose cone the ball holds.
+    sun = spot;
+    scene.pop_back();
+    const auto spotBare = capture("spot-bare", 60);
+    scene.push_back({solidBall, 0, ballDepth, true});
+    image = capture("spot-ball", 150);
+    std::printf("spot through a ball: in all %.3f\n", through(image, spotBare));
+    check(through(image, spotBare) > .85f && through(image, spotBare) < 1.02f,
+          "A ball loses or makes a spot light's light");
+    // Off: it passes the glass as any sheet.
+    sun = lamp;
+    trace("causticsLocalLights", "0");
+    image = capture("lamp-off", 150);
+    std::printf("lamps off: centre %.3f\n", at(image, dark, 0));
+    check(at(image, dark, 0) < 1.05f, "A lamp's light is traced while that is off");
+    trace("causticsLocalLights", "1");
+    trace("localDenoiser", "1");
   }
 
   sun = above;

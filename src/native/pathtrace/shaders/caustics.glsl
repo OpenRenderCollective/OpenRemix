@@ -22,9 +22,17 @@ layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Causti
   vec4 u,v;      // across the sun's light; w: the window's centre along them
   vec4 window;   // a metre, its half side, dispersion, a pixel's size over the camera's w
   uint64_t casters,landings,receivers,light;
-  uint64_t cells,reserved; // CausticCells, for mirrors
+  uint64_t cells,lamps; // CausticCells, for mirrors; CausticLamps
   vec4 planes[5]; // of the view, facing in
+  vec4 unit;      // what the light is given in, its inverse, lamps, whether the sun is traced
 };
+// A lamp whose light through and off the bodies is traced (caustics_policy.h).
+struct CausticLamp {
+  vec4 place;    // its centre, radius
+  vec4 strength; // the light at a distance of one, in the unit; the share of it that is traced
+  uvec4 source;  // its emitter, the distance within which nothing shades it (float bits)
+};
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer CausticLamps { CausticLamp data[]; };
 layout(buffer_reference,std430,buffer_reference_align=4) buffer CausticLight { uint data[]; }; // a pixel: red, green, blue, fixed point
 layout(buffer_reference,std430,buffer_reference_align=16) buffer CausticReceivers { uvec4 data[]; }; // position (x all ones: none), normal (its lowest bit: not on the pixel's line of sight)
 // The light is gathered in pictures each half the size of the one before, from
@@ -42,7 +50,9 @@ uvec4 causticReceiver(CausticFrame c,uint level,uvec2 texel) {
   uvec2 pixel=min(texel*causticLevelSide(level)+causticLevelSide(level)/2u,frame.target.xy-1u);
   return CausticReceivers(c.receivers).data[pixel.x+pixel.y*frame.target.x];
 }
-const float causticLightUnit=2048;
+// Steps to the brightest light around: a strong lamp's must not show beside dim
+// ones, and light gathered 16 thousandfold still fits.
+const float causticLightUnit=262144;
 // The same light by place, for the pixels that see it in a mirror or through
 // water or glass, to which no landing can be projected: squares of a surface
 // three to six pixels wide as the camera sees them straight, and up to four
@@ -88,9 +98,34 @@ bool causticActive() { return frame.causticMap!=0; }
 float causticWindow(vec3 p) {
   if(!causticActive())return 0;
   CausticFrame c=CausticFrame(frame.causticMap);
+  if(c.unit.w==0)return 0;
   vec2 q=abs(vec2(dot(p,c.u.xyz)-c.u.w,dot(p,c.v.xyz)-c.v.w))/c.window.y;
   vec2 rim=1-smoothstep(vec2(.85),vec2(1),q);
   return rim.x*rim.y;
+}
+// How far a lamp's light is traced where it meets a body at p (caustics_policy.h causticLampReach).
+// A lamp's own bulb or cover, this near it or within what it says holds its
+// glow, passes its light as any sheet: it would throw each ray across the room.
+bool causticLampOwn(CausticLamp lamp,vec3 p) { return distance(p,lamp.place.xyz)<max(max(.2*CausticFrame(frame.causticMap).window.x,1.5*lamp.place.w),1.2*uintBitsToFloat(lamp.source.y)); }
+float causticLampReach(CausticLamp lamp,vec3 p) {
+  CausticFrame c=CausticFrame(frame.causticMap);
+  if(causticLampOwn(lamp,p))return 0;
+  vec3 away=p-lamp.place.xyz;
+  float light=dot(lamp.strength.rgb,vec3(.2126,.7152,.0722))/max(dot(away,away),1e-12);
+  return lamp.strength.w*(1-smoothstep(.85,1.,distance(p,frame.eye.xyz)/(40*c.window.x)))*smoothstep(.002,.004,light);
+}
+// The lamp a pixel's shadow ray goes to, if its light is traced (-1: none; the
+// sun's are causticShadows alone). causticLocal: set where such rays are a pixel's own.
+int causticLamp=-1;
+bool causticLocal=false;
+int causticFindLamp(vec3 endpoint) {
+  if(!causticLocal||!causticActive())return -1;
+  CausticFrame c=CausticFrame(frame.causticMap);
+  for(int i=0;i<int(c.unit.z);++i) {
+    CausticLamp lamp=CausticLamps(c.lamps).data[i];
+    if(distance(endpoint,lamp.place.xyz)<=1.01*max(lamp.place.w,uintBitsToFloat(lamp.source.y))+1e-4*c.window.x)return i;
+  }
+  return -1;
 }
 float causticFresnel(float cosine,float eta) {
   float sine2=(1-cosine*cosine)*eta*eta;
@@ -108,7 +143,7 @@ bool causticUnseen(Surface s) { return causticShadows&&(s.relief.w&3u)==2u&&(fra
 // What a surface a shadow ray toward the sun passes leaves of it, past its tint.
 vec3 causticPassed(Surface s,vec3 p,float cosine) {
   if(!causticShadows||(s.state.w&(causticRefracts|causticReflects))==0u)return vec3(1);
-  if((s.state.w&causticRefracts)!=0u)return vec3(1-causticWindow(p));
+  if((s.state.w&causticRefracts)!=0u)return vec3(1-(causticLamp>=0?causticLampReach(CausticLamps(CausticFrame(frame.causticMap).lamps).data[causticLamp],p):causticWindow(p)));
   // A single sheet of plain glass: both its faces' reflection. (Others' tint has it.)
   if((s.state.w&8u)!=0u)return vec3(1);
   float r=causticFresnel(clamp(cosine,0.,1.),1/1.5);

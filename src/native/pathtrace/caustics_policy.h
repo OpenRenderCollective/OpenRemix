@@ -1,5 +1,6 @@
 #pragma once
 #include "pathtrace/tlas_policy.h"
+#include "scene/light_bvh.h"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +15,7 @@ namespace remix::trace {
   // As the shaders read it (caustics.glsl CausticCaster).
   struct CausticCaster {
     float center[4] = {};
-    float area[4] = {};     // corner and size over the window, from its centre
+    float area[4] = {};     // corner and size over the window, from its centre (a lamp's: causticLampCasters)
     uint32_t rays[4] = {};  // first, a side, their level (its float's bits), kind (causticMirrored...)
     uint32_t range[4] = {}; // first surface, surfaces, the tile's own number, detail (its float's bits)
   };
@@ -22,7 +23,8 @@ namespace remix::trace {
   // What a grid's rays do: the colour they stand for (3: all), and
   constexpr uint32_t causticMirrored = 4, // their light counts once reflected,
       causticFirst = 8,                   // where they first meet the body,
-      causticLater = 16;                  // or anywhere after that.
+      causticLater = 16,                  // or anywhere after that.
+      causticOfLamp = 32;                 // They start at a lamp: bits 8 on its place, bits 24 on its cube's face.
   // The rays start in a window across the light around the camera, `reach` to each side.
   struct CausticWindow {
     static constexpr float halfMetres = 40;
@@ -420,5 +422,313 @@ namespace remix::trace {
       casters.pop_back();
     }
     return first;
+  }
+
+  // A lamp whose light through and off the bodies is traced (caustics.glsl CausticLamp).
+  struct CausticLamp {
+    float position[3] = {}, radius = 0;
+    float strength[3] = {}; // the light a square metre at a metre (world unit) gets, by causticLampUnit
+    float share = 0;        // of its light that is traced; the rest passes glass as any sheet
+    uint32_t emitter = 0;   // in the light tree
+    float clearance = 0, reserved[2] = {};
+  };
+  static_assert(sizeof(CausticLamp) == 48);
+  constexpr size_t causticLampLimit = 16;
+  inline float causticLuminance(const float *c) { return .2126f * c[0] + .7152f * c[1] + .0722f * c[2]; }
+  inline float causticSmoothstep(float low, float high, float x) {
+    const float t = std::clamp((x - low) / (high - low), 0.f, 1.f);
+    return t * t * (3 - 2 * t);
+  }
+  // How far a lamp's light is traced where it meets a body at p (caustics.glsl
+  // causticLampReach): within 40 m of the camera, and not where it is next to
+  // nothing beside the brightest light around.
+  constexpr float causticLampLeast = .002f;
+  // Whether a body is the lamp's own bulb or cover, all of it next to the lamp
+  // (caustics.glsl causticLampOwn): that passes its light as any sheet does.
+  inline bool causticLampOwn(const CausticBody &body, const float *lamp, float radius, float clearance, float metre) {
+    return std::hypot(body.center[0] - lamp[0], body.center[1] - lamp[1], body.center[2] - lamp[2]) + body.radius <
+           std::max({.2f * metre, 1.5f * radius, 1.2f * clearance});
+  }
+  inline float causticLampReach(const CausticLamp &lamp, const float eye[3], float metre, float fromEye,
+                                float fromLamp) {
+    (void)eye;
+    return lamp.share * (1 - causticSmoothstep(.85f, 1.f, fromEye / (40 * metre))) *
+           causticSmoothstep(causticLampLeast, 2 * causticLampLeast,
+                             causticLuminance(lamp.strength) / std::max(fromLamp * fromLamp, 1e-12f));
+  }
+  // The lamps that matter most to what is around the camera. unit: what the
+  // light is given in, the most of the sun's and of what any of them sheds on a
+  // body. One more than there is room for would push another out at once:
+  // the last fade as the next comes near them in strength.
+  inline void causticLamps(const std::vector<scene::LightEmitter> &emitters, const std::vector<CausticBody> &bodies,
+                           const float eye[3], float metre, float intensity, float sun, std::vector<CausticLamp> &lamps,
+                           float &unit) {
+    lamps.clear();
+    unit = sun;
+    std::vector<std::pair<float, CausticLamp>> found;
+    const auto apart = [](const float *a, const float *b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+    for (size_t i = 0; i < emitters.size(); ++i) {
+      const auto &e = emitters[i];
+      if (e.radiance[3] != 0 || !(e.positionRadius[3] > 0) || !(causticLuminance(e.radiance) > 0))
+        continue;
+      CausticLamp lamp;
+      std::copy_n(e.positionRadius, 3, lamp.position);
+      lamp.radius = e.positionRadius[3];
+      // (light_bvh.glsl: its radiance times radius over distance squared, times pi as eonPi.)
+      for (int c = 0; c < 3; ++c)
+        lamp.strength[c] = e.radiance[c] * lamp.radius * lamp.radius * intensity * 3.14159265f;
+      lamp.emitter = uint32_t(i);
+      lamp.clearance = e.corners[2][2];
+      const float strength = causticLuminance(lamp.strength), range = e.corners[1][0];
+      float best = 0;
+      for (const auto &body : bodies) {
+        if (!(body.radius > 0) || causticLampOwn(body, lamp.position, lamp.radius, lamp.clearance, metre))
+          continue;
+        const float away = apart(lamp.position, body.center.data()) - body.radius;
+        const float near_by = apart(eye, body.center.data()) - body.radius;
+        if (near_by > 40 * metre || (range > 0 && away > range))
+          continue;
+        // A cone that points past the body's sphere.
+        if (e.directionCone[3] > -1 && away > 0) {
+          float along = 0;
+          for (int c = 0; c < 3; ++c)
+            along += e.directionCone[c] * (body.center[c] - lamp.position[c]);
+          const float centre = away + body.radius;
+          if (std::acos(std::clamp(along / centre, -1.f, 1.f)) >
+              std::acos(std::clamp(e.directionCone[3], -1.f, 1.f)) + std::asin(std::min(body.radius / centre, 1.f)))
+            continue;
+        }
+        const float far_off = std::max(away, .5f * metre), seen = std::max(near_by, 0.f) / (15 * metre);
+        const float light = strength / (far_off * far_off);
+        unit = std::max(unit, light);
+        best = std::max(best, light * std::min(body.radius / metre, 1.f) / (1 + seen * seen));
+      }
+      if (best > 0)
+        found.emplace_back(best, lamp);
+    }
+    if (!(unit > 0))
+      return;
+    const size_t most = std::min(found.size(), causticLampLimit + 1);
+    std::partial_sort(found.begin(), found.begin() + most, found.end(),
+                      [](const auto &a, const auto &b) { return a.first > b.first; });
+    const float next = found.size() > causticLampLimit ? found[causticLampLimit].first : 0;
+    for (size_t i = 0; i < std::min(found.size(), causticLampLimit); ++i) {
+      auto &lamp = found[i].second;
+      lamp.share = next > 0 ? std::clamp(found[i].first / next - 1, 0.f, 1.f) : 1;
+      for (float &c : lamp.strength)
+        c /= unit;
+      if (lamp.share > 0)
+        lamps.push_back(lamp);
+    }
+  }
+  // The faces of the cube about a lamp, over which its rays are spaced: the axis out, and the two across.
+  struct CausticFace {
+    std::array<float, 3> out{}, u{}, v{};
+  };
+  inline CausticFace causticFace(uint32_t face) { // as caustics.glsl
+    CausticFace f;
+    const uint32_t k = face >> 1;
+    f.out[k] = face & 1 ? -1.f : 1.f;
+    f.u[(k + 1) % 3] = 1;
+    f.v[(k + 2) % 3] = 1;
+    return f;
+  }
+  // Every lamp's rays to every body it reaches, as causticCasters': one spacing
+  // (in the tangent of the angle) for each pair, kept until far from what is
+  // due, at whole multiples of it over the lamp's cube. Appended to casters;
+  // returns their rays.
+  inline uint32_t causticLampCasters(const std::vector<CausticBody> &bodies, const std::vector<CausticLamp> &lamps,
+                                     const std::vector<scene::LightEmitter> &emitters, const float eye[3], float metre,
+                                     uint32_t budget, bool parted, bool reflected, std::vector<CausticCaster> &casters,
+                                     CausticDetails &details) {
+    struct Pair {
+      const CausticBody *body;
+      uint32_t lamp, kind;
+      float weight, size; // size: the angle it takes up, about
+    };
+    std::vector<Pair> pairs;
+    float total = 0;
+    const auto apart = [](const float *a, const float *b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+    for (uint32_t l = 0; l < lamps.size(); ++l)
+      for (const auto &body : bodies) {
+        if (!(body.radius > 0) || causticLampOwn(body, lamps[l].position, lamps[l].radius, lamps[l].clearance, metre))
+          continue;
+        const float centre = apart(lamps[l].position, body.center.data()), away = std::max(centre - body.radius, 0.f);
+        const float seen = std::max(apart(eye, body.center.data()) - body.radius, 0.f);
+        const float reach = causticLampReach(lamps[l], eye, metre, seen, std::max(away, .05f * metre));
+        const float range = emitters[lamps[l].emitter].corners[1][0];
+        if (!(reach > 0) || (range > 0 && away > range))
+          continue;
+        const float light = causticLuminance(lamps[l].strength) / std::max(away * away, .25f * metre * metre);
+        const float wide = causticWide(body.radius / metre), behind = seen / (15 * metre);
+        const float weight = reach * std::clamp(std::sqrt(light), .1f, 1.f) *
+                             std::sqrt(std::min(body.radius / metre, 4.f)) / (1 + behind * behind);
+        const float size = std::min(body.radius / std::max(centre, 1e-6f), 1.5f);
+        const uint8_t kinds = body.input->causticKinds;
+        const bool bends = kinds & InstanceInput::causticBends, colours = parted && bends && wide <= 0;
+        const auto add = [&](uint32_t kind, float share) {
+          pairs.push_back({&body, l, kind, weight * share, size});
+          total += weight * share;
+        };
+        if (bends)
+          for (uint32_t colour = colours ? 0 : 3; colour < (colours ? 3u : 4u); ++colour)
+            add(colour, colours ? .45f : 1.f);
+        if (reflected && (kinds & InstanceInput::causticReflects)) {
+          add(3 | causticMirrored | causticFirst, bends ? .3f - .2f * wide : 1.f);
+          if (!(kinds & InstanceInput::causticOnce) || bends)
+            for (uint32_t colour = colours ? 0 : 3; colour < (colours ? 3u : 4u); ++colour)
+              add(colour | causticMirrored | causticLater, colours ? .12f : .25f - .2f * wide);
+        }
+      }
+    const auto place = [&](const Pair &pair, int level, uint64_t key, float share, bool keep) {
+      const auto &body = *pair.body;
+      const auto &lamp = lamps[pair.lamp];
+      const auto &light = emitters[lamp.emitter];
+      const double spacing = std::exp2(double(level));
+      const float outer = light.directionCone[3] > -1 ? std::acos(std::clamp(light.directionCone[3], -1.f, 1.f)) : 4.f;
+      float rays = 0;
+      for (uint32_t face = 0; face < 6; ++face) {
+        const auto f = causticFace(face);
+        const auto dot = [](const auto &a, const auto &b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+        // Where the box's corners lie on the face: all of it if some are beside or behind the lamp.
+        double low[2] = {1, 1}, high[2] = {-1, -1};
+        bool whole = false, some = false;
+        for (int corner = 0; corner < 8; ++corner) {
+          float p[3];
+          for (int c = 0; c < 3; ++c) {
+            p[c] = body.center[c] - lamp.position[c];
+            for (int side = 0; side < 3; ++side)
+              p[c] += (corner >> side & 1 ? 1.f : -1.f) * body.half[side][c];
+          }
+          const float depth = dot(p, f.out);
+          if (depth > 1e-3f * metre) {
+            some = true;
+            const double at[2] = {dot(p, f.u) / depth, dot(p, f.v) / depth};
+            for (int k = 0; k < 2; ++k)
+              low[k] = std::min(low[k], at[k]), high[k] = std::max(high[k], at[k]);
+          } else
+            whole = true;
+        }
+        if (!some)
+          continue;
+        double size = 0;
+        for (int k = 0; k < 2; ++k) {
+          low[k] = whole ? -1 : std::max(low[k] - 1e-4, -1.);
+          high[k] = whole ? 1 : std::min(high[k] + 1e-4, 1.);
+          size = std::max(size, high[k] - low[k]);
+        }
+        if (low[0] >= high[0] || low[1] >= high[1])
+          continue;
+        // (A power of two a side and at most the face's half, so that no tile lies across its edge.)
+        const uint32_t side = uint32_t(std::clamp(std::exp2(std::ceil(std::log2(size / spacing))), 8., 16.));
+        const double tile = spacing * side;
+        for (int64_t y = int64_t(std::floor(low[1] / tile)); double(y) * tile < high[1]; ++y)
+          for (int64_t x = int64_t(std::floor(low[0] / tile)); double(x) * tile < high[0]; ++x) {
+            const double q[2] = {(double(x) + .5) * tile, (double(y) + .5) * tile};
+            std::array<float, 3> d{};
+            for (size_t c = 0; c < 3; ++c)
+              d[c] = float(f.out[c] + q[0] * f.u[c] + q[1] * f.v[c]);
+            const float length = std::sqrt(dot(d, d)), half = .7072f * float(tile);
+            if (outer < 3.1f && std::acos(std::clamp(dot(d, light.directionCone) / length, -1.f, 1.f)) > outer + half)
+              continue;
+            // Whether the tile's middle ray passes the body's box, as far wider as the tile is there.
+            float from = 0, to = 1e30f;
+            bool meets = true;
+            const float farthest = pair.body->radius + apart(lamp.position, body.center.data());
+            for (int k = 0; k < 3; ++k) {
+              const auto &h = body.half[k], &a = body.half[(k + 1) % 3], &b = body.half[(k + 2) % 3];
+              const float across = std::hypot(h[0], h[1], h[2]);
+              std::array<float, 3> axis{h[0], h[1], h[2]};
+              if (!(across > 1e-4f * body.radius))
+                for (size_t c = 0; c < 3; ++c)
+                  axis[c] = a[(c + 1) % 3] * b[(c + 2) % 3] - a[(c + 2) % 3] * b[(c + 1) % 3];
+              const float scale = std::sqrt(dot(axis, axis));
+              if (!(scale > 0))
+                continue;
+              for (float &c : axis)
+                c /= scale;
+              // (t times d is the place; the tile is t * half wide there.)
+              const float offset = dot(lamp.position, axis) - dot(body.center, axis), speed = dot(d, axis);
+              const float wide = across + half * farthest;
+              if (std::abs(speed) < 1e-5f) {
+                meets &= std::abs(offset) <= wide;
+                continue;
+              }
+              const float enter = (-wide - offset) / speed, leave = (wide - offset) / speed;
+              from = std::max(from, std::min(enter, leave));
+              to = std::min(to, std::max(enter, leave));
+            }
+            if (!meets || from > to)
+              continue;
+            rays += float(side * side);
+            if (!keep || casters.size() >= causticCasterLimit)
+              continue;
+            CausticCaster c;
+            std::copy(body.center.begin(), body.center.end(), c.center);
+            c.center[3] = body.radius;
+            c.area[0] = float(double(x) * tile);
+            c.area[1] = float(double(y) * tile);
+            c.area[2] = float(tile);
+            c.area[3] = share; // (of the two spacings' while it is led from one to the next)
+            c.rays[1] = side;
+            c.rays[3] = pair.kind | causticOfLamp | pair.lamp << 8 | face << 24;
+            c.range[0] = body.input->customIndex;
+            c.range[1] = body.input->causticSurfaces;
+            c.range[2] = uint32_t(x) * 0x9e3779b1u ^ uint32_t(y) * 0x85ebca77u ^ uint32_t(level) * 0xc2b2ae3du ^
+                         uint32_t(key >> 8) ^ face * 0x27d4eb2fu;
+            casters.push_back(c);
+          }
+      }
+      return rays;
+    };
+    const size_t before = casters.size();
+    CausticDetails used;
+    for (const auto &pair : pairs) {
+      const auto &in = *pair.body->input;
+      // (A lamp is known by its place among the emitters, which it keeps while it stays.)
+      const uint64_t key = ((in.id * 0x9e3779b97f4a7c15ull ^ in.sub) + lamps[pair.lamp].emitter * 0xd6e8feb86659fd93ull)
+                               << 5 |
+                           (pair.kind & 28);
+      const float due = std::max(.75f * float(budget) * pair.weight / total, 64.f);
+      constexpr float least = -12, most = -3;
+      const auto known = used.find(key);
+      CausticDetail now;
+      if (known != used.end())
+        now = known->second; // (another colour of the same)
+      else {
+        const auto held = details.find(key);
+        const bool fresh = held == details.end();
+        now = fresh ? CausticDetail{} : held->second;
+        if (fresh)
+          now.level = std::clamp(std::round(std::log2(2 * pair.size / std::sqrt(due))), least, most);
+        for (int i = 0; i < 4; ++i) {
+          const float off = .5f * std::log2(std::max(place(pair, int(now.level), key, 1, false), 1.f) / due);
+          const float next = std::clamp(now.level + std::round(off), least, most);
+          if ((off > -.7f && off < .7f) || next == now.level)
+            break;
+          now.level = next;
+        }
+        // detail: the spacing it is at, on its way to that.
+        now.detail = fresh || std::abs(now.detail - now.level) > 1.5f
+                         ? now.level
+                         : now.detail + std::clamp(now.level - now.detail, -.05f, .05f);
+        used.emplace(key, now);
+      }
+      const int low = int(std::floor(now.detail));
+      const float part = now.detail - float(low);
+      if (part < .999f)
+        place(pair, low, key, 1 - part, true);
+      if (part > .001f)
+        place(pair, low + 1, key, part, true);
+    }
+    details = std::move(used);
+    uint32_t rays = 0;
+    for (size_t i = before; i < casters.size(); ++i)
+      rays += casters[i].rays[1] * casters[i].rays[1];
+    while (rays > budget * 2) {
+      rays -= casters.back().rays[1] * casters.back().rays[1];
+      casters.pop_back();
+    }
+    return rays;
   }
 } // namespace remix::trace
