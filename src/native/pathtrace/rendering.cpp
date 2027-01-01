@@ -1379,24 +1379,18 @@ namespace remix {
                       tables.dynamicInputs().empty() && temporalFrame.local[2] == 0 && !history.reset());
     const bool querySharc = sharc.stats.active && (sharc.hasReceivers || options.sharcDebug);
     configureIndirect(frame, options, querySharc);
+    frame.primaryLocal = 0;
+    VkBuffer primaryResults = VK_NULL_HANDLE, psrQueue = VK_NULL_HANDLE;
     {
       // The split primary's results (rtx.native.pathtrace.splitPrimary): the
       // denoised opaque pass, densely launched; after the pixels' elements,
       // the listed launch's arguments and pixels (pathtrace.comp PrimaryLocals).
-      frame.primaryLocal = 0;
       if (options.splitPrimary && denoiser && !options.sparseRendering) {
         const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
         const VkDeviceSize bytes = pixels * 48 + 16 + (pixels + 3) / 4 * 16;
-        if (!primaryLocal || primaryLocal->size < bytes) {
-          auto next = buffer(bytes,
-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                             false);
-          if (primaryLocal)
-            retiredBuffers.push_back(std::move(primaryLocal));
-          primaryLocal = std::move(next);
-        }
-        frame.primaryLocal = primaryLocal->address;
+        const Buffer &results = frameScratch(primaryLocal, bytes);
+        primaryResults = results.handle;
+        frame.primaryLocal = results.address;
       } else if (primaryLocal) {
         retiredBuffers.push_back(std::move(primaryLocal));
       }
@@ -1424,16 +1418,9 @@ namespace remix {
                                 options.translucentPsr && !options.accumulate;
     if (psrShadeActive) {
       const VkDeviceSize bytes = 16 + VkDeviceSize(extent.width) * extent.height * 64;
-      if (!psrShadeQueue || psrShadeQueue->size < bytes) {
-        auto next = buffer(bytes,
-                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                               VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                           false);
-        if (psrShadeQueue)
-          retiredBuffers.push_back(std::move(psrShadeQueue));
-        psrShadeQueue = std::move(next);
-      }
-      const uint64_t addr = psrShadeQueue->address;
+      const Buffer &queue = frameScratch(psrShadeQueue, bytes);
+      psrQueue = queue.handle;
+      const uint64_t addr = queue.address;
       std::memcpy(&frame.reliefShell[2], &addr, sizeof(addr));
     }
     configureSparse(command, frame, options, extent);
@@ -1704,7 +1691,7 @@ namespace remix {
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         const uint32_t header[4] = {0, 0, 1, 1};
-        vkCmdUpdateBuffer(command, psrShadeQueue->handle, 0, sizeof(header), header);
+        vkCmdUpdateBuffer(command, psrQueue, 0, sizeof(header), header);
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
       }
@@ -1721,7 +1708,7 @@ namespace remix {
       if (psrShadeActive) {
         gpu::GpuScope shadeScope(command, "PSR reflection shading", extent);
         bindSelected(command, selectLightingPipeline(psrShadeCompute));
-        vkCmdDispatchIndirect(command, psrShadeQueue->handle, 4);
+        vkCmdDispatchIndirect(command, psrQueue, 4);
         barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
       }
@@ -2054,7 +2041,11 @@ namespace remix {
         // the list), then the rest from the producer's results.
         const VkDeviceSize listOffset = VkDeviceSize(extent.width) * extent.height * 48;
         const uint32_t listArguments[4] = {0, 1, 1, 0};
-        vkCmdUpdateBuffer(command, primaryLocal->handle, listOffset, sizeof(listArguments), listArguments);
+        // (The wavefront kernels of this frame's round may have used the memory: frameScratch.)
+        barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdUpdateBuffer(command, primaryResults, listOffset, sizeof(listArguments), listArguments);
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         {
@@ -2069,7 +2060,7 @@ namespace remix {
           // Disjoint from the consumer's pixels.
           gpu::GpuScope scope(command, "Trace opaque: traced primary surfaces (split primary)", extent);
           bindTrace(command, opaquePipeline, opaqueLayout, opaqueFeatures | featurePrimaryList);
-          vkCmdDispatchIndirect(command, primaryLocal->handle, listOffset);
+          vkCmdDispatchIndirect(command, primaryResults, listOffset);
         }
         gpu::GpuScope scope(command, "Trace opaque: direct, sun, emissive (split primary)", extent);
         bindTrace(command, primaryConsumer, primaryConsumerLayout, primaryConsumerFeatures);

@@ -200,6 +200,7 @@ namespace remix {
     // content and shading hashes combine those parts.
     data.positionHashes.clear();
     data.attributeHashes.clear();
+    data.attributeSeconds.clear();
     for (const auto &surface : draw.mesh->surfaces) {
       uint32_t count[3] = {uint32_t(surface->vertices.size()), uint32_t(surface->indices.size()),
                            partitions[surfaceIndex]->key[0] == 2 ? 2u : 1u};
@@ -248,6 +249,9 @@ namespace remix {
       }
       data.positionHashes.push_back(scene::fastHash(position, surface->vertices.size() * 12));
       data.attributeHashes.push_back(scene::fastHash(vertices.data(), vertices.size() * sizeof(TraceVertex)));
+      if (!conversion.deform)
+        data.attributeSeconds.push_back(
+            scene::fastHash(vertices.data(), vertices.size() * sizeof(TraceVertex), AttributeKey::second));
       // The software structures' builder reads 32-bit corners.
       const bool narrow = !conversion.software && narrowIndices(surface->vertices.size());
       IndexList corners(content, narrow);
@@ -831,9 +835,23 @@ namespace remix {
       // whole buffer: nothing in it says where the vertex is.
       const bool same = i < previousVertices.size() && i < view.attributeHashes.size() && !vertices.empty() &&
                         view.attributeHashes[i] == data.attributeHashes[i];
-      view.vertices.push_back(same ? std::move(previousVertices[i])
-                                   : upload(command, vertices.data(), vertices.size() * sizeof(TraceVertex),
-                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, !deform));
+      if (same) {
+        view.vertices.push_back(std::move(previousVertices[i]));
+        continue;
+      }
+      const size_t size = vertices.size() * sizeof(TraceVertex);
+      const auto send = [&]() -> std::shared_ptr<Buffer> {
+        return upload(command, vertices.data(), size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, !deform);
+      };
+      if (deform) {
+        view.vertices.push_back(send());
+        continue;
+      }
+      auto &cached = attributeCache[AttributeKey{data.attributeHashes[i], data.attributeSeconds.at(i), size}];
+      auto attributes = cached.lock();
+      if (!attributes)
+        cached = attributes = send();
+      view.vertices.push_back(std::move(attributes));
     }
     for (auto &vertices : previousVertices)
       if (vertices)

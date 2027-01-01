@@ -484,6 +484,12 @@ namespace remix {
     // consumer, 48 bytes a pixel, then the listed launch's arguments and
     // pixels (pathtrace.comp PrimaryLocals).
     std::unique_ptr<Buffer> primaryLocal;
+    // Those two are written and read within a frame while nothing needs the
+    // wavefront paths' records: the queue before the paths' first round, the
+    // primary results between it and the sheets' (rendering.cpp). They lie in
+    // those records where they fit; `own` is allocated only without them.
+    // After configureIndirect. The user's first write waits for the round before.
+    Buffer &frameScratch(std::unique_ptr<Buffer> &own, VkDeviceSize bytes);
     VkPipeline compute = VK_NULL_HANDLE, composite[2] = {};
     VkPipeline splitDirectCompute = VK_NULL_HANDLE;
     struct IndirectPass {
@@ -1179,6 +1185,8 @@ namespace remix {
       // Per surface: the packed attributes. A deforming view uploads only those
       // that changed.
       std::vector<uint64_t> attributeHashes;
+      // The other half of their AttributeKey; only for geometry that never changes.
+      std::vector<uint64_t> attributeSeconds;
       uint64_t contentHash = 0; // topologyHash and positionHashes
       uint64_t topologyHash = 0;
       float low[3] = {}, high[3] = {};
@@ -1192,13 +1200,14 @@ namespace remix {
       trace::software::Structure bottom;
       bool bottomRefitted = false;
       size_t bytes() const {
-        size_t size =
-            content.capacity() + shading.capacity() * sizeof(std::vector<TraceVertex>) +
-            (vertexOffsets.capacity() + indexOffsets.capacity()) * sizeof(VkDeviceSize) +
-            (counts.capacity() + vertexCounts.capacity()) * sizeof(uint32_t) +
-            groups.capacity() * sizeof(GeometryGroup) +
-            (shadingHashes.capacity() + positionHashes.capacity() + attributeHashes.capacity()) * sizeof(uint64_t) +
-            micromapData.capacity() + micromapTriangles.capacity() * sizeof(scene::OpacityMicromap::Triangle);
+        size_t size = content.capacity() + shading.capacity() * sizeof(std::vector<TraceVertex>) +
+                      (vertexOffsets.capacity() + indexOffsets.capacity()) * sizeof(VkDeviceSize) +
+                      (counts.capacity() + vertexCounts.capacity()) * sizeof(uint32_t) +
+                      groups.capacity() * sizeof(GeometryGroup) +
+                      (shadingHashes.capacity() + positionHashes.capacity() + attributeHashes.capacity() +
+                       attributeSeconds.capacity()) *
+                          sizeof(uint64_t) +
+                      micromapData.capacity() + micromapTriangles.capacity() * sizeof(scene::OpacityMicromap::Triangle);
         for (const auto &vertices : shading)
           size += vertices.capacity() * sizeof(TraceVertex);
         return size;
@@ -1296,6 +1305,20 @@ namespace remix {
       }
     };
     std::unordered_map<std::string, std::weak_ptr<Geometry>, ContentHash> geometryCache;
+    // Attributes of static surfaces by their content, as 128 bits of hash and
+    // the size. A mod's part is a mesh of its own for each material it is used
+    // with, so meshes of one geometry mostly have the same attributes too.
+    // Never written after their upload.
+    struct AttributeKey {
+      static constexpr uint64_t second = 0x9E3779B97F4A7C15ull; // the seed of `high`
+      uint64_t low, high;
+      size_t size;
+      bool operator==(const AttributeKey &) const = default;
+    };
+    struct AttributeHash {
+      size_t operator()(const AttributeKey &key) const { return size_t(key.low); }
+    };
+    std::unordered_map<AttributeKey, std::weak_ptr<Buffer>, AttributeHash> attributeCache;
     // Persistent static set ("rtx.native.scene.persistentStatic"): the units
     // (with their temporal history) and the frame tables that keep their
     // surface table entries across frames. The Env of the tables: the

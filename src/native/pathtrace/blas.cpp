@@ -114,6 +114,8 @@ namespace remix {
         else
           ++it;
       }
+      // (Their attributes go with the views: retireView hands over both.)
+      std::erase_if(attributeCache, [](const auto &entry) { return entry.second.expired(); });
     }
     // Release empty arena blocks after the last-use fence; retain one for reuse.
     for (auto it = arenas.begin(); it != arenas.end() && arenas.size() > 1;) {

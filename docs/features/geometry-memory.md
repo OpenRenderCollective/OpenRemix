@@ -23,7 +23,22 @@ and colours alone uploads positions only (`REMIX_DELTA_UPLOADS=0` uploads
 everything). Structures without ray tracing hardware are built from 32-bit
 corners, and Metal keeps 32-bit lists.
 
+Meshes with the same positions and triangles share them and their structure, and
+surfaces of static meshes with the same attributes share those. A mod's part is
+a mesh of its own for each material it is used with, so both are common. "The
+same" attributes means the same 128 bits of hash and the same size. Metal
+shares positions, triangles and structures only.
+
 Bit 0 of a list's address says that its entries have 16 bits.
 
 Structure builds share at most 64 MiB of scratch memory (more only if one mesh
 needs it): a level's meshes are built in batches of that size.
+
+## Working memory of a frame
+
+The indirect paths' records (460 bytes a rendered pixel with every queue on) are the
+largest buffer after the meshes. The queue of mirror reflections to shade (64 bytes)
+is used up before the paths start, and the split primary's results (52 bytes)
+are written after they end and read before the front sheets' paths start, so both
+lie in the paths' records. They have buffers of their own only while there are no
+such records (`rtx.native.pathtrace.wavefrontIndirect` off, or its shaders compiling).

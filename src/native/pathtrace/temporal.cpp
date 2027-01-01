@@ -115,6 +115,24 @@ namespace remix {
     return requests;
   }
 
+  Buffer &PathTracer::Gpu::frameScratch(std::unique_ptr<Buffer> &own, VkDeviceSize bytes) {
+    if (indirectPass.paths && indirectPass.paths->size >= bytes) {
+      if (own)
+        retiredBuffers.push_back(std::move(own));
+      return *indirectPass.paths;
+    }
+    if (!own || own->size < bytes) {
+      auto next = buffer(bytes,
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                             VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         false);
+      if (own)
+        retiredBuffers.push_back(std::move(own));
+      own = std::move(next);
+    }
+    return *own;
+  }
+
   // The wavefront form of the separate pass (TraceOptions::wavefrontIndirect):
   // its kernels compile in the background on first use, and the single
   // kernel runs until all have.
