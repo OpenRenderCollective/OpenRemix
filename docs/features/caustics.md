@@ -131,6 +131,8 @@ What the rays bring, the other estimators leave out (`caustics.glsl`):
 - They block a lamp's shadow rays of the pixels as far as that lamp's light is
   traced there (`causticLampReach`), and pass the rest as any sheet does.
 - Single sheets and panes bend nothing: shadow rays pass them, dimmed.
+  Nor do they hold light in: one that stands in water, as an aquarium's wall
+  does, passes the water's light straight on.
 - A path that left a surface diffusely takes no reflection of the sun off a body
   whose reflections are traced; it would find them by chance, as fireflies.
 

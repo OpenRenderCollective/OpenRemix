@@ -186,6 +186,18 @@ int main(int argc, char **argv) {
     return mesh(v, {0, 1, 2, 0, 2, 3}, mat);
   };
   const auto waterFace = face(water);
+  // A sheet of glass upright in the water, edge on to the camera.
+  auto upright = [&] {
+    std::vector<remixapi_HardcodedVertex> v(4);
+    for (int i = 0; i < 4; ++i) {
+      v[i].position[1] = i == 0 || i == 3 ? -3.f : 3.f;
+      v[i].position[2] = i < 2 ? .02f : .38f;
+      v[i].normal[0] = -1;
+      v[i].color = 0xffffffff;
+    }
+    return mesh(v, {0, 1, 2, 0, 2, 3}, sheet);
+  };
+  const auto tankPane = upright();
   const auto floor = quad(-4, 4, -4, 4), nearFloor = quad(-4, 4, -4, 4), farFloor = quad(-4, 4, -4, 4),
              patch = quad(-.65f, .05f, -.7f, .7f);
   const auto solidBall = ball(body), thinBall = ball(sheet), coarseBall = ball(body, 10);
@@ -764,6 +776,15 @@ int main(int argc, char **argv) {
     std::printf("water: passed %.3f, uneven by %.3f\n", all, off / count);
     check(all > .9f && all < 1.02f, "Water loses or makes light");
     check(off / count < .08, "The rays through still water show");
+
+    // A pane in it, as an aquarium's, passes the light on to what is behind it: it
+    // once held it in as the water's own surface would.
+    scene.push_back({tankPane, 0, .1f, true});
+    const auto paned = capture("water-pane", 60);
+    const float behind = mean(paned, .03f, .13f, -.7f, .7f) / mean(image, .03f, .13f, -.7f, .7f);
+    std::printf("water: %.3f of the light passes a pane in it\n", behind);
+    check(behind > .75f && behind < 1.1f, "A pane in water holds the light back");
+    scene.pop_back();
 
     // Seen aslant, the water shifts what is under it: the light still shows on
     // the floor it lands on.

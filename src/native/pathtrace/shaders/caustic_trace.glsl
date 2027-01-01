@@ -240,7 +240,7 @@ void causticTrace(uint index) {
   const bool mirrors=(source.rays.w&4u)!=0u,first=(source.rays.w&8u)!=0u;
   bool started=false,inside=false,turned=false,mirrored=false,begun=false; // begun: past where it first met the body
   uint colour=source.rays.w&3u;
-  vec3 medium=vec3(1);float density=0;
+  vec3 medium=vec3(1);float density=0,around=1; // around: the index of what the ray is in
   float traveled=0; // the blur's spread so far
   for(uint step=0u;step<20u;++step) {
     Intersection x;
@@ -248,7 +248,7 @@ void causticTrace(uint index) {
     else x=nearest(b.o,b.d,started?causticReach:limit,0.);
     if(x.surface==~0u) {
       if(!inside)return;
-      inside=false;continue; // out through a gap in the mesh
+      inside=false;around=1;continue; // out through a gap in the mesh
     }
     Surface s=surfaces[x.surface];
     s.indices=s.traceIndices;
@@ -292,7 +292,7 @@ void causticTrace(uint index) {
     if(s.pbr.z!=0)rm=materialParameters(s,m.uv,plain);
     if(inside&&density>0)b.light*=bodyTransmittance(medium,x.t,density);
     // How much of it is reflected here, and how often the ray goes that way.
-    float cosine=clamp(-dot(m.n,b.d),0.,1.),reflected=0,chance=0,eta=1,etaLow=1,etaHigh=1;vec3 tint=vec3(1);
+    float cosine=clamp(-dot(m.n,b.d),0.,1.),reflected=0,chance=0,eta=1,etaLow=1,etaHigh=1,ownIndex=1;vec3 tint=vec3(1);
     if(through) {
       if(additiveSurface(s)){b.o=offsetRay(m.p,-m.face);continue;}
       float ior=causticIndex(s),spread=bends?causticSpread(s,ior,c.window.z):0;
@@ -302,7 +302,10 @@ void causticTrace(uint index) {
         ior=.5*(low+high);
         etaLow=inside?low:1/low;etaHigh=inside?high:1/high;
       }
-      eta=inside?ior:1/ior;
+      // (A sheet has the same on both its sides, whatever that is: an aquarium's
+      // pane passes light from the water, which the water's own surface would hold in.)
+      eta=bends?(inside?ior:1/ior):min(around/ior,ior/around);
+      if(bends)ownIndex=ior;
       reflected=causticFresnel(cosine,eta);
       if(!bends)reflected=2*reflected/(1+reflected); // a sheet's both faces
       if(reflected>=1)chance=1;
@@ -360,6 +363,7 @@ void causticTrace(uint index) {
     if(!bends){b.o=offsetRay(m.p,-m.face);continue;}
     causticTurn(m,m.n,eta,etaLow,etaHigh,b);
     inside=!inside;turned=true;
+    around=inside?ownIndex:1;
     density=inside&&body&&s.pbr.w!=0?max(unpackHalf2x16(floatBitsToUint(s.pbr.w)).y,0.):0;medium=color.rgb;
     b.o=inside?m.p:offsetRay(m.p,-m.face);
   }
