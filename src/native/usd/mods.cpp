@@ -76,6 +76,7 @@ namespace remix::usd {
       Clock::time_point loadStarted{};
       double loadSeconds = 0;
       bool pressure = false;
+      uint32_t textureIdleSeconds = 0;
       uint64_t partsVersion = 0;  // Bumped by the toggles.
       std::future<void> retiring; // A previous set going, off the Present thread.
       std::vector<std::future<void>> cacheWrites;
@@ -623,7 +624,7 @@ namespace remix::usd {
     state.placed.clear();
     for (size_t i = 0; i < state.submissions.size(); ++i) {
       state.submissions[i]->retireAttachments();
-      state.submissions[i]->service(state.pressure);
+      state.submissions[i]->service(state.pressure, state.textureIdleSeconds);
       state.submissions[i]->setLightScale(lightScale(i));
     }
     if (state.publishing) {
@@ -919,6 +920,7 @@ namespace remix::usd {
     return text;
   }
   void setModMemoryPressure(bool pressure) { state.pressure = pressure; }
+  void setModTextureIdle(uint32_t seconds) { state.textureIdleSeconds = seconds; }
   ModStatus modStatus() {
     ModStatus status;
     status.active = state.enabled;

@@ -69,6 +69,9 @@ namespace remix::usd {
   std::string modLoadText();
   // Whether video memory is short: streamed mod textures not in use go.
   void setModMemoryPressure(bool pressure);
+  // Seconds after which they go without that, once nothing draws them
+  // (rtx.native.scene.modTextureIdleSeconds; 0: never).
+  void setModTextureIdle(uint32_t seconds);
   void setModsEnabled(bool enabled);
   void setModEnabled(const std::string &name, bool enabled);
   void setModParts(const std::string &name, const ModParts &parts);

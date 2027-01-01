@@ -33,6 +33,9 @@
 #include <limits>
 #include <charconv>
 #include <cmath>
+#if REMIX_HAS_USD
+#include "usd/mods.h"
+#endif
 
 namespace remix {
 #if REMIX_HAS_USD
@@ -158,6 +161,9 @@ namespace remix {
     const auto &settings = m_profiles.current();
     m_requestedBackend = settings.backend;
     m_raster.setKeepCompressedTextures(settings.compressedTextures);
+#if REMIX_HAS_USD
+    usd::setModTextureIdle(settings.modTextureIdleSeconds);
+#endif
     {
       const auto &d = settings.trace.displacement;
       scene::relief::Settings relief;

@@ -451,16 +451,18 @@ namespace remix::usd {
     auto it = groups_.find(root);
     return published_ && it != groups_.end() && !it->second.failed;
   }
-  void Submission::service(bool pressure) {
+  void Submission::service(bool pressure, uint32_t idleSeconds) {
     if (!prepared_ || !published_)
       return;
     ++frame_;
+    const auto now = std::chrono::steady_clock::now();
     // What was drawn since the last frame.
     for (size_t i = 0; i < streamed_.size(); ++i) {
       auto &stream = streamed_[i];
       if (!stream.use->drawn && !stream.use->held())
         continue;
       stream.lastUse = frame_;
+      stream.lastUseTime = now;
       stream.use->drawn = false;
       if (!stream.full && !stream.queued) {
         stream.queued = true;
@@ -524,18 +526,24 @@ namespace remix::usd {
     // RTX Remix's budget: only when video memory is short, the materials not
     // drawn for a while go back to their low levels; their files stay as long as
     // another material holds them. Those of scene instances count as drawn.
-    if (pressure) {
+    // Those of a level long left go without that too (idleSeconds), a few at a
+    // time: else each new level adds its own until memory is short.
+    const bool idling = !pressure && idleSeconds && frame_ % 8 == 0;
+    if (pressure || idling) {
+      const auto tooLong = now - std::chrono::seconds(idleSeconds);
       const uint64_t idle = 300;
       std::vector<size_t> candidates;
       for (size_t i = 0; i < streamed_.size(); ++i) {
         const auto &stream = streamed_[i];
-        if (stream.full && !stream.paths.empty() && frame_ - stream.lastUse > idle)
+        if (stream.full && !stream.paths.empty() && frame_ - stream.lastUse > idle &&
+            (pressure || stream.lastUseTime < tooLong))
           candidates.push_back(i);
       }
       std::sort(candidates.begin(), candidates.end(),
                 [&](size_t a, size_t b) { return streamed_[a].lastUse < streamed_[b].lastUse; });
-      if (candidates.size() > 16)
-        candidates.resize(16);
+      const size_t most = pressure ? 16 : 4;
+      if (candidates.size() > most)
+        candidates.resize(most);
       for (const size_t i : candidates) {
         auto &stream = streamed_[i];
         try {
