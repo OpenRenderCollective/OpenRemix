@@ -626,6 +626,10 @@ namespace remix {
     // (footprint > cell diagonal). Off: every cacheable vertex reads it,
     // ~1.5 ms faster on df_range, but coarse far cells read too dark.
     bool sharcFootprintTest = true;
+    // Cells hold the light of additively blended layers (glows, flames) that
+    // their paths pass, as traced paths show it. Such layers are found by
+    // chance only: small bright ones can make cells uneven.
+    bool sharcAdditiveLayers = true;
     uint64_t sharcReset = 0; // Runtime action sequence; excluded from profiles.
     bool overrideLight = false;
     float lightDirection[3] = {-0.4f, -0.8f, -0.3f};
