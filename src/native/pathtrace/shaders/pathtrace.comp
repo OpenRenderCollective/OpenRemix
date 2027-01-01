@@ -2140,6 +2140,12 @@ bool skipSheetLocal=false; // set around direct() for PBR sheets (see sheetLocal
 // top of them counted a dome's sky twice. Set around continuation() with
 // lightPrimary, it holds for the path's first vertex alone (pathSteps).
 bool skyFromPath=false;
+#if defined(SHEET_LIGHTING_PASS) || defined(TRANSPARENCY_PASS)
+// How much of the last vertex's sky ray reached the sky (luminance; 0 without
+// one): a layer that takes the light behind it (sheetIndirect) takes it where
+// its own ray met something, since that light holds the sky as well.
+float skySeen=0;
+#endif
 #if defined(WAVEFRONT_DEFER_SHADOWS) && WAVEFRONT_PASS==3
 // The local light queue (wavefrontLocalQueue): set once the vertex's local
 // sample was left to the local kernel.
@@ -2163,6 +2169,9 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
   float cosine=max(0,dot(hit.n,toLight));
   distance=0;
   vec3 local=vec3(0);specular=vec3(0);
+#if defined(SHEET_LIGHTING_PASS) || defined(TRANSPARENCY_PASS)
+  skySeen=0;
+#endif
 #ifdef WAVEFRONT_DEFER_SHADOWS
   wavefrontShadowOrigin=shadowOrigin(hit);wavefrontLocalEstimate=vec3(0);wavefrontLocal=vec3(0);wavefrontTrainKey=0u;
 #endif
@@ -2222,6 +2231,9 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
 #endif
     vec3 visibility=relief>.001?shadow(reliefShadowOrigin(hit),direction):vec3(0);
     if(source==0)visibility*=cloudShadow(hit.p);
+#if defined(SHEET_LIGHTING_PASS) || defined(TRANSPARENCY_PASS)
+    if(source==1)skySeen=min(dot(visibility,vec3(.2126,.7152,.0722)),1);
+#endif
     if(source==1)visibility*=environmentRadiance(direction);
     local+=weight*visibility;specular+=lobeSpecular*visibility;
   }
@@ -4322,6 +4334,10 @@ float localBlurScale() { return mix(frame.localProbeParams.x,1,clamp(localOcclus
 // produced when the transparency passes run, resolved for the sheet's normal.
 // Diffuse only: PBR sheets (water, glossy glass) keep their traced paths,
 // which carry their reflections.
+// That light holds the sky over the surface behind, and a dome's sky has a ray
+// of its own at the sheet (direct): callers take this one by the share of that
+// ray that met something (skySeen). In front of the open sky nothing is behind
+// and the sheet's ray is its sky; where the sky is shut out this is all.
 vec3 sheetIndirect(ivec2 pixel,Hit hit,vec3 direction) {
 #ifdef TEMPORAL
   if(temporal.flags.y==0)return vec3(0);
@@ -6541,7 +6557,7 @@ void main() {
   if(!lit){SheetResults(frame.sheetResults).pixels[index]=packSheet(vec3(0),vec3(0),0);return;}
   distance=nearestDistance(distance,sharedDistance);
   if(sharedIndirect.a!=0)light+=materialFactor(hit)*sharedIndirect.rgb;
-  else if(reuseDiffuse)light+=materialFactor(hit)*sheetIndirect(pixel,hit,direction);
+  else if(reuseDiffuse)light+=materialFactor(hit)*(1-skySeen)*sheetIndirect(pixel,hit,direction);
   SheetResults(frame.sheetResults).pixels[index]=packSheet(light,specular,distance);
   return;
 #elif defined(INDIRECT_PASS)
@@ -7463,6 +7479,9 @@ void main() {
   // Without traced sheet indirect, deeper sheets reuse the front sheet's direct
   // light (per unit albedo): one set of light samples and shadow rays per pixel.
   vec3 reusedDirect=vec3(-1);
+#ifndef SINGLE_SHEET_PASS
+  float reusedSeen=0; // and its sky ray's share (skySeen)
+#endif
 #ifdef SINGLE_SHEET_PASS
   // Whether the sheet the sheet lighting pass lit (the first that is not an
   // additive layer) was composed: those behind it reuse its light.
@@ -7541,9 +7560,9 @@ void main() {
       vec3 factor=materialFactor(hit);
       if(reuseAll)directLight=layerLit(reusedLight,hit,surfaceSpecular);
       else if(reuse)directLight=reusedDirect*factor;
-      else if(!hit.pbr&&all(greaterThan(factor,vec3(1e-3))))reusedDirect=directLight/factor;
+      else if(!hit.pbr&&all(greaterThan(factor,vec3(1e-3)))){reusedDirect=directLight/factor;reusedSeen=skySeen;}
       surfaceLight+=directLight;
-      if(!tail&&!reuseAll)surfaceLight+=factor*sheetIndirect(pixel,hit,direction);
+      if(!tail&&!reuseAll)surfaceLight+=factor*(1-(reuse?reusedSeen:skySeen))*sheetIndirect(pixel,hit,direction);
       if(layerReuse&&!reuseAll)reusedLight=layerLight(hit,surfaceLight,surfaceSpecular);
       surfaceLight+=hit.emission;
 #endif
