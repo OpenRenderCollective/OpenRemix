@@ -811,7 +811,8 @@ namespace remix::usd {
     // prototype mesh (world: its place in its prototype), composed once and
     // emitted at world * each copy, as instances of the same geometry.
     const auto compose_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world,
-                                  const std::vector<GfMatrix4d> &copies = {}) {
+                                  const std::vector<GfMatrix4d> &copies = {},
+                                  const std::vector<float> &distances = {}) {
       const auto path = prim.GetPath().GetString();
       const UsdGeomMesh mesh(prim);
       try {
@@ -999,6 +1000,7 @@ namespace remix::usd {
           for (size_t k = 0; k < copies.size(); ++k) {
             ComposedMesh copy = k + 1 < copies.size() ? composed : std::move(composed);
             copy.id = path + ":instance" + std::to_string(k);
+            copy.drawDistance = k < distances.size() ? distances[k] : 0;
             const GfMatrix4d placed = world * copies[k];
             for (int row = 0; row < 4; ++row)
               for (int col = 0; col < 4; ++col)
@@ -1014,13 +1016,15 @@ namespace remix::usd {
       UsdPrim prim;
       GfMatrix4d world;
       std::vector<GfMatrix4d> copies;
+      std::vector<float> distances;
     };
     std::vector<Deferred> deferred;
-    const auto add_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world, std::vector<GfMatrix4d> copies) {
+    const auto add_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world, std::vector<GfMatrix4d> copies,
+                              std::vector<float> distances = {}) {
       if (scope.meshSink)
-        deferred.push_back({prim, world, std::move(copies)});
+        deferred.push_back({prim, world, std::move(copies), std::move(distances)});
       else
-        compose_mesh(prim, world, copies);
+        compose_mesh(prim, world, copies, distances);
     };
     // A PointInstancer's meshes, at each of its points (remix mods scatter
     // grass and debris with them). Its prototypes are drawn only there.
@@ -1041,11 +1045,24 @@ namespace remix::usd {
       }
       const auto mask = instancer.ComputeMaskAtTime(time);
       std::vector<std::vector<GfMatrix4d>> copies(prototypes.size());
+      // As Remix Plus: copies past remix:cullingRadius are not drawn (0 or not
+      // authored: never culled), and from remix:fadeStartRadius on they thin
+      // out, each copy leaving at a distance of its own between the two.
+      float radius = 0, fade = 0;
+      if (const auto authored = instancer.GetPrim().GetAttribute(TfToken("remix:cullingRadius")))
+        authored.Get(&radius, time);
+      if (const auto authored = instancer.GetPrim().GetAttribute(TfToken("remix:fadeStartRadius")))
+        authored.Get(&fade, time);
+      if (!(fade > 0) || fade > radius)
+        fade = radius;
+      std::vector<std::vector<float>> distances(prototypes.size());
       for (size_t i = 0; i < protoIndices.size(); ++i) {
         const int proto = protoIndices[i];
         if (proto < 0 || size_t(proto) >= prototypes.size() || (!mask.empty() && !mask[i]))
           continue;
         copies[size_t(proto)].push_back(placements[i] * world);
+        const float spread = float((uint32_t(i) * 2654435769u) >> 8) / 16777216.f;
+        distances[size_t(proto)].push_back(radius > 0 ? fade + (radius - fade) * spread : 0);
       }
       for (size_t p = 0; p < prototypes.size(); ++p) {
         if (copies[p].empty())
@@ -1060,7 +1077,7 @@ namespace remix::usd {
         const auto inverse = transforms.GetLocalToWorldTransform(prototype).GetInverse();
         for (auto mesh : UsdPrimRange(prototype, traversal()))
           if (UsdGeomMesh(mesh) && !UsdSkelBindingAPI(mesh).GetSkeletonRel().HasAuthoredTargets())
-            add_mesh(mesh, transforms.GetLocalToWorldTransform(mesh) * inverse, copies[p]);
+            add_mesh(mesh, transforms.GetLocalToWorldTransform(mesh) * inverse, copies[p], distances[p]);
       }
     };
     const auto range = UsdPrimRange::Stage(stage, traversal());
@@ -1092,7 +1109,7 @@ namespace remix::usd {
       const auto work = [&] {
         for (size_t i; (i = next++) < deferred.size();) {
           try {
-            compose_mesh(deferred[i].prim, deferred[i].world, deferred[i].copies);
+            compose_mesh(deferred[i].prim, deferred[i].world, deferred[i].copies, deferred[i].distances);
           } catch (...) {
             // The sink's to report. Exceptions stay on their thread.
           }

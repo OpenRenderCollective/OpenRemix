@@ -18,6 +18,7 @@ namespace remix::usd {
     bool doubleSided = false;
     Json alphaState;
     uint32_t bones = 0; // the most a surface's joints name
+    float drawDistance = 0; // ComposedMesh::drawDistance
     // One draw per run of surfaces with the same category flags.
     struct Part {
       uint32_t flags = 0;
@@ -143,6 +144,7 @@ namespace remix::usd {
     uint64_t namespace_;
     bool applyMods_;
     std::vector<uint64_t> instance_hashes_;
+    std::vector<float> instance_distances_; // ComposedMesh::drawDistance
     std::vector<uint32_t> instance_bones_; // bones an instance's skinned mesh needs
     // An instance whose mesh binds no material: replacing a host draw, it is
     // shaded with that draw's material (see draw).
