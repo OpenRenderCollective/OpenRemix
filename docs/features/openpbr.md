@@ -125,6 +125,12 @@ where a material without the struct uses the specular roughness for both.
   Schlick's at 82 degrees. (The dip does not follow the coat's attenuation or
   `specularWeight`, and on a part-metal texel it is taken from the mixed
   reflectance.)
+  The diffuse lobe under it keeps 1 - F of each light direction, which at flat
+  angles on smooth surfaces gives back more light than arrives (1.55 times for
+  white at roughness 0.05 and a view cosine of 0.1).
+  `rtx.native.pathtrace.diffuseUnderReflection` (0) keeps one less all that the
+  reflection takes instead, on every PBR material (1.01 there): more accurate,
+  and darker smooth non-metals at flat angles.
 - **Anisotropy.** `specularRoughnessAnisotropy` makes the base's reflection
   rougher along the surface's tangent than across it (OpenPBR's alphas: the
   tangent's `r²·sqrt(2 / (1 + (1 - a)²))`, the other `1 - a` times that). The

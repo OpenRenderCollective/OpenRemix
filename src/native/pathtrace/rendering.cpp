@@ -1008,6 +1008,8 @@ namespace remix {
       frame.pathConfig[3] |= 0x8000u; // the camera's medium is a fog body (pathtrace.comp cameraMedium)
     if (options.playerModelShadows)
       frame.pathConfig[3] |= 0x10000u; // reflection-only instances cast shadows (scene.glsl shadowMask)
+    if (options.diffuseUnderReflection)
+      frame.pathConfig[3] |= 0x20000u; // the diffuse lobe's share by the view (brdf.glsl diffuseShare)
     // SCCR displacement (relief.glsl). Off, or without a displaced material
     // in the scene, every word stays zero. With shell tracing on, layer 1
     // takes world-unit depth and a zero plane at the top of the field, as the

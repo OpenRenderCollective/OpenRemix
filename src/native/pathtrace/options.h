@@ -215,6 +215,9 @@ namespace remix {
     // doubled area grows to shadowTerminatorMaxArea square meters (see sceneScale).
     bool shadowTerminatorSoften = true, shadowTerminatorLift = true;
     float shadowTerminatorMaxArea = .05f, shadowTerminatorMaxLength = .02f;
+    // The diffuse lobe takes what the specular lobe over it leaves (brdf.glsl
+    // diffuseShare), not one less the Fresnel term of each light direction.
+    bool diffuseUnderReflection = false;
     // Smooth PBR surfaces (roughness below this; 0 off, at most 0.45, under
     // the radiance cache's 0.5) reflect emissive surfaces through their
     // sampled paths instead of light sampling (brdf.glsl pathEmissiveSpecular).

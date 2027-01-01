@@ -1751,6 +1751,10 @@ namespace remix {
       ImGui::EndDisabled();
     }
     if (ui::Panel panel{"Experimental"}) {
+      ui::Checkbox("Diffuse light takes what the reflection leaves", &options.diffuseUnderReflection);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Smooth floors, roads and paint seen at a flat angle give back no more light than they\n"
+                          "get: their own colour darkens where the reflection covers it. Off: as before.");
       ImGui::BeginDisabled(rrActive || options.localDirectClamp > 0 || options.indirectClamp > 0);
       ui::Checkbox("Experimental PBR lighting reuse", &options.pbrLocalReuse);
       ImGui::EndDisabled();
