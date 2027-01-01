@@ -82,7 +82,7 @@ int main() {
     info.data = block;
     info.dataSize = sizeof block;
     step = "BC1 texture";
-    resources.createTexture(info, scene::compressTexture(info), texture);
+    resources.createTexture(scene::preparedTexture(info.hash, scene::compressTexture(info)), texture);
     // A tangent-space normal map: flat, and leaning fully toward +X.
     const uint8_t normals[2 * 4] = {128, 128, 255, 255, 255, 128, 128, 255};
     info.hash = 0xC1;

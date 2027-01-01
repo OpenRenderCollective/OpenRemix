@@ -7,6 +7,9 @@ namespace remix::scene {
   // the device's maxImageDimension2D (16384 on some GPUs).
   inline constexpr uint32_t maxTextureDimension = 32768;
   Pixels decodeTexture(const remixapi_TextureInfo &info);
+  // The pixels of a texture that is not dynamic, with the mips its host asked
+  // for; BC blocks stay as they are with `keepCompressed`.
+  Pixels submittedPixels(const remixapi_TextureInfo &info, bool keepCompressed);
   Pixels loadTexture(const std::filesystem::path &path);
   // The file's largest level whose edges fit maxEdge, with the levels below it:
   // of a mipped block-compressed DDS only those bytes are read. A smaller

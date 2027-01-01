@@ -192,6 +192,9 @@ namespace remix {
         return fingerprint();
       }
     };
+    // A texture with these pixels, its fingerprint and cutout found: a pure
+    // function of them, so any thread can do it ahead of the API mutex.
+    std::shared_ptr<Texture> preparedTexture(uint64_t hash, Pixels &&pixels);
     // REMIX_CUTOUT_TRACE=<file>: each texture's cutout statistics as they are
     // found, and why a blended draw stays blended (once per texture and
     // reason). Null when not asked for.
