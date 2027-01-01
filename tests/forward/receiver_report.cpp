@@ -138,10 +138,11 @@ int main() {
   scene::BakeScene source;
   auto surface = std::make_shared<scene::Surface>();
   surface->vertices.resize(4);
-  surface->vertices[1].position[0] = 2;
-  surface->vertices[2].position[1] = 2;
-  surface->vertices[3].position[0] = surface->vertices[3].position[1] = 2;
-  for (auto &vertex : surface->vertices) vertex.normal[2] = 1;
+  surface->vertices.edit()[1].position[0] = 2;
+  surface->vertices.edit()[2].position[1] = 2;
+  surface->vertices.edit()[3].position[0] = surface->vertices.edit()[3].position[1] = 2;
+  for (auto &vertex : surface->vertices.edit())
+    vertex.normal[2] = 1;
   surface->indices = {0, 1, 2, 1, 3, 2};
   scene::Draw draw;
   draw.model = scene::identity();
@@ -269,7 +270,7 @@ int main() {
   source.draws[0].model[5] = 3;
   source.draws[0].model[12] = 10;
   source.draws[0].model[13] = 20;
-  for (auto &vertex : surface->vertices) {
+  for (auto &vertex : surface->vertices.edit()) {
     vertex.normal[0] = .7071067812f;
     vertex.normal[2] = .7071067812f;
   }

@@ -2018,6 +2018,13 @@ namespace remix {
                           "the draw list, scene preparation, surface table, temporal history or scene\n"
                           "signature. The same output as without it. Path tracing only; applies from the\n"
                           "next frame.");
+      int modGigabytes = int(settings.modCacheMaxMB / 1024);
+      if (ui::SliderInt("Disk space for prepared mods (GB)", &modGigabytes, 0, 128))
+        settings.modCacheMaxMB = uint32_t(std::max(modGigabytes, 0)) * 1024;
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A mod that takes long to load is kept on disk ready to use, so that it loads\n"
+                          "quickly the next time. Over this size, those not used for the longest time are\n"
+                          "deleted. 0 keeps none.");
       ui::Checkbox("Raster: draw only what the camera's area can see", &settings.rasterVisibilityCulling);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("With the raster backend, scene instances in areas the host's visibility data\n"

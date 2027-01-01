@@ -216,7 +216,7 @@ int main() {
           "A connected patch cannot filter across its hole, but a genuinely covered bridge can share donors");
   options.pageSize = 32;
   auto displaced = adjacent();
-  displaced.draws[1].surface->vertices[2].position[2] = .1f;
+  displaced.draws[1].surface->vertices.edit()[2].position[2] = .1f;
   const auto curved = lm::plan(displaced, options);
   require(curved.mappings[0].worldGrid && !curved.mappings[1].worldGrid &&
               curved.mappings[1].curvedMetric && curved.mappings[1].intrinsic,

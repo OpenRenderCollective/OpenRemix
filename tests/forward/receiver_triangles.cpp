@@ -44,9 +44,9 @@ namespace {
       live.classification = REMIXAPI_INSTANCE_DYNAMIC_EXT;
       live.surface = std::make_shared<scene::Surface>(*surface);
       live.surface->indices = {2, 0, 1}; // same oriented triangle, changed corner order
-      live.surface->vertices[2].uv[0] = 42;
-      live.surface->vertices[2].color[0] = .25f;
-      live.surface->vertices[2].normal[0] = .1f;
+      live.surface->vertices.edit()[2].uv[0] = 42;
+      live.surface->vertices.edit()[2].color[0] = .25f;
+      live.surface->vertices.edit()[2].normal[0] = .1f;
     }
   };
   void cpu() {
@@ -69,9 +69,9 @@ namespace {
     require(!directory.map(captured, changed, 1), "The world-space pose allowance bounds total displacement");
     changed = input.live;
     changed.surface = std::make_shared<scene::Surface>(*changed.surface);
-    std::swap(changed.surface->indices[0], changed.surface->indices[1]);
+    std::swap(changed.surface->indices.edit()[0], changed.surface->indices.edit()[1]);
     require(!directory.map(captured, changed, 1), "Opposite-facing coincident triangles do not share charts");
-    changed.surface->vertices[0].position[0] = .1f;
+    changed.surface->vertices.edit()[0].position[0] = .1f;
     require(!directory.map(captured, changed, 1), "Changed geometry declines the complete subset mapping");
     changed = input.live;
     changed.instanceId++;
@@ -89,7 +89,7 @@ namespace {
             "Index ranges and signed vertex offsets select only the intended live triangle");
     changed = input.live;
     changed.surface = std::make_shared<scene::Surface>(*changed.surface);
-    changed.surface->vertices[0].position[0] = std::numeric_limits<float>::quiet_NaN();
+    changed.surface->vertices.edit()[0].position[0] = std::numeric_limits<float>::quiet_NaN();
     require(!directory.map(captured, changed, 1), "Nonfinite live geometry fails closed");
     auto ambiguous = input.mapped;
     for (uint32_t corner = 0; corner < 3; ++corner) {
@@ -132,7 +132,7 @@ namespace {
     // pointer already held by a recorded frame. Capacity exhaustion falls back.
     for (uint32_t variant = 1; variant < 140; ++variant) {
       fresh.surface = std::make_shared<scene::Surface>(*input.live.surface);
-      fresh.surface->vertices[2].uv[0] += float(variant);
+      fresh.surface->vertices.edit()[2].uv[0] += float(variant);
       const auto derived = geometry.find(fresh);
       if (variant >= 128) require(!derived, "Derived receiver capacity never grows without bound");
     }

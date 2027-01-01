@@ -100,9 +100,9 @@ int main() {
   m.emissionTexture->pixels.mips[0][0] = 64;
   require(emissionHistoryKey(draw, 0) == layout, "Animated texels invalidate emission history");
   m.emissionTexture->pixels.mips[0][0] = 128;
-  draw.surface->vertices[0].uv[0] = .1f;
+  draw.surface->vertices.edit()[0].uv[0] = .1f;
   require(emissionHistoryKey(draw, 0) != layout, "UV layout retained stale emission history");
-  draw.surface->vertices[0].uv[0] = 0;
+  draw.surface->vertices.edit()[0].uv[0] = 0;
   m.emission[0] = 3;
   require(emissionHistoryKey(draw, 0) != layout, "Emission coefficient retained stale history");
   m.emission[0] = 2;
@@ -134,7 +134,7 @@ int main() {
     glow.model[0] = glow.model[5] = glow.model[10] = glow.model[15] = 1;
     glow.instanceId = 6;
     glow.surface = std::make_shared<Surface>(*draw.surface);
-    for (auto &vertex : glow.surface->vertices)
+    for (auto &vertex : glow.surface->vertices.edit())
       std::fill_n(vertex.color, 4, 1.f);
     glow.material = std::make_shared<Material>();
     std::fill_n(glow.material->emission, 3, 2.f);
@@ -163,7 +163,7 @@ int main() {
                 std::abs((*lights)[0].radiance[0] - 2 * texture * (64 / 255.f)) < 1e-5f,
             "A fading draw was estimated again, or kept its old light");
     glow.blend.alpha2 = 2; // vertex alpha instead of the factor
-    for (auto &vertex : glow.surface->vertices)
+    for (auto &vertex : glow.surface->vertices.edit())
       vertex.color[3] = .5f;
     const auto vertexReduction = cache.reduce(glow, transform);
     require(vertexReduction != reduction && std::abs((*vertexReduction)[0].radiance[0] - texture) < 1e-5f,

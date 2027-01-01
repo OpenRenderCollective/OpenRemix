@@ -357,7 +357,7 @@ int main() {
     refused([&] { remix::forward::bake::SunAntialiasing stopped(scene, layout, clear, cancelled.get_token()); });
     auto bent = scene;
     bent.draws[0].surface = std::make_shared<scene::Surface>(*scene.draws[0].surface);
-    bent.draws[0].surface->vertices[2].position[2] += .8f;
+    bent.draws[0].surface->vertices.edit()[2].position[2] += .8f;
     const auto bentLayout = lm::plan(bent, options);
     lm::ReceiverSampler bentSampler(bent, bentLayout);
     for (uint32_t i = 0; i < bentLayout.points.size(); ++i)

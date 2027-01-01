@@ -54,7 +54,7 @@ int main() {
   require(!cache.opaque(draw, uv), "Alpha draw factor reused RGB-only proof");
   draw = original;
   draw.surface = std::make_shared<Surface>(*draw.surface);
-  for (auto &v : draw.surface->vertices) {
+  for (auto &v : draw.surface->vertices.edit()) {
     v.uv[0] = .1f;
     v.uv[1] = .85f;
   }
@@ -91,7 +91,7 @@ int main() {
   draw.blend.alpha2 = 2;
   require(cache.opaque(draw, uv), "Vertex-alpha select ignored alpha combiner");
   draw.surface = std::make_shared<Surface>(*draw.surface);
-  draw.surface->vertices[0].color[3] = 0;
+  draw.surface->vertices.edit()[0].color[3] = 0;
   require(!cache.opaque(draw, uv), "Replacement vertex alpha reused coverage");
   draw = original;
   draw.material = std::make_shared<Material>(*draw.material);
@@ -117,7 +117,7 @@ int main() {
   // A linear footprint can reach a cutout outside the nearest footprint.
   draw = original;
   draw.surface = std::make_shared<Surface>(*draw.surface);
-  for (auto &v : draw.surface->vertices) {
+  for (auto &v : draw.surface->vertices.edit()) {
     v.uv[0] = .72f;
     v.uv[1] = .76f;
   }
@@ -174,7 +174,7 @@ int main() {
           "Disabling hardware face culling did not restore one-sided coverage");
   draw.doubleSided = true;
   draw.surface = std::make_shared<Surface>(*draw.surface);
-  draw.surface->vertices[0].color[3] = 0;
+  draw.surface->vertices.edit()[0].color[3] = 0;
   draw.blend.alphaOpTexture = 3;
   draw.blend.alpha1 = 1;
   draw.blend.alpha2 = 2;

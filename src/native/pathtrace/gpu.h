@@ -1285,12 +1285,21 @@ namespace remix {
     void buildCombinedTop(VkCommandBuffer command, const std::vector<trace::InstanceInput> &staticInputs,
                           const std::vector<trace::InstanceInput> &dynamicInputs, bool force,
                           uint64_t staticGeneration);
-    struct ContentHash {
-      size_t operator()(const std::string &content) const {
-        return size_t(scene::fastHash(content.data(), content.size()));
-      }
+    // Static geometry by its content, as 128 bits of hash and its size: the
+    // content itself as the key kept every mesh's positions and indices in main
+    // memory for as long as the mesh was there.
+    struct ContentKey {
+      uint64_t low, high;
+      size_t size;
+      explicit ContentKey(const std::string &content)
+          : low(scene::fastHash(content.data(), content.size())),
+            high(scene::fastHash(content.data(), content.size(), 0x9E3779B97F4A7C15ull)), size(content.size()) {}
+      bool operator==(const ContentKey &) const = default;
     };
-    std::unordered_map<std::string, std::weak_ptr<Geometry>, ContentHash> geometryCache;
+    struct ContentHash {
+      size_t operator()(const ContentKey &key) const { return size_t(key.low); }
+    };
+    std::unordered_map<ContentKey, std::weak_ptr<Geometry>, ContentHash> geometryCache;
     // Persistent static set ("rtx.native.scene.persistentStatic"): the units
     // (with their temporal history) and the frame tables that keep their
     // surface table entries across frames. The Env of the tables: the

@@ -27,7 +27,7 @@ namespace remix {
     // These fingerprints only invalidate history inside this renderer run.
     // Bulk hashing avoids a serial byte-at-a-time multiply over every changed
     // vertex (std::hash<string_view> is byte-wise FNV-1a in MSVC's library).
-    // Geometry cache reuse still compares the complete content string.
+    // Geometry cache reuse compares 128 bits and the size (ContentKey).
     uint64_t chainFingerprint(uint64_t contentHash, uint64_t seed = 1469598103934665603ull) {
       return scene::hashBytes(&contentHash, sizeof(contentHash), seed);
     }
@@ -718,8 +718,9 @@ namespace remix {
     if (deform && !assemble && !assembleFailed)
       createAssemblePipeline();
     bool delta = false;
+    std::optional<ContentKey> contentKey;
     if (!deform) {
-      auto found = geometryCache.find(content);
+      auto found = geometryCache.find(contentKey.emplace(content));
       if (found != geometryCache.end())
         view.geometry = found->second.lock();
       if (view.geometry)
@@ -872,7 +873,7 @@ namespace remix {
         g.accel->micromap = g.micromap;
       }
       if (!deform)
-        geometryCache[content] = view.geometry;
+        geometryCache[*contentKey] = view.geometry;
     }
     // Previous shading buffers stay alive until this slot's fence: delta jobs read them.
     auto previousVertices = std::move(view.vertices);

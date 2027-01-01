@@ -68,7 +68,7 @@ int main() {
   double stretched = 0;
   for (const auto &sample : p::sampleReceivers(source, 400)) stretched += sample.areaMetresSquared;
   require(std::abs(stretched - 2) < 1e-10, "World transform did not scale receiver area");
-  for (auto &vertex : source.draws[0].surface->vertices) {
+  for (auto &vertex : source.draws[0].surface->vertices.edit()) {
     vertex.normal[0] = vertex.normal[2] = 1;
   }
   const auto smooth = p::sampleReceivers(source, 16)[0].normal;
@@ -76,7 +76,8 @@ int main() {
               std::abs(smooth[2] - 2 / std::sqrt(5.f)) < 1e-6f,
           "Smooth normals did not use inverse-transpose world transform");
   source = fixture();
-  for (auto &index : source.draws[0].surface->indices) ++index;
+  for (auto &index : source.draws[0].surface->indices.edit())
+    ++index;
   source.draws[0].vertexOffset = -1;
   source.draws[0].surface->indices.insert(source.draws[0].surface->indices.begin(), {99,99,99});
   source.charts[0].firstIndex = source.draws[0].firstIndex = 3;

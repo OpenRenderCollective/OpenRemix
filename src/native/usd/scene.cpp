@@ -996,14 +996,24 @@ namespace remix::usd {
         } else {
           // Each copy its own id (an instance identity of its own), after the
           // mesh's path so it stays in the mesh's replacement.
-          for (size_t k = 0; k < copies.size(); ++k) {
-            ComposedMesh copy = k + 1 < copies.size() ? composed : std::move(composed);
+          const auto place = [&](auto &copy, size_t k) {
             copy.id = path + ":instance" + std::to_string(k);
             const GfMatrix4d placed = world * copies[k];
             for (int row = 0; row < 4; ++row)
               for (int col = 0; col < 4; ++col)
                 copy.transform[row * 4 + col] = placed[row][col];
-            emit_mesh(std::move(copy));
+          };
+          if (scope.meshSink) {
+            composed.copies.resize(copies.size());
+            for (size_t k = 0; k < copies.size(); ++k)
+              place(composed.copies[k], k);
+            emit_mesh(std::move(composed));
+          } else {
+            for (size_t k = 0; k < copies.size(); ++k) {
+              ComposedMesh copy = k + 1 < copies.size() ? composed : std::move(composed);
+              place(copy, k);
+              emit_mesh(std::move(copy));
+            }
           }
         }
       } catch (const std::exception &error) {

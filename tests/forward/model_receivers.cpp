@@ -89,7 +89,7 @@ int main(int argc, char **argv) try {
     catch (const std::runtime_error &) {}
     candidate.draws[1].surface->indices = {0, 0, 0};
     require(b::modelCharts(candidate, 1).size() == 1, "Degenerate faces consume no model chart budget");
-    candidate.draws[0].surface->indices[3] = 999;
+    candidate.draws[0].surface->indices.edit()[3] = 999;
     invalid([&] { b::modelCharts(candidate, 8); });
   }
   {
@@ -112,7 +112,7 @@ int main(int argc, char **argv) try {
     require(!remix::forward::lightmap::fit(patch, options).points.empty(),
             "Joined model chart produces real surface samples");
     patch.charts.clear();
-    draw.surface->vertices[3].position[2] = .5f;
+    draw.surface->vertices.edit()[3].position[2] = .5f;
     charts = b::modelCharts(patch, 1);
     require(charts.size() == 1 && charts[0].texcoords.size() == 6,
             "Smooth nonplanar connected triangles retain one injective chart");
@@ -140,21 +140,21 @@ int main(int argc, char **argv) try {
     auto d = cornerB;
     d.position[1] = 3;
     draw.surface->vertices.insert(draw.surface->vertices.end(), {cornerB, d, cornerC});
-    draw.surface->vertices[3].uv[0] = 100;
-    draw.surface->vertices[5].uv[1] = -100;
+    draw.surface->vertices.edit()[3].uv[0] = 100;
+    draw.surface->vertices.edit()[5].uv[1] = -100;
     draw.surface->indices = {0, 1, 2, 3, 4, 5};
     auto charts = b::modelCharts(seam, 1);
     require(charts.size() == 1 && charts[0].texcoords.size() == 6,
             "Duplicate material UV seam vertices share a connected lightmap chart");
     s::validateBakeCharts(seam.draws, charts);
-    draw.surface->vertices[3].normal[0] = .5f;
+    draw.surface->vertices.edit()[3].normal[0] = .5f;
     require(b::modelCharts(seam, 2).size() == 2,
             "Distinct shading normals preserve hard seams at coincident positions");
-    draw.surface->vertices[3].normal[0] = 0;
-    draw.surface->vertices[3].position[0] += .0001f;
+    draw.surface->vertices.edit()[3].normal[0] = 0;
+    draw.surface->vertices.edit()[3].position[0] += .0001f;
     require(b::modelCharts(seam, 2).size() == 2,
             "Nearby unmatched vertices do not weld across a geometric gap");
-    draw.surface->vertices[3].position[0] = 3;
+    draw.surface->vertices.edit()[3].position[0] = 3;
     draw.vertexOffset = -1;
     draw.firstIndex = 3;
     draw.indexCount = 6;
@@ -181,7 +181,7 @@ int main(int argc, char **argv) try {
     clipped.draws = {triangle()};
     clipped.draws[0].classification = REMIXAPI_INSTANCE_STATIC_EXT;
     for (uint32_t i = 0; i < 3; ++i)
-      std::copy(crossing[i].begin(), crossing[i].end(), clipped.draws[0].surface->vertices[i].position);
+      std::copy(crossing[i].begin(), crossing[i].end(), clipped.draws[0].surface->vertices.edit()[i].position);
     require(b::modelCharts(clipped, 8).size() == 1,
             "Partially playable model triangles receive an actual lightmap chart");
     std::stop_source stopped; stopped.request_stop();
@@ -198,10 +198,10 @@ int main(int argc, char **argv) try {
     grazing.draws = {triangle()};
     auto &draw = grazing.draws[0];
     draw.classification = REMIXAPI_INSTANCE_STATIC_EXT;
-    draw.surface->vertices[1].position[0] = 1;
-    draw.surface->vertices[2].position[0] = .2f;
-    draw.surface->vertices[2].position[1] = 1;
-    draw.surface->vertices[2].position[2] = -.75f;
+    draw.surface->vertices.edit()[1].position[0] = 1;
+    draw.surface->vertices.edit()[2].position[0] = .2f;
+    draw.surface->vertices.edit()[2].position[1] = 1;
+    draw.surface->vertices.edit()[2].position[2] = -.75f;
     auto d = draw.surface->vertices[0]; d.position[1] = -1e-7f; d.position[2] = 1;
     draw.surface->vertices.push_back(d);
     draw.surface->indices = {0, 1, 2, 1, 0, 3};
@@ -218,7 +218,8 @@ int main(int argc, char **argv) try {
   auto &draw = source.draws[0];
   draw.model[0] = 2; draw.model[5] = 3; draw.model[10] = 4;
   draw.model[12] = 100000; draw.model[14] = 10;
-  for (auto &vertex : draw.surface->vertices) vertex.normal[0] = vertex.normal[2] = 1;
+  for (auto &vertex : draw.surface->vertices.edit())
+    vertex.normal[0] = vertex.normal[2] = 1;
   draw.surface->indices = {99, 99, 99, 1, 2, 3};
   draw.firstIndex = 3; draw.indexCount = 3; draw.vertexOffset = -1;
   sites = b::modelReceivers(source);
@@ -290,7 +291,10 @@ int main(int argc, char **argv) try {
   sites = b::modelReceivers(source);
   require(sites.size() == 6, "Representative model support retains all six normal directions");
   auto larger = triangle(10, {1, 0, 0});
-  for (auto &vertex : larger.surface->vertices) { vertex.position[0] *= 2; vertex.position[1] *= 2; }
+  for (auto &vertex : larger.surface->vertices.edit()) {
+    vertex.position[0] *= 2;
+    vertex.position[1] *= 2;
+  }
   const auto largerFirst = uint32_t(directional.surface->vertices.size());
   directional.surface->vertices.insert(directional.surface->vertices.end(), larger.surface->vertices.begin(), larger.surface->vertices.end());
   directional.surface->indices.insert(directional.surface->indices.end(), {largerFirst, largerFirst + 1, largerFirst + 2});
@@ -310,7 +314,7 @@ int main(int argc, char **argv) try {
   source.draws = {triangle(0, {})};
   require(b::modelReceivers(source)[0].point.normal == remix::forward::Vec4{0, 0, 1, 0},
           "Missing vertex normals use the world-space geometric normal");
-  source.draws[0].surface->vertices[2].position[1] = 0;
+  source.draws[0].surface->vertices.edit()[2].position[1] = 0;
   require(b::modelReceivers(source).empty(), "Degenerate triangles contribute no sample");
   source.draws = {triangle(-1), triangle(1)};
   auto partition = std::make_shared<s::VisibilityPartition>();
@@ -327,7 +331,7 @@ int main(int argc, char **argv) try {
           "Solid-partition model faces consume no chart space");
   source.partition.reset();
   source.draws = {triangle()};
-  source.draws[0].surface->indices[0] = 99;
+  source.draws[0].surface->indices.edit()[0] = 99;
   invalid([&] { b::modelReceivers(source); });
   invalid([&] { b::modelReceivers(source, 0); });
   invalid([&] { b::modelReceivers(source, 4097); });
@@ -430,7 +434,7 @@ int main(int argc, char **argv) try {
     draw.model[0] = 2; draw.model[12] = 100;
     draw.surface->indices = {99, 99, 99, 1, 2, 3};
     draw.firstIndex = 3; draw.indexCount = 3; draw.vertexOffset = -1;
-    draw.surface->vertices[0].uv[0] = .25f;
+    draw.surface->vertices.edit()[0].uv[0] = .25f;
     b::writeModelChartMesh(exported, 0, meshPath);
     std::ifstream input(meshPath);
     const std::string mesh(std::istreambuf_iterator<char>(input), {});
