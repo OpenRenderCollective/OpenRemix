@@ -39,8 +39,10 @@ settings, private experiments and diagnostic switches. Avoid using a diagnostic
 override when comparing default presets.
 
 The profile directory accepts `probes.request` to write `probes.json` and
-`timings.request` to write a pass timing report. Compare results after the
-bake and reflection captures finish. Use an isolated cache directory when
+`timings.request` to write a pass timing report. Its line `# shaders:` says
+`ready` once every shader asked for so far has compiled: measure only then, as
+before that processor times are too long and a new setting may not show yet.
+Compare results after the bake and reflection captures finish. Use an isolated cache directory when
 testing a cold bake. Keep cold, disk-cache and live frame measurements separate.
 
 The [implementation history](https://github.com/OpenRenderCollective/OpenRemix/blob/91fe80ca08f6fa916453f668c59e332f6946f9f2/docs/features/forward-plus.md)
