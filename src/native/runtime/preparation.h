@@ -66,7 +66,10 @@ namespace remix::pipeline {
     void checkCancelled();
 
   private:
+    // With the mutex held: takes a queued job's work and counts it as running.
+    bool claim(const Ticket &job, std::function<void()> &work);
     void execute(const Ticket &job);
+    void execute(const Ticket &job, std::function<void()> work);
     void run(bool primary);
     std::mutex mutex;
     std::condition_variable wake, finished;
