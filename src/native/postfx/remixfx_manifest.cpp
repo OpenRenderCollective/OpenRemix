@@ -493,6 +493,7 @@ namespace remix::postfx {
     std::unordered_map<std::string, size_t> passIndices;
     std::vector<PendingPass> pendingPasses;
     std::string stickyCategory;
+    std::string skipParameter, skipLocation; // effect.skipAtZero, resolved once the parameters are known
     std::string line;
     uint32_t lineNumber = 0;
     bool foundDirective = false;
@@ -679,6 +680,11 @@ namespace remix::postfx {
           }
           continue;
         }
+        if (field == "skipatzero") {
+          skipParameter = value;
+          skipLocation = location;
+          continue;
+        }
       }
 
       if (group == "param" && keyParts.size() == 2 && toLower(keyParts[1]) == kCategoryKeyword) {
@@ -795,6 +801,16 @@ namespace remix::postfx {
     if (!isValidRtxExternalEffectId(manifest.id)) {
       error = "invalid effect id '" + manifest.id + "'";
       return false;
+    }
+    if (!skipLocation.empty()) {
+      const auto &parameters = manifest.parameters;
+      const auto found = std::find_if(parameters.begin(), parameters.end(),
+                                      [&](const auto &parameter) { return parameter.id == skipParameter; });
+      if (found == parameters.end()) {
+        error = skipLocation + "skipAtZero names undeclared parameter '" + skipParameter + "'";
+        return false;
+      }
+      manifest.skipAtZero = int32_t(found - parameters.begin());
     }
 
     // An effect without passes gets a synthesized single pass,

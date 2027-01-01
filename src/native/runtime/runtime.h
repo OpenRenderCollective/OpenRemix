@@ -32,6 +32,7 @@
 #include "platform/present_queue.h"
 #include "platform/render_thread.h"
 #include "platform/window.h"
+#include "postfx/remixfx.h"
 #include "raster/renderer.h"
 #include "runtime/frame_generation.h"
 #include "runtime/hdr_output.h"
@@ -177,6 +178,7 @@ namespace remix {
     // Whether this process is near its share of video memory (USD mods).
     bool videoMemoryShort();
     HostPasses &hostPasses() { return m_hostPasses; }
+    postfx::RemixFx &effects() { return m_effects; }
     RemixSdlWindow &window() { return m_window; }
     remixapi_FeatureAvailability getFeatureAvailability() const;
     remixapi_DenoisingCapabilitiesEXT denoisingCapabilities() const { return m_denoiseCapabilities; }
@@ -645,6 +647,8 @@ namespace remix {
     bool m_screenshotSupported = false;
     std::shared_ptr<FrameSnapshot> m_lastFrame;
     HostPasses m_hostPasses; // remixapi_HostPassEXT replay; needs the snapshot's swapchain usage
+    postfx::RemixFx m_effects; // RemixFX effect files (rtx.postfx.external.*)
+    void configureEffects(const config::Settings &settings);
     // Particles: render-owned, except the frame Present publishes (render thread idle).
     std::unique_ptr<particles::Renderer> m_particles;
     scene::ParticleFrame m_particleFrame;

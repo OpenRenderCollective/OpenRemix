@@ -113,7 +113,8 @@ namespace {
       accepted(single, part, error);
     }
 
-    const auto file = parse("//! remixfx texture.lut.file = lut.png\n//! remixfx pass.main = entry main read lut write output\n");
+    const auto file =
+        parse("//! remixfx texture.lut.file = lut.png\n//! remixfx pass.main = entry main read lut write output\n");
     Module lut = good;
     lut.image(32, 1, true);
     require(accepted(file, lut, error, &slots) && slots.back().type == RemixFxDescriptor::CombinedImageSampler,

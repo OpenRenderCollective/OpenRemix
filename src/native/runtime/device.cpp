@@ -380,6 +380,10 @@ namespace remix {
       // allocate query pools only when explicitly requested.
       features.features.pipelineStatisticsQuery = available.pipelineStatisticsQuery;
       features.features.occlusionQueryPrecise = available.occlusionQueryPrecise;
+      // RemixFX effects name no format for the images they write (postfx/remixfx.h).
+      features.features.shaderStorageImageExtendedFormats = available.shaderStorageImageExtendedFormats;
+      features.features.shaderStorageImageReadWithoutFormat = available.shaderStorageImageReadWithoutFormat;
+      features.features.shaderStorageImageWriteWithoutFormat = available.shaderStorageImageWriteWithoutFormat;
     }
     // Physical-device queries need only support, not device enablement.
     m_memoryBudget = m_instanceApiVersion >= VK_API_VERSION_1_1 &&
@@ -627,6 +631,9 @@ namespace remix {
     m_latencyRecorder.expectGpu(m_frameStamps.supported() && !m_headless);
     m_pipelines = std::make_unique<pipeline::Service>(m_device, m_properties, pipelineFeedback, pipelineStatistics);
     m_hostPasses.initialize(m_physicalDevice, m_device);
+    m_effects.initialize(m_physicalDevice, m_device, m_queueFamily, m_instanceApiVersion,
+                         [](const std::string &line) { SDL_Log("%s", line.c_str()); });
+    configureEffects(m_profiles.current());
     // Ray queries are enabled with tracing.
     m_particles = std::make_unique<particles::Renderer>(m_physicalDevice, m_device, m_rayQueries);
     return REMIXAPI_ERROR_CODE_SUCCESS;

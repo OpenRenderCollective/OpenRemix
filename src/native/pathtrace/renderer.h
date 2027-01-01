@@ -5,6 +5,7 @@
 #include "runtime/settings.h"
 #include "runtime/sky_control.h"
 #include "postfx/motion_blur.h"
+#include "postfx/remixfx.h"
 #include "postfx/renderer.h"
 #include "raster/renderer.h"
 #include "scene/display.h"
@@ -137,6 +138,11 @@ namespace remix {
       std::function<bool(VkCommandBuffer, VkImageView opaqueDepth, const float jitter[2])> draw;
     };
     void setSurfacePaint(SurfacePaint paint);
+    // Runs the host's RemixFX effects for the linear frame in prepare(), after
+    // upscaling and motion blur (null: none), and what the frame just prepared
+    // offers effects, those over the finished picture included.
+    void setEffects(postfx::RemixFx *effects);
+    const postfx::RemixFxScene &effectsScene() const;
     // What lit the frame last prepared, for effects drawn over it (particles):
     // the sun (propagation direction, radiance), the sky (radiance; w above
     // zero with an environment, which `environment` samples through

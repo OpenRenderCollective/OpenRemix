@@ -162,6 +162,15 @@ namespace remix::config {
     // they are tested against one depth sample per pixel, the frame under
     // them is not.
     bool hostPassEdges = true;
+    // RemixFX effects (postfx/remixfx.h), under Remix Plus's own option names
+    // (rtx.postfx.external.*). A relative folder starts at the game's program.
+    struct Effects {
+      bool enabled = true;
+      std::string folder = "remix-shaders";
+      std::string states; // "effect=1;effect=0", else as the effect's header says
+      std::string values; // "effect/setting=1 2 3;..."
+      bool operator==(const Effects &) const = default;
+    } effects;
     SkySettings sky;
     ParticleSettings particles;
     XrSettings xr;

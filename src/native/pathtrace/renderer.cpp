@@ -142,6 +142,8 @@ namespace remix {
     return m_gpu->denoiser ? m_gpu->denoiser->image(denoise::SheetTransmittance).view : VK_NULL_HANDLE;
   }
   void PathTracer::setSurfacePaint(SurfacePaint paint) { m_gpu->surfacePaint = std::move(paint); }
+  void PathTracer::setEffects(postfx::RemixFx *effects) { m_gpu->effects = effects; }
+  const postfx::RemixFxScene &PathTracer::effectsScene() const { return m_gpu->effectsScene; }
   PathTracer::OverlayLighting PathTracer::overlayLighting() const {
     auto out = m_gpu->overlay;
     const auto &accel = m_gpu->tlas[m_gpu->topCombined ? 2 : 0].accel;

@@ -700,6 +700,21 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.vramStatistics", FIELD(vramStatistics), 0, 1));
         result.push_back(scalar("rtx.native.meshes.refreshInPlace", FIELD(refreshGeometry), 0, 1));
         result.push_back(scalar("rtx.native.hostPasses", FIELD(hostPasses), 0, 1));
+        result.push_back(scalar("rtx.postfx.external.enabled", FIELD(effects.enabled), 0, 1));
+        // One line of text each, whatever a host sends.
+        const auto effectText = [&](const char *key, std::string Settings::Effects::*field) {
+          result.push_back({key, [field](const Settings &s) { return s.effects.*field; },
+                            [field](Settings &s, std::string_view text) {
+                              std::string line(text);
+                              std::replace_if(
+                                  line.begin(), line.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+                              s.effects.*field = std::move(line);
+                              return true;
+                            }});
+        };
+        effectText("rtx.postfx.external.effectSearchPath", &Settings::Effects::folder);
+        effectText("rtx.postfx.external.effectEnabledStates", &Settings::Effects::states);
+        effectText("rtx.postfx.external.effectParameterValues", &Settings::Effects::values);
         result.push_back(scalar("rtx.native.hostPassEdges", FIELD(hostPassEdges), 0, 1));
         result.push_back(scalar("rtx.native.scene.enabled", FIELD(sceneEnabled), 0, 1));
         result.push_back(scalar("rtx.native.scene.blendedCutouts", FIELD(blendedCutouts), 0, 1));

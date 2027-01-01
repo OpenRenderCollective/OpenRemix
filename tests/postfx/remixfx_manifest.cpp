@@ -31,6 +31,23 @@ namespace {
     require(error.find(expectedFragment) != std::string::npos, message);
   }
 
+  void testSkipAtZero() {
+    remix::postfx::RtxExternalEffectManifest manifest;
+    std::string error;
+    require(parse("//! remixfx param.a = float 1 [0..1]\n//! remixfx param.count = int 0 [0..8]\n", manifest, error),
+            "A header with skipAtZero was rejected.");
+    require(manifest.skipAtZero == -1, "An effect without skipAtZero is skipped.");
+    // The parameter may be declared after it.
+    remix::postfx::RtxExternalEffectManifest named;
+    require(parse("//! remixfx effect.skipAtZero = count\n//! remixfx param.a = float 1 [0..1]\n"
+                  "//! remixfx param.count = int 0 [0..8]\n",
+                  named, error),
+            "A header with skipAtZero was rejected.");
+    require(named.skipAtZero == 1 && named.warnings.empty(), "skipAtZero did not find its parameter.");
+    requireRejected("//! remixfx effect.skipAtZero = missing\n//! remixfx param.a = float 1 [0..1]\n",
+                    "undeclared parameter 'missing'", "skipAtZero took an undeclared parameter.");
+  }
+
   void testValidManifestAndPacking() {
     remix::postfx::RtxExternalEffectManifest manifest;
     std::string error;
@@ -762,6 +779,7 @@ void main() {}
 int main(int argc, char **argv) {
   try {
     testValidManifestAndPacking();
+    testSkipAtZero();
     testFreeTextMayContainCommas();
     testValueMayContainEquals();
     testUnknownDirectivesWarnAndSkip();

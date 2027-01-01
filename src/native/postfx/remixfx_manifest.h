@@ -130,6 +130,10 @@ namespace remix::postfx {
     std::string name;
     RtxExternalEffectDomain domain = RtxExternalEffectDomain::Display;
     bool enabledByDefault = false;
+    // 'effect.skipAtZero = <parameter>' (OpenRemix): the index of the
+    // parameter without which the effect hands its input on unchanged. A
+    // frame where none of its components is above zero does not run it.
+    int32_t skipAtZero = -1;
     uint32_t parameterValueCount = 0;
     std::vector<RtxExternalEffectParameter> parameters;
     std::vector<RtxExternalEffectTexture> textures;

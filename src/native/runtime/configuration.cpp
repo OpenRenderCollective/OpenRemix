@@ -21,6 +21,7 @@
  */
 
 #include "platform/utf8_path.h"
+#include "postfx/remixfx_module.h"
 #include "runtime/runtime.h"
 #include "upscale/camera.h"
 #include "upscale/ngx.h"
@@ -30,9 +31,16 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <charconv>
 #include <cmath>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace remix {
 #if REMIX_HAS_USD
@@ -58,6 +66,14 @@ namespace remix {
 
   remixapi_ErrorCode RemixNativeRuntime::configureSetting(const char *key, const char *value) {
     auto next = m_profiles.current();
+    // These two hold an entry per effect or setting: a host names the ones it
+    // changes, the others stay (as in Remix Plus).
+    std::string merged;
+    const std::string_view name(key);
+    if (name == "rtx.postfx.external.effectEnabledStates")
+      value = (merged = postfx::mergeRemixFxAssignments(next.effects.states, value)).c_str();
+    else if (name == "rtx.postfx.external.effectParameterValues")
+      value = (merged = postfx::mergeRemixFxAssignments(next.effects.values, value)).c_str();
     if (config::set(next, key, value) != config::SetResult::Success || !m_profiles.edit(next))
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     // Texture creation needs no frame boundary: later CreateTexture calls see it.
@@ -199,8 +215,27 @@ namespace remix {
       std::copy(settings.clearColor.begin(), settings.clearColor.end(), m_clearColor);
     }
   }
+  void RemixNativeRuntime::configureEffects(const config::Settings &settings) {
+    static const std::filesystem::path program = [] {
+      std::error_code error;
+#if defined(_WIN32)
+      std::wstring file(32768, L'\0');
+      const auto size = GetModuleFileNameW(nullptr, file.data(), DWORD(file.size()));
+      file.resize(size < file.size() ? size : 0);
+      return std::filesystem::path(file).parent_path();
+#else
+      return std::filesystem::read_symlink("/proc/self/exe", error).parent_path();
+#endif
+    }();
+    postfx::RemixFxSettings effects{
+        .enabled = settings.effects.enabled, .states = settings.effects.states, .values = settings.effects.values};
+    if (!settings.effects.folder.empty())
+      effects.folder = (program / utf8Path(settings.effects.folder)).lexically_normal();
+    m_effects.configure(effects);
+  }
   void RemixNativeRuntime::prepareSettings() {
     const auto &settings = m_profiles.current();
+    configureEffects(settings);
     m_hostPasses.setEnabled(settings.hostPasses);
     m_hostPasses.setEdgeSmoothing(settings.hostPassEdges);
     const auto ngxCapabilities = m_ngx->capabilities();

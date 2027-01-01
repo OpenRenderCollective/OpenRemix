@@ -11,6 +11,9 @@
 #include "pathtrace/sparse_policy.h"
 #include "pathtrace/volume_policy.h"
 #include "scene/relief_shell.h"
+#if !defined(REMIX_METAL)
+#include "postfx/remixfx_module.h"
+#endif
 #include "ui/tabs.h"
 #include "ui/sky.h"
 #include "ui/widgets.h"
@@ -1965,6 +1968,42 @@ namespace remix {
                             "screen: the world stays sharp however the camera turns.");
       }
     }
+#if !defined(REMIX_METAL)
+    if (ui::Panel panel{"Effect files"}) {
+      auto &effects = settings.effects;
+      ui::Checkbox("Run effect files", &effects.enabled);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Screen effects made for Remix Plus (RemixFX), from the folder\n%s\n"
+                          "They run in the order of their file names. One that is off costs nothing.",
+                          effects.folder.c_str());
+      if (const auto folder = m_effects.folderStatus(); !folder.empty())
+        ImGui::TextDisabled("%s", folder.c_str());
+      ImGui::BeginDisabled(!effects.enabled);
+      for (const auto &effect : m_effects.status()) {
+        ImGui::PushID(effect.id.c_str());
+        // The setting itself: the running effect follows a frame later.
+        const auto states = postfx::parseRemixFxAssignments(effects.states);
+        const auto *state = postfx::findRemixFxAssignment(states, effect.id);
+        bool on = !effect.failed && (state ? *state == "1" : effect.enabled);
+        ImGui::BeginDisabled(effect.failed);
+        if (ui::Checkbox(effect.name.c_str(), &on))
+          effects.states = postfx::mergeRemixFxAssignments(effects.states, effect.id + (on ? "=1" : "=0"));
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+          ImGui::SetTooltip("%s", effect.display ? "Drawn over the finished picture, under the game's HUD."
+                                                 : "Drawn into the scene's light, before exposure and tone mapping.\n"
+                                                   "Needs path tracing.");
+        if (effect.milliseconds > 0) {
+          ImGui::SameLine();
+          ImGui::TextDisabled("%.2f ms", effect.milliseconds);
+        }
+        if (!effect.message.empty())
+          ImGui::TextWrapped("%s%s", effect.failed ? "Does not run: " : "", effect.message.c_str());
+        ImGui::PopID();
+      }
+      ImGui::EndDisabled();
+    }
+#endif
   }
 
   // Memory and GPU cost: the same image either way.

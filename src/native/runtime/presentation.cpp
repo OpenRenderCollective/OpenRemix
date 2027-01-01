@@ -1557,6 +1557,8 @@ namespace remix {
     vkCmdPipelineBarrier(buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
                          &previousFrame, 0, nullptr, 0, nullptr);
     auto &breakdown = m_frameBreakdown;
+    // RemixFX effects: their times of this slot's last frame, and which run now.
+    m_effects.beginFrame(buffer, m_frameIndex);
     // The API's scene, or the published frame (asynchronous presentation).
     auto &raster = renderer();
     if (m_pathTracer && !m_loading)
@@ -1604,6 +1606,7 @@ namespace remix {
           return m_hostPasses.recordPaint(command, opaqueDepth, jitter);
         };
       m_pathTracer->setSurfacePaint(std::move(paint));
+      m_pathTracer->setEffects(&m_effects);
       m_pathTracer->prepare(buffer, raster, m_traceOptions, *traceScene);
     }
     if (m_forward && !m_loading && sceneEnabled) {
@@ -1712,8 +1715,11 @@ namespace remix {
       // The host's screen-space passes (remixapi_HostPassEXT) take the frame,
       // view model included, between render passes before its UI layer.
       const bool hostPasses = !m_loading && m_snapshotSupported && m_hostPasses.pending();
+      // RemixFX effects over the finished picture come before those passes.
+      const bool effects =
+          !m_loading && sceneEnabled && m_snapshotSupported && m_effects.pending(postfx::RemixFx::Stage::Display);
       // HDR10 draws the UI layer on its own, at the UI brightness.
-      const bool hudApart = hostPasses || hdr;
+      const bool hudApart = hostPasses || effects || hdr;
       const int sceneLayers = split ? 1 : hudApart ? 2 : 3;
       const bool skipSky = m_pathTracer != nullptr || m_forward != nullptr || rasterSkyHides;
       auto addLinear = [&](int layer) {
@@ -1759,6 +1765,16 @@ namespace remix {
         }
         m_hostPasses.record(buffer, m_frameIndex, target, targetFormat, m_swapchainExtent, layout, view, sceneDepth,
                             haveDepthTerms ? depthTerms : nullptr);
+        pass.renderPass = m_resumePass;
+        vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+      };
+      auto recordEffects = [&] {
+        gpu::GpuScope effectsTime(buffer, "RemixFX effects (display)", m_swapchainExtent);
+        // The scene's depth stays in the target's depth attachment.
+        vkCmdEndRenderPass(buffer);
+        m_effects.record(buffer, postfx::RemixFx::Stage::Display,
+                         {.image = target, .format = targetFormat, .layout = layout, .extent = m_swapchainExtent},
+                         m_pathTracer ? m_pathTracer->effectsScene() : postfx::RemixFxScene{});
         pass.renderPass = m_resumePass;
         vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
       };
@@ -1870,6 +1886,8 @@ namespace remix {
           pass.renderPass = m_resumePass;
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
+        if (effects)
+          recordEffects();
         if (hostPasses)
           recordHostPasses();
         if (hudless) {
@@ -1894,6 +1912,8 @@ namespace remix {
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
       } else if (hudApart) {
+        if (effects)
+          recordEffects();
         if (hostPasses)
           recordHostPasses();
         recordHud();
