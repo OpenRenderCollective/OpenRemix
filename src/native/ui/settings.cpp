@@ -2018,6 +2018,13 @@ namespace remix {
                           "the draw list, scene preparation, surface table, temporal history or scene\n"
                           "signature. The same output as without it. Path tracing only; applies from the\n"
                           "next frame.");
+      ImGui::BeginDisabled(!settings.persistentStatic);
+      ui::Checkbox("Keep still mod objects", &settings.keepStillMods);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Replacements of mods whose original stands still join the persistent static\n"
+                          "scene instead of being submitted again every frame. New replacement meshes\n"
+                          "are then loaded a part a frame, the nearest first.");
+      ImGui::EndDisabled();
       ui::Checkbox("Raster: draw only what the camera's area can see", &settings.rasterVisibilityCulling);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("With the raster backend, scene instances in areas the host's visibility data\n"

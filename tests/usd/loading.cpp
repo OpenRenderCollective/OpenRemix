@@ -455,9 +455,9 @@ int main(int argc, char **argv) {
       const auto once = prepared.bytes;
       prepared.add(quad(), preparing);
       require(prepared.meshes.size() == 2 && prepared.parts.size() == 1 && prepared.bytes == once &&
-                  prepared.meshes[0].parts[0].surfaces[0] == prepared.meshes[1].parts[0].surfaces[0],
+                  prepared.meshes[0].parts[0].key == prepared.meshes[1].parts[0].key,
               "the same geometry is held once");
-      const auto &surface = *prepared.meshes[0].parts[0].surfaces[0];
+      const auto &surface = *prepared.parts.at(prepared.meshes[0].parts[0].key).first[0];
       require(surface.vertices.size() == 4 && surface.indices.size() == 6, "identical corners weld");
       require(surface.indices[1] == 2 && surface.indices[2] == 1, "clockwise fronts");
       require(surface.vertices[1].uv[1] == 1 && surface.vertices[3].uv[0] == 0, "texcoords as the runtime reads them");

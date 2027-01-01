@@ -31,3 +31,21 @@ material_overrides_usd_test = executable('remix-usd-material-overrides-test', 'm
   include_directories : test_includes, cpp_args : usd_args,
   dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
 test('USD mod material overrides round trip', material_overrides_usd_test, timeout : 60)
+mod_stamps_test = executable('remix-usd-mod-stamps-test', 'mod_stamps.cpp', include_directories : test_includes)
+test('USD mod files changed under a load', mod_stamps_test)
+submission_test = executable('remix-usd-submission-test', 'submission.cpp',
+  include_directories : test_includes, cpp_args : usd_args,
+  dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
+test('USD replacements published, kept and taken apart', submission_test)
+mod_cache_test = executable('remix-usd-mod-cache-test', 'mod_cache.cpp',
+  include_directories : test_includes, cpp_args : usd_args,
+  dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
+test('USD mod cache round trip', mod_cache_test, args : [meson.current_build_dir() / 'mod-cache'], timeout : 60)
+draw_distance_test = executable('remix-usd-draw-distance-test', 'draw_distance.cpp',
+  include_directories : test_includes, cpp_args : usd_args,
+  dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
+test('USD PointInstancer copies and their distance', draw_distance_test)
+kept_test = executable('remix-usd-kept-test', 'kept.cpp',
+  include_directories : test_includes, cpp_args : usd_args,
+  dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
+test('USD replacements of scene instances held while still', kept_test, args : [meson.current_build_dir() / 'kept-mods'], timeout : 120)

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 // Scene instances (remixapi_AddSceneInstancesEXT), "retained" here: a draw is
@@ -30,6 +31,17 @@
 // or re-resolved). Changes made after a replay first write that replay's set
 // into the draw list (freezeStatic), so a frame always traces what its replay
 // drew; expandStatic does the same for consumers other than the tracer.
+//
+// What a replay costs. With the static set on, most entries are drawn as they
+// were in the frame before. Such an entry is settled: counted in m_resting, its
+// caller identity in m_settledIds, and not looked at again. An entry that draws
+// nothing (hidden, dismissed) is not looked at either. A replay goes through
+// m_awake: what was added, changed, moved or shown, whose mesh or material was
+// replaced (disturbUsers, through the list of those made from it), whose
+// identity the host drew itself, and what has to be drawn or watched every
+// frame. The result is that of a walk of the whole table in its order, which
+// is still made where all may change: another set of mod materials, a rebased
+// origin, a second replay in a frame, the limit of 65536 draws, the set off.
 namespace remix {
   using namespace scene;
   using namespace scene::detail;
@@ -88,6 +100,8 @@ namespace remix {
   // update); otherwise the caller catches and the entry draws nothing.
   void NativeResources::resolveRetained(RetainedInstance &e, bool report) {
     ++e.revision;
+    e.resolution = ++m_resolutions;
+    e.stale = false;
     e.resolvedModGeneration = m_modGeneration;
     e.staticEligible = e.staticEmissive = false;
     e.records.clear();
@@ -124,6 +138,7 @@ namespace remix {
     }
     std::vector<Draw> records;
     records.reserve(size_t(count) * surfaces);
+    m_modSources.clear();
     std::vector<std::shared_ptr<Material>> resolved;
     complete &= buildDraws(d, mesh->second, m_modelScratch.data(), count, override, false, records, &resolved);
     if (override)
@@ -134,8 +149,18 @@ namespace remix {
     e.resolved = std::move(resolved);
     e.mesh = mesh->second;
     e.mesh->retained = true;
-    for (const auto &material : e.resolved)
+    addUser(e.mesh.get(), e);
+    for (const auto &material : e.resolved) {
       material->retained = true;
+      addUser(material.get(), e);
+    }
+    std::sort(m_modSources.begin(), m_modSources.end());
+    m_modSources.erase(std::unique(m_modSources.begin(), m_modSources.end()), m_modSources.end());
+    for (const auto &material : m_modSources) {
+      material->retained = true;
+      addUser(material.get(), e);
+    }
+    m_modSources.clear();
     e.surfaceCount = uint32_t(surfaces);
     e.watch = !complete;
     e.staticEligible = staticTraceEligible(e.records);
@@ -143,17 +168,101 @@ namespace remix {
       const auto &emission = draw.material->emission;
       return draw.traced() && (emission[0] > 0 || emission[1] > 0 || emission[2] > 0);
     });
-    // Resolved to live objects only: not stale.
-    e.freshRetire = m_retireGeneration;
   }
 
-  bool NativeResources::retainedStale(const RetainedInstance &e) const {
-    if (e.mesh && e.mesh->retired)
-      return true;
-    for (const auto &material : e.resolved)
-      if (material->retired)
-        return true;
-    return false;
+  void NativeResources::addUser(const void *object, const RetainedInstance &e) {
+    auto &users = m_users[object];
+    if (users.entries.size() >= users.sweepAt) {
+      std::erase_if(users.entries, [&](const auto &user) {
+        const auto *entry = retained(user.first);
+        return !entry || entry->resolution != user.second;
+      });
+      users.sweepAt = std::max<size_t>(32, users.entries.size() * 2);
+    }
+    users.entries.emplace_back(e.handle, e.resolution);
+  }
+
+  void NativeResources::disturbUsers(const void *object) {
+    const auto found = m_users.find(object);
+    if (found == m_users.end())
+      return;
+    for (const auto &[handle, resolution] : found->second.entries) {
+      const auto at = m_retainedIndex.find(handle);
+      if (at == m_retainedIndex.end())
+        continue;
+      auto &e = m_retained[at->second];
+      if (e.resolution != resolution)
+        continue;
+      if (!e.stale && e.tracked)
+        m_disturbed.push_back(handle);
+      e.stale = true;
+      wake(e);
+    }
+    m_users.erase(found);
+  }
+
+  void NativeResources::trackRetained(uint64_t handle, bool tracked) {
+    if (const auto found = m_retainedIndex.find(handle); found != m_retainedIndex.end())
+      m_retained[found->second].tracked = tracked;
+  }
+
+  void NativeResources::settle(RetainedInstance &e) {
+    e.settled = true;
+    ++m_resting.members;
+    m_resting.draws += e.records.size();
+    m_resting.emissive += e.staticEmissive;
+    // (Every record of a member is traced: noteCut.)
+    if (e.description.cutGroup)
+      ++m_resting.cutGroups[e.description.cutGroup - 1];
+    for (uint32_t bit = 0; e.description.cameraCull >> bit; ++bit)
+      m_resting.cameraCull[bit] += e.description.cameraCull >> bit & 1;
+    if (e.description.traceIdentity)
+      m_settledIds[e.description.instanceId] = e.handle;
+  }
+
+  // Call before anything settle counted changes.
+  void NativeResources::unsettle(RetainedInstance &e) {
+    if (!e.settled)
+      return;
+    e.settled = false;
+    --m_resting.members;
+    m_resting.draws -= e.records.size();
+    m_resting.emissive -= e.staticEmissive;
+    if (e.description.cutGroup)
+      --m_resting.cutGroups[e.description.cutGroup - 1];
+    for (uint32_t bit = 0; e.description.cameraCull >> bit; ++bit)
+      m_resting.cameraCull[bit] -= e.description.cameraCull >> bit & 1;
+    if (e.description.traceIdentity) {
+      m_settledIds.erase(e.description.instanceId);
+      // This frame drew it: its identity stays taken until the next.
+      if (m_retainedReplayed)
+        m_frameIds.insert(e.description.instanceId);
+    }
+  }
+
+  void NativeResources::wake(RetainedInstance &e) {
+    unsettle(e);
+    if (m_allAwake || e.awake)
+      return;
+    e.awake = true;
+    // (Handles of entries destroyed since stay in it until the next replay.)
+    if (m_awake.size() > 1024 && m_awake.size() > 2 * m_retained.size())
+      std::erase_if(m_awake, [&](uint64_t handle) { return !m_retainedIndex.contains(handle); });
+    m_awake.push_back(e.handle);
+  }
+
+  void NativeResources::wakeRetained() {
+    if (m_allAwake)
+      return;
+    if (m_retainedReplayed)
+      for (const auto &[id, handle] : m_settledIds)
+        m_frameIds.insert(id);
+    m_settledIds.clear();
+    m_resting = {};
+    m_awake.clear();
+    for (auto &e : m_retained)
+      e.settled = e.awake = false;
+    m_allAwake = true;
   }
 
   void NativeResources::setRetainedWatch(RetainedInstance &e, bool watch) {
@@ -210,9 +319,11 @@ namespace remix {
     identify(e);
     resolveRetained(e, true);
     ++m_nextRetained;
-    m_retainedIndex.emplace(e.handle, uint32_t(m_retained.size()));
+    e.order = uint32_t(m_retained.size());
+    m_retainedIndex.emplace(e.handle, e.order);
     m_retainedWatch += e.watch;
     m_retained.push_back(std::move(e));
+    wake(m_retained.back());
     return m_nextRetained;
   }
 
@@ -234,6 +345,8 @@ namespace remix {
       next.member = current->member;
       next.memberRevision = current->memberRevision;
       next.logged = current->logged;
+      next.order = current->order;
+      next.tracked = current->tracked;
     }
     identify(next);
     // New placements for the same instances are motion; a changed instance
@@ -248,6 +361,8 @@ namespace remix {
     resolveRetained(next, true);
     if (current) {
       freezeStatic();
+      wake(*current);
+      next.awake = current->awake;
       m_retainedWatch -= current->watch;
       *current = std::move(next);
       m_retainedWatch += current->watch;
@@ -256,9 +371,11 @@ namespace remix {
     // An unknown handle registers a new instance under it. The counter moves
     // past it so AddSceneInstancesEXT never hands it out.
     m_nextRetained = std::max(m_nextRetained, handle);
-    m_retainedIndex.emplace(handle, uint32_t(m_retained.size()));
+    next.order = uint32_t(m_retained.size());
+    m_retainedIndex.emplace(handle, next.order);
     m_retainedWatch += next.watch;
     m_retained.push_back(std::move(next));
+    wake(m_retained.back());
   }
 
   void NativeResources::updateRetained(const remixapi_SceneInstanceChangeEXT *updates, uint32_t count) {
@@ -284,13 +401,17 @@ namespace remix {
       if (update.fields & REMIXAPI_SCENE_INSTANCE_TRANSFORM_EXT) {
         const Matrix model = transform(update.transform);
         if (model != e.description.model) {
+          wake(e);
           e.description.model = model;
           placeRetained(e);
           moveRetained(e);
         }
       }
-      if (update.fields & REMIXAPI_SCENE_INSTANCE_VISIBLE_EXT)
-        e.visible = update.visible != 0;
+      if (const bool visible = update.visible != 0;
+          update.fields & REMIXAPI_SCENE_INSTANCE_VISIBLE_EXT && visible != e.visible) {
+        wake(e);
+        e.visible = visible;
+      }
     }
   }
 
@@ -305,16 +426,34 @@ namespace remix {
       if (found == m_retainedIndex.end())
         continue; // Unknown or already destroyed.
       const uint32_t index = found->second;
+      unsettle(m_retained[index]);
       m_retainedIndex.erase(found);
       m_retainedWatch -= m_retained[index].watch;
       if (m_retained[index].member && !m_retained[index].logged)
         m_staticChanges.push_back(handles[i]); // Leaves the static set.
       if (index + 1 != m_retained.size()) {
-        m_retained[index] = std::move(m_retained.back());
-        m_retainedIndex[m_retained[index].handle] = index;
+        auto &moved = m_retained[index] = std::move(m_retained.back());
+        m_retainedIndex[moved.handle] = moved.order = index;
+        if (moved.member)
+          m_reordered.push_back(moved.handle);
       }
       m_retained.pop_back();
     }
+  }
+
+  void NativeResources::dismissRetained(const uint64_t *handles, uint32_t count) {
+    if (!count)
+      return;
+    if (!handles)
+      throw invalid;
+    freezeStatic();
+    for (uint32_t i = 0; i < count; ++i)
+      if (const auto found = m_retainedIndex.find(handles[i]); found != m_retainedIndex.end()) {
+        auto &e = m_retained[found->second];
+        wake(e);
+        e.visible = false;
+        e.dismissed = true;
+      }
   }
 
   // Whether the camera's cluster sees none of the entry's. The entry's
@@ -382,158 +521,302 @@ namespace remix {
     return true;
   }
 
+  // Brings an entry up to date: what it is resolved from, and whether it still
+  // moves. True: its clusters are out of the camera's sight (it draws nothing).
+  bool NativeResources::refreshRetained(RetainedInstance &e, RetainedReplay &replay) {
+    // Unseen from the camera's cluster: left out, and not resolved again for
+    // retired objects until it is seen.
+    const bool unseen = replay.eyeCluster >= 0 && e.visible && e.placed && !e.records.empty() && !e.description.halo &&
+                        !e.description.maskSource && !replay.modsChanged && !(replay.resourcesChanged && e.watch) &&
+                        retainedUnseen(e, *replay.partition, replay.eyeCluster);
+    if (replay.modsChanged || (replay.resourcesChanged && e.watch) || (e.stale && !unseen)) {
+      const bool watch = e.watch;
+      // Mod loading is global, but the retained dependency is local. A newly
+      // requested weapon material must not invalidate unchanged world draws.
+      const bool compare = !watch;
+      const auto previousRevision = e.revision;
+      const auto previousMesh = compare ? e.mesh : nullptr;
+      const auto previousMaterials = compare ? e.resolved : std::vector<std::shared_ptr<Material>>{};
+      std::vector<std::shared_ptr<Material>> previousShading;
+      if (compare)
+        for (const auto &draw : e.records)
+          previousShading.push_back(draw.material);
+      try {
+        resolveRetained(e, false);
+        if (compare && !e.watch && e.mesh == previousMesh && e.resolved == previousMaterials &&
+            previousShading.size() == e.records.size() &&
+            std::equal(previousShading.begin(), previousShading.end(), e.records.begin(),
+                       [](const auto &material, const Draw &draw) { return material == draw.material; }))
+          e.revision = previousRevision;
+      } catch (...) {
+        e.records.clear();
+        e.resolved.clear();
+        e.mesh.reset();
+        e.watch = true;
+      }
+      const bool now = e.watch;
+      e.watch = watch;
+      setRetainedWatch(e, now);
+      ++replay.stats.resolved;
+    }
+    if (e.moving && m_retainedSerial - e.lastMove >= retainedSettleFrames) {
+      e.moving = false;
+      if (!e.description.wound)
+        classifyRetained(e, REMIXAPI_INSTANCE_STATIC_EXT);
+    }
+    return unseen;
+  }
+
+  // Draws an entry brought up to date. True: the next replay need not look at
+  // it, unless something wakes it.
+  bool NativeResources::replayRetained(RetainedInstance &e, bool unseen, RetainedReplay &replay) {
+    auto &stats = replay.stats;
+    const float *origin = replay.rebase ? replay.origin : nullptr;
+    ++stats.visited;
+    const auto out = [&](bool rests) {
+      leaveStatic(e);
+      return rests;
+    };
+    if (e.dismissed)
+      return out(true);
+    stats.moving += e.moving;
+    if (!e.visible || !e.placed || e.records.empty())
+      return out(!e.moving && !e.watch && !e.stale);
+    if (e.description.halo) {
+      // A halo source: into its halo group, never the scene or the static set.
+      appendHalo(e.description.haloParameters, std::vector<Draw>(e.records), origin);
+      return out(false);
+    }
+    if (e.description.maskSource) {
+      appendMask(e.description.maskParameters, std::vector<Draw>(e.records), origin);
+      return out(false);
+    }
+    if (unseen) {
+      ++stats.unseen;
+      return out(false);
+    }
+    stats.unrestricted += replay.eyeCluster >= 0 && e.clustersAll;
+    if (pendingDrawCount() + e.records.size() > 65536) {
+      ++stats.overCapacity; // DrawInstance's per-frame limit.
+      return out(false);
+    }
+    if (e.description.traceIdentity) {
+      // One draw a frame has a caller identity: the first in table order.
+      if (const auto held = m_settledIds.find(e.description.instanceId); held != m_settledIds.end()) {
+        auto &other = m_retained[m_retainedIndex.at(held->second)];
+        if (other.order < e.order)
+          return out(false);
+        m_staticDraws -= other.records.size();
+        wake(other);
+        leaveStatic(other);
+      }
+      if (!m_frameIds.insert(e.description.instanceId))
+        return out(false);
+    }
+    if (replay.persistent && e.staticEligible) {
+      joinStatic(e);
+      m_staticDraws += e.records.size();
+      if (!e.watch && !e.moving) {
+        settle(e);
+        return true;
+      }
+      ++stats.appended;
+      noteCut(e.description, e.records);
+      m_staticEmissive += e.staticEmissive;
+      ++stats.staticMembers;
+      stats.staticDraws += e.records.size();
+      return false;
+    }
+    ++stats.appended;
+    noteCut(e.description, e.records);
+    const size_t first = m_draws.size();
+    if (replay.persistent)
+      m_looseDraws.emplace_back(first, e.order);
+    if (m_hiddenTextures.empty()) {
+      m_draws.insert(m_draws.end(), e.records.begin(), e.records.end());
+    } else {
+      for (auto rec : e.records) {
+        applyDrawHidden(rec);
+        m_draws.push_back(std::move(rec));
+      }
+    }
+    if (origin)
+      for (size_t i = first; i < m_draws.size(); ++i)
+        for (int c = 0; c < 3; ++c)
+          m_draws[i].model[12 + c] -= origin[c];
+    return out(false);
+  }
+
   void NativeResources::drawRetained(const float *sceneOrigin) {
-    float origin[3] = {};
+    RetainedReplay replay;
     if (sceneOrigin) {
       finite(sceneOrigin, 3);
-      std::copy_n(sceneOrigin, 3, origin);
+      std::copy_n(sceneOrigin, 3, replay.origin);
     }
-    const bool rebase = origin[0] != 0 || origin[1] != 0 || origin[2] != 0;
+    const auto &origin = replay.origin;
+    replay.rebase = origin[0] != 0 || origin[1] != 0 || origin[2] != 0;
     // A second replay in one frame: the first one's static set joins the draw
     // list, and this one proceeds as usual.
     freezeStatic();
     // Rebased replays move every record: they bypass the static set.
-    const bool persistent = m_staticEnabled && !rebase;
+    replay.persistent = m_staticEnabled && !replay.rebase;
     ++m_retainedSerial;
-    RetainedStatistics stats;
-    stats.registered = m_retained.size();
-    const bool modsChanged = m_modGeneration != m_retainedModGeneration;
-    const bool resourcesChanged = m_resourceGeneration != m_retainedResourceGeneration && m_retainedWatch;
+    auto &stats = replay.stats;
+    replay.modsChanged = m_modGeneration != m_retainedModGeneration;
+    replay.resourcesChanged = m_resourceGeneration != m_retainedResourceGeneration && m_retainedWatch;
     m_retainedModGeneration = m_modGeneration;
     m_retainedResourceGeneration = m_resourceGeneration;
     const size_t changes = m_staticChanges.size();
     // Visibility culling: the cluster of the world camera as the host set it
     // (-1: none, or outside the world, where everything is drawn).
-    const VisibilityPartition *partition = nullptr;
-    int32_t eyeCluster = -1;
-    if (m_retainedCull && !persistent && !rebase && m_cameraValid[REMIXAPI_CAMERA_TYPE_WORLD] &&
+    if (m_retainedCull && !replay.persistent && !replay.rebase && m_cameraValid[REMIXAPI_CAMERA_TYPE_WORLD] &&
         m_visibilityPartition && m_visibilityPartition->closed && m_visibilityPartition->clusterCount) {
       const auto &view = m_authoredViews[REMIXAPI_CAMERA_TYPE_WORLD];
       float eye[3];
       for (int c = 0; c < 3; ++c)
         eye[c] = -(view[c * 4] * view[12] + view[c * 4 + 1] * view[13] + view[c * 4 + 2] * view[14]);
       if (std::isfinite(eye[0]) && std::isfinite(eye[1]) && std::isfinite(eye[2])) {
-        partition = m_visibilityPartition.get();
-        eyeCluster = partition->cluster(eye);
+        replay.partition = m_visibilityPartition.get();
+        replay.eyeCluster = replay.partition->cluster(eye);
       }
     }
-    stats.culling = eyeCluster >= 0;
-    for (size_t index = 0; index < m_retained.size(); ++index) {
-      auto &e = m_retained[index];
-      // What the entry resolved to can only have been retired if something was
-      // since it was last found current.
-      // Unseen from the camera's cluster: left out below, and not looked at
-      // for retired objects until it is seen (freshRetire stays behind). A
-      // game creates and destroys meshes every frame, so that look, at every
-      // instance of a map, was most of a replay's time.
-      const bool unseen = eyeCluster >= 0 && e.visible && e.placed && !e.records.empty() && !e.description.halo &&
-                          !e.description.maskSource && !modsChanged && !(resourcesChanged && e.watch) &&
-                          retainedUnseen(e, *partition, eyeCluster);
-      bool stale = false;
-      if (!unseen && e.visible && e.freshRetire != m_retireGeneration) {
-        stale = retainedStale(e);
-        if (!stale)
-          e.freshRetire = m_retireGeneration;
+    stats.culling = replay.eyeCluster >= 0;
+
+    if (!replay.persistent || replay.modsChanged || m_retainedReplayed)
+      wakeRetained();
+    IdSet hostIds;
+    if (m_retainedValidation && replay.persistent)
+      hostIds = m_frameIds;
+    const size_t hostDraws = m_draws.size();
+    if (!m_allAwake) {
+      // Only those awake, in table order.
+      m_visit.clear();
+      for (const uint64_t handle : m_awake)
+        if (const auto found = m_retainedIndex.find(handle); found != m_retainedIndex.end())
+          m_visit.push_back(found->second);
+      m_awake.clear();
+      std::sort(m_visit.begin(), m_visit.end());
+      m_visit.erase(std::unique(m_visit.begin(), m_visit.end()), m_visit.end());
+      size_t draws = hostDraws + m_resting.draws;
+      for (const uint32_t index : m_visit) {
+        auto &e = m_retained[index];
+        e.awake = false;
+        if (!e.dismissed)
+          refreshRetained(e, replay);
+        draws += e.records.size();
       }
-      struct Leave {
-        NativeResources &resources;
-        RetainedInstance &entry;
-        bool enabled;
-        ~Leave() {
-          if (enabled)
-            resources.leaveStatic(entry);
-        }
-      } leave{*this, e, m_staticEnabled};
-      if (modsChanged || (resourcesChanged && e.watch) || stale) {
-        const bool watch = e.watch;
-        // Mod loading is global, but the retained dependency is local. A newly
-        // requested weapon material must not invalidate unchanged world draws.
-        const bool onlyMods = modsChanged && !watch && !stale;
-        const auto previousRevision = e.revision;
-        const auto previousMesh = onlyMods ? e.mesh : nullptr;
-        const auto previousMaterials = onlyMods ? e.resolved : std::vector<std::shared_ptr<Material>>{};
-        std::vector<std::shared_ptr<Material>> previousShading;
-        if (onlyMods)
-          for (const auto &draw : e.records)
-            previousShading.push_back(draw.material);
-        try {
-          resolveRetained(e, false);
-          if (onlyMods && !e.watch && e.mesh == previousMesh && e.resolved == previousMaterials &&
-              previousShading.size() == e.records.size() &&
-              std::equal(previousShading.begin(), previousShading.end(), e.records.begin(),
-                         [](const auto &material, const Draw &draw) { return material == draw.material; }))
-            e.revision = previousRevision;
-        } catch (...) {
-          e.records.clear();
-          e.resolved.clear();
-          e.mesh.reset();
-          e.watch = true;
-        }
-        const bool now = e.watch;
-        e.watch = watch;
-        setRetainedWatch(e, now);
-        ++stats.resolved;
-      }
-      if (e.moving && m_retainedSerial - e.lastMove >= retainedSettleFrames) {
-        e.moving = false;
-        if (!e.description.wound)
-          classifyRetained(e, REMIXAPI_INSTANCE_STATIC_EXT);
-      }
-      stats.moving += e.moving;
-      if (!e.visible || !e.placed || e.records.empty())
-        continue;
-      if (e.description.halo) {
-        // A halo source: into its halo group, never the scene or the static set.
-        appendHalo(e.description.haloParameters, std::vector<Draw>(e.records), rebase ? origin : nullptr);
-        continue;
-      }
-      if (e.description.maskSource) {
-        appendMask(e.description.maskParameters, std::vector<Draw>(e.records), rebase ? origin : nullptr);
-        continue;
-      }
-      if (unseen) {
-        ++stats.unseen;
-        continue;
-      }
-      stats.unrestricted += eyeCluster >= 0 && e.clustersAll;
-      if (pendingDrawCount() + e.records.size() > 65536) {
-        ++stats.overCapacity; // DrawInstance's per-frame limit.
-        continue;
-      }
-      if (e.description.traceIdentity && !m_frameIds.insert(e.description.instanceId))
-        continue; // Caller identity already drawn this frame.
-      noteCut(e.description, e.records);
-      if (persistent && e.staticEligible) {
-        leave.enabled = false;
-        m_staticPlacement.emplace_back(m_draws.size(), uint32_t(index));
-        joinStatic(e);
-        m_staticDraws += e.records.size();
-        m_staticEmissive += e.staticEmissive;
-        ++stats.appended;
-        stats.draws += e.records.size();
-        ++stats.staticMembers;
-        stats.staticDraws += e.records.size();
-        continue;
-      }
-      const size_t first = m_draws.size();
-      if (m_hiddenTextures.empty()) {
-        m_draws.insert(m_draws.end(), e.records.begin(), e.records.end());
-      } else {
-        for (auto rec : e.records) {
-          applyDrawHidden(rec);
-          m_draws.push_back(std::move(rec));
-        }
-      }
-      if (rebase)
-        for (size_t i = first; i < m_draws.size(); ++i)
-          for (int c = 0; c < 3; ++c)
-            m_draws[i].model[12 + c] -= origin[c];
-      ++stats.appended;
-      stats.draws += e.records.size();
+      // Near the limit it matters who comes first: all of them, in order.
+      if (draws > 65536)
+        wakeRetained();
     }
-    m_staticDrawn = persistent;
+    const bool whole = m_allAwake;
+    m_replayed.first = hostDraws;
+    m_staticDraws = m_resting.draws;
+    if (whole) {
+      ++m_wholeWalks;
+      // From here on m_awake is kept, if entries can settle at all.
+      m_allAwake = !replay.persistent;
+      for (auto &e : m_retained) {
+        const bool unseen = !e.dismissed && refreshRetained(e, replay);
+        if (!replayRetained(e, unseen, replay))
+          wake(e);
+      }
+    } else {
+      for (const uint32_t index : m_visit)
+        if (auto &e = m_retained[index]; !replayRetained(e, false, replay))
+          wake(e);
+    }
+    m_replayed.second = m_draws.size();
+    // The settled ones, those of this replay included.
+    m_staticEmissive += m_resting.emissive;
+    stats.staticMembers += m_resting.members;
+    stats.staticDraws += m_resting.draws;
+    for (uint32_t bit = 0; bit < m_resting.cutGroups.size(); ++bit)
+      m_cutGroups |= uint32_t(m_resting.cutGroups[bit] != 0) << bit;
+    for (uint32_t bit = 0; bit < m_resting.cameraCull.size(); ++bit)
+      m_cameraCull |= uint32_t(m_resting.cameraCull[bit] != 0) << bit;
+    m_retainedReplayed = true;
+    m_staticDrawn = replay.persistent;
+    stats.registered = m_retained.size();
+    stats.appended += m_resting.members;
+    stats.draws = stats.staticDraws + (m_draws.size() - hostDraws);
     stats.staticChanges = m_staticChanges.size() - changes;
+    if (m_retainedValidation && replay.persistent)
+      validateReplay(hostIds, hostDraws, replay);
+    stats.wholeWalks = m_wholeWalks;
+    stats.validations = m_replayValidations;
+    stats.mismatches = m_replayMismatches;
     m_retainedStats = stats;
+  }
+
+  // The replay just made against a walk of the whole table in its order: what
+  // is drawn, through the set or not, from current objects, and the sums.
+  void NativeResources::validateReplay(const IdSet &hostIds, size_t hostDraws, const RetainedReplay &replay) {
+    const char *wrong = nullptr;
+    const auto expect = [&](bool right, const char *what) {
+      if (!right && !wrong)
+        wrong = what;
+    };
+    IdSet ids = hostIds;
+    RestingRetained resting;
+    size_t pending = hostDraws, loose = 0, position = hostDraws, emissive = 0, settledIds = 0;
+    std::unordered_set<uint64_t> awake(m_awake.begin(), m_awake.end());
+    for (const auto &e : m_retained) {
+      const auto &d = e.description;
+      expect(e.dismissed || !e.stale || awake.contains(e.handle), "an entry made from a replaced object rests");
+      expect(e.settled || e.dismissed || awake.contains(e.handle) || !e.visible || !e.placed || e.records.empty(),
+             "an entry that draws is not looked at");
+      bool drawn = !e.dismissed && e.visible && e.placed && !e.records.empty() && !d.halo && !d.maskSource;
+      if (drawn && !e.watch) {
+        const auto mesh = m_meshes.find(d.mesh);
+        expect(mesh != m_meshes.end() && mesh->second == e.mesh, "an entry draws a mesh its handle no longer names");
+        for (const auto &material : e.resolved)
+          expect(!material->retired, "an entry draws a material its handle no longer names");
+      }
+      drawn = drawn && pending + e.records.size() <= 65536 && (!d.traceIdentity || ids.insert(d.instanceId));
+      const bool member = drawn && e.staticEligible;
+      expect(e.member == member,
+             member ? "an entry is missing from the static set" : "an entry stays in the static set");
+      expect(!e.settled || e.member, "a settled entry is no member");
+      if (!drawn)
+        continue;
+      pending += e.records.size();
+      if (!member) {
+        expect(loose < m_looseDraws.size() && m_looseDraws[loose] == std::pair(position, e.order),
+               "an entry's draws are missing or out of order");
+        ++loose;
+        position += e.records.size();
+        continue;
+      }
+      expect(e.memberRevision == e.revision, "a member's records changed untold");
+      emissive += e.staticEmissive;
+      if (!e.settled)
+        continue;
+      ++resting.members;
+      resting.draws += e.records.size();
+      resting.emissive += e.staticEmissive;
+      if (d.cutGroup)
+        ++resting.cutGroups[d.cutGroup - 1];
+      for (uint32_t bit = 0; bit < 8; ++bit)
+        resting.cameraCull[bit] += d.cameraCull >> bit & 1;
+      if (d.traceIdentity) {
+        const auto held = m_settledIds.find(d.instanceId);
+        expect(held != m_settledIds.end() && held->second == e.handle, "a settled entry's identity is not held");
+        ++settledIds;
+      }
+    }
+    expect(resting == m_resting && settledIds == m_settledIds.size(), "the settled entries are added up wrong");
+    expect(pending == pendingDrawCount() && emissive == m_staticEmissive && loose == m_looseDraws.size() &&
+               pending - hostDraws == replay.stats.draws,
+           "the frame's draws are counted wrong");
+    noteReplayCheck(wrong);
+  }
+
+  void NativeResources::noteReplayCheck(const char *wrong) {
+    ++m_replayValidations;
+    if (wrong && ++m_replayMismatches <= 8)
+      std::fprintf(stderr, "Scene instances: a replay differs from a walk of all of them: %s (replay %llu)\n", wrong,
+                   static_cast<unsigned long long>(m_retainedSerial));
   }
 
   void NativeResources::logStatic(RetainedInstance &e) {
@@ -561,9 +844,11 @@ namespace remix {
     if (enabled == m_staticEnabled)
       return;
     freezeStatic();
+    wakeRetained();
     m_staticEnabled = enabled;
     ++m_staticEpoch;
     m_staticChanges.clear();
+    m_reordered.clear();
     for (auto &e : m_retained)
       e.member = e.logged = false;
   }
@@ -664,7 +949,7 @@ namespace remix {
     for (auto &draw : m_draws)
       if (draw.camera == viewModel && !draw.viewModel) {
         if (!draw.surfaceIndex && !draw.instanceIndex)
-          repeated = draw.instanceId && (m_frameIds.count(draw.instanceId) || !seen.insert(draw.instanceId));
+          repeated = draw.instanceId && (identityTaken(draw.instanceId) || !seen.insert(draw.instanceId));
         if (repeated)
           draw.instanceId = 0;
         const auto model = product(correction, widen(draw.model));
@@ -709,14 +994,28 @@ namespace remix {
   void NativeResources::expandStatic() {
     if (!m_staticDrawn)
       return;
+    // The members in the order they draw: the table's, or, in a replica, that
+    // of the table it follows.
+    std::vector<const RetainedInstance *> members;
+    for (const auto &entry : m_retained)
+      if (entry.member)
+        members.push_back(&entry);
+    if (m_replica)
+      std::sort(members.begin(), members.end(), [](const auto *a, const auto *b) { return a->order < b->order; });
     std::vector<Draw> merged;
     merged.reserve(m_draws.size() + m_staticDraws);
-    size_t next = 0;
-    for (const auto [position, index] : m_staticPlacement) {
+    size_t next = 0, loose = 0;
+    const auto take = [&](size_t end) {
       merged.insert(merged.end(), std::make_move_iterator(m_draws.begin() + next),
-                    std::make_move_iterator(m_draws.begin() + position));
-      next = position;
-      const auto &records = m_retained[index].records;
+                    std::make_move_iterator(m_draws.begin() + end));
+      next = end;
+    };
+    take(m_replayed.first);
+    for (const auto *member : members) {
+      while (loose < m_looseDraws.size() && m_looseDraws[loose].second < member->order)
+        ++loose;
+      take(loose < m_looseDraws.size() ? m_looseDraws[loose].first : m_replayed.second);
+      const auto &records = member->records;
       if (m_hiddenTextures.empty()) {
         merged.insert(merged.end(), records.begin(), records.end());
       } else {
@@ -726,11 +1025,11 @@ namespace remix {
         }
       }
     }
-    merged.insert(merged.end(), std::make_move_iterator(m_draws.begin() + next),
-                  std::make_move_iterator(m_draws.end()));
+    take(m_draws.size());
     m_draws = std::move(merged);
     m_staticDrawn = false;
     m_staticDraws = m_staticEmissive = 0;
-    m_staticPlacement.clear();
+    m_looseDraws.clear();
+    m_replayed = {};
   }
 } // namespace remix

@@ -29,6 +29,17 @@ namespace remix::usd {
     std::vector<ComposedSurface> surfaces;
     bool skinned = false, doubleSided = false, ignoreAlpha = false, alphaBlendToCutout = false;
     Json alphaState;
+    // How far from the camera a PointInstancer's copy draws (0: always).
+    float drawDistance = 0;
+    // Set (ComposeScope::meshSink only): the mesh draws at each of these, not
+    // at its own transform. A PointInstancer's thousands of copies are one
+    // geometry, composed, welded and hashed once.
+    struct Copy {
+      std::string id;
+      std::array<double, 16> transform{};
+      float drawDistance = 0;
+    };
+    std::vector<Copy> copies;
   };
   // What a load has got to (mods.h modLoadText says it).
   enum class LoadStage : uint32_t { Waiting, Opening, Meshes, Materials, Cache, Textures, Finishing };

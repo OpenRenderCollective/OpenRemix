@@ -1,7 +1,9 @@
+#include "scene/packages.h"
 #include "usd/mods.h"
 #include "platform/utf8_path.h"
 #include "usd/material_overrides_usd.h"
 #include "usd/mod_cache.h"
+#include "usd/mod_stamps.h"
 #include "usd/submission.h"
 #include <pxr/usd/sdf/layer.h>
 #include <algorithm>
@@ -10,26 +12,47 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <future>
 #include <optional>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace remix::usd {
   namespace {
     using Clock = std::chrono::steady_clock;
-    using Stamps = std::map<std::string, std::pair<std::filesystem::file_time_type, uintmax_t>>;
+    // One mod as its load left it: never changed, so a later set shares it while
+    // its files stay as they are.
+    struct Loaded {
+      std::string path;
+      double meters = 0;
+      uint32_t axis = 0;
+      uint64_t textureReader = 0;
+      std::optional<ModFiles> files; // none: it loads again with the next set
+      Snapshot snapshot;
+      ModInfo info;
+      scene::MaterialOverrideMap materialOverrides;
+      std::set<uint64_t> editorOnlyMaterials;
+      uint64_t geometryBytes = 0;
+      std::string undecodable; // The first texture left out for not decoding.
+      bool fromCache = false;
+    };
+    using LoadedMods = std::vector<std::shared_ptr<const Loaded>>;
     struct Set {
       Stamps stamps; // of the mods' files as this load ended
-      std::vector<Snapshot> snapshots;
-      std::vector<ModInfo> mods;                                 // per snapshot
-      std::vector<scene::MaterialOverrideMap> materialOverrides; // per snapshot
-      std::vector<std::set<uint64_t>> editorOnlyMaterials;       // per snapshot
+      std::filesystem::file_time_type began{}; // when it began, as the files' times count
+      bool modsChanged = false;                // a mod came or went meanwhile
+      LoadedMods loaded;
+      std::vector<std::optional<size_t>> kept;                   // per mod: its place in the set before
+      std::vector<ModInfo> mods;                                 // per mod
+      std::vector<scene::MaterialOverrideMap> materialOverrides; // per mod
       // Replacements of the enabled mods (the first mod in path order wins).
       std::map<uint64_t, std::pair<size_t, Json>> meshes, lights, materials;
       std::set<std::string> dependencies;
-      std::vector<PreparedMod> prepared; // What Submission takes, per snapshot.
+      std::vector<PreparedMod> prepared; // What Submission takes, per mod (empty: kept).
       uint64_t geometryBytes = 0;
       uint64_t partsVersion = 0; // of the toggles index applied
       std::string undecodable;   // The first texture left out for not decoding.
@@ -53,10 +76,19 @@ namespace remix::usd {
       uint64_t generation = 0;
       size_t next = 0;
     };
+    // What a swap replaced: taken apart on the Present thread, a little a frame
+    // too, and its memory freed off it.
+    struct Leaving {
+      std::vector<std::unique_ptr<Submission>> submissions;
+      Set set;
+      std::vector<std::shared_ptr<const scene::Mesh>> meshes;
+      uint32_t rested = 0; // frames since all was apart
+    };
     struct State {
       bool enabled = false, watch = true;
       // Developer panel toggles, applied at the next frame boundary.
       bool modsEnabled = true, reindex = false, reload = false;
+      bool reloadAll = false; // unchanged mods too (reloadMods)
       // The host configured the up axis; otherwise it follows rtx.zUp
       // (scene::sceneUpAxis), the mods loading again when it changes.
       bool hostAxis = false;
@@ -77,7 +109,8 @@ namespace remix::usd {
       double loadSeconds = 0;
       bool pressure = false;
       uint64_t partsVersion = 0;  // Bumped by the toggles.
-      std::future<void> retiring; // A previous set going, off the Present thread.
+      std::deque<Leaving> leaving;
+      std::future<void> retiring; // A previous set's memory going, off the Present thread.
       std::vector<std::future<void>> cacheWrites;
       std::shared_ptr<std::atomic<bool>> cacheCancel = std::make_shared<std::atomic<bool>>(false);
       Set active;
@@ -90,6 +123,27 @@ namespace remix::usd {
         uint64_t id;
       };
       std::map<uint64_t, std::vector<PlacedInstance>> placed, placedBefore;
+      // Host instances whose replacement is held (Submission::Still), by
+      // handle; and by the replaced mesh and the place who holds it there.
+      // Others at the same place draw nothing of their own (a mesh drawn in two
+      // passes): they follow it, and are held as well.
+      struct Hold {
+        size_t submission = 0;
+        uint64_t kept = 0, mesh = 0, place = 0;
+        PlacedInstance instance{};
+        bool named = false; // the runtime named it (instanceIdentity)
+        bool follows = false;
+      };
+      struct HeldPlace {
+        uint64_t holder = 0;
+        std::vector<uint64_t> followers;
+      };
+      std::unordered_map<uint64_t, Hold> holds;
+      std::unordered_map<uint64_t, HeldPlace> heldPlaces;
+      std::unordered_set<uint64_t> heldNames;
+      std::vector<uint64_t> woken;
+      bool rebased = false; // beginOffers
+      bool offered = false; // this frame's offers are over: what is held drew
       uint64_t generation = 0;
       std::vector<std::unique_ptr<Submission>> submissions;
       Stamps stamps;
@@ -139,7 +193,7 @@ namespace remix::usd {
       set.meshes.clear();
       set.lights.clear();
       set.materials.clear();
-      for (size_t i = 0; i < set.snapshots.size(); ++i) {
+      for (size_t i = 0; i < set.loaded.size(); ++i) {
         auto &parts = set.mods[i].parts;
         auto it = modParts.find(set.mods[i].name);
         parts = it == modParts.end() ? ModParts{} : it->second;
@@ -147,7 +201,7 @@ namespace remix::usd {
           continue;
         // A mod leaves out what it does not apply, so the next mod replacing
         // the same asset takes over.
-        auto &replacements = set.snapshots[i].scene["replacements"];
+        const auto &replacements = set.loaded[i]->snapshot.scene["replacements"];
         for (const auto &entry : replacements["meshes"])
           if (parts.meshes || parts.lights ||
               (parts.materials && entry.value("preserve", false) && entry.contains("material")))
@@ -158,7 +212,7 @@ namespace remix::usd {
         if (parts.materials)
           for (const auto &entry : replacements["materials"]) {
             const uint64_t h = entry["hash"].get<uint64_t>();
-            if (i < set.editorOnlyMaterials.size() && set.editorOnlyMaterials[i].contains(h))
+            if (set.loaded[i]->editorOnlyMaterials.contains(h))
               continue;
             set.materials.try_emplace(h, i, entry);
           }
@@ -278,9 +332,11 @@ namespace remix::usd {
       bool modsEnabled = true;
       uint64_t version = 0;
     };
-    Set parse(std::string directory, Options options, std::shared_ptr<Progress> progress, Toggles toggles, bool edited,
-              std::shared_ptr<std::atomic<bool>> cacheCancel) {
+    Set parse(std::string directory, Options options, std::shared_ptr<Progress> progress, Toggles toggles,
+              LoadedMods before, std::shared_ptr<std::atomic<bool>> cacheCancel) {
       Set result;
+      result.began = std::filesystem::file_time_type::clock::now();
+      const auto files = paths(directory);
       result.fromCache = true;
       const char *cacheSetting = std::getenv("OPENREMIX_USD_CACHE");
       const bool cacheAlways = cacheSetting && std::strcmp(cacheSetting, "always") == 0;
@@ -292,7 +348,38 @@ namespace remix::usd {
       // One missing texture in a large mod must not cost every replacement.
       options.strictAssets = false;
       options.progress = progress.get();
-      for (const auto &path : paths(directory)) {
+      const auto add = [&](std::shared_ptr<const Loaded> mod) {
+        auto &info = result.mods.emplace_back(mod->info);
+        info.name = modName(directory, mod->path);
+        result.materialOverrides.push_back(mod->materialOverrides);
+        result.dependencies.insert(mod->snapshot.dependencies.begin(), mod->snapshot.dependencies.end());
+        result.geometryBytes += mod->geometryBytes;
+        if (result.undecodable.empty())
+          result.undecodable = mod->undecodable;
+        result.fromCache = result.fromCache && mod->fromCache;
+        result.loaded.push_back(std::move(mod));
+      };
+      for (const auto &path : files) {
+        // A mod whose files are all as they were stays as it is, on the graphics
+        // card too (activate).
+        const auto same = std::find_if(before.begin(), before.end(), [&](const auto &mod) {
+          return mod->path == path && mod->meters == options.meters && mod->axis == options.axis &&
+                 mod->textureReader == scene::textureReaderKey() && mod->files && unchanged(*mod->files);
+        });
+        if (same != before.end()) {
+          result.kept.push_back(size_t(same - before.begin()));
+          result.prepared.emplace_back();
+          add(*same);
+          continue;
+        }
+        auto mod = std::make_shared<Loaded>();
+        mod->path = path;
+        mod->meters = options.meters;
+        mod->axis = options.axis;
+        mod->textureReader = scene::textureReaderKey();
+        mod->fromCache = true;
+        const auto fileLoadStarted = std::filesystem::file_time_type::clock::now();
+        const auto root = modFiles({path}, fileLoadStarted);
         options.path = path;
         Snapshot snapshot;
         PreparedMeshes prepared;
@@ -302,9 +389,8 @@ namespace remix::usd {
           snapshot = std::move(cached->snapshot);
           prepared = std::move(cached->meshes);
         } else {
-          result.fromCache = false;
+          mod->fromCache = false;
           const auto loadStarted = Clock::now();
-          const auto fileLoadStarted = std::filesystem::file_time_type::clock::now();
           options.meshSink = [&](ComposedMesh &&mesh) {
             const auto id = mesh.id;
             try {
@@ -321,9 +407,10 @@ namespace remix::usd {
             result.dependencies.insert(error.dependencies.begin(), error.dependencies.end());
             throw LoadError(error.what(), std::move(result.dependencies));
           }
-          // Worth a file when it saves a wait, and not at every save while a mod is
-          // being edited.
-          if (cacheAlways || (!edited && Clock::now() - loadStarted >= std::chrono::seconds(2)))
+          // Worth a file when it saves a wait. Under a running game too: one that
+          // chooses its layers by rewriting mod.usda comes back to each choice.
+          // (Files just edited are left out: prepareModCacheWrite's time limit.)
+          if (cacheAlways || Clock::now() - loadStarted >= std::chrono::seconds(2))
             if (auto write =
                     prepareModCacheWrite(cacheFile, snapshot, prepared, options.meters, options.axis, fileLoadStarted))
               result.cacheWrites.push_back(
@@ -332,10 +419,12 @@ namespace remix::usd {
                   }));
         }
         auto textures = prepareTextures(snapshot, *progress);
-        result.geometryBytes += prepared.bytes;
+        mod->geometryBytes = prepared.bytes;
         result.prepared.push_back(prepareMod(snapshot, std::move(prepared), std::move(textures)));
         snapshot.scene.erase("materials");
-        const auto &replacements = snapshot.scene["replacements"];
+        auto &replacements = snapshot.scene["replacements"];
+        for (const char *key : {"meshes", "lights", "materials"})
+          replacements[key]; // (There for index, which only reads.)
         auto count = [&](const char *group) { return replacements.contains(group) ? replacements[group].size() : 0; };
         // Lights authored under mesh replacements (game light overrides are
         // counted on their own).
@@ -346,23 +435,28 @@ namespace remix::usd {
         for (const auto &warning : snapshot.scene["warnings"]) {
           const auto &text = warning.get_ref<const std::string &>();
           missing += text.starts_with("Unresolved texture ") || text.starts_with("Undecodable texture ");
-          if (result.undecodable.empty() && text.starts_with("Undecodable texture "))
-            result.undecodable = text;
+          if (mod->undecodable.empty() && text.starts_with("Undecodable texture "))
+            mod->undecodable = text;
         }
         const float scale = snapshot.scene.value("light_scale", 1.0);
-        result.mods.push_back({modName(directory, path), count("meshes"), attached, count("lights"), count("materials"),
-                               missing, path, scale, scale});
-        scene::MaterialOverrideMap modOverrides;
-        std::set<uint64_t> editorOnly;
-        loadModMaterialOverrides(path, modOverrides, &editorOnly);
-        result.materialOverrides.push_back(std::move(modOverrides));
-        result.editorOnlyMaterials.push_back(std::move(editorOnly));
+        mod->info = {{}, count("meshes"), attached, count("lights"), count("materials"), missing, path, scale, scale};
+        loadModMaterialOverrides(path, mod->materialOverrides, &mod->editorOnlyMaterials);
         snapshot.scene.erase("lights");
-        result.dependencies.insert(snapshot.dependencies.begin(), snapshot.dependencies.end());
-        result.snapshots.push_back(std::move(snapshot));
+        // Not kept where a file changed meanwhile, the root by what it said as the
+        // load began, or where a texture is missing that an archive may have by
+        // the next load.
+        if (root && !(mod->textureReader && missing) && unchanged(*root)) {
+          auto dependencies = snapshot.dependencies;
+          dependencies.insert(path);
+          mod->files = modFiles(dependencies, fileLoadStarted);
+        }
+        mod->snapshot = std::move(snapshot);
+        result.kept.push_back(std::nullopt);
+        add(std::move(mod));
       }
       index(result, toggles.modParts, toggles.modsEnabled, toggles.version);
       result.stamps = scanStamps(directory, result.dependencies);
+      result.modsChanged = paths(directory) != files;
       return result;
     }
     std::set<std::string> watchedDependencies() {
@@ -394,18 +488,18 @@ namespace remix::usd {
         state.changed = Clock::now();
       state.stamps = std::move(current);
     }
-    // edited: the mods' files changed under a running game.
-    void launch(bool edited = false) {
+    // Mods whose files are as they were are kept, unless `all`.
+    void launch(bool all = false) {
       if (!state.hostAxis)
         state.options.axis = scene::sceneUpAxis.load();
       state.progress = std::make_shared<Progress>();
       state.loadStarted = Clock::now();
       state.pending = std::async(std::launch::async,
                                  [directory = state.directory, options = state.options, progress = state.progress,
-                                  toggles = Toggles{state.modParts, state.modsEnabled, state.partsVersion}, edited,
-                                  cancel = state.cacheCancel] {
+                                  toggles = Toggles{state.modParts, state.modsEnabled, state.partsVersion},
+                                  before = all ? LoadedMods() : state.active.loaded, cancel = state.cacheCancel] {
                                    try {
-                                     return parse(directory, options, progress, toggles, edited, cancel);
+                                     return parse(directory, options, progress, toggles, before, cancel);
                                    } catch (const LoadError &e) {
                                      Set failed;
                                      failed.error = e.what();
@@ -423,14 +517,74 @@ namespace remix::usd {
     // A slice of a frame: the Present thread stays smooth while thousands of
     // materials are created.
     constexpr auto publishSlice = std::chrono::milliseconds(3);
+    void retire(Clock::time_point deadline) {
+      if (!state.leaving.empty()) {
+        auto &leaving = state.leaving.front();
+        const bool apart = std::all_of(leaving.submissions.begin(), leaving.submissions.end(), [&](auto &submission) {
+          return submission->dismantle(deadline, leaving.meshes);
+        });
+        // The last frames drawn with it hold it for a moment longer. Whoever lets
+        // go last frees it, which is not to be one of them.
+        const bool idle =
+            !state.retiring.valid() || state.retiring.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        if (apart && ++leaving.rested > 8 && idle) {
+          // (Moved out as it runs: what a job captures lives as long as its future.)
+          state.retiring = std::async(std::launch::async,
+                                      [old = std::move(leaving)]() mutable { const Leaving gone = std::move(old); });
+          state.leaving.pop_front();
+        }
+      }
+    }
+    // Lets go of what a host instance holds; those who followed it are woken.
+    void release(uint64_t holder) {
+      const auto found = state.holds.find(holder);
+      if (found == state.holds.end())
+        return;
+      const auto hold = found->second;
+      state.holds.erase(found);
+      const auto place = state.heldPlaces.find(hold.place);
+      if (hold.follows) {
+        std::erase(place->second.followers, holder);
+        return;
+      }
+      state.submissions[hold.submission]->release(hold.kept, state.offered);
+      // As if it had been drawn until now: a moved instance keeps its identity.
+      (state.offered ? state.placed : state.placedBefore)[hold.mesh].push_back(hold.instance);
+      if (hold.named)
+        state.heldNames.erase(hold.instance.id);
+      for (const auto follower : place->second.followers) {
+        state.holds.erase(follower);
+        state.woken.push_back(follower);
+      }
+      state.heldPlaces.erase(place);
+    }
+    void wake(uint64_t holder) {
+      release(holder);
+      state.woken.push_back(holder);
+    }
+    void wakeAll() {
+      while (!state.holds.empty())
+        wake(state.holds.begin()->first);
+    }
     void activate(NativeResources &resources) {
       auto published = std::exchange(state.publishing, nullptr);
+      wakeAll(); // The new set is asked for each.
       for (auto light : state.overriddenLights)
         resources.destroyLight(light);
       state.overriddenLights.clear();
+      // A kept mod's goes on: its meshes, materials and scene instances with it.
+      for (size_t i = 0; i < published->submissions.size(); ++i)
+        if (const auto kept = published->set.kept[i])
+          published->submissions[i] = std::move(state.submissions[*kept]);
+      auto &leaving = state.leaving.emplace_back();
+      for (auto &submission : state.submissions)
+        if (submission) {
+          // Out of the scene now, as the new set draws from this frame on.
+          submission->dismantle(Clock::now(), leaving.meshes);
+          leaving.submissions.push_back(std::move(submission));
+        }
       state.submissions = std::move(published->submissions);
-      // A set's tables and JSON are large: the Present thread does not free them.
-      state.retiring = std::async(std::launch::async, [old = std::move(state.active)] {});
+      leaving.set = std::move(state.active);
       state.active = std::move(published->set);
       ++meshGeneration;
       state.generation = published->generation;
@@ -463,11 +617,12 @@ namespace remix::usd {
         state.submissions[i]->setLightScale(lightScale(i));
       state.diagnostic = state.active.undecodable;
       state.failedDependencies.clear();
-      // Do not swallow edits made while the load was in flight.
+      // Do not swallow edits made while the load was in flight. Only those: a mod
+      // that now names other layers than before would load whole a second time.
       ++state.scanEpoch;
-      if (state.active.stamps != state.stamps)
+      if (state.active.modsChanged || changedDuringLoad(state.stamps, state.active.stamps, state.active.began))
         state.changed = Clock::now();
-      state.stamps = state.active.stamps;
+      state.stamps = std::move(state.active.stamps);
     }
     // What the lights mod `index` authors are scaled by.
     float lightScale(size_t index) {
@@ -518,7 +673,8 @@ namespace remix::usd {
         // Unless a moved instance took that identity along with it.
         id = scene::hashBytes(&transform, sizeof(transform));
         const auto taken = [&](const auto &placed) { return placed.id == id; };
-        while (std::any_of(now.begin(), now.end(), taken) || std::any_of(before.begin(), before.end(), taken))
+        while (std::any_of(now.begin(), now.end(), taken) || std::any_of(before.begin(), before.end(), taken) ||
+               state.heldNames.contains(id))
           id = scene::hashBytes(&id, sizeof(id));
       }
       now.push_back({transform, id});
@@ -587,6 +743,7 @@ namespace remix::usd {
     for (auto light : state.overriddenLights)
       resources.destroyLight(light);
     state.submissions.clear();
+    state.leaving.clear();
     state = State{};
     ++meshGeneration;
   }
@@ -624,14 +781,17 @@ namespace remix::usd {
     for (size_t i = 0; i < state.submissions.size(); ++i) {
       state.submissions[i]->retireAttachments();
       state.submissions[i]->service(state.pressure);
+      if (state.submissions[i]->lightScale() != lightScale(i))
+        wakeAll(); // Their lights are made again.
       state.submissions[i]->setLightScale(lightScale(i));
     }
+    const auto deadline = Clock::now() + publishSlice;
+    retire(deadline);
     if (state.publishing) {
       try {
-        const auto deadline = Clock::now() + publishSlice;
         auto &publishing = *state.publishing;
         while (publishing.next < publishing.submissions.size() &&
-               publishing.submissions[publishing.next]->publish(deadline))
+               (!publishing.submissions[publishing.next] || publishing.submissions[publishing.next]->publish(deadline)))
           ++publishing.next;
         if (publishing.next == publishing.submissions.size())
           activate(resources);
@@ -658,9 +818,14 @@ namespace remix::usd {
         resources.invalidateTexturePaths();
         publishing->generation = state.generation + 1;
         state.progress->enter(LoadStage::Finishing, 0);
+        for (const auto &kept : next.kept)
+          if (kept)
+            state.submissions[*kept]->cacheTextures();
         for (size_t i = 0; i < next.prepared.size(); ++i)
-          publishing->submissions.push_back(std::make_unique<Submission>(
-              resources, std::move(next.prepared[i]), 0x4d4f440000000000ull + (publishing->generation << 20) + i));
+          publishing->submissions.push_back(
+              next.kept[i] ? nullptr // (activate brings it)
+                           : std::make_unique<Submission>(resources, std::move(next.prepared[i]),
+                                                          0x4d4f440000000000ull + (publishing->generation << 20) + i));
         next.prepared.clear();
         publishing->set = std::move(next);
         state.publishing = std::move(publishing);
@@ -676,6 +841,7 @@ namespace remix::usd {
     }
     if (state.reindex) {
       state.reindex = false;
+      wakeAll();
       index(state.active, state.modParts, state.modsEnabled, state.partsVersion);
       ++meshGeneration;
       applyMaterials(resources);
@@ -687,7 +853,7 @@ namespace remix::usd {
     if (state.reload && !state.pending.valid() && !state.publishing) {
       state.reload = false;
       state.stamps = stamps();
-      launch();
+      launch(std::exchange(state.reloadAll, false));
     }
     auto now = Clock::now();
     if (!state.watch || state.pending.valid() || state.publishing || now < state.next)
@@ -724,8 +890,26 @@ namespace remix::usd {
     }
     if (state.changed != Clock::time_point{} && now - state.changed >= std::chrono::milliseconds(250)) {
       state.changed = {};
-      launch(true);
+      launch();
     }
+  }
+  void drawKeptMods(NativeResources &resources) {
+    if (!state.enabled)
+      return;
+    // A frame the host did not draw its instances in: nor what they hold.
+    if (!state.offered)
+      wakeAll();
+    bool any = false;
+    for (auto &submission : state.submissions) {
+      any |= submission->settleKept();
+      if (resources.retainedValidation())
+        resources.noteReplayCheck(submission->checkHeld());
+    }
+    state.offered = false;
+    // (A host with scene instances of its own has replayed them, and these
+    // with them: DrawSceneInstancesEXT.)
+    if (any && !resources.staticDrawn() && !resources.retainedReplayed())
+      resources.drawRetained(nullptr);
   }
   bool modNamesMesh(uint64_t key, const uint64_t *alternates, uint32_t alternateCount) {
     if (state.active.meshes.contains(key))
@@ -736,8 +920,33 @@ namespace remix::usd {
     return false;
   }
   uint64_t modMeshGeneration() { return meshGeneration; }
+  void beginOffers(NativeResources &resources, bool rebased) {
+    state.rebased = rebased;
+    if (!state.enabled || state.offered)
+      return; // (The second replay of a frame: what is held drew.)
+    if (rebased || !resources.keepStillMods())
+      wakeAll();
+    for (auto &submission : state.submissions) {
+      submission->follow();
+      submission->drawHeldLights();
+    }
+  }
+  void endOffers() {
+    if (!state.offered)
+      for (auto &submission : state.submissions)
+        submission->hideUndrawn();
+    state.offered = state.enabled;
+    state.rebased = false;
+  }
+  void releaseHeld(uint64_t holder) { release(holder); }
+  void takeWoken(std::vector<uint64_t> &holders) {
+    holders.clear();
+    holders.swap(state.woken);
+  }
+  size_t heldInstances() { return state.holds.size(); }
+  void wakeHeld() { wakeAll(); }
   bool modInstance(NativeResources &resources, const remixapi_InstanceInfo &info, uint64_t originalHash,
-                   const uint64_t *alternates, uint32_t alternateCount) {
+                   const uint64_t *alternates, uint32_t alternateCount, Offer *offer) {
     auto it = state.active.meshes.find(originalHash ? originalHash : uint64_t(reinterpret_cast<uintptr_t>(info.mesh)));
     // remixapi_InstanceReplacementKeysEXT: the host's other keys for the draw.
     for (uint32_t i = 0; it == state.active.meshes.end() && i < alternateCount; ++i)
@@ -770,30 +979,82 @@ namespace remix::usd {
     if (!state.submissions[index]->ready(root))
       return false;
     const auto &parts = state.active.mods[index].parts;
+    // Nor does one whose geometry waits for its turn.
+    if (parts.meshes && !state.submissions[index]->affordable(root, info.transform))
+      return false;
     if (parts.meshes || parts.lights) {
       auto parent = info;
       const auto *own = static_cast<const remixapi_InstanceIdentityEXT *>(
           scene::extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT));
       remixapi_InstanceIdentityEXT identity{};
-      // A draw repeated where it already drew (a game's second pass over a
-      // mesh) is the same instance: its replacement draws once (dxvk-remix
-      // merges them).
-      bool again = false;
-      if (!own || !own->instanceId) {
-        identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
-        identity.pNext = info.pNext;
-        // A skinned draw's bones carry where it is: instances of a mesh can
-        // share their transform. The last bone is one the draw uses.
-        auto placed = info.transform;
+      // A skinned draw's bones carry where it is: instances of a mesh can
+      // share their transform. The last bone is one the draw uses.
+      const bool given = own && own->instanceId;
+      auto placed = info.transform;
+      if (!given)
         if (const auto *bones = static_cast<const remixapi_InstanceInfoBoneTransformsEXT *>(
                 scene::extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_TRANSFORMS_EXT));
             bones && bones->boneTransforms_count)
           placed = transformed(info.transform, bones->boneTransforms_values[bones->boneTransforms_count - 1]);
-        identity.instanceId = instanceIdentity(it->first, placed, again);
-        parent.pNext = &identity;
+      // (The host's own mesh in a mod's material, below, draws every frame.)
+      const bool holdable = offer && parts.meshes && !state.rebased &&
+                            !(parts.materials && entry.value("preserve", false) && entry.contains("material"));
+      // A draw repeated where it already drew (a game's second pass over a
+      // mesh) is the same instance: its replacement draws once (dxvk-remix
+      // merges them).
+      bool again = false;
+      const uint64_t place = scene::hashBytes(&placed, sizeof(placed), it->first);
+      if (const auto held = state.heldPlaces.find(place); held != state.heldPlaces.end()) {
+        const auto &leader = state.holds.at(held->second.holder);
+        if (leader.mesh == it->first && std::memcmp(&leader.instance.transform, &placed, sizeof(placed)) == 0) {
+          if (holdable) {
+            state.holds[offer->holder] = {.mesh = it->first, .place = place, .follows = true};
+            held->second.followers.push_back(offer->holder);
+            offer->held = again = true;
+          } else if (state.offered)
+            again = true;
+          else
+            wake(held->second.holder); // The host's own draw came first this frame.
+        }
       }
-      if (!again)
-        state.submissions[index]->draw(false, 1, &parent, root, parts.meshes, parts.lights);
+      if (!again) {
+        auto &now = state.placed[it->first];
+        const auto same = [&](const auto &other) {
+          return std::memcmp(&other.transform, &info.transform, sizeof(info.transform)) == 0;
+        };
+        uint64_t id = 0;
+        if (given) {
+          id = own->instanceId;
+          again = std::any_of(now.begin(), now.end(), same);
+          if (!again)
+            now.push_back({info.transform, id});
+        } else {
+          id = instanceIdentity(it->first, placed, again);
+          identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+          identity.pNext = info.pNext;
+          identity.instanceId = id;
+          parent.pNext = &identity;
+        }
+        if (!again) {
+          Submission::Still still;
+          still.holder = holdable && !state.heldPlaces.contains(place) ? offer->holder : 0;
+          still.offered = offer != nullptr;
+          still.allowed = !state.rebased;
+          state.submissions[index]->draw(false, 1, &parent, root, parts.meshes, parts.lights, &still);
+          if (still.lost)
+            wake(still.lost);
+          if (still.held) {
+            // From its place among this frame's to those held.
+            auto &drew = state.placed[it->first];
+            state.holds[offer->holder] = {index, still.kept, it->first, place, drew.back(), !given, false};
+            drew.pop_back();
+            state.heldPlaces[place] = {offer->holder, {}};
+            if (!given)
+              state.heldNames.insert(id);
+            offer->held = true;
+          }
+        }
+      }
     }
     if (entry.value("preserve", false)) {
       if (!parts.materials || !entry.contains("material"))
@@ -925,7 +1186,7 @@ namespace remix::usd {
     status.enabled = state.modsEnabled;
     status.loading = state.pending.valid() || state.publishing;
     status.loadSeconds = state.loadSeconds;
-    status.fromCache = state.active.fromCache && !state.active.snapshots.empty();
+    status.fromCache = state.active.fromCache && !state.active.loaded.empty();
     for (const auto &write : state.cacheWrites)
       status.cacheWriting |= write.valid() && write.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
     status.geometryBytes = state.active.geometryBytes;
@@ -996,7 +1257,7 @@ namespace remix::usd {
   }
   void reloadMods() {
     if (state.enabled)
-      state.reload = true;
+      state.reload = state.reloadAll = true;
   }
   std::string activeEditMod() { return state.activeEditMod; }
   void setActiveEditMod(const std::string &name) {

@@ -120,6 +120,9 @@ namespace remix::config {
     // them, updated only where they change, instead of rebuilding their
     // frame tables every frame. Output-identical.
     bool persistentStatic = true;
+    // Mod replacements whose host draw stands still join the persistent static
+    // set instead of being submitted again every frame.
+    bool keepStillMods = false;
     // The raster backend leaves out scene instances the camera's cluster of
     // the host's visibility partition cannot see
     // (NativeResources::setRetainedVisibilityCull).

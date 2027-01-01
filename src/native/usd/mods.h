@@ -12,8 +12,27 @@ namespace remix::usd {
   void startMods(bool disabled);
   void stopMods(NativeResources &);
   void modBoundary(NativeResources &);
+  // offer: the draw of a host instance the runtime keeps (SceneReplacements). A
+  // replacement that stands still is then held: it goes on drawing, and
+  // modInstance need not be called for it until releaseHeld or takeWoken.
+  struct Offer {
+    uint64_t holder = 0; // in: the instance's handle, not 0
+    bool held = false;   // out
+  };
   bool modInstance(NativeResources &, const remixapi_InstanceInfo &, uint64_t originalHash = 0,
-                   const uint64_t *alternates = nullptr, uint32_t alternateCount = 0);
+                   const uint64_t *alternates = nullptr, uint32_t alternateCount = 0, Offer *offer = nullptr);
+  // Around a frame's offers, before the scene instances' replay. rebased: the
+  // scene is drawn relative to an origin, where nothing is kept or held.
+  void beginOffers(NativeResources &, bool rebased);
+  void endOffers();
+  // The host changed the instance, or shows it no longer.
+  void releaseHeld(uint64_t holder);
+  // Instances released by anything else since the last call: offer them again.
+  void takeWoken(std::vector<uint64_t> &holders);
+  size_t heldInstances();
+  // Lets go of all of them: the next offers ask for each again, as if nothing
+  // were ever held (tests compare the two).
+  void wakeHeld();
   // Whether a mod names a mesh under any of these keys: modInstance's first
   // look, without its drawing. key: the original hash, or the mesh handle's
   // value where there is none. The answer for a key holds while
@@ -21,6 +40,9 @@ namespace remix::usd {
   bool modNamesMesh(uint64_t key, const uint64_t *alternates = nullptr, uint32_t alternateCount = 0);
   uint64_t modMeshGeneration();
   bool modLight(NativeResources &, remixapi_LightHandle, uint64_t originalHash = 0);
+  // Before a frame is presented, after the host's draws: draws the
+  // replacements kept as scene instances (rtx.native.scene.keepStillMods).
+  void drawKeptMods(NativeResources &);
   remixapi_ErrorCode configureMods(const char *directory, double meters, uint32_t axis, bool watch);
   const char *modDiagnostic();
   // Host units mods are converted to (configureMods): meters per unit and up
