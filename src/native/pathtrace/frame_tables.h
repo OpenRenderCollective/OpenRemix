@@ -8,16 +8,17 @@
 // Env requirements (duck-typed):
 //   using View;        view.geometry->{input->address, accel->address, indexOffsets,
 //                      groups[i].{surface, indices, triangleMap}, revision, fingerprint,
-//                      diagonal}, view.vertices[s]->address, view.fingerprint,
-//                      view.contentDigest
-//   using VertexTable; scene::TemporalTable<shared_ptr<Buffer>> (value->address)
+//                      diagonal, positions[s]->address}, view.vertices[s]->address,
+//                      view.fingerprint, view.contentDigest
+//   using VertexTable; scene::TemporalTable of what geometry->positions holds
+//                      (value->address)
 //   void resolveViews(const std::vector<Span> &instances, std::vector<const View *> &views);
 //       the tracer's view lookup, conversions and uploads for these instances,
 //       in order (Gpu::prepare's passes 0 and 1)
 //   bool findViews(const std::vector<Span> &instances, std::vector<const View *> &views);
 //       read-only: the current views, false when one needs work (validation)
 //   std::shared_ptr<const void> owner(const View &view, uint32_t surface);
-//       keeps a vertex buffer alive
+//       keeps the surface's positions alive
 //   [[noreturn]] void tooManyObjects();
 // Optional:
 //   static uint64_t shellAddress(const View &view, uint32_t surface, bool &eligible);
@@ -96,7 +97,8 @@ namespace remix::trace::detail {
     // 0-15) | cones in G (bit 16) | shell eligible (bit 17), float bits of
     // displace in and out; the shell data's address (0: none).
     uint32_t relief[4] = {};
-    uint64_t shell = 0, shellReserved = 0;
+    uint64_t shell = 0;
+    uint64_t positions = 0; // three floats a vertex (vertex_packing.h); vertices: the other attributes
     // The draw's object-to-world transform this frame: SCCR self-shadows and
     // shell marches rebuild a displaced pixel's triangle from its G-buffer
     // record (surface, triangle) in world space.
@@ -357,8 +359,8 @@ namespace remix::trace::detail {
   // remixapi_InstanceInfoWoundCutEXT: a surface's wound record, an entry of
   // the surface table after the frame's surfaces that no instance points to
   // (the surface's textureState[1] does; vertex-wound.comp). Its fields
-  // hold: previousVertices the bind pose (the surface's vertices as
-  // submitted, in the shading vertex layout; 0: not uploaded, uncut); tint,
+  // hold: previousVertices the bind pose (the surface's positions as
+  // submitted, three floats a vertex; 0: not uploaded, uncut); tint,
   // uv, factor the first ellipsoid's rows (axis, -axis . center), emission,
   // pbr, film the second's; previousModel's columns the projection scale and
   // bias and each half's cut scale-bias; state[0..2] the float bits of the
@@ -388,12 +390,12 @@ namespace remix::trace::detail {
     r.textureState[3] = firstVertex;
     return r;
   }
-  // A surface's bind pose for its wound record: the shading vertices of an
+  // A surface's bind pose for its wound record: the positions of an
   // unskinned surface, else the bind pose a skinned view uploaded
   // (MeshView::skinSource of this mesh; 0 until it has).
   template <class View> uint64_t bindPose(const View &view, const scene::Draw &draw) {
     if (!draw.surface->bonesPerVertex || !draw.bones)
-      return view.vertices.at(draw.surfaceIndex)->address;
+      return view.geometry->positions.at(draw.surfaceIndex)->address;
     if constexpr (requires {
                     view.skinSource;
                     view.skinMesh;
@@ -1363,6 +1365,7 @@ namespace remix::trace {
         std::copy_n(entry.relief, 4, value.relief);
         std::copy_n(entry.layers, 20, value.layers);
         value.vertices = view.vertices.at(surface.surfaceIndex)->address;
+        value.positions = geometry.positions.at(surface.surfaceIndex)->address;
         value.model = surface.model;
         shellFields(view, surface.surfaceIndex, value);
         if (wounded) {
@@ -1588,7 +1591,7 @@ namespace remix::trace {
           draw.instanceId = source.id;
           state->surfaces.emplace_back(std::move(draw), surface.animationFrame);
           state->owners.push_back(env.owner(view, surface.draw.surfaceIndex));
-          state->vertices.push_back(view.vertices.at(surface.draw.surfaceIndex)->address);
+          state->vertices.push_back(view.geometry->positions.at(surface.draw.surfaceIndex)->address);
         }
         m_statistics.staticRebuilt += unit.surfaces.size();
         ++m_statistics.rebuiltUnits;
@@ -1985,7 +1988,7 @@ namespace remix::trace {
         for (const auto &preparedSurface : instance)
           in.pendingVertices.emplace(
               {temporalId, preparedSurface.draw.instanceIndex, preparedSurface.draw.surfaceIndex},
-              view.vertices.at(preparedSurface.draw.surfaceIndex));
+              view.geometry->positions.at(preparedSurface.draw.surfaceIndex));
         // (With the UV transform it was traced with: textureMotion takes the
         // next frame's against it. Left out, every history had the resting
         // transform, and a surface with a texture offset moved by all of its

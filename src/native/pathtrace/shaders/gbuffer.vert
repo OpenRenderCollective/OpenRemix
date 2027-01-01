@@ -42,15 +42,15 @@ layout(location=16) out vec3 woundH;
 layout(location=17) flat out uint triangleIndex;
 void main() {
   Surface s=surfaces[draw.surfaceIndex];
-  uint index=s.indices.i[gl_VertexIndex];
-  Vertex v=s.vertices.v[index];
-  position=(draw.model*vec4(v.position.xyz,1)).xyz;
+  uint index=meshIndex(s.indices,gl_VertexIndex);
+  Vertex v=meshVertex(s.positions,s.vertices,index);
+  position=(draw.model*vec4(v.position,1)).xyz;
   uint triangle=uint(gl_VertexIndex)/3*3;
   triangleIndex=uint(gl_VertexIndex)/3;
   triangleIdentity=frame.splitLocal.w==3?debugTriangle(s.debugIdentity,triangle/3):0;
-  vec3 a=s.vertices.v[s.indices.i[triangle]].position.xyz;
-  vec3 b=s.vertices.v[s.indices.i[triangle+1]].position.xyz;
-  vec3 c=s.vertices.v[s.indices.i[triangle+2]].position.xyz;
+  vec3 a=cornerPosition(s,triangle);
+  vec3 b=cornerPosition(s,triangle+1);
+  vec3 c=cornerPosition(s,triangle+2);
   // Match ray-hit geometric normals, including mirrored and skinned triangles.
   normal=cross(mat3(draw.model)*(b-a),mat3(draw.model)*(c-a));
   // A single-sided triangle seen from behind is not rasterized: gbuffer.frag's
@@ -81,25 +81,24 @@ void main() {
     }
   }
   mat3 normalMatrix=transpose(inverse(mat3(draw.model)));
-  authoredNormal=normalMatrix*vertexNormal(v);
+  authoredNormal=normalMatrix*v.normal;
   corner0=(draw.model*vec4(a,1)).xyz;corner1=(draw.model*vec4(b,1)).xyz;corner2=(draw.model*vec4(c,1)).xyz;
-  cornerNormal0=normalize(normalMatrix*vertexNormal(s.vertices.v[s.indices.i[triangle]]));
-  cornerNormal1=normalize(normalMatrix*vertexNormal(s.vertices.v[s.indices.i[triangle+1]]));
-  cornerNormal2=normalize(normalMatrix*vertexNormal(s.vertices.v[s.indices.i[triangle+2]]));
-  vec2 ua=s.vertices.v[s.indices.i[triangle]].uv.xy;
-  vec2 ub=s.vertices.v[s.indices.i[triangle+1]].uv.xy;
-  vec2 uc=s.vertices.v[s.indices.i[triangle+2]].uv.xy;
+  cornerNormal0=normalize(normalMatrix*cornerVertex(s,triangle).normal);
+  cornerNormal1=normalize(normalMatrix*cornerVertex(s,triangle+1).normal);
+  cornerNormal2=normalize(normalMatrix*cornerVertex(s,triangle+2).normal);
+  vec2 ua=cornerUv(s,triangle);
+  vec2 ub=cornerUv(s,triangle+1);
+  vec2 uc=cornerUv(s,triangle+2);
   mat3 basis=materialBasis(normalize(normal),mat3(draw.model)*(b-a),mat3(draw.model)*(c-a),ub-ua,uc-ua);
   tangent=basis[0];bitangent=basis[1];
-  uv=v.uv.xy;color=v.color;previousPosition=position;
+  uv=v.uv;color=v.color;previousPosition=position;
   woundW=vec4(0);woundH=vec3(1,0,0);
   if(s.textureState.y!=0u) {
     WoundVertex w=WoundVertices(frame.woundVertices).v[surfaces[s.textureState.y].textureState.w+index];
     woundW=w.w;woundH=vec3(w.h,float(w.missing&1u),float((w.missing>>1)&1u));
   }
   if(s.previousVertices!=0) {
-    Vertices previous=Vertices(s.previousVertices);
-    previousPosition=(s.previousModel*vec4(previous.v[index].position.xyz,1)).xyz+
+    previousPosition=(s.previousModel*vec4(meshPosition(s.previousVertices,index),1)).xyz+
                      mat3(s.previousModel)*textureShift(s,b-a,c-a,ub-ua,uc-ua);
   }
   gl_Position=frame.camera*vec4(position,1);

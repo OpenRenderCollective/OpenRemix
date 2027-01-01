@@ -3,27 +3,29 @@
 // unchanged and whose bones moved. Its bind pose (the shading vertices
 // convertMesh makes before skinning), blend weights and indices were uploaded
 // once; each frame the bones move them, as convertMesh does on the CPU:
-// positions into the new BLAS input, shading vertices (the Vertex layout of
-// scene.glsl, the normal in the padding) into a new buffer.
+// positions into the new BLAS input, the other attributes (mesh.glsl) into a
+// new buffer.
 #extension GL_EXT_buffer_reference : require
+#extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x=64) in;
-struct Vertex { vec4 position; vec4 uv; vec4 color; };
-layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer Source { Vertex v[]; };
-layout(buffer_reference, std430, buffer_reference_align=16) writeonly buffer Target { Vertex v[]; };
+#include "mesh.glsl"
+layout(buffer_reference, std430, buffer_reference_align=16) writeonly buffer Target { MeshVertex v[]; };
 layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer Floats { float f[]; };
 layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer Uints { uint u[]; };
 layout(buffer_reference, std430, buffer_reference_align=4) writeonly buffer Positions { float f[]; };
 layout(push_constant) uniform Job {
   // bones: column-major 4x4 matrices (scene::Matrix), bind pose to world.
+  // source: the bind pose's positions, then (16-byte aligned) its attributes.
   uint64_t source, weights, indices, bones, positions, target;
   uint count, bonesPerVertex;
 } job;
 void main() {
   const uint i = gl_GlobalInvocationID.x;
   if (i >= job.count) return;
-  const Vertex v = Source(job.source).v[i];
-  vec3 position = v.position.xyz, normal = vec3(v.position.w, v.uv.zw);
+  MeshVertex v = MeshVertices(job.source + uint64_t((job.count * 12u + 15u) & ~15u)).v[i];
+  vec3 position = meshPosition(job.source, i);
+  const vec3 normal = unpackMeshNormal(v.normal);
   if (job.bonesPerVertex != 0) {
     Floats weights = Floats(job.weights), bones = Floats(job.bones);
     Uints indices = Uints(job.indices);
@@ -40,9 +42,9 @@ void main() {
     }
     const float length = sqrt(dot(n, n));
     position = p;
-    normal = length > 1e-12 ? n / length : vec3(0);
+    v.normal = packMeshNormal(length > 1e-12 ? n / length : vec3(0));
   }
   Positions out_ = Positions(job.positions);
   out_.f[3*i] = position.x; out_.f[3*i+1] = position.y; out_.f[3*i+2] = position.z;
-  Target(job.target).v[i] = Vertex(vec4(position, normal.x), vec4(v.uv.xy, normal.yz), v.color);
+  Target(job.target).v[i] = v;
 }

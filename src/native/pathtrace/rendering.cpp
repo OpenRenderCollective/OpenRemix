@@ -171,7 +171,7 @@ namespace remix {
     history.setFallback(&statics);
     // Geometry and texture uploads are recorded while the tables are built.
     gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)");
-    assembleJobs.clear(); // Only this command buffer's copies feed its jobs.
+    skinJobs.clear(); // Only this command buffer's copies feed its jobs.
     configureShells(options);
     TableViews views{this, command};
     const trace::FrameTables<TableViews>::Inputs tableInputs{prepared,        &statics,
@@ -322,10 +322,10 @@ namespace remix {
     }
     lap(breakdown.retireMilliseconds);
     {
-      gpu::GpuScope scope(command, "Delta vertex assembly");
-      recordAssemble(command);
+      gpu::GpuScope scope(command, "Skinning");
+      recordSkinning(command);
     }
-    // Geometry uploads (and delta-assembled shading vertices) feed both AS
+    // Geometry uploads (and skinned vertices) feed both AS
     // construction and BDA reads in the compute shader.
     // (Software structures are uploads themselves: no build stage or access.)
     barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -379,7 +379,7 @@ namespace remix {
       auto hashSurface = [&](const TraceSurface &surface) {
         auto copy = surface;
         const bool history = copy.previousVertices != 0;
-        copy.vertices = copy.indices = copy.triangleMap = copy.traceIndices = 0;
+        copy.vertices = copy.positions = copy.indices = copy.triangleMap = copy.traceIndices = 0;
         copy.previousVertices = history;
         digest = hashBytes(&copy, sizeof(copy), digest);
       };

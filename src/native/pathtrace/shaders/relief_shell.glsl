@@ -156,11 +156,11 @@ bool shellPrismLoad(Surface s,ShellData d,uint t,float worldDepth,float orientat
   vec3 positions[3],shell[3];
   vec2 uvs[3];
   [[unroll]] for(uint k=0u;k<3u;++k) {
-    uint vertex=s.indices.i[safeTriangle*3u+k];
+    uint vertex=meshIndex(s.indices,safeTriangle*3u+k);
     bool vertexValid=vertex<d.vertices;
-    Vertex v=s.vertices.v[vertexValid?vertex:0u];
-    positions[k]=v.position.xyz;
-    uvs[k]=v.uv.xy*s.uv.xy+s.uv.zw;
+    Vertex v=meshVertex(s.positions,s.vertices,vertexValid?vertex:0u);
+    positions[k]=v.position;
+    uvs[k]=v.uv*s.uv.xy+s.uv.zw;
     uvec2 words=shellVertexWords(d,vertexValid?vertex:0u);
     vec3 direction=shellDirection(words.x)*orientation;
     // D / |M n| keeps the world depth along the shell direction under any
@@ -536,9 +536,9 @@ float shellUvToWorld(Surface s,uint t) {
   vec3 p[3];
   vec2 uv[3];
   [[unroll]] for(uint k=0u;k<3u;++k) {
-    Vertex v=s.vertices.v[s.indices.i[t*3u+k]];
-    p[k]=(s.model*vec4(v.position.xyz,1)).xyz;
-    uv[k]=v.uv.xy*s.uv.xy+s.uv.zw;
+    Vertex v=cornerVertex(s,t*3u+k);
+    p[k]=(s.model*vec4(v.position,1)).xyz;
+    uv[k]=v.uv*s.uv.xy+s.uv.zw;
   }
   ReliefBase base;
   return reliefBase(p[0],p[1],p[2],uv[0],uv[1],uv[2],vec3(1./3),vec4(0),base)?base.uvToWorld:0.;
@@ -554,9 +554,9 @@ float shellUvToWorld(Surface s,uint t) {
 // Layer 1 shades there instead.
 bool shellReframe(Surface s,ShellResult r,vec3 toward,out vec3 faceNormal,out mat3 basis,out float uvScale) {
   Vertex v[3];
-  [[unroll]] for(uint k=0u;k<3u;++k)v[k]=s.vertices.v[s.indices.i[r.triangle*3u+k]];
+  [[unroll]] for(uint k=0u;k<3u;++k)v[k]=cornerVertex(s,r.triangle*3u+k);
   mat3 toWorld=transpose(inverse(mat3(s.model)));
-  vec3 e1=v[1].position.xyz-v[0].position.xyz,e2=v[2].position.xyz-v[0].position.xyz;
+  vec3 e1=v[1].position-v[0].position,e2=v[2].position-v[0].position;
   faceNormal=toWorld*(cross(e1,e2)*r.orientation);
   vec3 entry=toWorld*r.entryNormal;
   basis=mat3(1);
@@ -566,10 +566,10 @@ bool shellReframe(Surface s,ShellResult r,vec3 toward,out vec3 faceNormal,out ma
   faceNormal/=lf;
   if(!(dot(faceNormal,toward)>0)||!(dot(faceNormal,entry/le)>shellReframeMinCos))return false;
   vec3 w=vec3(1-r.bary.x-r.bary.y,r.bary);
-  vec3 smoothNormal=toWorld*(vertexNormal(v[0])*w.x+vertexNormal(v[1])*w.y+vertexNormal(v[2])*w.z);
+  vec3 smoothNormal=toWorld*(v[0].normal*w.x+v[1].normal*w.y+v[2].normal*w.z);
   float ls=length(smoothNormal);
   smoothNormal=ls>0?smoothNormal/ls*(dot(smoothNormal,faceNormal)<0?-1.:1.):faceNormal;
-  basis=materialBasis(smoothNormal,mat3(s.model)*e1,mat3(s.model)*e2,v[1].uv.xy-v[0].uv.xy,v[2].uv.xy-v[0].uv.xy);
+  basis=materialBasis(smoothNormal,mat3(s.model)*e1,mat3(s.model)*e2,v[1].uv-v[0].uv,v[2].uv-v[0].uv);
   // The entry's density over the result's (one call site for both).
   float density[2];
   [[dont_unroll]] for(uint i=0u;i<2u;++i)density[i]=shellUvToWorld(s,i==0u?r.entryTriangle:r.triangle);
@@ -907,7 +907,7 @@ vec3 shellDebugEdges(Surface s,uint triangle,vec3 bary,vec3 p0,vec3 p1,vec3 p2,f
   if(!d.valid)return vec3(.5,0,.6);
   vec3 p[3]=vec3[3](p0,p1,p2);
   uint vertices[3];
-  [[unroll]] for(uint k=0u;k<3u;++k)vertices[k]=s.indices.i[triangle*3u+k];
+  [[unroll]] for(uint k=0u;k<3u;++k)vertices[k]=meshIndex(s.indices,triangle*3u+k);
   float doubleArea=length(cross(p1-p0,p2-p0));
   lineWidth=max(lineWidth,1e-6);
   vec3 color=vec3(.7);
@@ -925,8 +925,8 @@ vec3 shellDebugEdges(Surface s,uint triangle,vec3 bary,vec3 p0,vec3 p1,vec3 p2,f
     }
     uint neighbour=word&shellNeighbourMask,slot=word>>30;
     // The neighbour runs along the edge the other way.
-    bool shares=s.indices.i[neighbour*3u+(slot+2u)%3u]==vertices[(e+1u)%3u]&&
-                s.indices.i[neighbour*3u+(slot+1u)%3u]==vertices[(e+2u)%3u];
+    bool shares=meshIndex(s.indices,neighbour*3u+(slot+2u)%3u)==vertices[(e+1u)%3u]&&
+                meshIndex(s.indices,neighbour*3u+(slot+1u)%3u)==vertices[(e+2u)%3u];
     color=shares?vec3(.3):vec3(.05,.9,.05);
   }
   [[unroll]] for(uint k=0u;k<3u;++k) {

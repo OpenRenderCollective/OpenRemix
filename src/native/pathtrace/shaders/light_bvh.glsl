@@ -260,9 +260,9 @@ bool localOccluder(accelerationStructureEXT scene,vec3 origin,vec3 direction,ino
   vec2 bary=rayQueryGetIntersectionBarycentricsEXT(query,true);
   vec4 color=albedo(s,tri/3,bary);
   if(!blendedAtAlpha(s,color.a))return true;
-  vec3 a=s.vertices.v[s.indices.i[tri]].position.xyz;
-  vec3 b=s.vertices.v[s.indices.i[tri+1]].position.xyz;
-  vec3 c=s.vertices.v[s.indices.i[tri+2]].position.xyz;
+  vec3 a=cornerPosition(s,tri);
+  vec3 b=cornerPosition(s,tri+1);
+  vec3 c=cornerPosition(s,tri+2);
   mat4x3 model=rayQueryGetIntersectionObjectToWorldEXT(query,true);
   hit.p=model*vec4(a+bary.x*(b-a)+bary.y*(c-a),1);
   hit.n=normalize(cross(model*vec4(b-a,0),model*vec4(c-a,0)));

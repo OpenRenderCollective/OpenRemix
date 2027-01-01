@@ -1,26 +1,36 @@
 #include "color.glsl"
-struct Vertex { vec4 position; vec4 uv; vec4 color; };
-vec3 vertexNormal(Vertex v) { return vec3(v.position.w,v.uv.zw); }
+#include "mesh.glsl"
+struct Vertex { vec3 position; vec2 uv; vec3 normal; vec4 color; };
+Vertex meshVertex(uint64_t positions,uint64_t vertices,uint vertex) {
+  MeshVertex v=MeshVertices(vertices).v[vertex];
+  return Vertex(meshPosition(positions,vertex),v.uv,unpackMeshNormal(v.normal),unpackUnorm4x8(v.color));
+}
+vec2 vertexUv(uint64_t vertices,uint vertex) { return MeshVertices(vertices).v[vertex].uv; }
+vec3 meshNormal(uint64_t vertices,uint vertex) { return unpackMeshNormal(MeshVertices(vertices).v[vertex].normal); }
+float meshAlpha(uint64_t vertices,uint vertex) { return float(MeshVertices(vertices).v[vertex].color>>24)/255; }
+// Of a surface's index list, entry i (a triangle's corners: 3t, 3t+1, 3t+2).
+#define cornerVertex(s,i) meshVertex((s).positions,(s).vertices,meshIndex((s).indices,i))
+#define cornerPosition(s,i) meshPosition((s).positions,meshIndex((s).indices,i))
+#define cornerUv(s,i) vertexUv((s).vertices,meshIndex((s).indices,i))
+#define cornerNormal(s,i) meshNormal((s).vertices,meshIndex((s).indices,i))
 vec3 shadingNormal(vec3 n,vec3 geometric,vec3 wo) {
   if(any(isnan(n))||any(isinf(n))||dot(n,n)<1e-12)return geometric;
   n=normalize(n);
   if(dot(n,geometric)<0)n=-n;
   return dot(n,wo)>1e-4?n:geometric;
 }
-layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer Vertices { Vertex v[]; };
-layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer Indices { uint i[]; };
 const uint measuredSheetMaterialFlag = 32768u;
 struct Surface {
-  Vertices vertices;
-  Indices indices;
+  uint64_t vertices; // MeshVertices (mesh.glsl)
+  uint64_t indices;
   vec4 tint;
   vec4 uv;
   vec4 factor;
   uvec4 state; // texture operations, compare, reference bits, flags
   uvec4 textureState; // texture index; w: texture motion (textureShift)
   uint64_t triangleMap;
-  Indices traceIndices;
-  uint64_t previousVertices;
+  uint64_t traceIndices;
+  uint64_t previousVertices; // the last frame's positions
   uvec2 debugIdentity;
   mat4 previousModel;
   vec4 emission;
@@ -54,7 +64,8 @@ struct Surface {
   // (0: not displaced); y, z float bits of displace in and out; w reserved.
   // shell: the mesh's shell data (relief_shell.glsl; 0: none).
   uvec4 relief;
-  uint64_t shell, shellReserved;
+  // positions: the mesh's (meshPosition).
+  uint64_t shell, positions;
   // The draw's object-to-world transform this frame (frame_tables.h).
   mat4 model;
   // remixapi_MaterialOpenPbrEXT (frame_tables.h layerFields; zero without it).
@@ -63,7 +74,7 @@ struct Surface {
 // Shading reads the AS index order directly. Only debug identity needs the
 // original triangle mapping; motion still addresses the original vertex array.
 uint originalTriangle(Surface s,uint triangle) {
-  return s.triangleMap==0?triangle:Indices(s.triangleMap).i[triangle];
+  return s.triangleMap==0?triangle:meshIndex(s.triangleMap,triangle);
 }
 // A scrolling texture's motion on a triangle (frame_tables.h textureMotion),
 // in the mesh's units: the point whose UVs differ by the surface's shift, from
@@ -299,8 +310,8 @@ vec4 materialTexel(Surface s,uint index,vec2 uv) {
 }
 vec2 intersectionUV(Surface s, uint triangle, vec2 bary) {
   uint base = triangle * 3;
-  return s.vertices.v[s.indices.i[base]].uv.xy * (1 - bary.x - bary.y) +
-      s.vertices.v[s.indices.i[base + 1]].uv.xy * bary.x + s.vertices.v[s.indices.i[base + 2]].uv.xy * bary.y;
+  return cornerUv(s,base) * (1 - bary.x - bary.y) +
+      cornerUv(s,base + 1) * bary.x + cornerUv(s,base + 2) * bary.y;
 }
 vec3 environmentRadiance(vec3 direction) {
   if(frame.skyRadiance.w<=0)return frame.skyRadiance.rgb;
@@ -385,7 +396,7 @@ bool woundAt(Surface s,uint triangle,vec2 bary,out float value) {
   vec3 b=vec3(1-bary.x-bary.y,bary);
   vec4 w=vec4(0);float h=0;uint missing=0u;
   for(uint i=0u;i<3u;++i) {
-    WoundVertex v=vertices.v[first+s.indices.i[base+i]];
+    WoundVertex v=vertices.v[first+meshIndex(s.indices,base+i)];
     w+=b[i]*v.w;h+=b[i]*v.h;missing|=v.missing;
   }
   value=woundValue(r,w,missing);
