@@ -564,7 +564,9 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
                            uint samples,uint count,out float lightDistance,bool useGuide,vec2 blue,uint noiseBase,out vec3 specular,float threshold) {
   specular=vec3(0);vec3 result=vec3(0);float distanceWeight=0;lightDistance=0;
   uint guideKey=0,preferred=0,guideRoot=0;float guideMix=0,rootPdf=1;
-  if(enableLocalGuiding&&useGuide&&frame.lightGuideWrite!=0) {
+  // Directly seen surfaces (useGuide) may draw their candidates from the pool.
+  uint pool=useGuide&&regirCandidates()>0u&&uint64_t(nodes)==frame.lightNodes?regirPool(hit.p,hit.n,state):regirNone;
+  if(enableLocalGuiding&&useGuide&&pool==regirNone&&frame.lightGuideWrite!=0) {
     guideKey=lightGuideKey(hit);
     guideMix=lightGuideProposal(nodes,hit,state,preferred,true);
     // Keep the stratified whole-tree proposal on torch-dominated cells. A
@@ -587,12 +589,13 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
     }
   }
   LightTop top;
-  bool cachedTop=lightTopLevels(nodes,hit.p,hit.n,top);
+  bool cachedTop=pool==regirNone&&lightTopLevels(nodes,hit.p,hit.n,top);
   vec2 blueTree=blue.x>=0?blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u):vec2(-1);
   for(uint sampleIndex=0;sampleIndex<samples;++sampleIndex) {
     LocalCandidate selected;
     selected.physical=selected.specular=vec3(0);selected.endpoint=hit.p;selected.distance=0;selected.carried=false;
     float total=0;uint selectedIndex=0;bool selectedGuided=false;vec3 selectedPhysical=vec3(0);
+    float selectedSeen=1;uint selectedSlot=regirNone;
     // Candidates descend the tree in pairs (lightWalkPairFrom): one walk's
     // dependent loads and weights leave the GPU idle, two overlap.
     for(uint pairIndex=0;pairIndex<count;pairIndex+=2) {
@@ -608,10 +611,27 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
       // A dead top (pdf 0) leaves its walk at the root, weighed and discarded.
       if(cachedTop&&!guidedA)lightTopWalk(top,indexA,pdfA,uA);
       if(cachedTop&&!guidedB&&both)lightTopWalk(top,indexB,pdfB,uB);
-      lightWalkPairFrom(nodes,hit.p,hit.n,uA,uB,indexA,pdfA,indexB,pdfB);
+      float seenA=1,seenB=1;uint slotA=regirNone,slotB=regirNone;
+      if(pool==regirNone)lightWalkPairFrom(nodes,hit.p,hit.n,uA,uB,indexA,pdfA,indexB,pdfB);
+      else {
+        // Each from a pool of its own where there is one (the first else).
+        state=hash(state^0x85ebca6bu);
+        uint other=pairIndex>0?regirPool(hit.p,hit.n,state):pool;
+        if(!regirWeighed(nodes,other!=regirNone?other:pool,hit.p,hit.n,state,indexA,pdfA))pdfA=0;
+        seenA=regirSeen;slotA=regirPicked;
+        if(both) {
+          state=hash(state^0xc2b2ae35u);
+          other=regirPool(hit.p,hit.n,state);
+          if(!regirWeighed(nodes,other!=regirNone?other:pool,hit.p,hit.n,state,indexB,pdfB))pdfB=0;
+          seenB=regirSeen;slotB=regirPicked;
+        }
+      }
       for(uint candidateIndex=pairIndex;candidateIndex<pairIndex+(both?2u:1u);++candidateIndex) {
         bool second=candidateIndex!=pairIndex,guided=second?guidedB:guidedA;
         uint index=second?indexB:indexA;float pdf=second?pdfB:pdfA;
+        // Before anything reads the leaf: a pool without a light for this
+        // point leaves none (regirNone), and no such node exists.
+        if(pdf<=0)continue;
         bool inCluster=lightInSubtree(nodes,index,guideRoot);
         pdf*=1-guideMix+(guideMix>0&&inCluster?guideMix/rootPdf:0);
         if(pdf<=0)continue;
@@ -620,17 +640,21 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
         LocalCandidate candidate=localCandidate(emitters.data[emitter],hit,state,true,blue,noiseBase+sampleIndex*8u+candidateIndex);
         vec3 physical=candidate.physical;
         candidate.physical/=pdf;candidate.specular/=pdf;
-        float weight=localLuminance(candidate.physical);total+=weight;
+        float seen=second?seenB:seenA;
+        float weight=localLuminance(candidate.physical)*seen;total+=weight;
         if(weight>0&&lightRandom(state)*total<weight) {
           selected=candidate;selectedIndex=index;selectedGuided=guided;selectedPhysical=physical;
+          selectedSeen=seen;selectedSlot=second?slotB:slotA;
         }
       }
     }
     if(total<=0)continue;
-    vec3 estimate=selected.physical*(total/(float(count)*localLuminance(selected.physical)));
+    float scale=total/(float(count)*localLuminance(selected.physical)*selectedSeen);
+    vec3 estimate=selected.physical*scale;
     vec3 visibility=localVisibility(shadowOrigin(hit),selected.endpoint,selected.carried)*reliefShadow(hit,normalize(selected.endpoint-hit.p));
+    regirTrain(selectedSlot,visibility,state);
     noteLocalProbe(visibility,estimate);
-    vec3 contribution=estimate*visibility,specularContribution=selected.specular*(total/(float(count)*localLuminance(selected.physical)))*visibility;
+    vec3 contribution=estimate*visibility,specularContribution=selected.specular*scale*visibility;
     clampLighting(hit,contribution,specularContribution,threshold);
     result+=contribution;specular+=specularContribution;
     localDirection(selected.endpoint-hit.p,contribution);
@@ -773,7 +797,9 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
                                   adaptiveCandidates,lightDistance,true,blue,0u,specular,threshold);
   uint guideKey=0,preferred=0;
   float guideMix=0,preferredPdf=-1;
-  if(enableLocalGuiding&&useGuiding&&frame.lightGuideWrite!=0) {
+  // (The pools' weighed draw has no chance to mix a guided one with.)
+  bool weigh=useGuiding&&regirCandidates()>0u;
+  if(enableLocalGuiding&&useGuiding&&!weigh&&frame.lightGuideWrite!=0) {
     guideKey=lightGuideKey(hit);
     guideMix=lightGuideProposal(nodes,hit,state,preferred,false);
   }
@@ -785,8 +811,9 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
   // directly seen surfaces (regirLookup false: transparent sheets): every
   // pixel looking up a cell shares its few slots for the frame, so a slot
   // whose light the cell rates unlikely but is near lit about one pixel in
-  // K with a large weight, cell-sized splotches the denoiser kept.
-  uint pool=useGuiding||!regirLookup?regirNone:regirPool(hit.p,state);
+  // K with a large weight, cell-sized splotches the denoiser kept. With
+  // regirPrimary they weigh several slots for their own point instead.
+  uint pool=weigh||(!useGuiding&&regirLookup)?regirPool(hit.p,hit.n,state):regirNone;
   // Spatiotemporal blue-noise (Owen-scrambled Sobol, rotated away from the
   // emitter-point tile) for primary light-tree selection: adjacent pixels
   // anti-correlate which light they pick and cycle low-discrepancy over time,
@@ -814,7 +841,7 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
   if(walked<adaptiveSamples)preferredPdf=lightBasePdf(nodes,hit,preferred);
   for(uint sampleIndex=0;sampleIndex<adaptiveSamples;++sampleIndex) {
     bool guided=sampleIndex>=walked;
-    uint index=0;float selectionPdf=1,u=0;
+    uint index=0,slot=regirNone;float selectionPdf=1,u=0;
     if(!guided) {
       uint sIndex=stratum++;
       uint strataState=hash(walkSeed+sIndex*0x9e3779b9u);
@@ -825,7 +852,8 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
       index=preferred;selectionPdf=preferredPdf;
     }
     else if(pool!=regirNone) {
-      if(!regirSample(pool,u,index,selectionPdf))continue;
+      if(weigh?!regirWeighed(nodes,pool,hit.p,hit.n,state,index,selectionPdf):!regirSample(pool,u,index,selectionPdf))continue;
+      slot=weigh?regirPicked:regirNone;
     }
     else if(pendingPdf>=0) {index=pendingIndex;selectionPdf=pendingPdf;pendingPdf=-1;}
     else {
@@ -888,6 +916,9 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
     }
     vec3 estimate=physical/selectionPdf;
     vec3 visibility=sampleVisibility(hit,endpoint,estimate,carriedLight(light));
+#ifndef WAVEFRONT_DEFER_SHADOWS
+    regirTrain(slot,visibility,state);
+#endif
     noteLocalProbe(visibility,estimate);
     vec3 contribution=estimate*visibility,specularContribution=physicalSpecular/selectionPdf*visibility;
     pathDebugRecord(pathDebugVertex?4:2,endpoint,float(emitter),vec4(estimate,selectionPdf),vec4(visibility,distance),vec4(physical,0));

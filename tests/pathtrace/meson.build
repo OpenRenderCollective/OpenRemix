@@ -34,6 +34,11 @@ translucent_psr_benchmark = executable('remix-translucent-psr-benchmark', 'trans
   include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
 benchmark('Translucent PSR GPU cost', translucent_psr_benchmark, timeout : 600, verbose : true)
 if get_option('gpu_tests')
+  # Needs no ray tracing: also runs on a processor's Vulkan (VK_DRIVER_FILES=.../lvp_icd.json).
+  subdir('light_cells_shaders')
+  light_cells_test = executable('remix-light-cells-test', light_cells_test_shaders, 'light_cells.cpp',
+    include_directories : test_includes, link_with : scene_library, dependencies : vulkan_dep)
+  test('Light cell lists: chances, average light and hard cases', light_cells_test, timeout : 300)
   measured_sheet_test = executable('remix-measured-sheet-test', 'sheets.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, filesystem_dep] + [runtime_test_dep])
   test('Path-tracer primary measured sheets, energy and layering', measured_sheet_test,

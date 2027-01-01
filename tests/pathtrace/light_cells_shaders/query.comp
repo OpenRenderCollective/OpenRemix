@@ -1,0 +1,91 @@
+#version 460
+// The light cells of pathtrace/shaders/regir.glsl by themselves, for
+// light_cells.cpp: fills the lists as the presampling pass does (mode 0), draws
+// lamps from them at points (1: one pick by the list's chances, 2: weighed for
+// the point as at seen surfaces) and sums every lamp there (3).
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+struct LightNode { vec4 minimumPower; vec4 maximum; uvec4 links; float coneX; float coneY; float coneZ; uint coneAngles; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer LightNodes { LightNode data[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Points { vec4 data[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Results { vec4 data[]; };
+layout(push_constant) uniform Frame {
+  vec4 eye;
+  uvec4 config;
+  uvec4 regirConfig;
+  uint64_t lightNodes, regirRead, regirWrite, regirSlots;
+  uint indirectFallbackPad0, indirectFallbackPad1;
+  uint mode, picks;
+  uint64_t points, results;
+} frame;
+// What regir.glsl takes from the path tracer.
+uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16); }
+float lightRandom(inout uint state) {
+  state = hash(state + 0x9e3779b9u);
+  return float(state >> 8) * (1.0 / 16777216.0);
+}
+float lightSplit(float a, float b) {
+  float scale = max(a, b);
+  return a == 0 ? 0 : b == 0 ? 1 : clamp((a / scale) / (a / scale + b / scale), 1e-6, 1 - 1e-6);
+}
+uint lightGuideFace(vec3 n) {
+  vec3 a = abs(n);
+  uint axis = a.x > a.y ? (a.x > a.z ? 0u : 2u) : (a.y > a.z ? 1u : 2u);
+  return axis * 2u + (n[axis] > 0 ? 1u : 0u);
+}
+float localFalloff(float distance2) { return 1; }
+float lightConeWeight(LightNode node, vec3 delta, float distance2, float radius) { return 1; }
+// A lamp's light at a point, unshadowed.
+float lightWeight(LightNode node, vec3 p, vec3 n) {
+  vec3 delta = .5 * (node.maximum.xyz + node.minimumPower.xyz) - p;
+  float d2 = dot(delta, delta);
+  return node.minimumPower.w * max(dot(delta, n), 0) / sqrt(max(d2, 1e-20)) / max(d2, node.maximum.w);
+}
+#define REGIR_PRESAMPLE_PASS 1
+#include "../../../src/native/pathtrace/shaders/regir.glsl"
+// Points: position, then normal, then the low and the high corner of a box
+// that throws a shadow.
+bool arrives(uint point, vec3 p, vec3 lamp) {
+  vec3 lo = Points(frame.points).data[point * 4u + 2u].xyz, hi = Points(frame.points).data[point * 4u + 3u].xyz;
+  if (any(greaterThanEqual(lo, hi))) return true;
+  vec3 d = lamp - p, inverse = 1 / mix(d, vec3(1e-9), lessThan(abs(d), vec3(1e-9)));
+  vec3 a = (lo - p) * inverse, b = (hi - p) * inverse, near = min(a, b), far = max(a, b);
+  float enter = max(max(near.x, near.y), near.z), leave = min(min(far.x, far.y), far.z);
+  return !(leave > max(enter, 0) && enter < 1);
+}
+void main() {
+  if (frame.mode == 0u) {
+    regirPresample(gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex);
+    return;
+  }
+  LightNodes nodes = LightNodes(frame.lightNodes);
+  uint index = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex, point = gl_WorkGroupID.y;
+  vec3 p = Points(frame.points).data[point * 4u].xyz, n = Points(frame.points).data[point * 4u + 1u].xyz;
+  uint at = point * gl_NumWorkGroups.x * 64u + index;
+  if (frame.mode == 3u) {
+    // Every lamp: this invocation's share of them.
+    uint total = GridWords(uint64_t(frame.indirectFallbackPad0) | (uint64_t(frame.indirectFallbackPad1) << 32)).data[5];
+    float sum = 0;
+    for (uint i = index; i < total; i += gl_NumWorkGroups.x * 64u) {
+      LightNode node = nodes.data[i];
+      if (node.links.w == 1u && arrives(point, p, .5 * (node.maximum.xyz + node.minimumPower.xyz)))
+        sum += lightWeight(node, p, n);
+    }
+    Results(frame.results).data[at] = vec4(sum, 0, 0, 0);
+    return;
+  }
+  uint state = hash(at ^ hash(frame.config.z ^ 0x71756572u)), pool = regirPool(p, n, state), leaf = regirNone;
+  float chance = 0;
+  if (pool == regirNone) {
+    Results(frame.results).data[at] = vec4(0, 0, 0, 1);
+    return;
+  }
+  bool any = frame.mode == 1u ? regirSample(pool, lightRandom(state), leaf, chance)
+                              : regirWeighed(nodes, pool, p, n, state, leaf, chance);
+  float light = any ? lightWeight(nodes.data[leaf], p, n) / chance : 0;
+  bool lit = any && arrives(point, p, .5 * (nodes.data[leaf].maximum.xyz + nodes.data[leaf].minimumPower.xyz));
+  if (light > 0) regirTrain(regirPicked, lit ? vec3(1) : vec3(0), state);
+  Results(frame.results).data[at] = vec4(lit ? light : 0, light > 0 && !lit ? 1 : 0, light > 0 ? 1 : 0, 0);
+}
