@@ -225,6 +225,42 @@ runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
 noise.
 
+## The static list
+
+With `rtx.native.scene.persistentStatic` the surfaces of static instances lie
+in front of the surface table and stay there from frame to frame
+(`pathtrace/frame_tables.h`). A change costs what changed:
+
+- Every instance has a place (`pathtrace/static_places.h`). Places rise in
+  trace order, because the shaders walk layers at one distance in the order of
+  their surface numbers. The table has one free entry for every four used,
+  spread through it. A new instance takes free entries between its neighbours;
+  where there are none, the neighbours up to the nearest ones move. One that
+  goes leaves its entries free (all zero; no instance points at them).
+- Materials keep their texture slots while an instance uses them, and share
+  the slots of their maps. A slot without a user is free for the next material
+  and shows the default texture until then.
+- A log of changed ranges says what each frame slot's copy on the card lacks.
+  Only that is written, compared and copied, and only changed texture slots
+  are looked up again.
+- What SHARC and the scene's signature compare of the static instances is a
+  sum of one hash for each, not all their bytes.
+- A compacted structure changes one address in the list.
+
+All is laid out again when more than 4096 surfaces would have to move for one
+spot, when less than half of the table or two thirds of the texture slots are
+used (with some allowance), when texture slots run out, and when the static
+set was not drawn for a frame.
+
+What still goes through the whole list after a change, though only through
+small records: the order of the instances and of the draws from the first
+change on, and the static acceleration structure over the instances, which the
+card builds anew. Metal and runs with geometry digests lay all out at each
+change, as before.
+
+`persistentStaticValidation` checks every place, slot and sum against tables
+written from scratch.
+
 ## Scene instances that stand still
 
 Scene instances (`remixapi_AddSceneInstancesEXT`) cost processor time for what

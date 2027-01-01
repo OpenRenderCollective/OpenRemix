@@ -85,6 +85,8 @@ namespace remix::scene {
     // draw list includes them), with and without a PBR material.
     size_t liveSurfaces() const { return m_liveSurfaces; }
     size_t livePbrSurfaces() const { return m_livePbr; }
+    // Entries of the order gone through for what was made and removed.
+    uint64_t sortedEntries() const { return m_sortedEntries; }
     // Forget everything (tracer reset); the next sync rebuilds all units.
     void clear();
     // The next sync rebuilds every unit, as for a new set, keeping history:
@@ -129,6 +131,12 @@ namespace remix::scene {
     std::vector<StaticUnit> m_units;
     std::vector<uint32_t> m_free, m_freeing, m_order, m_rebuilt, m_emitting;
     std::vector<Removed> m_removed;
+    // Beside m_order: the units' keys. And what sort() has to put right in
+    // both: units made and removed since.
+    std::vector<std::pair<uint64_t, uint32_t>> m_orderKeys;
+    std::vector<uint32_t> m_made;
+    std::vector<Removed> m_dropped;
+    std::vector<uint8_t> m_glows; // by slot: whether the unit has emitters
     std::unordered_map<uint64_t, std::vector<uint32_t>> m_handles;               // handle -> units by index
     std::unordered_map<std::pair<uint64_t, uint32_t>, uint32_t, KeyHash> m_keys; // (id, index) -> unit count
     std::unordered_map<uint64_t, uint32_t> m_ids;                                // id -> unit count
@@ -137,6 +145,7 @@ namespace remix::scene {
     size_t m_tracedUnits = 0, m_tracedSurfaces = 0, m_liveSurfaces = 0, m_livePbr = 0;
     bool m_orderChanged = false, m_orderDirty = false, m_emittingDirty = false;
     std::vector<uint64_t> m_changes;
+    uint64_t m_sortedEntries = 0;
     std::vector<uint32_t> m_partitionPending;
     uint64_t m_micromapInstalls = 0; // OpacityCache::micromapInstallCount() last seen
     Statistics m_statistics;

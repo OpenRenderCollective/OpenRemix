@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <random>
 #include <string>
 
 using namespace remix;
@@ -145,6 +146,8 @@ namespace {
   struct Pipeline {
     bool persistent = false;
     bool reuse = true, digest = true; // the digest is for tests, off in a game
+    bool fixed = false;               // FrameTables::Inputs::fixedPlaces, as the Vulkan tracer has it
+    size_t textureLimit = 4096;
     scene::StaticScene statics;
     scene::OpacityCache opacity;
     scene::SurfaceEmissionCache emission;
@@ -163,6 +166,50 @@ namespace {
     std::vector<scene::TraceFrame::Surface> traced; // the frame's instances with the set's, in trace order
     std::vector<scene::TraceFrame::Emitter> emitters; // the frame's with the set's, in trace order
     std::string validation;
+    // Whether the static instances' SHARC bytes are the last frame's.
+    std::vector<uint8_t> lastStatic;
+    uint64_t lastContent = 0;
+    bool staticSame = false, modeChanged = false, lastUnits = false, gaveUp = false;
+    // What the card has, by frame slot: the prefix's surfaces, brought up to
+    // date from the log of changes alone (as Gpu::uploadSurfaces does), and
+    // the texture slots, likewise.
+    struct Card {
+      std::vector<trace::TraceSurface> surfaces;
+      uint64_t version = 0;
+    } cards[3];
+    std::vector<trace::DescriptorRequest> resolved;
+    uint64_t resolvedVersion = 0;
+    uint64_t copied = 0, looked = 0; // surfaces copied to the card, texture slots resolved, this frame
+    void upload() {
+      copied = looked = 0;
+      const auto *prefix = tables.prefix();
+      if (!prefix || !fixed)
+        return;
+      std::vector<trace::Range> ranges;
+      auto &card = cards[serial % 7 == 3 ? 0 : serial % 3]; // (not strictly in turn)
+      if (card.surfaces.size() > prefix->surfaces.size() || !tables.changedSurfaces(card.version, 14, ranges))
+        ranges = {{0, uint32_t(prefix->surfaces.size())}};
+      trace::TraceSurface other; // where the moving surfaces were
+      other.vertices = 1;
+      card.surfaces.resize(prefix->surfaces.size(), other);
+      for (const auto range : ranges) {
+        std::copy_n(prefix->surfaces.begin() + range.first, range.count, card.surfaces.begin() + range.first);
+        copied += range.count;
+      }
+      card.version = tables.prefixVersion();
+      require(card.surfaces.empty() || !std::memcmp(card.surfaces.data(), prefix->surfaces.data(),
+                                                    card.surfaces.size() * sizeof(trace::TraceSurface)),
+              "The card's surfaces are the table's");
+      if (!tables.changedRequests(resolvedVersion, ranges))
+        ranges = {{0, uint32_t(prefix->requests.size())}};
+      resolved.resize(prefix->requests.size());
+      for (const auto range : ranges) {
+        std::copy_n(prefix->requests.begin() + range.first, range.count, resolved.begin() + range.first);
+        looked += range.count;
+      }
+      resolvedVersion = tables.prefixVersion();
+      require(resolved == prefix->requests, "The card's textures are the table's");
+    }
 
     void prepare(NativeResources &resources) {
       frame = scene::prepareSceneFrame(resources, persistent ? &statics : nullptr, opacity, &workers, false, 0.25,
@@ -183,17 +230,46 @@ namespace {
       });
       for (const auto &instance : instances)
         traced.insert(traced.end(), instance.begin(), instance.end());
+      if (frame.staticUnits) {
+        const auto &order = statics.order();
+        std::vector<uint32_t> emitting;
+        size_t live = 0;
+        for (const auto &unit : statics.units())
+          live += unit.live;
+        require(live == order.size(), "Every unit is in the order");
+        for (size_t i = 0; i < order.size(); ++i) {
+          const auto &unit = statics.units()[order[i]];
+          require(unit.live, "The order names live units");
+          if (i) {
+            const auto &before = statics.units()[order[i - 1]];
+            require(std::pair(before.id, before.index) < std::pair(unit.id, unit.index), "Units in trace order");
+          }
+          if (!unit.emitters.empty())
+            emitting.push_back(order[i]);
+        }
+        require(emitting == statics.emitting(), "The units with emitters, in trace order");
+      }
       history.begin(epoch, 7, 64, 64);
       pending.clear();
       history.setFallback(&statics);
-      const trace::FrameTables<FakeEnv>::Inputs in{frame,   &statics, history, previous, pending,
-                                                   workers, ++serial, reuse,   digest,   4096};
+      trace::FrameTables<FakeEnv>::Inputs in{frame,   &statics, history, previous, pending,
+                                             workers, ++serial, reuse,   digest,   textureLimit};
+      in.fixedPlaces = fixed;
       tables.build(env, in);
       validation = tables.validate(env, in);
       signature = {};
       tables.signature(signature);
       changed = !signature.equal(last);
       last = signature;
+      modeChanged = std::exchange(lastUnits, frame.staticUnits) != frame.staticUnits;
+      modeChanged |= std::exchange(gaveUp, false);
+      if (fixed) {
+        staticSame = std::exchange(lastContent, tables.staticContent()) == tables.staticContent();
+        upload();
+      } else {
+        staticSame = lastStatic == tables.staticBytes();
+        lastStatic = tables.staticBytes();
+      }
     }
     void commit() {
       history.commit();
@@ -213,6 +289,81 @@ namespace {
            a.instanceId == b.instanceId && a.instanceIndex == b.instanceIndex && a.surfaceIndex == b.surfaceIndex &&
            a.classification == b.classification && a.decal == b.decal && a.blend.enabled == b.blend.enabled &&
            a.doubleSided == b.doubleSided && a.bones == b.bones;
+  }
+
+  // a's tables have fixed places, b's are without gaps: the same surfaces,
+  // draws and instances in the same order, every number that names a surface
+  // or a texture slot naming the same one.
+  template <class Check> void compareFixed(const Pipeline &a, const Pipeline &b, Check &&check) {
+    const auto &p = a.tables, &q = b.tables;
+    const auto optics = p.sheetMaterials(), otherOptics = q.sheetMaterials();
+    std::vector<uint32_t> number(p.surfaceCount(), ~0u); // of a's entries among b's
+    uint32_t next = 0;
+    if (const auto *prefix = p.prefix())
+      for (const auto &place : prefix->places)
+        for (uint32_t s = 0; s < place.surfaces; ++s)
+          number[place.surface + s] = next++;
+    const size_t first = p.prefixSurfaces();
+    for (size_t i = first; i < p.surfaceCount(); ++i)
+      number[i] = next++;
+    check(next == q.surfaceCount() && next == p.tracedSurfaces(), "surface count");
+    const auto same = [&](uint32_t x, uint32_t y) { // texture slots
+      return x < p.requestCount() && y < q.requestCount() && p.request(x).kind == q.request(y).kind &&
+             p.request(x).material && p.request(x).material->filter == q.request(y).material->filter &&
+             p.request(x).material->wrapU == q.request(y).material->wrapU &&
+             p.request(x).material->wrapV == q.request(y).material->wrapV &&
+             (p.request(x).kind == trace::DescriptorRequest::Map
+                  ? p.request(x).texture->get() == q.request(y).texture->get()
+                  : p.request(x).material == q.request(y).material);
+    };
+    for (size_t i = 0; i < p.surfaceCount(); ++i) {
+      auto x = p.surface(i);
+      if (number[i] == ~0u) {
+        const trace::TraceSurface empty{};
+        check(!std::memcmp(&x, &empty, sizeof(x)), "a free entry is empty");
+        continue;
+      }
+      const auto &y = q.surface(number[i]);
+      check(same(x.textureState[0], y.textureState[0]), "albedo slot");
+      if (x.material[0] & trace::measuredSheetMaterialFlag)
+        check(optics.at(x.textureState[0]) == otherOptics.at(y.textureState[0]), "optics by slot");
+      x.textureState[0] = y.textureState[0];
+      const auto optional = [&](uint32_t &m, uint32_t n) {
+        check(!m == !n && (!m || same(m - 1, n - 1)), "map slot");
+        m = n;
+      };
+      optional(x.textureState[2], y.textureState[2]);
+      for (unsigned map = 0; map < 3; ++map)
+        optional(x.pbrTextures[map], y.pbrTextures[map]);
+      uint32_t relief = x.relief[0] & 0xffff;
+      optional(relief, y.relief[0] & 0xffff);
+      x.relief[0] = (x.relief[0] & ~0xffffu) | relief;
+      check(!std::memcmp(&x, &y, sizeof(x)), "surface table entry");
+    }
+    check(p.primaryCount() == q.primaryCount(), "primary draw count");
+    for (size_t i = 0; i < p.primaryCount(); ++i) {
+      const auto &x = p.primary(i), &y = q.primary(i);
+      check(x.model == y.model && number.at(x.surfaceIndex) == y.surfaceIndex && x.count == y.count &&
+                x.blended == y.blended && x.solid == y.solid,
+            "primary draw");
+    }
+    const auto inputs = [&](std::vector<trace::InstanceInput> x, const std::vector<trace::InstanceInput> &y,
+                            const char *what) {
+      for (auto &input : x)
+        input.customIndex = number.at(input.customIndex);
+      check(x == y, what);
+    };
+    inputs(p.staticInputs(), q.staticInputs(), "static TLAS inputs");
+    inputs(p.dynamicInputs(), q.dynamicInputs(), "dynamic TLAS inputs");
+    check(p.dynamicBytes() == q.dynamicBytes(), "SHARC dynamic geometry");
+    check(a.staticSame == b.staticSame, "SHARC static geometry change");
+    check(p.flags() == q.flags(), "surface flags");
+    check(p.reuseSignature() == q.reuseSignature(), "PBR reuse signature");
+    check(p.instanceCount() == q.instanceCount(), "instance count");
+    // (Going from the set to the draw list or back counts as a change, as does
+    // a layout after a frame that was given up.)
+    check(a.changed == b.changed || (a.changed && a.modeChanged), "scene change detection");
+    check(a.validation.empty(), a.validation.c_str());
   }
 
   void compare(const Pipeline &a, const Pipeline &b, int frame) {
@@ -236,6 +387,8 @@ namespace {
       check(x.uv == y.uv && x.animationFrame == y.animationFrame, "traced UVs");
       check(x.opacity->key == y.opacity->key, "opacity partition");
     }
+    if (a.fixed)
+      return compareFixed(a, b, check);
     const auto &p = a.tables, &q = b.tables;
     const auto optics = p.sheetMaterials();
     check(optics == q.sheetMaterials(), "descriptor-indexed sheet optics");
@@ -585,7 +738,7 @@ namespace {
     }
   }
 
-  void sequence() {
+  void sequence(bool fixed) {
     NativeResources resources, legacy;
     Scene scene, legacyScene;
     camera(resources);
@@ -595,6 +748,8 @@ namespace {
     resources.setPersistentStatic(true);
     Pipeline kept, rebuilt;
     kept.persistent = true;
+    kept.fixed = fixed;
+    kept.digest = rebuilt.digest = !fixed;
     uint64_t reused = 0, rebuiltSurfaces = 0, unitFrames = 0, layouts = 0, temporal = 0, emitterFrames = 0;
     uint64_t mixedGroups = 0;
     for (int frame = 0; frame < 270; ++frame) {
@@ -652,7 +807,7 @@ namespace {
                 (unsigned long long)rebuiltSurfaces, (unsigned long long)temporal, (unsigned long long)emitterFrames);
     require(reused > rebuiltSurfaces * 10, "Static surfaces were not kept");
     require(unitFrames >= 260, "The static set was not traced from its units");
-    require(layouts >= 10 && layouts <= 40, "Unexpected number of prefix layouts");
+    require(fixed ? layouts <= 4 : layouts >= 10 && layouts <= 40, "Unexpected number of prefix layouts");
     require(temporal > 0 && emitterFrames >= 250 && mixedGroups > 0, "Scenario coverage");
     const auto &settled = *resources.retained(scene.handles[5]);
     require(settled.member && !settled.moving, "A settled instance did not return to the static set");
@@ -664,7 +819,7 @@ namespace {
   // replica: it must trace exactly what the rebuild path traces from the
   // published draw list, and the replica's expanded draw list must be the
   // replay without the set.
-  void published() {
+  void published(bool fixed) {
     NativeResources resources, legacy, frame;
     Scene scene, legacyScene;
     camera(resources);
@@ -675,6 +830,8 @@ namespace {
     resources.setPersistentStatic(true);
     Pipeline kept, rebuilt;
     kept.persistent = true;
+    kept.fixed = fixed;
+    kept.digest = rebuilt.digest = !fixed;
     RenderThread render;
     std::atomic<uint64_t> unitFrames{0};
     for (int f = 0; f < 270; ++f) {
@@ -1058,7 +1215,7 @@ void textureMotion() {
 // (Gpu::buildShells calls compacted) and matches the rebuild path. The other
 // surface of the mesh (not displaced) and a mesh without shell data stay
 // unmarked.
-void shellTables() {
+void shellTables(bool fixed) {
   NativeResources r;
   camera(r);
   scene::relief::Settings settings;
@@ -1091,6 +1248,8 @@ void shellTables() {
   r.setPersistentStatic(true);
   Pipeline kept, rebuilt;
   kept.persistent = true;
+  kept.fixed = fixed;
+  kept.digest = rebuilt.digest = !fixed;
   constexpr uint64_t address = 0x5e110000;
   // Marks a mesh's views in both pipelines as Gpu::requestShells and
   // buildShells do, and moves the kept tables on.
@@ -1148,7 +1307,7 @@ void shellTables() {
 // as SourcePT submits a map's BSP groups and static props) join the persistent
 // static set and stay output-identical through transforms, identity changes,
 // visibility, duplicate caller IDs, and transient mesh churn.
-void callerIdentities() {
+void callerIdentities(bool fixed) {
   NativeResources r;
   const auto matA = material(r, 0x810, 1, 0, 0);
   const auto matB = material(r, 0x811, 0, 1, 0);
@@ -1183,6 +1342,8 @@ void callerIdentities() {
   r.setPersistentStatic(true);
   Pipeline kept, rebuilt;
   kept.persistent = true;
+  kept.fixed = fixed;
+  kept.digest = rebuilt.digest = !fixed;
   uint64_t reused = 0, unitFrames = 0;
   for (int frame = 0; frame < 10; ++frame) {
     // Transient mesh churn every frame must not perturb retained state.
@@ -1268,16 +1429,337 @@ void reuseSignature() {
           "The same scene has the same signature");
 }
 
-int main() {
+// The places themselves (static_places.h): they rise, do not overlap, keep to
+// the table, and only what had to move did; and the log of changes.
+void placeRules() {
+  std::mt19937 random(5);
+  for (int round = 0; round < 60; ++round) {
+    std::vector<trace::Place> all;
+    for (unsigned i = 0, n = random() % 300; i < n; ++i)
+      all.push_back({i, trace::Place::none, 1 + uint32_t(random() % 10 ? random() % 3 : random() % 90)});
+    size_t size = trace::places::layOut(all, round % 2);
+    for (int step = 0; step < 40; ++step) {
+      std::vector<uint32_t> unplaced;
+      std::vector<trace::Place> next;
+      for (const auto &place : all) {
+        for (unsigned added = random() % 25 ? 0 : 1 + random() % 6; added; --added) {
+          unplaced.push_back(uint32_t(next.size()));
+          next.push_back({0, trace::Place::none, 1 + uint32_t(random()) % (random() % 9 ? 4 : 200)});
+        }
+        if (random() % 25)
+          next.push_back(place);
+      }
+      const auto before = next;
+      std::vector<trace::places::Moved> moved;
+      const size_t old = size;
+      if (!trace::places::fit(next, unplaced, size, moved)) {
+        size = trace::places::layOut(next, true);
+        moved.clear();
+      } else {
+        require(size >= old, "The table only grows");
+        std::vector<uint8_t> told(next.size(), 0);
+        for (const auto &move : moved) {
+          require(!told[move.index]++, "Told once of each");
+          require(before[move.index].surface == move.before, "Where it was");
+        }
+        for (size_t i = 0; i < next.size(); ++i)
+          require(told[i] || next[i].surface == before[i].surface, "All that moved are told of");
+      }
+      uint32_t end = 0;
+      for (const auto &place : next) {
+        require(place.surface != trace::Place::none && place.surface >= end, "Places rise without overlaps");
+        end = place.end();
+      }
+      require(end <= size, "Places keep to the table");
+      all = std::move(next);
+    }
+  }
+  trace::ChangeLog log;
+  std::vector<uint32_t> table(5000, 0), copies[3] = {table, table, table};
+  uint64_t version = 1, held[3] = {1, 1, 1};
+  log.restart(1);
+  unsigned whole = 0, partial = 0;
+  for (int step = 1; step < 4000; ++step) {
+    ++version;
+    if (step % 1500 == 0) {
+      std::fill(table.begin(), table.end(), uint32_t(step));
+      log.restart(version);
+    } else
+      for (unsigned i = 0, n = random() % 40; i < n; ++i) {
+        const uint32_t first = random() % 4900, count = random() % 100;
+        std::fill_n(table.begin() + first, count, uint32_t(step));
+        log.add(version, first, count);
+      }
+    const unsigned slot = step % 97 ? step % 2 : 2; // (one looks seldom)
+    std::vector<trace::Range> ranges;
+    if (log.since(held[slot], random() % 20, ranges)) {
+      ++partial;
+      uint32_t end = 0;
+      for (const auto range : ranges) {
+        require(range.first >= end, "Ranges ascend");
+        end = range.first + range.count;
+        std::copy_n(table.begin() + range.first, range.count, copies[slot].begin() + range.first);
+      }
+    } else {
+      ++whole;
+      copies[slot] = table;
+    }
+    held[slot] = version;
+    require(copies[slot] == table, "The log names every change");
+  }
+  require(whole >= 3 && partial > 3000, "Log coverage");
+}
+
+// Things come, go, move, and change material, mesh, structure and shell data
+// at random, for many frames: the list with fixed places always holds what a
+// rebuild writes (compareFixed, validateFixed), and so do the copies on the
+// card that follow the log.
+void churn(unsigned seed, int frames, size_t textureLimit) {
+  std::mt19937 random(seed);
+  NativeResources r;
+  camera(r);
+  const uint8_t white[] = {255, 255, 255, 255}, halves[] = {255, 255, 255, 255, 255, 255, 255, 0};
+  texture(r, 0xa, white, 1);
+  texture(r, 0xb, halves, 2);
+  const auto makeMaterial = [&](uint64_t i) {
+    const auto map = random() % 2 ? "0xa" : "0xb";
+    switch (random() % 4) {
+    case 0:
+      return pbr(r, 100 + i, map, float(random() % 100) / 100);
+    case 1:
+      return emissive(r, 100 + i);
+    case 2:
+      return material(r, 100 + i, 1, 1, 1, 1, std::filesystem::path("0xb").c_str(), 4);
+    default:
+      return material(r, 100 + i, float(random() % 100) / 100, 0, 1);
+    }
+  };
+  std::vector<remixapi_MaterialHandle> materials;
+  for (int i = 0; i < 24; ++i)
+    materials.push_back(makeMaterial(i));
+  const auto any = [&](const auto &list) { return list[random() % list.size()]; };
+  const auto makeMesh = [&](uint64_t i) {
+    switch (random() % 3) {
+    case 0:
+      return quad(r, 1000 + i, any(materials));
+    case 1:
+      return cutout(r, 1000 + i, any(materials));
+    default:
+      return twoSurfaces(r, 1000 + i, any(materials), any(materials));
+    }
+  };
+  std::vector<remixapi_MeshHandle> meshes;
+  for (int i = 0; i < 40; ++i)
+    meshes.push_back(makeMesh(i));
+  const auto somewhere = [&] {
+    auto info = placed(any(meshes), float(random() % 1000), float(random() % 1000));
+    info.doubleSided = random() % 4 == 0;
+    return info;
+  };
+  std::vector<uint64_t> handles;
+  for (int i = 0; i < 300; ++i)
+    handles.push_back(r.createRetained(somewhere()));
+  r.setPersistentStatic(true);
+  Pipeline kept, rebuilt;
+  kept.persistent = kept.fixed = true;
+  kept.digest = rebuilt.digest = false;
+  kept.textureLimit = textureLimit;
+  uint64_t layouts = 0, moved = 0, changes = 0, written = 0, unitFrames = 0, thrown = 0;
+  for (int frame = 0; frame < frames; ++frame) {
+    // Quiet, a few, or a crowd.
+    unsigned count = random() % 4 == 0 ? 0 : random() % 12;
+    if (random() % 40 == 0)
+      count = 150;
+    const bool growing = frame / 60 % 2 == 0;
+    for (; count; --count) {
+      const size_t which = handles.empty() ? 0 : random() % handles.size();
+      switch (random() % 12) {
+      case 0:
+      case 1:
+      case 2:
+        if (growing || handles.empty()) {
+          handles.push_back(r.createRetained(somewhere()));
+          break;
+        }
+        [[fallthrough]];
+      case 3:
+      case 4:
+        if (!handles.empty()) {
+          r.destroyRetained(&handles[which], 1);
+          handles.erase(handles.begin() + which);
+        }
+        break;
+      case 5:
+      case 6:
+        if (!handles.empty()) {
+          const auto u = moveTo(handles[which], float(random() % 1000));
+          r.updateRetained(&u, 1);
+        }
+        break;
+      case 7:
+      case 8:
+        if (!handles.empty()) {
+          const auto u = show(handles[which], random() % 2);
+          r.updateRetained(&u, 1);
+        }
+        break;
+      case 9:
+        if (!handles.empty())
+          r.updateRetained(handles[which], somewhere()); // Another mesh: more surfaces, or fewer.
+        break;
+      case 10:
+        if (random() % 3 == 0) {
+          const size_t i = random() % materials.size();
+          materials[i] = makeMaterial(i);
+        }
+        break;
+      default:
+        if (random() % 3 == 0) {
+          const size_t i = random() % meshes.size();
+          meshes[i] = makeMesh(i);
+        }
+        break;
+      }
+    }
+    if (random() % 6 == 0 && !handles.empty())
+      if (const auto *entry = r.retained(any(handles)); entry && entry->mesh) {
+        const auto *mesh = entry->mesh.get();
+        kept.compact(mesh);
+        rebuilt.compact(mesh);
+      }
+    if (random() % 50 == 0)
+      r.setPersistentStatic(false);
+    r.drawRetained(nullptr);
+    r.setPersistentStatic(true);
+    for (unsigned i = 0, n = random() % 5; i < n; ++i)
+      r.drawInstance(placed(any(meshes), -float(random() % 100)));
+    bool prepared = false;
+    if (random() % 30 == 0) {
+      // A frame given up halfway (no texture slots left): the next is whole.
+      const size_t limit = std::exchange(kept.textureLimit, 3);
+      try {
+        kept.prepare(r);
+        prepared = true; // (Nothing new asked for a slot.)
+      } catch (const std::runtime_error &) {
+        ++thrown;
+        kept.gaveUp = true;
+      }
+      kept.textureLimit = limit;
+    }
+    if (!prepared)
+      kept.prepare(r);
+    r.expandStatic();
+    rebuilt.prepare(r);
+    compare(kept, rebuilt, 10000 + frame);
+    const auto &s = kept.tables.statistics();
+    if (kept.frame.staticUnits) {
+      ++unitFrames;
+      layouts += s.relayouts;
+      moved += s.movedSurfaces;
+      written += s.prefixWrites;
+      changes += s.rebuiltUnits;
+    }
+    if (random() % 15) { // (Some frames are not committed.)
+      kept.commit();
+      rebuilt.commit();
+    }
+    r.finishFrame();
+  }
+  std::printf("random %u: %llu frames from the set, %llu units built, %llu surfaces written, %llu moved, %llu whole "
+              "layouts\n",
+              seed, (unsigned long long)unitFrames, (unsigned long long)changes, (unsigned long long)written,
+              (unsigned long long)moved, (unsigned long long)layouts);
+  require(unitFrames > uint64_t(frames) * 8 / 10 && moved && thrown && layouts * 6 < unitFrames, "Random coverage");
+}
+
+// "cost [instances] [added]": how much work one more static instance and many
+// more ask for, with fixed places and without, counted.
+void cost(int count, int added) {
+  for (const bool fixed : {false, true}) {
+    NativeResources r;
+    camera(r);
+    std::vector<remixapi_MaterialHandle> materials;
+    for (int i = 0; i < 300; ++i)
+      materials.push_back(material(r, 5000 + i, float(i) / 300, 0, 0));
+    std::vector<remixapi_MeshHandle> meshes;
+    for (int i = 0; i < 2000; ++i)
+      meshes.push_back(quad(r, 100 + i, materials[i % 300]));
+    for (int i = 0; i < count; ++i)
+      r.createRetained(placed(meshes[i % 1000], float(i)));
+    r.setPersistentStatic(true);
+    Pipeline p;
+    p.persistent = true;
+    p.fixed = fixed;
+    p.digest = p.reuse = false;
+    const auto frame = [&](const char *name) {
+      r.drawRetained(nullptr);
+      p.prepare(r);
+      p.commit();
+      r.finishFrame();
+      const auto &s = p.tables.statistics();
+      const auto *prefix = p.tables.prefix();
+      const bool whole = s.relayouts != 0;
+      const uint64_t card = fixed ? p.copied : whole ? prefix->surfaces.size() : 0;
+      const uint64_t looked = fixed ? p.looked : whole ? prefix->requests.size() : 0;
+      if (name)
+        std::printf("%s, %s: whole layouts %llu; surfaces written into the list %llu (of them moved %llu), staged for "
+                    "the card %llu (%llu bytes); records moved up %llu; materials given slots %llu; textures looked "
+                    "up %llu; SHARC bytes compared %llu\n",
+                    fixed ? "fixed places" : "without gaps", name, (unsigned long long)s.relayouts,
+                    (unsigned long long)s.prefixWrites, (unsigned long long)s.movedSurfaces, (unsigned long long)card,
+                    (unsigned long long)(card * sizeof(trace::TraceSurface)), (unsigned long long)s.shiftedInstances,
+                    (unsigned long long)s.assignedMaterials, (unsigned long long)looked,
+                    (unsigned long long)(whole && !fixed ? p.tables.staticBytes().size() : 0));
+      return std::array{s.relayouts, s.prefixWrites, card, looked};
+    };
+    for (int i = 0; i < 5; ++i)
+      frame(nullptr);
+    frame("nothing new");
+    uint64_t layouts = 0;
+    for (int i = 0; i < 8; ++i) {
+      r.createRetained(placed(meshes[i], float(-1 - i)));
+      const auto work = frame(i < 3 || i == 7 ? "one more" : nullptr);
+      layouts += work[0];
+      if (fixed && !work[0])
+        require(work[1] <= 4096 + 64 && work[3] == 0, "One more costs a part of the list");
+      if (fixed)
+        for (int quiet = 0; quiet < 3; ++quiet)
+          frame(nullptr); // (each slot of the card catches up)
+    }
+    for (int i = 0; i < added; ++i)
+      r.createRetained(placed(meshes[1000 + i % 1000], float(count + i)));
+    frame("many more");
+    for (int quiet = 0; quiet < 3; ++quiet)
+      frame(nullptr);
+    r.createRetained(placed(meshes[9], -20));
+    layouts += frame("one more after those")[0];
+    if (fixed)
+      require(layouts <= 1, "Few whole layouts");
+  }
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && !std::strcmp(argv[1], "cost")) {
+    cost(argc > 2 ? std::atoi(argv[2]) : 15000, argc > 3 ? std::atoi(argv[3]) : 1066);
+    return 0;
+  }
+  placeRules();
+  for (unsigned seed = 1; seed <= 4; ++seed)
+    churn(seed, 500, seed == 4 ? 90 : 4096);
+  cost(3000, 200);
   reuseSignature();
-  callerIdentities();
-  shellTables();
+  callerIdentities(false);
+  callerIdentities(true);
+  shellTables(false);
+  shellTables(true);
   normalAnimation();
   textureMotion();
   signatures();
   woundTables();
   membership();
-  sequence();
-  published();
+  sequence(false);
+  sequence(true);
+  published(false);
+  published(true);
   std::puts("persistent static set matches the rebuild path");
 }

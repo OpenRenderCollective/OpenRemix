@@ -383,8 +383,8 @@ namespace remix {
   }
 
   void PathTracer::Gpu::configureSharc(Frame &frame, const TraceOptions &options, scene::TemporalEpoch currentEpoch,
-                                       const std::vector<uint8_t> &geometry, uint64_t geometryGeneration,
-                                       const std::vector<uint8_t> &dynamicGeometry, bool hasReceivers) {
+                                       uint64_t geometry, const std::vector<uint8_t> &dynamicGeometry,
+                                       bool hasReceivers) {
     if (!sharc.stats.active)
       return;
     // Eligibility covers every traced surface, including off-screen receivers.
@@ -397,9 +397,7 @@ namespace remix {
       s.gpuUpdateMilliseconds = s.gpuResolveMilliseconds = 0;
       s.gpuTimingsAvailable = 0;
     }
-    // The static prefix geometry already held is equal without a compare.
-    const bool sameGeometry = geometryGeneration && geometryGeneration == sharc.geometryGeneration;
-    const bool geometryChanged = !sameGeometry && sharc.geometry != geometry;
+    const bool geometryChanged = sharc.geometry != geometry;
     // Static geometry that came or went (a spawned or settled object, a
     // streamed-in part of the world) changes the light around it and nothing
     // else: the cache is kept and averages over fewer frames for a while, as
@@ -411,9 +409,7 @@ namespace remix {
     sharc.reset = options.sharcReset;
     sharc.scale = options.sharcSceneScale;
     sharc.bounces = options.bounces;
-    if (geometryChanged)
-      sharc.geometry = geometry;
-    sharc.geometryGeneration = geometryGeneration;
+    sharc.geometry = geometry;
     float light[9];
     std::copy_n(frame.direction, 3, light);
     std::copy_n(frame.radiance, 3, light + 3);

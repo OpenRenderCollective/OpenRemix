@@ -54,6 +54,8 @@ namespace remix::scene {
     m_removed.push_back({slot, unit.id, unit.index});
     m_emittingDirty |= !unit.emitters.empty();
     ++m_statistics.removedUnits;
+    m_dropped.push_back(m_removed.back());
+    m_glows[slot] = 0;
     unit = {};
     m_freeing.push_back(slot);
     m_orderDirty = true;
@@ -102,6 +104,7 @@ namespace remix::scene {
         m_livePbr -= unit.pbrSurfaces;
       } else {
         m_orderDirty = true;
+        m_made.push_back(slot);
       }
       unit.handle = entry.handle;
       unit.id = records[0].instanceId;
@@ -141,6 +144,8 @@ namespace remix::scene {
                bool(material.emissionTexture) && !material.portalRim});
       }
       m_emittingDirty |= !unit.emitters.empty();
+      m_glows.resize(m_units.size());
+      m_glows[slot] = !unit.emitters.empty();
       if (!unit.singular) {
         ++m_tracedUnits;
         m_tracedSurfaces += unit.surfaces.size();
@@ -246,7 +251,7 @@ namespace remix::scene {
     if (m_emittingDirty) {
       m_emitting.clear();
       for (const uint32_t slot : m_order)
-        if (!m_units[slot].emitters.empty())
+        if (m_glows[slot])
           m_emitting.push_back(slot);
       m_emittingDirty = false;
     }
@@ -258,26 +263,54 @@ namespace remix::scene {
   }
 
   void StaticScene::sort() {
-    // Surviving units keep their relative order; new ones are merged in.
-    std::vector<uint32_t> kept, added;
-    kept.reserve(m_order.size());
-    std::vector<uint8_t> seen(m_units.size(), 0);
-    for (const uint32_t slot : m_order)
-      if (slot < m_units.size() && m_units[slot].live && !seen[slot]) {
-        kept.push_back(slot);
-        seen[slot] = 1;
+    // Units keep their order: those gone are taken out and new ones put in, in
+    // one pass over the slots and keys (not the units) from the first change.
+    using Key = std::pair<uint64_t, uint32_t>;
+    const auto keyOf = [&](uint32_t slot) { return Key{m_units[slot].id, m_units[slot].index}; };
+    std::vector<size_t> gone;
+    for (const auto &removed : m_dropped) {
+      const auto range = std::equal_range(m_orderKeys.begin(), m_orderKeys.end(), Key{removed.id, removed.index});
+      for (auto it = range.first; it != range.second; ++it)
+        if (const size_t at = size_t(it - m_orderKeys.begin()); m_order[at] == removed.slot)
+          gone.push_back(at);
+    }
+    std::sort(gone.begin(), gone.end());
+    gone.erase(std::unique(gone.begin(), gone.end()), gone.end());
+    std::erase_if(m_made, [&](uint32_t slot) { return !m_units[slot].live; });
+    // (Those with one key by slot, as ever.)
+    std::sort(m_made.begin(), m_made.end(), [&](uint32_t a, uint32_t b) {
+      const Key x = keyOf(a), y = keyOf(b);
+      return x != y ? x < y : a < b;
+    });
+    m_made.erase(std::unique(m_made.begin(), m_made.end()), m_made.end());
+    size_t from = gone.empty() ? m_order.size() : gone[0];
+    if (!m_made.empty())
+      from = std::min(from, size_t(std::upper_bound(m_orderKeys.begin(), m_orderKeys.end(), keyOf(m_made[0])) -
+                                   m_orderKeys.begin()));
+    const std::vector<uint32_t> order(m_order.begin() + from, m_order.end());
+    const std::vector<Key> keys(m_orderKeys.begin() + from, m_orderKeys.end());
+    m_order.resize(from);
+    m_orderKeys.resize(from);
+    size_t made = 0, left = 0;
+    const auto putBefore = [&](const Key *key) {
+      for (; made < m_made.size() && (!key || keyOf(m_made[made]) < *key); ++made) {
+        m_order.push_back(m_made[made]);
+        m_orderKeys.push_back(keyOf(m_made[made]));
       }
-    for (uint32_t slot = 0; slot < m_units.size(); ++slot)
-      if (m_units[slot].live && !seen[slot])
-        added.push_back(slot);
-    const auto less = [&](uint32_t a, uint32_t b) {
-      const auto &x = m_units[a], &y = m_units[b];
-      return x.id != y.id ? x.id < y.id : x.index < y.index;
     };
-    std::sort(added.begin(), added.end(), less);
-    m_order.clear();
-    m_order.reserve(kept.size() + added.size());
-    std::merge(kept.begin(), kept.end(), added.begin(), added.end(), std::back_inserter(m_order), less);
+    for (size_t i = 0; i < order.size(); ++i) {
+      if (left < gone.size() && gone[left] == from + i) {
+        ++left;
+        continue;
+      }
+      putBefore(&keys[i]);
+      m_order.push_back(order[i]);
+      m_orderKeys.push_back(keys[i]);
+    }
+    putBefore(nullptr);
+    m_sortedEntries += m_order.size() - from;
+    m_made.clear();
+    m_dropped.clear();
     m_orderDirty = false;
     m_orderChanged = true;
   }
@@ -297,6 +330,10 @@ namespace remix::scene {
     m_free.clear();
     m_freeing.clear();
     m_order.clear();
+    m_orderKeys.clear();
+    m_made.clear();
+    m_dropped.clear();
+    m_glows.clear();
     m_rebuilt.clear();
     m_removed.clear();
     m_handles.clear();

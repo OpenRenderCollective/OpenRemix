@@ -26,6 +26,7 @@
 //       no surface has shell data.
 #include "pathtrace/sharc_policy.h"
 #include "pathtrace/material_optics.h"
+#include "pathtrace/static_places.h"
 #include "pathtrace/tlas_policy.h"
 #include "platform/timing.h"
 #include "platform/workers.h"
@@ -33,6 +34,8 @@
 #include "scene/temporal.h"
 #include "scene/trace_frame.h"
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -550,6 +553,9 @@ namespace remix::trace {
     std::vector<uint8_t> head, tailInstances, tailMaterials, tailSurfaces, frame;
     std::shared_ptr<const void> prefix; // keeps the prefix segments alive
     Segment prefixInstances, prefixMaterials, prefixSurfaces;
+    // In their place with fixed places (FrameTables::Inputs::fixedPlaces): how
+    // many instances the prefix has, and the sum of their contents' hashes.
+    uint64_t prefixCount = 0, prefixContent = 0;
     size_t size() const {
       return head.size() + prefixInstances.bytes() + tailInstances.size() + prefixMaterials.bytes() +
              tailMaterials.size() + prefixSurfaces.bytes() + tailSurfaces.size() + frame.size();
@@ -566,7 +572,7 @@ namespace remix::trace {
       f(whole(frame));
     }
     bool equal(const SceneSignature &other) const {
-      if (size() != other.size())
+      if (prefixCount != other.prefixCount || prefixContent != other.prefixContent || size() != other.size())
         return false;
       struct Cursor {
         std::vector<Segment> segments;
@@ -653,6 +659,7 @@ namespace remix::trace {
       }
       bool operator==(const Flags &) const = default;
     };
+    static constexpr size_t flagCount = sizeof(Flags) / sizeof(bool);
     struct Inputs {
       scene::TraceFrame &frame;
       scene::StaticScene *statics = nullptr; // traced with the frame when frame.staticUnits
@@ -667,6 +674,12 @@ namespace remix::trace {
       // Texture motion in the motion vectors (Ray Reconstruction, which keeps
       // no separate albedo: textureMotion).
       bool textureMotion = false;
+      // Static instances keep their places in the surface table and their
+      // materials their texture slots: a change writes itself, not the whole
+      // prefix. The table then has free entries (no instance points at them)
+      // and the requests free slots (without a material). Not with `digest`,
+      // whose value depends on the places.
+      bool fixedPlaces = false;
     };
     // The static prefix: every traced unit of the persistent static set, laid
     // out as the rebuild path lays out a frame's first (static) instances.
@@ -684,6 +697,26 @@ namespace remix::trace {
       size_t instances = 0;
       Flags flags;
       uint64_t geometryDigest = seed;
+      size_t used = 0; // surfaces that are an instance's
+      // With fixed places. In trace order, beside inputs: each instance's
+      // place. primary lies as surfaces do, primaryOrder lists it in trace
+      // order. staticBytes, instanceBytes and materialBytes stay empty: the
+      // sums of their hashes (Unit) stand for them.
+      bool fixed = false;
+      std::vector<Place> places;
+      std::vector<uint32_t> primaryOrder;
+      uint64_t staticContent = 0, sceneContent = 0;
+      std::array<uint32_t, flagCount> flagUses{}; // instances with each flag
+      uint32_t shellSurfaces = 0, shellReady = 0; // relief bit 17; of them with shell data
+      struct Use {
+        uint32_t units = 0;
+        uint64_t content = 0;        // hash of its bytes in the signature, whatever its slots
+        std::vector<uint32_t> slots; // its own requests, in the order assign() took them
+        std::vector<MapKey> maps;    // the maps it shares
+      };
+      std::unordered_map<const scene::Material *, Use> uses; // of each in materials
+      std::map<MapKey, uint32_t> mapUses;
+      std::vector<uint32_t> freeRequests;
     };
     // The frame's other instances (all of them without the static set).
     struct Tail {
@@ -699,6 +732,10 @@ namespace remix::trace {
       uint64_t staticReused = 0, staticRebuilt = 0, staticUnits = 0, rebuiltUnits = 0;
       uint64_t dynamicSurfaces = 0, temporalSurfaces = 0, relayouts = 0;
       uint64_t reuseSurfaces = 0; // hashed for the signature of pbrLocalReuse
+      // The work on the prefix: surfaces written into it, those of them that
+      // did not change but moved, instances whose records (places, TLAS
+      // inputs) moved up or down, and materials that got texture slots.
+      uint64_t prefixWrites = 0, movedSurfaces = 0, shiftedInstances = 0, assignedMaterials = 0;
       double staticMilliseconds = 0;
     };
     static constexpr uint64_t seed = 1469598103934665603ull;
@@ -712,6 +749,7 @@ namespace remix::trace {
       std::vector<uint32_t> dirty;
       const auto staticStart = std::chrono::steady_clock::now();
       if (m_statics) {
+        m_torn |= std::exchange(m_unsettled, true);
         syncUnits(in, dirty);
         for (const uint32_t slot : dirty)
           spans.push_back(unitSpan(slot));
@@ -739,13 +777,23 @@ namespace remix::trace {
         m_readdress.clear();
         updateReuse(in.pbrReuse);
         updateTemporal(in);
-        if (!m_current || m_layoutDirty)
-          layout(env, in);
+        const bool fixed = in.fixedPlaces && !in.digest;
+        bool whole = !m_current || m_current->fixed != fixed || m_torn || (m_layoutDirty && !fixed);
+        if (!whole && m_layoutDirty) {
+          whole = !patch(env, in, dirty);
+        }
+        if (whole) {
+          if (fixed)
+            layoutFixed(env, in);
+          else
+            layout(env, in);
+        }
         m_layoutDirty = false;
+        m_prefixVersion += std::exchange(m_prefixPatched, false);
         m_statistics.staticUnits = m_current->instances;
-        m_statistics.staticReused =
-            m_current->surfaces.size() - std::min<uint64_t>(m_statistics.staticRebuilt, m_current->surfaces.size());
+        m_statistics.staticReused = m_current->used - std::min<uint64_t>(m_statistics.staticRebuilt, m_current->used);
         m_statics->acknowledge();
+        m_unsettled = false;
         m_statistics.staticMilliseconds +=
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
       }
@@ -760,6 +808,8 @@ namespace remix::trace {
     std::string validate(Env &env, const Inputs &in) const {
       if (!m_statics || !m_current)
         return {};
+      if (m_current->fixed)
+        return validateFixed(env, in);
       std::vector<Span> spans;
       for (const uint32_t slot : m_statics->order())
         if (!m_statics->units()[slot].singular)
@@ -783,7 +833,9 @@ namespace remix::trace {
           flags |= surfaceFlags(surface.draw);
           auto [entry, first] = materials.try_emplace(surface.draw.material.get());
           if (first)
-            entry->second = assign(surface.draw.material, requests, materialBytes, maps, 0, in.textureLimit, env);
+            entry->second =
+                assign(surface.draw.material,
+                       {.requests = requests, .bytes = materialBytes, .maps = maps, .limit = in.textureLimit}, env);
           slots.push_back(&entry->second);
         }
         flags.shadowBlended |= blendedShadows(spans[i]);
@@ -859,6 +911,8 @@ namespace remix::trace {
       m_temporalPending.clear();
       m_unitsReuse = 0;
       m_reuseKnown = false;
+      m_gone.clear();
+      m_releasing.clear();
     }
 
     const Prefix *prefix() const { return m_current.get(); }
@@ -867,8 +921,10 @@ namespace remix::trace {
     uint64_t geometryDigest() const { return m_geometryDigest; }
     uint64_t reuseSignature() const { return m_reuseSignature; }
     size_t prefixSurfaces() const { return m_current ? m_current->surfaces.size() : 0; }
+    // The table's entries, free ones included; tracedSurfaces() without them.
     size_t surfaceCount() const { return prefixSurfaces() + m_tail.surfaces.size(); }
-    size_t primaryCount() const { return (m_current ? m_current->primary.size() : 0) + m_tail.primary.size(); }
+    size_t tracedSurfaces() const { return (m_current ? m_current->used : 0) + m_tail.surfaces.size(); }
+    size_t primaryCount() const { return prefixPrimaries() + m_tail.primary.size(); }
     size_t instanceCount() const { return (m_current ? m_current->instances : 0) + m_tailInstances; }
     size_t requestCount() const { return (m_current ? m_current->requests.size() : 0) + m_tail.requests.size(); }
     const TraceSurface &surface(size_t i) const {
@@ -876,9 +932,12 @@ namespace remix::trace {
       return i < prefix ? m_current->surfaces[i] : m_tail.surfaces[i - prefix];
     }
     const PrimaryDraw &primary(size_t i) const {
-      const size_t prefix = m_current ? m_current->primary.size() : 0;
-      return i < prefix ? m_current->primary[i] : m_tail.primary[i - prefix];
+      const size_t prefix = prefixPrimaries();
+      return i >= prefix        ? m_tail.primary[i - prefix]
+             : m_current->fixed ? m_current->primary[m_current->primaryOrder[i]]
+                                : m_current->primary[i];
     }
+    // (With fixed places a free slot's has no material.)
     const DescriptorRequest &request(size_t i) const {
       const size_t prefix = m_current ? m_current->requests.size() : 0;
       return i < prefix ? m_current->requests[i] : m_tail.requests[i - prefix];
@@ -890,7 +949,7 @@ namespace remix::trace {
       std::vector<SheetMaterial> result;
       for (size_t i = 0; i < requestCount(); ++i) {
         const auto &entry = request(i);
-        if (entry.kind != DescriptorRequest::Albedo || entry.material->thinWallThickness <= 0)
+        if (!entry.material || entry.kind != DescriptorRequest::Albedo || entry.material->thinWallThickness <= 0)
           continue;
         const auto optical = sheetMaterial(*entry.material);
         if (optical.parameters[1] <= 0)
@@ -905,10 +964,23 @@ namespace remix::trace {
     // without the static set (a frame with the set has no other static ones).
     const std::vector<InstanceInput> &staticInputs() const { return m_current ? m_current->inputs : m_tail.inputs[0]; }
     const std::vector<InstanceInput> &dynamicInputs() const { return m_tail.inputs[1]; }
+    // (Empty for a prefix with fixed places: staticContent().)
     const std::vector<uint8_t> &staticBytes() const { return m_current ? m_current->staticBytes : m_tail.staticBytes; }
+    // With Inputs::fixedPlaces: equal while the static instances' SHARC bytes
+    // are, wherever they lie, with or without the static set.
+    uint64_t staticContent() const { return m_current ? m_current->staticContent : m_tailStaticContent; }
+    // The prefix's surfaces, or its requests, that changed after a version
+    // (prefixVersion()). False: all of them may have.
+    bool changedSurfaces(uint64_t version, uint32_t gap, std::vector<Range> &out) const {
+      return m_current && m_current->fixed && version && m_surfaceLog.since(version, gap, out);
+    }
+    bool changedRequests(uint64_t version, std::vector<Range> &out) const {
+      return m_current && m_current->fixed && version && m_requestLog.since(version, 0, out);
+    }
     const std::vector<uint8_t> &dynamicBytes() const { return m_tail.dynamicBytes; }
     // Nonzero while the static inputs and bytes are those of one kept prefix:
-    // equal generations mean equal contents.
+    // equal generations mean equal contents (with fixed places the inputs'
+    // only; the bytes have staticContent()).
     uint64_t staticGeneration() const { return m_current ? m_current->generation : 0; }
     // Changes whenever the prefix's surfaces do (a layout, or patched
     // temporal fields); 0 without a prefix.
@@ -922,11 +994,19 @@ namespace remix::trace {
         std::memcpy(out.tailSurfaces.data() + i * sceneSurfaceBytes, &m_tail.surfaces[i], sceneSurfaceBytes);
       if (m_current) {
         const auto &p = *m_current;
-        out.prefix = m_current;
-        out.prefixInstances = {p.instanceBytes.data(), 1, p.instanceBytes.size(), p.instanceBytes.size()};
-        out.prefixMaterials = {p.materialBytes.data(), 1, p.materialBytes.size(), p.materialBytes.size()};
-        out.prefixSurfaces = {reinterpret_cast<const uint8_t *>(p.surfaces.data()), p.surfaces.size(),
-                              sizeof(TraceSurface), sceneSurfaceBytes};
+        if (p.fixed) {
+          // Changed in place from frame to frame: nothing here points into it.
+          out.prefix.reset();
+          out.prefixInstances = out.prefixMaterials = out.prefixSurfaces = {};
+          out.prefixCount = p.instances;
+          out.prefixContent = p.sceneContent;
+        } else {
+          out.prefix = m_current;
+          out.prefixInstances = {p.instanceBytes.data(), 1, p.instanceBytes.size(), p.instanceBytes.size()};
+          out.prefixMaterials = {p.materialBytes.data(), 1, p.materialBytes.size(), p.materialBytes.size()};
+          out.prefixSurfaces = {reinterpret_cast<const uint8_t *>(p.surfaces.data()), p.surfaces.size(),
+                                sizeof(TraceSurface), sceneSurfaceBytes};
+        }
       } else {
         out.prefix.reset();
         out.prefixInstances = out.prefixMaterials = out.prefixSurfaces = {};
@@ -939,12 +1019,19 @@ namespace remix::trace {
       }
     }
     const Statistics &statistics() const { return m_statistics; }
+    // Displaced surfaces in a prefix with fixed places, and those with shell data.
+    std::pair<uint32_t, uint32_t> prefixShells() const {
+      return m_current ? std::pair{m_current->shellSurfaces, m_current->shellReady} : std::pair<uint32_t, uint32_t>{};
+    }
     // remixapi_InstanceInfoWoundCutEXT: the frame's wound records (first
     // table index, count; woundFields) and the vertices they evaluate.
     std::pair<size_t, size_t> woundRecords() const { return m_records; }
     size_t woundVertices() const { return m_woundVertices; }
 
   private:
+    size_t prefixPrimaries() const {
+      return !m_current ? 0 : m_current->fixed ? m_current->primaryOrder.size() : m_current->primary.size();
+    }
     struct FactorCache {
       uint32_t decoded = 0;
       bool valid = false;
@@ -969,6 +1056,9 @@ namespace remix::trace {
       uint64_t contentDigest = 0;
       uint64_t reuse = 0;                                  // its part of the signature of pbrLocalReuse
       bool reused = false;                                 // reuse is worked out, and part of m_unitsReuse
+      // With fixed places: it is in the prefix, with these parts of its sums.
+      bool placed = false;
+      uint64_t staticHash = 0, sceneHash = 0;
       std::shared_ptr<const scene::StaticUnitState> state; // recorded for its history
       // Temporal fields are the steady ones: the committed frame traced this
       // very state, so they change only with the unit or the history.
@@ -1045,21 +1135,44 @@ namespace remix::trace {
     // The material's slot fields at its first use in a frame: descriptors are
     // numbered from base + requests.size(), fingerprints appended to bytes.
     // maps deduplicates PBR maps; prefixMaps holds the prefix's.
-    static MaterialSlots assign(const std::shared_ptr<scene::Material> &source,
-                                std::vector<DescriptorRequest> &requests, std::vector<uint8_t> &bytes,
-                                std::map<MapKey, uint32_t> &maps, size_t base, size_t limit, Env &env,
-                                const std::map<MapKey, uint32_t> *prefixMaps = nullptr) {
+    struct SlotWriter {
+      std::vector<DescriptorRequest> &requests;
+      std::vector<uint8_t> &bytes;
+      std::map<MapKey, uint32_t> &maps;
+      size_t base = 0, limit = 0;
+      const std::map<MapKey, uint32_t> *prefixMaps = nullptr;
+      std::vector<uint32_t> *free = nullptr;  // slots to take, from the end, before the list grows
+      std::vector<uint32_t> *taken = nullptr; // the slots only this material uses
+      std::vector<MapKey> *shared = nullptr;  // its maps, each once
+    };
+    static MaterialSlots assign(const std::shared_ptr<scene::Material> &source, const SlotWriter &out, Env &env) {
+      auto &bytes = out.bytes;
       const auto &material = *source;
       auto append = [&](const void *data, size_t size) {
         const auto *p = static_cast<const uint8_t *>(data);
         bytes.insert(bytes.end(), p, p + size);
       };
-      auto count = [&] { return base + requests.size(); };
+      auto place = [&](DescriptorRequest request) {
+        if (out.free && !out.free->empty()) {
+          const uint32_t index = out.free->back();
+          out.free->pop_back();
+          out.requests[index] = std::move(request);
+          return index;
+        }
+        const size_t index = out.base + out.requests.size();
+        if (index >= out.limit)
+          env.tooManyObjects();
+        out.requests.push_back(std::move(request));
+        return uint32_t(index);
+      };
+      auto own = [&](DescriptorRequest request) {
+        const uint32_t index = place(std::move(request));
+        if (out.taken)
+          out.taken->push_back(index);
+        return index;
+      };
       TraceSurface value;
-      if (count() >= limit)
-        env.tooManyObjects();
-      value.textureState[0] = uint32_t(count());
-      requests.push_back({source, nullptr, DescriptorRequest::Albedo});
+      value.textureState[0] = own({source, nullptr, DescriptorRequest::Albedo});
       const auto fingerprint = material.texture->fingerprint();
       append(&fingerprint, sizeof(fingerprint));
       const uint8_t sampler[] = {material.filter, material.wrapU, material.wrapV};
@@ -1114,16 +1227,18 @@ namespace remix::trace {
             (i == 7 && !value.relief[1] && !value.relief[2]) || (i >= 8 && i < 19 && !material.openPbr.enabled))
           continue;
         const MapKey key{map.get(), material.filter, material.wrapU, material.wrapV};
-        if (prefixMaps)
-          if (const auto found = prefixMaps->find(key); found != prefixMaps->end()) {
+        if (out.prefixMaps)
+          if (const auto found = out.prefixMaps->find(key); found != out.prefixMaps->end()) {
             *slotsOut[i] = found->second + 1;
             continue;
           }
-        auto [index, added] = maps.emplace(key, uint32_t(count()));
+        auto index = out.maps.find(key);
+        const bool added = index == out.maps.end();
+        if (added)
+          index = out.maps.emplace(key, place({source, textures[i], DescriptorRequest::Map})).first;
+        if (out.shared && std::find(out.shared->begin(), out.shared->end(), key) == out.shared->end())
+          out.shared->push_back(key);
         if (added) {
-          if (count() >= limit)
-            env.tooManyObjects();
-          requests.push_back({source, textures[i], DescriptorRequest::Map});
           const auto mapFingerprint = map->fingerprint();
           append(&mapFingerprint, sizeof(mapFingerprint));
         }
@@ -1143,10 +1258,7 @@ namespace remix::trace {
       // A gradient map's or portal rim's textures, each through its own
       // sampler (a sampler material's albedo descriptor), in the film's fields.
       auto sampled = [&](const std::shared_ptr<scene::Material> &sampler) {
-        if (count() >= limit)
-          env.tooManyObjects();
-        const auto index = uint32_t(count());
-        requests.push_back({sampler, nullptr, DescriptorRequest::Albedo});
+        const uint32_t index = own({sampler, nullptr, DescriptorRequest::Albedo});
         const auto samplerFingerprint = sampler->texture->fingerprint();
         append(&samplerFingerprint, sizeof(samplerFingerprint));
         return index;
@@ -1190,10 +1302,7 @@ namespace remix::trace {
       if (material.emissionTexture &&
           (material.selfIllumination || material.emission[0] > 0 || material.emission[1] > 0 ||
            material.emission[2] > 0)) {
-        if (count() >= limit)
-          env.tooManyObjects();
-        value.textureState[2] = uint32_t(count()) + 1;
-        requests.push_back({source, nullptr, DescriptorRequest::Emission});
+        value.textureState[2] = own({source, nullptr, DescriptorRequest::Emission}) + 1;
         const auto emissionFingerprint = material.emissionTexture->fingerprint();
         append(&emissionFingerprint, sizeof(emissionFingerprint));
       }
@@ -1531,6 +1640,8 @@ namespace remix::trace {
       }
       if (unit.reused)
         m_unitsReuse -= unit.reuse;
+      if (unit.placed && m_current && m_current->fixed && !m_torn)
+        detach(slot);
       unit = {};
     }
 
@@ -1603,6 +1714,8 @@ namespace remix::trace {
       }
       if (in.pbrReuse)
         addReuse(slot);
+      if (in.fixedPlaces && unit.traced)
+        unit.staticHash = scene::fastHash(unit.staticBytes.data(), unit.staticBytes.size());
       unit.state = state;
       m_statics->record(source.id, source.index, in.serial, std::move(state));
       if (unit.traced)
@@ -1635,9 +1748,16 @@ namespace remix::trace {
         return;
       auto &unit = m_units[slot];
       const auto address = unit.view->geometry->accel->address;
+      const bool placed = unit.placed && m_current && m_current->fixed && !m_torn;
+      bool shells = false;
       if (unit.input.geometry != address) {
         unit.input.geometry = address;
-        m_layoutDirty = true;
+        if (placed) {
+          // The address alone; the static TLAS is built again for it.
+          m_current->inputs[indexOf(slot)].geometry = address;
+          m_current->generation = ++m_generation;
+        } else
+          m_layoutDirty = true;
       }
       const auto &source = units[slot];
       for (size_t i = 0; i < unit.surfaces.size() && i < unit.source.size(); ++i) {
@@ -1645,9 +1765,16 @@ namespace remix::trace {
         const uint32_t relief = value.relief[0];
         const uint64_t shell = value.shell;
         shellFields(*unit.view, source.surfaces[unit.source[i]].draw.surfaceIndex, value);
-        if (value.relief[0] != relief || value.shell != shell)
-          m_layoutDirty = true;
+        shells |= value.relief[0] != relief || value.shell != shell;
       }
+      if (shells && placed) {
+        const auto &place = m_current->places[indexOf(slot)];
+        countShells(*m_current, place, -1);
+        writePlace(*m_current, place);
+        logWrite(place);
+        countShells(*m_current, place, 1);
+      } else if (shells)
+        m_layoutDirty = true;
     }
 
     // Temporal fields of units whose history may differ from what their
@@ -1661,7 +1788,8 @@ namespace remix::trace {
       const bool all = !steady || !m_temporalSteady;
       m_temporalSteady = steady;
       const auto &units = statics.units();
-      const bool patch = m_current && !m_layoutDirty;
+      const bool fixed = m_current && m_current->fixed;
+      const bool patch = m_current && (fixed ? !m_torn : !m_layoutDirty);
       bool patched = false;
       // Every unit after an event; otherwise only those still pending.
       std::vector<uint32_t> visit;
@@ -1681,9 +1809,11 @@ namespace remix::trace {
         if (!unit.built || !unit.traced || unit.generation != units[slot].generation || (unit.temporalFinal && !all))
           continue;
         const auto &source = units[slot];
-        TraceSurface *kept = patch && slot < m_current->first.size() && m_current->first[slot] != ~0u
-                                 ? m_current->surfaces.data() + m_current->first[slot]
-                                 : nullptr;
+        // (With fixed places, not one that was made again: patch() writes it.)
+        TraceSurface *kept =
+            patch && slot < m_current->first.size() && m_current->first[slot] != ~0u && (!fixed || unit.placed)
+                ? m_current->surfaces.data() + m_current->first[slot]
+                : nullptr;
         for (size_t i = 0; i < unit.surfaces.size(); ++i) {
           auto &value = unit.surfaces[i];
           temporal(in, source.surfaces[unit.source[i]].draw, source.id, value);
@@ -1691,6 +1821,8 @@ namespace remix::trace {
               (kept[i].previousVertices != value.previousVertices || kept[i].previousModel != value.previousModel)) {
             kept[i].previousVertices = value.previousVertices;
             kept[i].previousModel = value.previousModel;
+            if (fixed)
+              m_surfaceLog.add(m_prefixVersion + 1, m_current->first[slot] + uint32_t(i), 1);
             patched = true;
           }
         }
@@ -1700,22 +1832,21 @@ namespace remix::trace {
         if (!unit.temporalFinal)
           m_temporalPending.push_back(slot);
       }
-      m_prefixVersion += patched;
+      m_prefixPatched |= patched;
+    }
+
+    // A prefix that no signature holds, for a new layout.
+    std::shared_ptr<Prefix> sparePrefix() {
+      for (auto &candidate : m_pool)
+        if (candidate.use_count() == 1)
+          return candidate;
+      return m_pool.emplace_back(std::make_shared<Prefix>());
     }
 
     // Lays the static prefix out from the units' tables, in trace order.
     void layout(Env &env, const Inputs &in) {
       auto &statics = *m_statics;
-      std::shared_ptr<Prefix> next;
-      for (auto &candidate : m_pool)
-        if (candidate.use_count() == 1) {
-          next = candidate;
-          break;
-        }
-      if (!next) {
-        next = std::make_shared<Prefix>();
-        m_pool.push_back(next);
-      }
+      auto next = sparePrefix();
       auto &p = *next;
       p.generation = ++m_generation;
       p.surfaces.clear();
@@ -1730,6 +1861,10 @@ namespace remix::trace {
       p.first.assign(m_units.size(), ~0u);
       p.flags = {};
       p.geometryDigest = seed;
+      p.staticContent = 0;
+      p.fixed = false;
+      p.places.clear();
+      p.primaryOrder.clear();
       // Serial: offsets, and material slots numbered by first use.
       m_placements.clear();
       m_placementSlots.clear();
@@ -1745,7 +1880,9 @@ namespace remix::trace {
         for (const auto &material : unit.materials) {
           auto [entry, first] = p.materials.try_emplace(material.get());
           if (first)
-            entry->second = assign(material, p.requests, p.materialBytes, p.maps, 0, in.textureLimit, env);
+            entry->second = assign(
+                material, {.requests = p.requests, .bytes = p.materialBytes, .maps = p.maps, .limit = in.textureLimit},
+                env);
           m_placementSlots.push_back(&entry->second);
         }
         p.first[slot] = uint32_t(surfaces);
@@ -1753,6 +1890,7 @@ namespace remix::trace {
         primary += unit.primary.size();
         bytes += unit.staticBytes.size();
         p.flags |= unit.flags;
+        p.staticContent += unit.staticHash;
         if (in.digest)
           p.geometryDigest = scene::hashBytes(&unit.contentDigest, sizeof(unit.contentDigest), p.geometryDigest);
       }
@@ -1774,31 +1912,7 @@ namespace remix::trace {
           const auto *slots = m_placementSlots.data() + placement.materials;
           TraceSurface *out = p.surfaces.data() + placement.surface;
           for (size_t s = 0; s < unit.surfaces.size(); ++s) {
-            auto value = unit.surfaces[s];
-            const auto &entry = *slots[unit.material[s]];
-            value.textureState[0] = entry.albedo;
-            value.textureState[2] = entry.emissive;
-            value.gradient[0] = entry.burn;
-            std::copy_n(entry.pbr, 4, value.pbr);
-            std::copy_n(entry.decode, 4, value.material);
-            std::copy_n(entry.maps, 4, value.pbrTextures);
-            std::copy_n(entry.emission, 4, value.emission);
-            std::copy_n(entry.film, 4, value.film);
-            std::copy_n(entry.filmMaps, 4, value.filmMaps);
-            std::copy_n(entry.subsurface, 4, value.subsurface);
-            std::copy_n(entry.subsurfaceColor, 4, value.subsurfaceColor);
-            std::copy_n(entry.subsurfaceThin, 4, value.subsurfaceThin);
-            std::copy_n(entry.subsurfaceMaps, 4, value.subsurfaceMaps);
-            std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
-            std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
-            std::copy_n(entry.layers, 20, value.layers);
-            const uint32_t shellBit = value.relief[0] & 1u << 17;
-            std::copy_n(entry.relief, 4, value.relief);
-            if (shellBit && (value.relief[0] & 0xffffu))
-              value.relief[0] |= shellBit;
-            else
-              value.shell = 0;
-            out[s] = value;
+            out[s] = withSlots(unit.surfaces[s], *slots[unit.material[s]]);
           }
           for (size_t d = 0; d < unit.primary.size(); ++d) {
             auto draw = unit.primary[d];
@@ -1812,9 +1926,610 @@ namespace remix::trace {
           std::memcpy(p.instanceBytes.data() + i * sceneInstanceBytes, unit.scene, sceneInstanceBytes);
         }
       });
+      p.used = surfaces;
+      m_statistics.prefixWrites += surfaces;
+      m_statistics.assignedMaterials += p.materials.size();
+      for (const auto &placement : m_placements)
+        m_units[placement.slot].placed = false;
+      m_torn = false;
+      m_gone.clear();
+      m_releasing.clear();
       m_current = std::move(next);
-      ++m_prefixVersion;
+      m_prefixPatched = true;
       ++m_statistics.relayouts;
+    }
+
+    // A unit's surface with its material's texture slots.
+    static TraceSurface withSlots(TraceSurface value, const MaterialSlots &entry) {
+      value.textureState[0] = entry.albedo;
+      value.textureState[2] = entry.emissive;
+      value.gradient[0] = entry.burn;
+      std::copy_n(entry.pbr, 4, value.pbr);
+      std::copy_n(entry.decode, 4, value.material);
+      std::copy_n(entry.maps, 4, value.pbrTextures);
+      std::copy_n(entry.emission, 4, value.emission);
+      std::copy_n(entry.film, 4, value.film);
+      std::copy_n(entry.filmMaps, 4, value.filmMaps);
+      std::copy_n(entry.subsurface, 4, value.subsurface);
+      std::copy_n(entry.subsurfaceColor, 4, value.subsurfaceColor);
+      std::copy_n(entry.subsurfaceThin, 4, value.subsurfaceThin);
+      std::copy_n(entry.subsurfaceMaps, 4, value.subsurfaceMaps);
+      std::copy_n(entry.pbrScaleBias, 4, value.pbrScaleBias);
+      std::copy_n(entry.pbrSurface, 4, value.pbrSurface);
+      std::copy_n(entry.layers, 20, value.layers);
+      const uint32_t shellBit = value.relief[0] & 1u << 17;
+      std::copy_n(entry.relief, 4, value.relief);
+      if (shellBit && (value.relief[0] & 0xffffu))
+        value.relief[0] |= shellBit;
+      else
+        value.shell = 0;
+      return value;
+    }
+
+    // ---- A prefix with fixed places (Inputs::fixedPlaces) ----
+
+    // The prefix's record of a unit that is in it, found by its place.
+    uint32_t indexOf(uint32_t slot) const {
+      const auto &places = m_current->places;
+      const auto found = std::lower_bound(places.begin(), places.end(), m_current->first[slot],
+                                          [](const Place &place, uint32_t first) { return place.surface < first; });
+      return uint32_t(found - places.begin());
+    }
+    static void countFlags(Prefix &p, const Flags &flags, int by) {
+      const auto set = std::bit_cast<std::array<uint8_t, flagCount>>(flags);
+      for (size_t i = 0; i < flagCount; ++i)
+        p.flagUses[i] += set[i] ? uint32_t(by) : 0;
+    }
+    static void takeFlags(Prefix &p) {
+      std::array<uint8_t, flagCount> set{};
+      for (size_t i = 0; i < flagCount; ++i)
+        set[i] = p.flagUses[i] != 0;
+      p.flags = std::bit_cast<Flags>(set);
+    }
+    static void countShells(Prefix &p, const Place &place, int by) {
+      for (uint32_t i = place.surface; i < place.end(); ++i)
+        if (p.surfaces[i].relief[0] & 1u << 17) {
+          p.shellSurfaces += uint32_t(by);
+          p.shellReady += p.surfaces[i].shell ? uint32_t(by) : 0;
+        }
+    }
+    // A unit's part of the scene's signature: what signature() takes of it
+    // from a prefix without fixed places, with its materials' contents in
+    // place of their texture slots.
+    static uint64_t sceneHash(const Prefix &p, const Unit &unit) {
+      uint64_t hash = scene::hashBytes(unit.scene, sizeof(unit.scene), seed);
+      for (size_t s = 0; s < unit.surfaces.size(); ++s)
+        hash = scene::hashBytes(&unit.surfaces[s], sceneSurfaceBytes, hash);
+      for (const auto &material : unit.materials) {
+        const uint64_t content = p.uses.find(material.get())->second.content;
+        hash = scene::hashBytes(&content, sizeof(content), hash);
+      }
+      return hash;
+    }
+    // A unit's surfaces and primary draws at its place.
+    void writePlace(Prefix &p, const Place &place) const {
+      const auto &unit = m_units[place.slot];
+      TraceSurface *out = p.surfaces.data() + place.surface;
+      const MaterialSlots *entry = nullptr;
+      for (size_t s = 0; s < unit.surfaces.size(); ++s) {
+        if (!s || unit.material[s] != unit.material[s - 1])
+          entry = &p.materials.find(unit.materials[unit.material[s]].get())->second;
+        out[s] = withSlots(unit.surfaces[s], *entry);
+      }
+      for (size_t d = 0; d < unit.primary.size(); ++d) {
+        auto draw = unit.primary[d];
+        draw.surfaceIndex += place.surface;
+        p.primary[place.surface + d] = draw;
+      }
+    }
+    void logWrite(const Place &place) {
+      m_surfaceLog.add(m_prefixVersion + 1, place.surface, place.surfaces);
+      m_statistics.prefixWrites += place.surfaces;
+      m_prefixPatched = true;
+    }
+    // The order of the draws, from a record on.
+    static void orderPrimaries(Prefix &p, size_t from) {
+      uint32_t first = from ? p.places[from - 1].primaryFirst + p.places[from - 1].primaries : 0;
+      p.primaryOrder.resize(first);
+      for (size_t i = from; i < p.places.size(); ++i) {
+        auto &place = p.places[i];
+        place.primaryFirst = first;
+        first += place.primaries;
+        for (uint32_t d = 0; d < place.primaries; ++d)
+          p.primaryOrder.push_back(place.surface + d);
+      }
+    }
+
+    // One more unit uses the material: at the first, it gets its texture slots.
+    void acquire(Env &env, Prefix &p, const std::shared_ptr<scene::Material> &material, size_t limit) {
+      auto &use = p.uses[material.get()];
+      if (use.units++)
+        return;
+      m_slotBytes.clear();
+      p.materials[material.get()] = assign(material,
+                                           {.requests = p.requests,
+                                            .bytes = m_slotBytes,
+                                            .maps = p.maps,
+                                            .limit = limit,
+                                            .free = &p.freeRequests,
+                                            .taken = &use.slots,
+                                            .shared = &use.maps},
+                                           env);
+      for (const uint32_t slot : use.slots)
+        m_requestLog.add(m_prefixVersion + 1, slot, 1);
+      for (const auto &key : use.maps)
+        if (!p.mapUses[key]++)
+          m_requestLog.add(m_prefixVersion + 1, p.maps.find(key)->second, 1);
+      use.content = materialContent(env, material);
+      ++m_statistics.assignedMaterials;
+    }
+    // Its bytes in the scene's signature as if it were a frame's only one:
+    // the same whatever slots it has.
+    uint64_t materialContent(Env &env, const std::shared_ptr<scene::Material> &material) const {
+      std::vector<DescriptorRequest> requests;
+      std::vector<uint8_t> bytes;
+      std::map<MapKey, uint32_t> maps;
+      assign(material, {.requests = requests, .bytes = bytes, .maps = maps, .limit = SIZE_MAX}, env);
+      return scene::hashBytes(bytes.data(), bytes.size(), seed);
+    }
+    // One less: after the last, its slots are free.
+    void release(Prefix &p, const std::shared_ptr<scene::Material> &material) {
+      const auto found = p.uses.find(material.get());
+      if (--found->second.units)
+        return;
+      const auto drop = [&](uint32_t slot) {
+        p.requests[slot] = {};
+        p.freeRequests.push_back(slot);
+        m_requestLog.add(m_prefixVersion + 1, slot, 1);
+      };
+      for (const uint32_t slot : found->second.slots)
+        drop(slot);
+      for (const auto &key : found->second.maps)
+        if (const auto uses = p.mapUses.find(key); !--uses->second) {
+          const auto map = p.maps.find(key);
+          drop(map->second);
+          p.maps.erase(map);
+          p.mapUses.erase(uses);
+        }
+      p.uses.erase(found);
+      p.materials.erase(material.get());
+    }
+
+    // Takes a unit out of the prefix's sums; patch() takes it out of the rest.
+    void detach(uint32_t slot) {
+      auto &p = *m_current;
+      auto &unit = m_units[slot];
+      const uint32_t index = indexOf(slot);
+      countShells(p, p.places[index], -1);
+      countFlags(p, unit.flags, -1);
+      p.used -= unit.surfaces.size();
+      p.staticContent -= unit.staticHash;
+      p.sceneContent -= unit.sceneHash;
+      m_releasing.insert(m_releasing.end(), unit.materials.begin(), unit.materials.end());
+      m_gone.push_back(index);
+      unit.placed = false;
+    }
+
+    // Puts this frame's changes into the prefix: units gone (m_gone), and
+    // `changed`, the ones built (in trace order). False when all must be laid
+    // out again: no room, or too much of it.
+    bool patch(Env &env, const Inputs &in, const std::vector<uint32_t> &changed) {
+      auto &p = *m_current;
+      constexpr uint32_t none = Place::none;
+      p.first.resize(m_units.size(), none);
+      std::sort(m_gone.begin(), m_gone.end());
+      const auto before = [](uint64_t id, uint32_t sub, uint64_t otherId, uint32_t otherSub) {
+        return id != otherId ? id < otherId : sub < otherSub;
+      };
+      // Clear what is gone. One built again keeps its record, and its place
+      // unless it has grown.
+      std::vector<Range> cleared;
+      for (const uint32_t index : m_gone) {
+        const auto &place = p.places[index];
+        cleared.push_back({place.surface, place.surfaces});
+        p.first[place.slot] = none;
+      }
+      std::vector<uint32_t> written, unplaced;          // records
+      std::vector<std::pair<uint32_t, uint32_t>> added; // the record before which, unit slot
+      std::vector<uint8_t> stays(m_gone.size(), 0);
+      size_t lowest = p.places.size(); // the first record whose draws or place in the list differ
+      bool inputs = false;
+      size_t gone = 0;
+      for (const uint32_t slot : changed) {
+        auto &unit = m_units[slot];
+        if (!unit.built || !unit.traced)
+          continue;
+        const auto &key = unit.input;
+        while (gone < m_gone.size() && before(p.inputs[m_gone[gone]].id, p.inputs[m_gone[gone]].sub, key.id, key.sub))
+          ++gone;
+        if (gone < m_gone.size() && p.inputs[m_gone[gone]].id == key.id && p.inputs[m_gone[gone]].sub == key.sub) {
+          const uint32_t index = m_gone[gone];
+          auto &place = p.places[index];
+          stays[gone++] = 1;
+          if (place.primaries != unit.primary.size())
+            lowest = std::min<size_t>(lowest, index);
+          const bool fits = unit.surfaces.size() <= place.surfaces;
+          place = {slot, fits ? place.surface : none, uint32_t(unit.surfaces.size()), place.primaryFirst,
+                   uint32_t(unit.primary.size())};
+          written.push_back(index);
+          if (!fits)
+            unplaced.push_back(index);
+          continue;
+        }
+        const auto next = std::lower_bound(
+            p.inputs.begin(), p.inputs.end(), key,
+            [&](const InstanceInput &a, const InstanceInput &b) { return before(a.id, a.sub, b.id, b.sub); });
+        added.push_back({uint32_t(next - p.inputs.begin()), slot});
+      }
+      const bool lists = !added.empty() || std::find(stays.begin(), stays.end(), 0) != stays.end();
+      if (lists) {
+        // The records from the first difference on, in one pass.
+        size_t from = added.empty() ? p.places.size() : added[0].first;
+        for (size_t i = 0; i < m_gone.size(); ++i)
+          if (!stays[i]) {
+            from = std::min<size_t>(from, m_gone[i]);
+            break;
+          }
+        m_splicePlaces.assign(p.places.begin() + from, p.places.end());
+        m_spliceInputs.assign(p.inputs.begin() + from, p.inputs.end());
+        p.places.resize(from);
+        p.inputs.resize(from);
+        std::vector<uint32_t> again; // `written` ones, in their new places
+        size_t write = std::lower_bound(written.begin(), written.end(), uint32_t(from)) - written.begin();
+        again.assign(written.begin(), written.begin() + write);
+        unplaced.erase(std::lower_bound(unplaced.begin(), unplaced.end(), uint32_t(from)), unplaced.end());
+        size_t next = 0, left = 0;
+        for (size_t i = 0; i <= m_splicePlaces.size(); ++i) {
+          const auto index = uint32_t(from + i);
+          for (; next < added.size() && added[next].first == index; ++next) {
+            const auto &unit = m_units[added[next].second];
+            const auto at = uint32_t(p.places.size());
+            again.push_back(at);
+            unplaced.push_back(at);
+            p.places.push_back(
+                {added[next].second, none, uint32_t(unit.surfaces.size()), 0, uint32_t(unit.primary.size())});
+            p.inputs.push_back(unit.input);
+          }
+          if (i == m_splicePlaces.size())
+            break;
+          while (left < m_gone.size() && m_gone[left] < index)
+            ++left;
+          if (left < m_gone.size() && m_gone[left] == index && !stays[left])
+            continue;
+          const auto at = uint32_t(p.places.size());
+          if (write < written.size() && written[write] == index) {
+            again.push_back(at);
+            if (m_splicePlaces[i].surface == none)
+              unplaced.push_back(at);
+            ++write;
+          }
+          p.places.push_back(m_splicePlaces[i]);
+          p.inputs.push_back(m_spliceInputs[i]);
+        }
+        m_statistics.shiftedInstances += p.places.size() - from;
+        written = std::move(again);
+        lowest = std::min(lowest, from);
+        inputs = true;
+      }
+      size_t size = p.surfaces.size(), used = p.used;
+      for (const uint32_t index : written)
+        used += p.places[index].surfaces;
+      std::vector<places::Moved> moved;
+      if (!places::fit(p.places, unplaced, size, moved) || size > 2 * used + 1024 || size > 0xffffffu)
+        return false;
+      // The new ones' materials first: what the old ones shared with them stays.
+      for (const uint32_t index : written)
+        for (const auto &material : m_units[p.places[index].slot].materials)
+          acquire(env, p, material, SIZE_MAX);
+      for (const auto &material : m_releasing)
+        release(p, material);
+      m_releasing.clear();
+      if (p.requests.size() > in.textureLimit || p.freeRequests.size() > p.requests.size() / 3 + 256)
+        return false;
+      // (A frame slot's copy may have moving surfaces there.)
+      m_surfaceLog.add(m_prefixVersion + 1, uint32_t(p.surfaces.size()), uint32_t(size - p.surfaces.size()));
+      p.surfaces.resize(size);
+      p.primary.resize(size);
+      std::vector<uint32_t> writes = written;
+      for (const auto &move : moved) {
+        lowest = std::min<size_t>(lowest, move.index);
+        writes.push_back(move.index);
+        const auto &place = p.places[move.index];
+        if (move.before == none)
+          continue;
+        m_statistics.movedSurfaces += place.surfaces;
+        // (One built again too: its old range, longer or as long, is there already.)
+        if (!std::binary_search(written.begin(), written.end(), move.index))
+          cleared.push_back({move.before, place.surfaces});
+      }
+      for (const Range range : cleared) {
+        std::fill_n(p.surfaces.begin() + range.first, range.count, TraceSurface{});
+        std::fill_n(p.primary.begin() + range.first, range.count, PrimaryDraw{});
+        m_surfaceLog.add(m_prefixVersion + 1, range.first, range.count);
+      }
+      std::sort(writes.begin(), writes.end());
+      writes.erase(std::unique(writes.begin(), writes.end()), writes.end());
+      constexpr size_t placesPerTask = 64;
+      const auto write = [&](size_t task) {
+        const size_t last = std::min(writes.size(), (task + 1) * placesPerTask);
+        for (size_t i = task * placesPerTask; i < last; ++i)
+          writePlace(p, p.places[writes[i]]);
+      };
+      const size_t tasks = (writes.size() + placesPerTask - 1) / placesPerTask;
+      if (tasks > 1)
+        in.workers.run(tasks, write);
+      else if (tasks)
+        write(0);
+      for (const uint32_t index : writes) {
+        const auto &place = p.places[index];
+        p.first[place.slot] = place.surface;
+        auto input = m_units[place.slot].input;
+        input.customIndex = place.surface;
+        inputs |= !(p.inputs[index] == input);
+        p.inputs[index] = input;
+        logWrite(place);
+      }
+      for (const uint32_t index : written) {
+        const auto &place = p.places[index];
+        auto &unit = m_units[place.slot];
+        unit.sceneHash = sceneHash(p, unit);
+        unit.placed = true;
+        p.sceneContent += unit.sceneHash;
+        p.staticContent += unit.staticHash;
+        countFlags(p, unit.flags, 1);
+        countShells(p, place, 1);
+      }
+      if (lowest < p.places.size())
+        orderPrimaries(p, lowest);
+      else if (lists)
+        p.primaryOrder.resize(p.places.empty() ? 0 : p.places.back().primaryFirst + p.places.back().primaries);
+      p.used = used;
+      p.instances = p.places.size();
+      takeFlags(p);
+      if (inputs)
+        p.generation = ++m_generation;
+      m_gone.clear();
+      m_prefixPatched = true;
+      return true;
+    }
+
+    // Lays all of it out, with room between the units so that few move for the
+    // next new one.
+    void layoutFixed(Env &env, const Inputs &in) {
+      auto next = sparePrefix();
+      auto &p = *next;
+      p = {};
+      p.fixed = true;
+      p.generation = ++m_generation;
+      p.first.assign(m_units.size(), Place::none);
+      const uint64_t materialStart = ticks();
+      for (const uint32_t slot : m_statics->order()) {
+        const auto &unit = m_units[slot];
+        if (!unit.traced)
+          continue;
+        for (const auto &material : unit.materials)
+          acquire(env, p, material, in.textureLimit);
+        p.places.push_back({slot, Place::none, uint32_t(unit.surfaces.size()), 0, uint32_t(unit.primary.size())});
+        p.used += unit.surfaces.size();
+        countFlags(p, unit.flags, 1);
+      }
+      if (in.materialTicks)
+        *in.materialTicks += ticks() - materialStart;
+      size_t size = places::layOut(p.places, true);
+      if (size > 0xffffffu)
+        size = places::layOut(p.places, false);
+      if (!p.places.empty() && p.places.back().surface > 0xffffffu)
+        env.tooManyObjects();
+      p.surfaces.resize(size);
+      p.primary.resize(size);
+      p.inputs.resize(p.places.size());
+      constexpr size_t unitsPerTask = 256;
+      in.workers.run((p.places.size() + unitsPerTask - 1) / unitsPerTask, [&](size_t task) {
+        const size_t last = std::min(p.places.size(), (task + 1) * unitsPerTask);
+        for (size_t i = task * unitsPerTask; i < last; ++i) {
+          const auto &place = p.places[i];
+          auto &unit = m_units[place.slot];
+          writePlace(p, place);
+          p.first[place.slot] = place.surface;
+          p.inputs[i] = unit.input;
+          p.inputs[i].customIndex = place.surface;
+          unit.staticHash = scene::fastHash(unit.staticBytes.data(), unit.staticBytes.size());
+          unit.sceneHash = sceneHash(p, unit);
+        }
+      });
+      for (const auto &place : p.places) {
+        auto &unit = m_units[place.slot];
+        unit.placed = true;
+        p.staticContent += unit.staticHash;
+        p.sceneContent += unit.sceneHash;
+        countShells(p, place, 1);
+      }
+      orderPrimaries(p, 0);
+      takeFlags(p);
+      p.instances = p.places.size();
+      m_statistics.prefixWrites += p.used;
+      m_current = std::move(next);
+      m_torn = false;
+      m_gone.clear();
+      m_releasing.clear();
+      m_prefixPatched = true;
+      m_surfaceLog.restart(m_prefixVersion + 1);
+      m_requestLog.restart(m_prefixVersion + 1);
+      ++m_statistics.relayouts;
+    }
+
+    // validate() for it: each unit's records written from scratch, with the
+    // slots its materials keep; the slots against what assign() asks for; and
+    // the sums and counts, and that nothing is left in what is free.
+    std::string validateFixed(Env &env, const Inputs &in) const {
+      const auto &p = *m_current;
+      auto at = [](const char *what, size_t index) {
+        char text[96];
+        std::snprintf(text, sizeof(text), "%s %zu differs", what, index);
+        return std::string(text);
+      };
+      std::vector<Span> spans;
+      std::vector<uint32_t> order;
+      for (const uint32_t slot : m_statics->order())
+        if (!m_statics->units()[slot].singular) {
+          order.push_back(slot);
+          spans.push_back(unitSpan(slot));
+        }
+      std::vector<const View *> views;
+      if (!env.findViews(spans, views))
+        return "a static unit's view needs work";
+      if (order.size() != p.places.size() || p.inputs.size() != order.size() || p.instances != order.size())
+        return "instance count differs";
+      if (p.primary.size() != p.surfaces.size())
+        return "primary draw table differs";
+      Prefix sums;
+      std::unordered_map<const scene::Material *, uint32_t> users;
+      const TraceSurface empty{};
+      FactorCache factor;
+      size_t end = 0, draws = 0;
+      const auto freeFrom = [&](size_t first, size_t last) {
+        for (; first < last; ++first)
+          if (std::memcmp(&p.surfaces[first], &empty, sizeof(empty)))
+            return false;
+        return true;
+      };
+      for (size_t i = 0; i < order.size(); ++i) {
+        const auto &place = p.places[i];
+        const auto &unit = m_units[order[i]];
+        if (place.slot != order[i] || p.first[order[i]] != place.surface || !unit.placed || place.surface < end ||
+            place.end() > p.surfaces.size() || indexOf(order[i]) != i)
+          return at("place", i);
+        if (!freeFrom(end, place.surface))
+          return at("free surface before instance", i);
+        end = place.end();
+        std::vector<const MaterialSlots *> slots;
+        std::vector<const scene::Material *> distinct;
+        for (const auto &surface : spans[i]) {
+          const auto *material = surface.draw.material.get();
+          const auto found = p.materials.find(material);
+          if (found == p.materials.end())
+            return at("material of instance", i);
+          slots.push_back(&found->second);
+          if (std::find(distinct.begin(), distinct.end(), material) == distinct.end()) {
+            distinct.push_back(material);
+            ++users[material];
+          }
+        }
+        std::vector<TraceSurface> surfaces(groupCount(spans[i], *views[i]));
+        std::vector<PrimaryDraw> primary(spans[i].size());
+        std::vector<uint8_t> staticBytes(staticInstanceBytes + staticSurfaceBytes * spans[i].size());
+        uint8_t scene[sceneInstanceBytes];
+        InstanceInput input;
+        fill(in, spans[i], *views[i], spans[i][0].draw.instanceId, slots.data(), surfaces.data(), place.surface,
+             primary.data(), input, staticBytes.data(), nullptr, scene, factor);
+        if (surfaces.size() != place.surfaces || primary.size() != place.primaries)
+          return at("size of instance", i);
+        for (size_t s = 0; s < surfaces.size(); ++s) {
+          surfaces[s].textureState[3] = 0; // as updateTemporal() leaves it
+          if (std::memcmp(&surfaces[s], &p.surfaces[place.surface + s], sizeof(TraceSurface)))
+            return at("surface", place.surface + s);
+        }
+        for (size_t d = 0; d < primary.size(); ++d, ++draws) {
+          if (place.primaryFirst + d != draws || draws >= p.primaryOrder.size() ||
+              p.primaryOrder[draws] != place.surface + d)
+            return at("order of primary draw", draws);
+          const auto &a = primary[d], &b = p.primary[place.surface + d];
+          if (a.model != b.model || a.surfaceIndex != b.surfaceIndex || a.count != b.count || a.blended != b.blended ||
+              a.viewModel != b.viewModel || a.reflectionOnly != b.reflectionOnly || a.backdrop != b.backdrop ||
+              a.bounded != b.bounded || a.solid != b.solid || !std::equal(a.low, a.low + 3, b.low) ||
+              !std::equal(a.high, a.high + 3, b.high))
+            return at("primary draw", draws);
+        }
+        if (!(input == p.inputs[i]))
+          return at("TLAS input", i);
+        if (unit.staticHash != scene::fastHash(staticBytes.data(), staticBytes.size()))
+          return at("SHARC static geometry", i);
+        if (unit.sceneHash != sceneHash(p, unit) || std::memcmp(scene, unit.scene, sizeof(scene)))
+          return at("scene signature", i);
+        sums.staticContent += unit.staticHash;
+        sums.sceneContent += unit.sceneHash;
+        sums.used += surfaces.size();
+        Flags flags;
+        for (const auto &surface : spans[i])
+          flags |= surfaceFlags(surface.draw);
+        flags.shadowBlended |= blendedShadows(spans[i]);
+        countFlags(sums, flags, 1);
+      }
+      if (!freeFrom(end, p.surfaces.size()))
+        return "a free surface at the end is not empty";
+      if (draws != p.primaryOrder.size())
+        return "primary draw count differs";
+      for (size_t i = 0; i < p.surfaces.size(); ++i)
+        if (p.surfaces[i].relief[0] & 1u << 17) {
+          ++sums.shellSurfaces;
+          sums.shellReady += p.surfaces[i].shell != 0;
+        }
+      takeFlags(sums);
+      if (sums.staticContent != p.staticContent || sums.sceneContent != p.sceneContent)
+        return "content sums differ";
+      if (sums.used != p.used || sums.shellSurfaces != p.shellSurfaces || sums.shellReady != p.shellReady)
+        return "surface counts differ";
+      if (sums.flagUses != p.flagUses || !(sums.flags == p.flags))
+        return "surface flags differ";
+      // Texture slots: each has one owner (a material, the map list or the
+      // free list) and holds what that owner asks for.
+      if (users.size() != p.uses.size() || users.size() != p.materials.size())
+        return "material count differs";
+      std::vector<uint8_t> owners(p.requests.size(), 0);
+      std::map<MapKey, uint32_t> mapUses;
+      for (const auto &[material, use] : p.uses) {
+        if (users[material] != use.units)
+          return "a material's user count differs";
+        if (use.slots.empty() || use.slots[0] >= p.requests.size())
+          return "a material without a texture slot";
+        const auto source = p.requests[use.slots[0]].material;
+        if (source.get() != material)
+          return "a material's texture slot is another's";
+        // Asked for again with its own slots free and the shared maps known.
+        auto requests = p.requests;
+        auto maps = p.maps;
+        std::vector<uint8_t> bytes;
+        std::vector<uint32_t> free(use.slots.rbegin(), use.slots.rend()), taken;
+        std::vector<MapKey> shared;
+        const auto entry = assign(source,
+                                  {.requests = requests,
+                                   .bytes = bytes,
+                                   .maps = maps,
+                                   .limit = SIZE_MAX,
+                                   .free = &free,
+                                   .taken = &taken,
+                                   .shared = &shared},
+                                  env);
+        if (taken != use.slots || shared != use.maps || maps != p.maps || requests != p.requests ||
+            use.content != materialContent(env, source))
+          return "texture descriptors differ";
+        const auto &kept = p.materials.find(material)->second;
+        const TraceSurface a = withSlots({}, entry), b = withSlots({}, kept);
+        if (std::memcmp(&a, &b, sizeof(a)))
+          return "a material's fields differ";
+        for (const uint32_t slot : use.slots)
+          ++owners[slot];
+        for (const auto &key : use.maps)
+          ++mapUses[key];
+      }
+      if (mapUses != p.mapUses || p.maps.size() != mapUses.size())
+        return "map user counts differ";
+      for (const auto &[key, slot] : p.maps) {
+        const auto &request = p.requests[slot];
+        ++owners[slot];
+        if (request.kind != DescriptorRequest::Map || !request.material ||
+            key != MapKey{request.texture->get(), request.material->filter, request.material->wrapU,
+                          request.material->wrapV})
+          return "a map's texture slot differs";
+      }
+      for (const uint32_t slot : p.freeRequests) {
+        ++owners[slot];
+        if (p.requests[slot].material)
+          return "a free texture slot is not empty";
+      }
+      if (std::any_of(owners.begin(), owners.end(), [](uint8_t count) { return count != 1; }))
+        return "a texture slot without one owner";
+      return {};
     }
 
     // pbrLocalReuse's signature is a sum over the instances (their hashes hold
@@ -1868,11 +2583,19 @@ namespace remix::trace {
       t.requests.clear();
       m_tailMaterials.clear();
       m_tailMaps.clear();
+      m_tailStaticContent = 0;
       m_flags = p ? p->flags : Flags{};
       m_geometryDigest = p ? p->geometryDigest : seed;
       const size_t count = prepared.instances.size();
       m_tailInstances = count;
-      const size_t base = p ? p->requests.size() : 0;
+      // (Free slots of the prefix must not cost the frame its last ones.)
+      const bool packable = p && p->fixed && !p->freeRequests.empty();
+      const SlotWriter writer{.requests = t.requests,
+                              .bytes = t.materialBytes,
+                              .maps = m_tailMaps,
+                              .base = p ? p->requests.size() : 0,
+                              .limit = packable ? SIZE_MAX : in.textureLimit,
+                              .prefixMaps = p ? &p->maps : nullptr};
       // Serial, draw order: material slots, numbered by first use.
       size_t preparedSurfaces = 0;
       for (size_t index = 0; index < count; ++index)
@@ -1895,8 +2618,7 @@ namespace remix::trace {
           if (!entry) {
             auto [slots, firstUse] = m_tailMaterials.try_emplace(surface.material.get());
             if (firstUse)
-              slots->second = assign(surface.material, t.requests, t.materialBytes, m_tailMaps, base, in.textureLimit,
-                                     env, p ? &p->maps : nullptr);
+              slots->second = assign(surface.material, writer, env);
             entry = &slots->second;
           }
           m_surfaceSlots[slot++] = entry;
@@ -1907,8 +2629,7 @@ namespace remix::trace {
         if (const auto &wound = instance[0].draw.wound) {
           auto [slots, firstUse] = m_tailMaterials.try_emplace(wound->sampler.get());
           if (firstUse)
-            slots->second = assign(wound->sampler, t.requests, t.materialBytes, m_tailMaps, base, in.textureLimit, env,
-                                   p ? &p->maps : nullptr);
+            slots->second = assign(wound->sampler, writer, env);
           m_woundSlots[index] = slots->second.albedo;
           const auto *bytes = reinterpret_cast<const uint8_t *>(wound->ellipsoids);
           t.materialBytes.insert(t.materialBytes.end(), bytes, bytes + sizeof(wound->ellipsoids));
@@ -1924,6 +2645,11 @@ namespace remix::trace {
       }
       if (in.materialTicks)
         *in.materialTicks += ticks() - materialStart;
+      if (packable && writer.base + t.requests.size() > in.textureLimit) {
+        layoutFixed(env, in);
+        m_prefixVersion += std::exchange(m_prefixPatched, false);
+        return buildTail(env, in);
+      }
       // Serial, draw order: every instance's ranges.
       const size_t surfaceBase = p ? p->surfaces.size() : 0, primaryBase = p ? p->primary.size() : 0;
       m_layouts.resize(count);
@@ -1968,6 +2694,7 @@ namespace remix::trace {
       t.staticBytes.resize(staticBytes);
       t.dynamicBytes.resize(dynamicBytes);
       t.instanceBytes.resize(sceneInstanceBytes * count);
+      m_tailStaticHashes.assign(in.fixedPlaces ? inputCount[0] : 0, 0);
       // Parallel: each instance fills its own ranges. History and previous
       // vertices are only read here; staging follows.
       constexpr size_t instancesPerTask = 256;
@@ -1987,8 +2714,13 @@ namespace remix::trace {
                t.instanceBytes.data() + sceneInstanceBytes * index, factor,
                t.surfaces.data() + (recordBase + layout.record - surfaceBase), recordBase + layout.record,
                m_woundSlots[index], layout.woundVertex);
+          if (in.fixedPlaces && draw.classification == 0)
+            m_tailStaticHashes[layout.input] = scene::fastHash(
+                t.staticBytes.data() + layout.staticOffset, staticInstanceBytes + staticSurfaceBytes * instance.size());
         }
       });
+      for (const uint64_t hash : m_tailStaticHashes)
+        m_tailStaticContent += hash;
       // Serial: previous-vertex and history staging. Consumes the prepared
       // draws: each surface moves into the temporal history.
       const uint64_t stageStart = ticks();
@@ -2032,6 +2764,20 @@ namespace remix::trace {
     std::vector<Placement> m_placements;
     std::vector<const MaterialSlots *> m_placementSlots;
     uint64_t m_generation = 0, m_prefixVersion = 0;
+    bool m_prefixPatched = false; // since m_prefixVersion
+    // With fixed places: the units taken out of the prefix since patch() (their
+    // indices in its records) and their materials. Unsettled: the static part of
+    // a frame has begun and not ended; found so by the next frame (an exception
+    // left it halfway), the prefix is torn and laid out again.
+    std::vector<uint32_t> m_gone;
+    std::vector<std::shared_ptr<scene::Material>> m_releasing;
+    bool m_torn = false, m_unsettled = false;
+    ChangeLog m_surfaceLog, m_requestLog;
+    std::vector<uint8_t> m_slotBytes; // scratch
+    std::vector<Place> m_splicePlaces;
+    std::vector<InstanceInput> m_spliceInputs;
+    std::vector<uint64_t> m_tailStaticHashes;
+    uint64_t m_tailStaticContent = 0;
     uint64_t m_unitsReuse = 0; // the units' parts of the reuse signature
     bool m_reuseKnown = false; // every unit's is in it
     bool m_layoutDirty = true, m_rescan = true, m_temporalSteady = false;

@@ -1128,7 +1128,7 @@ namespace remix {
       return;
     }
     // Displaced surfaces on static geometry (relief bit 17) and those with
-    // shell data: the kept prefix counted once per version, the rest each frame.
+    // shell data: the kept prefix's are known, the rest are counted each frame.
     auto count = [](const std::vector<trace::detail::TraceSurface> &surfaces, uint32_t &eligible, uint32_t &ready) {
       for (const auto &surface : surfaces)
         if (surface.relief[0] & 1u << 17) {
@@ -1138,7 +1138,10 @@ namespace remix {
     };
     const auto *prefix = tables.prefix();
     const uint64_t version = prefix ? tables.prefixVersion() : 0;
-    if (version != shellCountedVersion || !version) {
+    if (prefix && prefix->fixed) {
+      std::tie(shellPrefixSurfaces, shellPrefixReady) = tables.prefixShells();
+      shellCountedVersion = 0;
+    } else if (version != shellCountedVersion || !version) {
       shellPrefixSurfaces = shellPrefixReady = 0;
       if (prefix)
         count(prefix->surfaces, shellPrefixSurfaces, shellPrefixReady);
