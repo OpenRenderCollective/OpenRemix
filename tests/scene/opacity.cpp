@@ -218,4 +218,20 @@ int main() {
         }
     }
   cache.prune();
+  // A large scene's surfaces are looked at in parts: what is gone leaves within
+  // a round of them, what lives stays.
+  {
+    OpacityCache large(4);
+    std::vector<Draw> draws(3000, draw);
+    for (auto &d : draws) {
+      d.surface = std::make_shared<Surface>(*draw.surface);
+      large.partition(d, {1, 1, 0, 0});
+    }
+    require(large.surfaceCount() == 3000, "Every surface is cached");
+    const auto alive = draws.front();
+    draws.resize(1000);
+    for (uint32_t turn = 0; turn < OpacityCache::pruneTurns; ++turn)
+      large.prune();
+    require(large.surfaceCount() == 1000 && large.find(alive, {1, 1, 0, 0}), "Those gone left, the others stay");
+  }
 }

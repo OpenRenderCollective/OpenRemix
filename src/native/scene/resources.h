@@ -80,9 +80,10 @@ namespace remix {
     // merged copy of the old object is remade when next drawn.
     void updateModMaterial(uint64_t hash, remixapi_MaterialHandle handle) {
       auto it = m_materials.find(uint64_t(reinterpret_cast<uintptr_t>(handle)));
-      if (it != m_materials.end() && m_modMaterials.contains(hash)) {
-        m_modMaterials[hash] = it->second;
-        ++m_modGeneration;
+      if (auto mod = m_modMaterials.find(hash); it != m_materials.end() && mod != m_modMaterials.end()) {
+        // Of the scene instances only those that draw it resolve again.
+        disturbUsers(mod->second.get());
+        mod->second = it->second;
       }
     }
     void replaceModMaterials(const std::map<uint64_t, remixapi_MaterialHandle> &handles) {
@@ -116,7 +117,7 @@ namespace remix {
       auto it = m_materials.find(uint64_t(reinterpret_cast<uintptr_t>(handle)));
       if (it != m_materials.end() && it->second->sourceHash != hash) {
         it->second->sourceHash = hash;
-        ++m_modGeneration;
+        disturbUsers(it->second.get());
       }
     }
     void destroyMaterial(remixapi_MaterialHandle handle);
@@ -219,7 +220,15 @@ namespace remix {
     void updateRetained(uint64_t handle, const remixapi_InstanceInfo &info);
     void updateRetained(const remixapi_SceneInstanceChangeEXT *changes, uint32_t count);
     void destroyRetained(const uint64_t *handles, uint32_t count);
+    // Draws them all. What it costs follows what changed: an entry in the
+    // persistent static set that nothing touched is not looked at, nor is one
+    // that draws nothing (scene/retained.cpp).
     void drawRetained(const float *sceneOrigin);
+    // The next replay looks at every entry.
+    void wakeRetained();
+    // "rtx.native.scene.persistentStaticValidation": every replay is compared
+    // with a walk of the whole table (RetainedStatistics::mismatches).
+    void setRetainedValidation(bool enabled) { m_retainedValidation = enabled; }
     void setBakeScene(const remixapi_BakeSceneInfoEXT *info);
     void setReflectionVolumes(const remixapi_ReflectionVolumesInfoEXT *info);
     scene::ReflectionBinding materialReflection(uint64_t material) const {
@@ -622,7 +631,45 @@ namespace remix {
     // the mesh's own materials (no override, or a dead handle).
     std::shared_ptr<scene::Material> overrideMaterial(const scene::InstanceDescription &description) const;
     void resolveRetained(scene::RetainedInstance &entry, bool strict);
-    bool retainedStale(const scene::RetainedInstance &entry) const;
+    // The object no longer is what its handle resolves to: scene instances
+    // made from it resolve again.
+    template <class T> void retire(T &object) {
+      object.retired = true;
+      if (object.retained)
+        disturbUsers(&object);
+    }
+    void disturbUsers(const void *object);
+    void addUser(const void *object, const scene::RetainedInstance &entry);
+    std::unordered_map<const void *, scene::RetainedUsers> m_users;
+    uint64_t m_resolutions = 0;
+    // Mod materials buildDraws put in the place of others, for a scene instance.
+    std::vector<std::shared_ptr<scene::Material>> m_modSources;
+    // A replay: what it looks at, and what it added.
+    struct RetainedReplay {
+      bool persistent = false, rebase = false, modsChanged = false, resourcesChanged = false;
+      float origin[3] = {};
+      const scene::VisibilityPartition *partition = nullptr;
+      int32_t eyeCluster = -1;
+      scene::RetainedStatistics stats;
+    };
+    bool refreshRetained(scene::RetainedInstance &entry, RetainedReplay &replay);
+    bool replayRetained(scene::RetainedInstance &entry, bool unseen, RetainedReplay &replay);
+    // Entry is looked at by the next replay; it no longer counts as resting.
+    void wake(scene::RetainedInstance &entry);
+    void settle(scene::RetainedInstance &entry);
+    void unsettle(scene::RetainedInstance &entry);
+    void validateReplay(const scene::IdSet &hostIds, size_t hostDraws, const RetainedReplay &replay);
+    // Whether a draw of this frame has the caller's identity.
+    bool identityTaken(uint64_t id) const {
+      return m_frameIds.count(id) || (m_retainedReplayed && m_settledIds.contains(id));
+    }
+    scene::RestingRetained m_resting;
+    std::unordered_map<uint64_t, uint64_t> m_settledIds; // caller identity -> its settled entry's handle
+    std::vector<uint64_t> m_awake;
+    std::vector<uint32_t> m_visit;
+    bool m_allAwake = true; // m_awake is not kept: the next replay looks at all
+    bool m_retainedValidation = false;
+    uint64_t m_wholeWalks = 0, m_replayValidations = 0, m_replayMismatches = 0;
     void setRetainedWatch(scene::RetainedInstance &entry, bool watch);
     void placeRetained(scene::RetainedInstance &entry);
     void classifyRetained(scene::RetainedInstance &entry, uint32_t classification);
@@ -638,11 +685,9 @@ namespace remix {
     uint64_t m_resourceGeneration = 0, m_modGeneration = 0;
     uint64_t m_retainedResourceGeneration = 0, m_retainedModGeneration = 0;
     uint32_t m_retainedWatch = 0;
-    // Bumped whenever a mesh or material is marked retired: an entry verified
-    // not stale at the current value cannot be stale.
-    uint64_t m_retireGeneration = 0;
-    // Persistent static set. m_staticPlacement: where each member drawn this
-    // frame would sit in m_draws (position, table slot), for expandStatic.
+    // Persistent static set. For expandStatic, where the members would sit
+    // among this frame's draws: m_replayed, what of m_draws the replay added,
+    // and in m_looseDraws each entry that did (its first draw, its order).
     void joinStatic(scene::RetainedInstance &entry);
     void leaveStatic(scene::RetainedInstance &entry);
     void logStatic(scene::RetainedInstance &entry);
@@ -654,12 +699,15 @@ namespace remix {
     }
     bool m_staticEnabled = false, m_staticDrawn = false;
     bool m_retainedCull = false;
+    bool m_retainedReplayed = false; // drawRetained ran for the frame being submitted
     std::vector<int32_t> m_clusterScratch;
     bool retainedUnseen(scene::RetainedInstance &entry, const scene::VisibilityPartition &partition, int32_t eye);
     uint64_t m_staticEpoch = 1;
     size_t m_staticDraws = 0, m_staticEmissive = 0;
-    std::vector<std::pair<size_t, uint32_t>> m_staticPlacement;
+    std::pair<size_t, size_t> m_replayed{};
+    std::vector<std::pair<size_t, uint32_t>> m_looseDraws;
     std::vector<uint64_t> m_staticChanges;
+    std::vector<uint64_t> m_reordered; // members whose order changed since taken
     // A published frame's replica of the static set (publishFrame): whether it
     // holds the members of m_staticEpoch, and the handles in m_staticChanges.
     void replicate(const scene::RetainedInstance &entry);
