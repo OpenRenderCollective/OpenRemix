@@ -129,6 +129,7 @@ namespace remix::scene {
     void prune(std::pair<uint64_t, uint32_t> key, std::vector<std::shared_ptr<const void>> *retired);
 
     std::vector<StaticUnit> m_units;
+    std::vector<StaticUnit> m_left; // removed ones, whose memory is still to be freed
     std::vector<uint32_t> m_free, m_freeing, m_order, m_rebuilt, m_emitting;
     std::vector<Removed> m_removed;
     // Beside m_order: the units' keys. And what sort() has to put right in

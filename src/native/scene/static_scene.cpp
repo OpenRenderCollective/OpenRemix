@@ -56,6 +56,7 @@ namespace remix::scene {
     ++m_statistics.removedUnits;
     m_dropped.push_back(m_removed.back());
     m_glows[slot] = 0;
+    m_left.push_back(std::move(unit)); // sync() frees it, a part a frame
     unit = {};
     m_freeing.push_back(slot);
     m_orderDirty = true;
@@ -172,6 +173,9 @@ namespace remix::scene {
     if (!resources.staticDrawn())
       return false;
     const auto start = std::chrono::steady_clock::now();
+    // What was removed before: thousands of small pieces of memory, freed over
+    // some frames.
+    m_left.erase(m_left.end() - std::min(m_left.size(), std::max<size_t>(512, m_left.size() / 16)), m_left.end());
     resources.takeStaticChanges(m_changes);
     m_statistics.changes += m_changes.size();
     if (resources.staticEpoch() != m_epoch) {
@@ -327,6 +331,7 @@ namespace remix::scene {
 
   void StaticScene::clear() {
     m_units.clear();
+    m_left.clear();
     m_free.clear();
     m_freeing.clear();
     m_order.clear();

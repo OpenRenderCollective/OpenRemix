@@ -1655,6 +1655,7 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
   kept.digest = rebuilt.digest = false;
   kept.textureLimit = textureLimit;
   kept.sweepPace = 60;
+  uint64_t tailKept = 0, tailAnew = 0;
   uint64_t layouts = 0, opening = 0, closing = 0, moved = 0, changes = 0, written = 0, unitFrames = 0, thrown = 0;
   for (int frame = 0; frame < frames; ++frame) {
     // Quiet, a few, or a crowd.
@@ -1758,6 +1759,10 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
       const auto way = kept.tables.prefix()->sweep.way;
       opening += way == trace::places::Sweep::Way::open;
       closing += way == trace::places::Sweep::Way::close;
+      if (s.dynamicSurfaces && !s.tailMaterials)
+        ++tailKept; // every material of the moving ones where it was
+      else
+        tailAnew += s.dynamicSurfaces != 0;
       layouts += s.relayouts;
       moved += s.movedSurfaces;
       written += s.prefixWrites;
@@ -1774,6 +1779,9 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
               seed, (unsigned long long)unitFrames, (unsigned long long)changes, (unsigned long long)written,
               (unsigned long long)moved, (unsigned long long)layouts, (unsigned long long)opening,
               (unsigned long long)closing);
+  std::printf("  moving ones: materials all as in the last frame in %llu frames, some anew in %llu\n",
+              (unsigned long long)tailKept, (unsigned long long)tailAnew);
+  require(tailKept && tailAnew, "Random coverage of the moving ones' materials");
   require(opening && closing && unitFrames > uint64_t(frames) * 8 / 10 && moved && thrown && layouts * 6 < unitFrames,
           "Random coverage");
 }
