@@ -92,6 +92,7 @@ namespace remix {
     e.staticEligible = e.staticEmissive = false;
     e.records.clear();
     e.resolved.clear();
+    e.streamHolds.clear();
     e.mesh.reset();
     e.surfaceCount = 0;
     e.watch = false;
@@ -132,6 +133,11 @@ namespace remix {
     resolved.erase(std::unique(resolved.begin(), resolved.end()), resolved.end());
     e.records = std::move(records);
     e.resolved = std::move(resolved);
+    for (const auto &draw : e.records)
+      if (draw.material && draw.material->streamUse)
+        if (auto hold = draw.material->streamUse->hold();
+            std::find(e.streamHolds.begin(), e.streamHolds.end(), hold) == e.streamHolds.end())
+          e.streamHolds.push_back(std::move(hold));
     e.mesh = mesh->second;
     e.mesh->retained = true;
     for (const auto &material : e.resolved)

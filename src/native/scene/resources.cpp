@@ -99,6 +99,13 @@ namespace remix {
   }
 
   void NativeResources::finishFrame() {
+    // Materials made from others hold their whole textures: they go some time
+    // after the last of what they were made from.
+    if (++m_framesFinished % 128 == 0) {
+      std::erase_if(m_modMerged, [](const auto &e) { return e.second.mod.expired() || e.second.original.expired(); });
+      std::erase_if(m_overrideMerged, [](const auto &e) { return e.second.base.expired(); });
+      std::erase_if(m_instanceColored, [](const auto &e) { return e.second.base.expired(); });
+    }
     m_draws.clear();
     m_staticDrawn = false;
     m_staticDraws = m_staticEmissive = 0;

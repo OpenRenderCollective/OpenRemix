@@ -804,9 +804,10 @@ namespace remix {
         }
         draw.material = applyUserMaterialOverride(draw.material);
         draw.material = instanceColored(draw.material, d.emissiveColor, d.transmittanceColor);
-        // A scene instance replays these records without coming back here.
+        // (A scene instance replays these records without coming back here:
+        // resolveRetained holds the use.)
         if (draw.material && draw.material->streamUse)
-          *draw.material->streamUse = std::max<uint8_t>(*draw.material->streamUse, resolved ? 2 : 1);
+          draw.material->streamUse->drawn = true;
         if (surface->bonesPerVertex) {
           if (!d.bones || d.bones->empty()) {
             throw invalid;

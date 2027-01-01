@@ -57,7 +57,7 @@ namespace remix::usd {
       std::string id;
       remixapi_MaterialHandle handle = nullptr;
       std::vector<std::string> paths;
-      std::shared_ptr<uint8_t> use = std::make_shared<uint8_t>(0);
+      std::shared_ptr<scene::StreamUse> use = std::make_shared<scene::StreamUse>();
       uint64_t lastUse = 0;
       bool full = false, queued = false;
     };

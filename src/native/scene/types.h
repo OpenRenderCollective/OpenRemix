@@ -306,13 +306,27 @@ namespace remix {
       constexpr uint32_t color = 1, roughness = 2, metallic = 4, normal = 8, emission = 16, transmission = 32,
                          film = 64, alpha = 128, sampling = 256, subsurface = 512, displacement = 1024, layers = 2048, all = ~0u;
     }
+    // Whether anything shows a mod material whose textures stream
+    // (usd/submission.h). Guarded by the API mutex.
+    struct StreamUse {
+      bool drawn = false; // by a draw since the mod loader last looked; it clears this
+      // Scene instances replay their draws without resolving them again, so
+      // each holds one of these for as long as it has such draws.
+      std::shared_ptr<void> hold() {
+        auto held = holders.lock();
+        if (!held)
+          holders = held = std::make_shared<char>();
+        return held;
+      }
+      bool held() const { return !holders.expired(); }
+
+    private:
+      std::weak_ptr<void> holders;
+    };
     struct Material {
       uint64_t sourceHash = 0;
       std::vector<uint64_t> replacementKeys;
-      // A mod material whose textures stream (usd/submission.h): a draw that
-      // resolves to it sets 1, or 2 when a scene instance keeps it. The mod
-      // loader reads and clears it. Guarded by the API mutex.
-      std::shared_ptr<uint8_t> streamUse;
+      std::shared_ptr<StreamUse> streamUse; // null: its textures do not stream
       std::shared_ptr<Texture> texture;
       std::shared_ptr<Texture> emissionTexture;
       std::shared_ptr<Texture> roughnessTexture, metallicTexture, normalTexture;

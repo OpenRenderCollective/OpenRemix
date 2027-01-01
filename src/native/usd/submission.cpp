@@ -458,11 +458,10 @@ namespace remix::usd {
     // What was drawn since the last frame.
     for (size_t i = 0; i < streamed_.size(); ++i) {
       auto &stream = streamed_[i];
-      if (!*stream.use)
+      if (!stream.use->drawn && !stream.use->held())
         continue;
       stream.lastUse = frame_;
-      if (*stream.use == 1)
-        *stream.use = 0;
+      stream.use->drawn = false;
       if (!stream.full && !stream.queued) {
         stream.queued = true;
         if (stream.paths.empty()) {
@@ -524,13 +523,13 @@ namespace remix::usd {
     }
     // RTX Remix's budget: only when video memory is short, the materials not
     // drawn for a while go back to their low levels; their files stay as long as
-    // another material holds them. Scene instances keep theirs.
+    // another material holds them. Those of scene instances count as drawn.
     if (pressure) {
       const uint64_t idle = 300;
       std::vector<size_t> candidates;
       for (size_t i = 0; i < streamed_.size(); ++i) {
         const auto &stream = streamed_[i];
-        if (stream.full && !stream.paths.empty() && *stream.use != 2 && frame_ - stream.lastUse > idle)
+        if (stream.full && !stream.paths.empty() && frame_ - stream.lastUse > idle)
           candidates.push_back(i);
       }
       std::sort(candidates.begin(), candidates.end(),
