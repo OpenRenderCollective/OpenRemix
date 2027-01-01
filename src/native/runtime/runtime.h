@@ -110,6 +110,7 @@ namespace remix {
     const PresentedScreenshot &screenshot() const { return m_screenshot; }
     int configureSharedFrame(remixapi_EditorSharedFrame &frame);
     bool modsDisabled() const { return m_disableMods; }
+    bool replacementAssets() const { return m_profiles.current().replacementAssets; }
     bool isHeadless() const { return m_headless; }
     // Diagnostics' text input test field (ui/diagnostics.cpp), as on Metal.
     char *uiInput() { return m_input; }

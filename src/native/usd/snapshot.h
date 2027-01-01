@@ -35,6 +35,7 @@ namespace remix::usd {
   struct Progress {
     std::atomic<LoadStage> stage{LoadStage::Waiting};
     std::atomic<uint32_t> done{0}, total{0}; // of the stage
+    std::atomic<uint32_t> mods{0};           // that this load reads
     void enter(LoadStage next, uint32_t count) {
       done = 0;
       total = count;

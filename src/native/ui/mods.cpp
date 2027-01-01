@@ -102,9 +102,7 @@ namespace remix::ui {
       ImGui::TextWrapped("Mod loading is disabled for this session.");
       return;
     }
-    bool enabled = status.enabled;
-    if (ui::checkbox("Enable mods", &enabled))
-      usd::setModsEnabled(enabled);
+    ui::Checkbox("Enable mods", &settings.replacementAssets);
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Apply replacements. Mods stay loaded while off, so turning them back on is instant.");
     ImGui::SameLine();

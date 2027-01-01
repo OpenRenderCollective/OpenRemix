@@ -120,6 +120,10 @@ namespace remix::config {
     // them, updated only where they change, instead of rebuilding their
     // frame tables every frame. Output-identical.
     bool persistentStatic = true;
+    // RTX Remix's rtx.enableReplacementAssets: what the mods replace and add
+    // (meshes, materials, textures, lights) draws. Off, the game's own does, and
+    // the mods stay loaded (usd::setModsEnabled).
+    bool replacementAssets = true;
     // The raster backend leaves out scene instances the camera's cluster of
     // the host's visibility partition cannot see
     // (NativeResources::setRetainedVisibilityCull).
