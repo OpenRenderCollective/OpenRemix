@@ -135,14 +135,14 @@ namespace remix {
     const uint32_t x = (extent.width + 7) / 8, y = (extent.height + 7) / 8;
     {
       gpu::GpuScope scope(command, "ReSTIR DI: initial and temporal resampling", extent);
-      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, restir.initial);
+      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, selectStagePipeline(restir.initial));
       vkCmdDispatch(command, x, y, 1);
     }
     barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     {
       gpu::GpuScope scope(command, "ReSTIR DI: spatial resampling and shading", extent);
-      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, restir.spatial);
+      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, selectStagePipeline(restir.spatial));
       vkCmdDispatch(command, x, y, 1);
     }
   }

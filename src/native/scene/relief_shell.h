@@ -16,20 +16,20 @@
 //                         or a boundary (kNeighbour*)
 //   [4 + 3T, 4 + 3T + 2V) per vertex: word 0 the welded shell direction (object space, on the side of the
 //                         triangles' cross(p1 - p0, p2 - p0) normals) as 16+16-bit signed octahedral snorm; word 1 the
-//                         fold guard's depth limits (a half float against the direction in bits 0-15, a shortened one
-//                         along it in bits 20-31) and kVertexFlag* (bits 16-19)
-//   [4 + 3T + 2V, 4 + 3T + 3V) per vertex: its welded id (the smallest vertex index at its position)
+//                         fold guard's depth limits, never above a closed body's cap (a half float against the
+//                         direction in bits 0-15, a shortened one along it in bits 20-31) and kVertexFlag* (bits 16-19)
+//   [4 + 3T + 2V, 4 + 3T + 3V) per vertex: how far along the mesh its nearest boundary edge lies (a float, object
+//                         units; 0 on one, infinite without one), where the relief fades out (Remix Plus keeps the
+//                         welded id here, which nothing reads)
 
 #include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <limits>
 #include <memory>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -38,7 +38,7 @@ namespace remix::scene::shell {
   // The layout (the shaders mirror it in relief_shell.glsl).
   constexpr uint32_t kHeaderDwords = 4;
   constexpr uint32_t kHeaderFlags = 2;
-  constexpr uint32_t kVersion = 3;
+  constexpr uint32_t kVersion = 4; // (Remix Plus: 3, without the border distances)
   constexpr uint32_t kWeldModeShift = 8;
   constexpr uint32_t kWeldGrid = 1;
   constexpr uint32_t kFlagHasBoundary = 1u << 16;
@@ -61,6 +61,11 @@ namespace remix::scene::shell {
   constexpr uint32_t kVertexOutwardLimitShift = 20u;
   constexpr uint32_t kVertexOutwardLimitMask = 0xFFFu;
   constexpr float kFoldMargin = 0.75f;
+  // A closed body (a stone) keeps relief of at most this share of its size, 3 x volume / area (a ball's radius), in the
+  // fold guard's limits; a part of the mesh counts as closed while its triangles' area vectors sum to at most
+  // kBodyOpen of its area (0: closed, or a tube; a ball without its lowest quarter 0.25; flat ground 1).
+  constexpr float kBodyDepth = 0.1f;
+  constexpr float kBodyOpen = 0.25f;
   constexpr uint32_t kVertexSlotDwords = 10;
   constexpr uint32_t kEdgeSlotDwords = 5;
 
@@ -120,6 +125,10 @@ namespace remix::scene::shell {
       return data[kHeaderDwords + 3 * size_t(triangles) + 2 * size_t(v) + w];
     }
 
+    float borderDistance(uint32_t v) const {
+      return asFloat(data[kHeaderDwords + 3 * size_t(triangles) + 2 * size_t(vertices) + v]);
+    }
+
     uint32_t boundaryEdges() const {
       uint32_t count = 0;
       for (uint32_t t = 0; t < triangles; ++t) {
@@ -134,7 +143,10 @@ namespace remix::scene::shell {
   // The shell data of a mesh. weldCell: positions weld when they round to the same point of a grid of that spacing
   // (object units); 0 welds equal positions only.
   // The vertex words carry the fold limits as the GPU writes them (half floats); depthLimits keeps them as floats.
-  Result build(const Mesh &mesh, float weldCell = 0.0f);
+  // cancel: once it is true the build ends early, without data.
+  // bodyDepth: the closed bodies' cap (0: the fold limits alone, for the tests).
+  Result build(const Mesh &mesh, float weldCell = 0.0f, const std::atomic<bool> *cancel = nullptr,
+               float bodyDepth = kBodyDepth);
 
   // The welded direction of vertex word 0 (octahedral snorm16x2).
   Float3 decodeDirection(uint32_t packed);
@@ -147,7 +159,7 @@ namespace remix::scene::shell {
   // a valid box or with epsilon 0: exact positions weld).
   float weldCell(const Mesh &mesh, float epsilon);
 
-  // The data's size: header, neighbour words, vertex words and welded ids.
+  // The data's size: header, neighbour words, vertex words and border distances.
   inline size_t bytesFor(uint32_t triangles, uint32_t vertices) {
     return (size_t(kHeaderDwords) + 3 * size_t(triangles) + 3 * size_t(vertices)) * sizeof(uint32_t);
   }
@@ -175,10 +187,10 @@ namespace remix::scene::shell {
   Key keyOf(const Mesh &mesh, float weldEpsilon);
 
   // The built shell data by content (Remix Plus's SccrShellManager cache, without its GPU parts): the backend uploads
-  // each build and keeps the buffer in Entry::payload; the geometries using it hold the entry. Builds are queued once
-  // per key and taken within a triangle budget per frame (at least one mesh). The cap counts every cached entry: to
-  // make room, entries no one else holds go first, least recently used first; a build that still does not fit waits
-  // (retryFrames) and the mesh keeps layer 1 meanwhile. Not thread safe: the frame's thread calls everything.
+  // each build (relief_shell_builds.h) and keeps the buffer in Entry::payload; the geometries using it hold the entry.
+  // The cap counts every cached entry: to make room, entries no one else holds go first, least recently used first; a
+  // mesh whose data still does not fit keeps layer 1 and tries again after retryFrames. Not thread safe: the frame's
+  // thread calls everything.
   class Cache {
   public:
     struct Entry {
@@ -188,7 +200,7 @@ namespace remix::scene::shell {
       uint64_t lastUse = 0; // frame
     };
     struct Statistics {
-      uint32_t cached = 0, pending = 0, overBudget = 0, unsupported = 0;
+      uint32_t cached = 0;
       uint64_t bytes = 0;
     };
     static constexpr uint64_t retryFrames = 60;
@@ -197,41 +209,25 @@ namespace remix::scene::shell {
     size_t maxBytes() const { return m_maxBytes; }
     // The entry of key, marked used in frame; null when not built.
     std::shared_ptr<Entry> find(const Key &key, uint64_t frame);
-    bool unsupported(const Key &key) const { return m_unsupported.count(key) != 0; }
-    bool queued(const Key &key) const { return m_pending.count(key) != 0; }
-    // Queues a build (nothing when the key is cached, queued or unsupported).
-    void queue(const Key &key);
-    // The queued keys to build in frame, in queue order: at least one, then as many as fit in trianglesPerFrame.
-    // Keys over the memory cap wait for their retry frame. The keys taken leave the queue; a key taken and then neither
-    // inserted, deferred nor rejected is forgotten (queued again when a surface asks for it).
-    std::vector<Key> take(uint64_t trianglesPerFrame, uint64_t frame);
     // Room for bytes under the cap, evicting entries only the cache holds (their payloads go to released, for the
-    // backend to free once the GPU is done with them). False when it does not fit.
-    bool reserve(size_t bytes, std::vector<std::shared_ptr<void>> &released);
+    // backend to free once the GPU is done with them; their keys to evicted). False when it does not fit.
+    bool reserve(size_t bytes, std::vector<std::shared_ptr<void>> &released, std::vector<Key> *evicted = nullptr);
+    // The most reserve() could make room for now.
+    size_t room() const;
     std::shared_ptr<Entry> insert(const Key &key, std::shared_ptr<void> payload, uint64_t address, size_t bytes,
                                   uint64_t frame);
-    // Over the cap: queued again, not taken before frame + retryFrames.
-    void defer(const Key &key, uint64_t frame);
-    // The mesh cannot be built: never queued again (until clear).
-    void reject(const Key &key) { m_unsupported.insert(key); }
     // Drops everything; the payloads go to released.
     void clear(std::vector<std::shared_ptr<void>> &released);
     Statistics statistics() const;
 
   private:
-    struct Pending {
-      uint64_t retryFrame = 0;
-      bool overBudget = false;
-    };
     size_t m_maxBytes = size_t(128) << 20, m_bytes = 0;
     std::unordered_map<Key, std::shared_ptr<Entry>, KeyHash> m_entries;
-    std::unordered_map<Key, Pending, KeyHash> m_pending;
-    std::deque<Key> m_order;
-    std::unordered_set<Key, KeyHash> m_unsupported;
   };
 
   // What the settings panel shows (published by the path tracer once per frame; zero elsewhere, as on Metal):
-  // displaced surfaces on static geometry in the frame's surface table, those with shell data, and the cache.
+  // displaced surfaces on static geometry in the frame's surface table, those with shell data, those whose data is
+  // being made or handed over, those near enough that found the cache full, meshes that cannot have any, and the cache.
   struct Status {
     std::atomic<bool> active{false};
     std::atomic<uint32_t> surfaces{0}, ready{0}, pending{0}, overBudget{0}, unsupported{0}, cached{0};

@@ -570,6 +570,10 @@ namespace remix::config {
         DISPLACEMENT(indirectShadowSteps, 0, 255);
         DISPLACEMENT(indirectShadowFootprintScale, 0, 64);
         DISPLACEMENT(enableDepthOffset, 0, 1);
+        DISPLACEMENT(shadowSoftness, 0, 45);
+        DISPLACEMENT(wallProjection, 0, 3);
+        DISPLACEMENT(distanceFadeStartPixels, 0, 1e6);
+        DISPLACEMENT(distanceFadeEndPixels, 0, 1e6);
         DISPLACEMENT(coneMap.enable, 0, 1);
         DISPLACEMENT(coneMap.quality, 0, 1);
         DISPLACEMENT(coneMap.maxResolution, 1, 16384);
@@ -583,6 +587,16 @@ namespace remix::config {
                             return true;
                           }});
         DISPLACEMENT(coneMap.cacheMaxMB, 0, 1048576);
+        DISPLACEMENT(coneMap.replacementTextures, 0, 1);
+        DISPLACEMENT(coneMap.softenSteepEdges, 0, 1);
+        DISPLACEMENT(coneMap.softenMaxAngle, 1, 89);
+        DISPLACEMENT(coneMap.softenMinHeight, 0, 1);
+        DISPLACEMENT(coneMap.softenCurve, .25, 4);
+        DISPLACEMENT(coneMap.softenCut, 0, 1);
+        DISPLACEMENT(coneMap.smoothWallFaces, 0, 1);
+        DISPLACEMENT(coneMap.smoothWallAngle, 1, 89);
+        DISPLACEMENT(coneMap.smoothWallRadius, 1, 32);
+        DISPLACEMENT(coneMap.worldUnitsPerUv, 0, 1e7);
         DISPLACEMENT(shell.enable, 0, 1);
         DISPLACEMENT(shell.maxDistance, 0, 1e9);
         DISPLACEMENT(shell.maxPrisms, 1, 255);
@@ -593,6 +607,16 @@ namespace remix::config {
         DISPLACEMENT(shell.weldEpsilon, 0, .1);
         DISPLACEMENT(shell.maxMB, 0, 65536);
         DISPLACEMENT(shell.buildTrianglesPerFrame, 1, 100000000);
+        DISPLACEMENT(shell.borderFade, 0, 15.9375);
+        DISPLACEMENT(shell.grazingMaxSteps, 0, 65535);
+        DISPLACEMENT(shell.grazingAngle, 0, 89);
+        DISPLACEMENT(shell.minDepthPixels, 0, 1e6);
+        DISPLACEMENT(shell.flatSkipMaxErrorPixels, 0, 64);
+        DISPLACEMENT(shell.flatSkipShadows, 0, 1);
+        DISPLACEMENT(shell.flatSkipShellFrame, 0, 1);
+        DISPLACEMENT(shell.distortionLimit, 0, 100);
+        DISPLACEMENT(shell.distortionKeepAngle, 0, 89);
+        DISPLACEMENT(shell.followWorldUnitDepth, 0, 1);
 #undef DISPLACEMENT
         TRACE(translucencyDenoiser, 0, 1);
         TRACE(translucencyReuse, 0, 1);

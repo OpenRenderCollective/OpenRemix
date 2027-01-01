@@ -77,9 +77,15 @@ test('Remix asset packages and GDeflate blobs', packages_test, args : [meson.cur
 relief_cones_test = executable('remix-relief-cones-test', 'relief_cones.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR cone maps against brute-force cones', relief_cones_test, timeout : 120)
+relief_edges_test = executable('remix-relief-edges-test', 'relief_edges.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('SCCR height map edits against their definition', relief_edges_test, timeout : 60)
 relief_maps_test = executable('remix-relief-maps-test', 'relief_maps.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR fields, background cones and their disk cache', relief_maps_test, timeout : 120)
 relief_shell_test = executable('remix-relief-shell-test', 'relief_shell.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR shell data: neighbours, welded directions and fold limits', relief_shell_test, timeout : 120)
+relief_shell_builds_test = executable('remix-relief-shell-builds-test', 'relief_shell_builds.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('SCCR shell data built on its own thread', relief_shell_builds_test, timeout : 240)

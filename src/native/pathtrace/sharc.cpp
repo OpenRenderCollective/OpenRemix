@@ -101,6 +101,24 @@ namespace remix {
     }
   }
 
+  namespace {
+    // Whether the stage's code reads specialization constant `id`: the shader
+    // build leaves a constant that nothing reads out of the SPIR-V.
+    bool specializes(const trace::ShaderCode &code, uint32_t id) {
+      constexpr uint32_t opFunction = 54, opDecorate = 71, decorationSpecId = 1;
+      const size_t words = code.bytes / sizeof(uint32_t);
+      for (size_t at = 5; at < words;) {
+        const uint32_t op = code.code[at] & 0xffffu, length = code.code[at] >> 16;
+        if (op == opFunction || !length || at + length > words)
+          break;
+        if (op == opDecorate && length == 4 && code.code[at + 2] == decorationSpecId && code.code[at + 3] == id)
+          return true;
+        at += length;
+      }
+      return false;
+    }
+  } // namespace
+
   void PathTracer::Gpu::createLightingPipelines(const std::vector<LightingRequest> &batch) {
     // Pipelines that already exist are kept.
     std::vector<LightingRequest> requests;
@@ -115,21 +133,15 @@ namespace remix {
     // specialized so (guidingCapable). A consumer of the separate indirect
     // pass is specialized so from the start (its inline variant is the
     // fallback).
-    const bool baseSubsurface = software || lightingOptions.subsurface;
-    const bool baseDisplacement = software || lightingOptions.displacement.on();
+    const uint32_t settingsOut = (software || lightingOptions.subsurface ? 0u : uint32_t(variantNoSubsurface)) |
+                                 reliefOff(lightingOptions.displacement);
     const VkSpecializationMapEntry baseEntries[] = {{1, 0, sizeof(VkBool32)},
                                                     {12, sizeof(VkBool32), sizeof(VkBool32)},
                                                     {9, 2 * sizeof(VkBool32), sizeof(VkBool32)},
                                                     {15, 3 * sizeof(VkBool32), sizeof(VkBool32)},
-                                                    {19, 4 * sizeof(VkBool32), sizeof(VkBool32)}};
-    std::vector<std::array<VkBool32, 5>> baseConstants;
-    for (const auto &request : requests)
-      baseConstants.push_back({VkBool32(request.supportsGuiding), VkBool32(lightingOptions.shadowEarlyOut),
-                               VkBool32(request.separateIndirect), VkBool32(baseSubsurface),
-                               VkBool32(baseDisplacement)});
-    std::vector<VkSpecializationInfo> baseSpecializations;
-    for (const auto &constants : baseConstants)
-      baseSpecializations.push_back({5, baseEntries, sizeof(constants), constants.data()});
+                                                    {19, 4 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                    {20, 5 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                    {21, 6 * sizeof(VkBool32), sizeof(VkBool32)}};
     // Embedded stages decompress on first use; decode the batch concurrently.
     std::vector<std::future<trace::ShaderCode>> decoding;
     for (const auto &request : requests)
@@ -137,6 +149,25 @@ namespace remix {
     std::vector<trace::ShaderCode> codes;
     for (auto &code : decoding)
       codes.push_back(code.get());
+    // A stage without displacement code, or without one of its parts, is the
+    // same pipeline whatever the settings: no compile of its own for them.
+    std::vector<uint32_t> reliefBits, baseOut;
+    std::vector<std::array<VkBool32, 7>> baseConstants;
+    for (size_t i = 0; i < requests.size(); ++i) {
+      const auto &request = requests[i];
+      reliefBits.push_back((specializes(codes[i], 19) ? uint32_t(variantNoDisplacement) : 0u) |
+                           (specializes(codes[i], 20) ? uint32_t(variantNoReliefSoft) : 0u) |
+                           (specializes(codes[i], 21) ? uint32_t(variantNoReliefWalls) : 0u));
+      baseOut.push_back(settingsOut & (~uint32_t(variantNoRelief) | reliefBits[i]));
+      const auto has = [&](uint32_t bit) { return VkBool32((baseOut[i] & bit) == 0); };
+      baseConstants.push_back({VkBool32(request.supportsGuiding), VkBool32(lightingOptions.shadowEarlyOut),
+                               VkBool32(request.separateIndirect), has(variantNoSubsurface), has(variantNoDisplacement),
+                               has(variantNoReliefSoft), has(variantNoReliefWalls)});
+    }
+    std::vector<VkSpecializationInfo> baseSpecializations;
+    for (const auto &constants : baseConstants)
+      baseSpecializations.push_back(
+          {uint32_t(std::size(baseEntries)), baseEntries, sizeof(constants), constants.data()});
     std::vector<VkShaderModule> modules(requests.size());
     std::vector<VkComputePipelineCreateInfo> infos(requests.size());
     std::vector<VkPipeline> pipelines(requests.size());
@@ -170,8 +201,8 @@ namespace remix {
       entry.supportsSplitPrimary = requests[i].supportsSplitPrimary;
       entry.baseEarlyOut = lightingOptions.shadowEarlyOut;
       entry.baseSeparateIndirect = requests[i].separateIndirect;
-      entry.baseNoSubsurface = !baseSubsurface;
-      entry.baseNoDisplacement = !baseDisplacement;
+      entry.baseOut = baseOut[i];
+      entry.reliefBits = reliefBits[i];
       entry.variants = requests[i].variants;
       return entry;
     };

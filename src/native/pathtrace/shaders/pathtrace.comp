@@ -116,9 +116,7 @@ layout(push_constant) uniform Features { layout(offset=28) uint bits; } features
 // (the separate indirect pass 272 -> 176 bytes; RTX 5080, 6% of a frame).
 layout(constant_id=14) const bool paintCapable=true;
 layout(constant_id=15) const bool subsurfaceCapable=true;
-// SCCR displacement is a variant as well (variantNoDisplacement: scenes
-// without a displaced material, or displacement off).
-layout(constant_id=19) const bool displacementCapable=true;
+// (SCCR displacement is a variant as well: relief.glsl displacementCapable.)
 #define enableDecals (paintCapable&&(features.bits&1u)!=0u)
 #define enableRussianRoulette ((features.bits&2u)!=0u)
 #define enablePbrReuse ((features.bits&4u)!=0u)
@@ -408,20 +406,6 @@ void primaryList(ivec2 pixel) {
   uint slot=subgroupBroadcastFirst(base)+rank;
   list.data[header+1u+slot/4u][slot%4u]=uint(pixel.x)|(uint(pixel.y)<<16);
 }
-// Angle between neighbouring pixel rays at the screen centre, scaled to output
-// pixels (visibilityProbe.z: render/output size, the upscaler's mip bias).
-// Orthographic cameras give zero: finest mip.
-float pixelAngle=-1;
-float cameraPixelAngle() {
-  if(pixelAngle<0) {
-    vec2 step=vec2(0,2./float(frame.target.y));
-    vec4 o0=frame.inverseCamera*vec4(0,0,0,1),f0=frame.inverseCamera*vec4(0,0,.99999,1);
-    vec4 o1=frame.inverseCamera*vec4(step,0,1),f1=frame.inverseCamera*vec4(step,.99999,1);
-    vec3 d0=normalize(f0.xyz/f0.w-o0.xyz/o0.w),d1=normalize(f1.xyz/f1.w-o1.xyz/o1.w);
-    pixelAngle=length(d1-d0)*frame.visibilityProbe.z;
-  }
-  return pixelAngle;
-}
 // Texture footprint of a hit (ray cones, Ray Tracing Gems ch. 20): a cone of
 // one pixel's angle meets the triangle's plane in an ellipse, stretched by
 // 1/cos along the view direction, whose axes map to UV through the
@@ -641,6 +625,8 @@ bool reliefTraced(Surface s,uint surface,uint tri,vec3 w,mat4x3 model,vec3 direc
 #ifdef PSR_PASS
   reliefShellHit=false;
 #endif
+  vec3 flatShell=vec3(0);
+  bool flatShadows=false,flipped=false;
   if(!displacementCapable||!reliefSurface(s)||
      !(reliefRay||(frame.reliefConfig.x&reliefFlagIndirectHits)!=0u))return false;
 #ifdef PSR_PASS
@@ -670,6 +656,9 @@ bool reliefTraced(Surface s,uint surface,uint tri,vec3 w,mat4x3 model,vec3 direc
         return true;
       }
     }
+    flatShell=shellFlatFrame(o,r);
+    flatShadows=shellFlatShadows(r);
+    flipped=flatShadows&&r.orientation<0;
   }
 #endif
   mat3 toWorld=transpose(inverse(mat3(model)));
@@ -677,10 +666,10 @@ bool reliefTraced(Surface s,uint surface,uint tri,vec3 w,mat4x3 model,vec3 direc
   vec2 displaced;float offset;
   if(!reliefDisplace(s,model*vec4(va.position.xyz,1),model*vec4(vb.position.xyz,1),model*vec4(vc.position.xyz,1),
                      va.uv.xy,vb.uv.xy,vc.uv.xy,normalize(toWorld*na),normalize(toWorld*nb),normalize(toWorld*nc),
-                     toWorld*(na*w.x+nb*w.y+nc*w.z),w,-direction,uv,uvGradX,uvGradY,displaced,offset))
+                     toWorld*(na*w.x+nb*w.y+nc*w.z),w,-direction,uv,uvGradX,uvGradY,flatShell,displaced,offset))
     return false;
   uv=displaced;
-  record=reliefPack(displaced,originalTriangle(s,tri/3),surface,false,false,offset);
+  record=reliefPack(displaced,originalTriangle(s,tri/3),surface,flatShadows,flipped,offset);
   return true;
 }
 void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
@@ -1453,6 +1442,11 @@ Hit rasterPrimary(ivec2 pixel, vec3 origin) {
   // drew) keeps the raster surface, without that record.
   if(hit.decal||hit.film.x<0) {
     Hit traced=cameraHit(origin,normalize(hit.p-origin));
+    // The G-buffer's normal has the wall projection (relief.glsl), which only
+    // its own pass makes.
+    if(displacementCapable&&reliefWallsCapable&&!hit.decal&&hit.relief!=uvec2(0)&&
+       (frame.reliefConfig.x&reliefFlagWalls)!=0u)
+      traced.n=hit.n;
     if(hit.decal||traced.t<1e30)return traced;
     hit.film.x=0;
   }
@@ -1544,8 +1538,10 @@ float reliefShadow(Hit hit,vec3 direction,uint flag,bool coarse) {
   vec3 light=inverse(mat3(base.tangent,base.bitangent,frameNormal))*direction;
   float l=length(light);
   if(!(l>0))return 1;
-  float visibility=reliefVisibility(s,hit.reliefUv*s.uv.xy+s.uv.zw,light/l,reliefDepthScale(base.uvToWorld),
-                                    coarse?0.:reliefFullShadow);
+  float visibility=reliefVisibility(s,hit.reliefUv*s.uv.xy+s.uv.zw,light/l,
+                                    reliefDepthScale(base.uvToWorld)*reliefFade(s,hit.p,base.uvToWorld,triangleNormal),
+                                    coarse?0.:reliefFullShadow,
+                                    reliefSoftCapable&&frame.reliefSoft.x>0?reliefCameraPixel(hit.p)/base.uvToWorld:0.);
   return isnan(visibility)?1:visibility;
 }
 float reliefShadow(Hit hit,vec3 direction) {
@@ -1627,7 +1623,7 @@ vec3 reliefDebug(Hit hit,uint view) {
     float offset;
     if(!reliefDisplace(s,p0,p1,p2,va.uv.xy,vb.uv.xy,vc.uv.xy,normalize(toWorld*na),normalize(toWorld*nb),
                        normalize(toWorld*nc),toWorld*(na*w.x+nb*w.y+nc*w.z),w,hit.wo,meshUv,vec2(0),vec2(0),
-                       found[i],offset)) {
+                       vec3(0),found[i],offset)) {
       reliefLinearReference=false;
       return vec3(0);
     }

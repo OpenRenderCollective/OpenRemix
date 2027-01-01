@@ -500,6 +500,7 @@ namespace remix {
   }
   void PathTracer::Gpu::configureFrame(const TraceOptions &options, bool perspective, bool local) {
     auto &g = *this;
+    g.reliefSettingsOff = reliefOff(options.displacement); // before the G-buffer's pipelines are made
     const bool eligible = !options.accumulate && !options.sharcDebug && g.postCapabilities.taaSupported && perspective;
     const auto backend = !eligible || options.upscaler == upscale::Mode::Off ? upscale::Backend::Native
                          : options.upscaler == upscale::Mode::Fsr31          ? upscale::Backend::Fsr31
@@ -770,8 +771,10 @@ namespace remix {
     if (split)
       make(trace::Stage::splitLocalDirect, t.splitDirect);
     if (restirPasses) {
-      requests.push_back({trace::Stage::splitRestirInitial, temporalLayout, t.restirInitial, false});
-      requests.push_back({trace::Stage::splitRestirSpatial, temporalLayout, t.restirSpatial, false});
+      requests.push_back(
+          {trace::Stage::splitRestirInitial, temporalLayout, t.restirInitial, false, true, false, false});
+      requests.push_back(
+          {trace::Stage::splitRestirSpatial, temporalLayout, t.restirSpatial, false, true, false, false});
     }
     if (reblur)
       make(trace::Stage::confidence, t.confidence);

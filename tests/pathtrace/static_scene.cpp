@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 
 using namespace remix;
@@ -1092,7 +1093,7 @@ void shellTables() {
   kept.persistent = true;
   constexpr uint64_t address = 0x5e110000;
   // Marks a mesh's views in both pipelines as Gpu::requestShells and
-  // buildShells do, and moves the kept tables on.
+  // deliverShells do, and moves the kept tables on.
   auto shells = [&](const scene::Mesh *target, std::vector<uint64_t> value) {
     for (auto *pipeline : {&kept, &rebuilt})
       for (auto &[key, view] : pipeline->env.views)
@@ -1134,6 +1135,22 @@ void shellTables() {
     require(frame < 2 || frameMarked == 2, "Shell test: both displaced surfaces of the mesh are marked");
     require(frame >= 2 || frameMarked == 0, "Shell test: marked before the geometry takes shell data");
     require(frameReady == (frame >= 5 ? 2u : 0u), "Shell test: the built address reaches the kept tables");
+    // The sweep for shell data sees each kept instance once, a part at a time.
+    if (kept.frame.staticUnits) {
+      std::multiset<const FakeView *> seen;
+      uint32_t slot = 0;
+      do
+        slot = kept.tables.eachUnit(slot, 2, [&](FakeEnv::Span instance, const FakeView &view) {
+          require(instance.size() == 2 && view.geometry, "Shell test: the sweep's instance");
+          seen.insert(&view);
+        });
+      while (slot);
+      require(seen.size() == 3 && seen.size() == kept.tables.prefix()->instances, "Shell test: the sweep's instances");
+      if (first)
+        for (const auto &[key, view] : kept.env.views)
+          if (key.first == first)
+            require(kept.tables.unitsWith(view->geometry.get()) == 2, "Shell test: instances of one mesh");
+    }
     marked += frameMarked;
     ready += frameReady;
     kept.commit();

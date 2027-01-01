@@ -149,114 +149,165 @@ namespace remix {
         }
       }
 
-      VkShaderModule modules[2] = {};
-      const trace::ShaderCode code[] = {trace::shader(trace::Stage::gbufferVert),
-                                        trace::shader(pass ? trace::Stage::depthFrag : trace::Stage::gbufferFrag)};
       try {
-        VkPipelineShaderStageCreateInfo stages[2] = {};
-        for (unsigned i = 0; i < 2; ++i) {
-          VkShaderModuleCreateInfo info{
-              .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = code[i].bytes, .pCode = code[i].code};
-          check(pipeline::createShaderModule(device, &info, nullptr, &modules[i]));
-          stages[i] = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                       .stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT,
-                       .module = modules[i],
-                       .pName = "main"};
-        }
-        VkPipelineVertexInputStateCreateInfo vertex{.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo assembly{.sType =
-                                                            VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-            .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
-        VkPipelineViewportStateCreateInfo viewport{
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
-        VkPipelineRasterizationStateCreateInfo raster{.sType =
-                                                          VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-            .polygonMode = VK_POLYGON_MODE_FILL,
-            .cullMode = VK_CULL_MODE_NONE,
-            .frontFace = VK_FRONT_FACE_CLOCKWISE,
-            .lineWidth = 1};
-        VkPipelineMultisampleStateCreateInfo samples{.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-            .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
-        VkPipelineDepthStencilStateCreateInfo depthState{.sType =
-                                                             VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-            .depthTestEnable = VK_TRUE,
-            .depthWriteEnable = VK_TRUE,
-            .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
-            .maxDepthBounds = 1};
-        VkPipelineColorBlendAttachmentState blend[primaryColors] = {};
-        for (unsigned i = 0; i < colors; ++i)
-          blend[i].colorWriteMask =
-              VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo blending{.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-            .attachmentCount = colors,
-            .pAttachments = blend};
-        VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-                                                 .dynamicStateCount = 2,
-                                                 .pDynamicStates = states};
-        VkGraphicsPipelineCreateInfo pipeline{.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-                                              .stageCount = 2,
-                                              .pStages = stages,
-                                              .pVertexInputState = &vertex,
-                                              .pInputAssemblyState = &assembly,
-                                              .pViewportState = &viewport,
-                                              .pRasterizationState = &raster,
-                                              .pMultisampleState = &samples,
-                                              .pDepthStencilState = &depthState,
-                                              .pColorBlendState = &blending,
-                                              .pDynamicState = &dynamic,
-                                              .layout = primaryLayout,
-                                              .renderPass = primaryPass[pass]};
-        check(pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &primaryPipeline[pass]));
-        if (!pass) {
-          // The G-buffer with depth tested before shading (recordPrimary):
-          // surfaces that discard nowhere; then, for those that may, their
-          // depth alone and their shading where that depth is theirs.
-          auto variant = [&](trace::Stage stage, unsigned index) {
-            const trace::ShaderCode fragment = trace::shader(stage);
-            VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                                          .codeSize = fragment.bytes,
-                                          .pCode = fragment.code};
-            VkShaderModule module = VK_NULL_HANDLE;
-            check(pipeline::createShaderModule(device, &info, nullptr, &module));
-            stages[1].module = module;
-            const auto result = pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr,
-                                                                  &primaryPipeline[index]);
-            pipeline::destroyShaderModule(device, module, nullptr);
-            stages[1].module = modules[1];
-            check(result);
-          };
-          variant(trace::Stage::solidFrag, 3);
-          depthState.depthWriteEnable = VK_FALSE;
-          depthState.depthCompareOp = VK_COMPARE_OP_EQUAL;
-          variant(trace::Stage::testedFrag, 5);
-          depthState.depthWriteEnable = VK_TRUE;
-          depthState.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
-          for (auto &attachment : blend)
-            attachment.colorWriteMask = 0;
-          variant(trace::Stage::prepassFrag, 4);
-          // Backdrop portals: the same pipeline with their fragment shader,
-          // writing depth only.
-          const trace::ShaderCode portal = trace::shader(trace::Stage::portalFrag);
-          VkShaderModuleCreateInfo info{
-              .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = portal.bytes, .pCode = portal.code};
+        createPrimaryPipelines(pass, reliefSettingsOff, primaryPipeline);
+        primaryReliefOut = reliefSettingsOff;
+      } catch (VkResult result) {
+        // Displacement was switched moments ago and its pipelines still
+        // compile: the earlier ones, until updatePrimaryPipelines has them.
+        if (result != VK_NOT_READY || pass || primaryReliefOut == reliefSettingsOff)
+          throw;
+        createPrimaryPipelines(pass, primaryReliefOut, primaryPipeline);
+      }
+    }
+  }
+
+  // The pipelines of one pass of the G-buffer (gpu.h primaryPipeline); pass
+  // 0's shading ones without the displacement parts in reliefOut.
+  void PathTracer::Gpu::createPrimaryPipelines(unsigned pass, uint32_t reliefOut, VkPipeline (&pipelines)[6]) {
+    const unsigned colors = pass ? 1 : primaryColors;
+    // The fragment stages that shade: relief.glsl's constants.
+    const VkBool32 relief[] = {VkBool32(!(reliefOut & variantNoDisplacement)),
+                               VkBool32(!(reliefOut & variantNoReliefSoft)),
+                               VkBool32(!(reliefOut & variantNoReliefWalls))};
+    const VkSpecializationMapEntry entries[] = {{19, 0, sizeof(VkBool32)},
+                                                {20, sizeof(VkBool32), sizeof(VkBool32)},
+                                                {21, 2 * sizeof(VkBool32), sizeof(VkBool32)}};
+    const VkSpecializationInfo specialization{uint32_t(std::size(entries)), entries, sizeof(relief), relief};
+    VkShaderModule modules[2] = {};
+    const trace::ShaderCode code[] = {trace::shader(trace::Stage::gbufferVert),
+                                      trace::shader(pass ? trace::Stage::depthFrag : trace::Stage::gbufferFrag)};
+    try {
+      VkPipelineShaderStageCreateInfo stages[2] = {};
+      for (unsigned i = 0; i < 2; ++i) {
+        VkShaderModuleCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = code[i].bytes, .pCode = code[i].code};
+        check(pipeline::createShaderModule(device, &info, nullptr, &modules[i]));
+        stages[i] = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                     .stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT,
+                     .module = modules[i],
+                     .pName = "main",
+                     .pSpecializationInfo = i && !pass ? &specialization : nullptr};
+      }
+      VkPipelineVertexInputStateCreateInfo vertex{.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+      VkPipelineInputAssemblyStateCreateInfo assembly{.sType =
+                                                          VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+          .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+      VkPipelineViewportStateCreateInfo viewport{
+          .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+      VkPipelineRasterizationStateCreateInfo raster{.sType =
+                                                        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+          .polygonMode = VK_POLYGON_MODE_FILL,
+          .cullMode = VK_CULL_MODE_NONE,
+          .frontFace = VK_FRONT_FACE_CLOCKWISE,
+          .lineWidth = 1};
+      VkPipelineMultisampleStateCreateInfo samples{.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+          .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+      VkPipelineDepthStencilStateCreateInfo depthState{.sType =
+                                                           VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+          .depthTestEnable = VK_TRUE,
+          .depthWriteEnable = VK_TRUE,
+          .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
+          .maxDepthBounds = 1};
+      VkPipelineColorBlendAttachmentState blend[primaryColors] = {};
+      for (unsigned i = 0; i < colors; ++i)
+        blend[i].colorWriteMask =
+            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+      VkPipelineColorBlendStateCreateInfo blending{.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+          .attachmentCount = colors,
+          .pAttachments = blend};
+      VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+      VkPipelineDynamicStateCreateInfo dynamic{.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                                               .dynamicStateCount = 2,
+                                               .pDynamicStates = states};
+      VkGraphicsPipelineCreateInfo pipeline{.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                                            .stageCount = 2,
+                                            .pStages = stages,
+                                            .pVertexInputState = &vertex,
+                                            .pInputAssemblyState = &assembly,
+                                            .pViewportState = &viewport,
+                                            .pRasterizationState = &raster,
+                                            .pMultisampleState = &samples,
+                                            .pDepthStencilState = &depthState,
+                                            .pColorBlendState = &blending,
+                                            .pDynamicState = &dynamic,
+                                            .layout = primaryLayout,
+                                            .renderPass = primaryPass[pass]};
+      check(pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &pipelines[pass]));
+      if (!pass) {
+        // The G-buffer with depth tested before shading (recordPrimary):
+        // surfaces that discard nowhere; then, for those that may, their
+        // depth alone and their shading where that depth is theirs.
+        auto variant = [&](trace::Stage stage, unsigned index) {
+          const trace::ShaderCode fragment = trace::shader(stage);
+          VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                        .codeSize = fragment.bytes,
+                                        .pCode = fragment.code};
           VkShaderModule module = VK_NULL_HANDLE;
           check(pipeline::createShaderModule(device, &info, nullptr, &module));
           stages[1].module = module;
           const auto result =
-              pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &primaryPipeline[2]);
+              pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &pipelines[index]);
           pipeline::destroyShaderModule(device, module, nullptr);
+          stages[1].module = modules[1];
           check(result);
-        }
-      } catch (...) {
-        for (auto module : modules)
-          if (module)
-            pipeline::destroyShaderModule(device, module, nullptr);
-        throw;
-      }
-      for (auto module : modules)
+        };
+        variant(trace::Stage::solidFrag, 3);
+        depthState.depthWriteEnable = VK_FALSE;
+        depthState.depthCompareOp = VK_COMPARE_OP_EQUAL;
+        variant(trace::Stage::testedFrag, 5);
+        depthState.depthWriteEnable = VK_TRUE;
+        depthState.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        for (auto &attachment : blend)
+          attachment.colorWriteMask = 0;
+        stages[1].pSpecializationInfo = nullptr; // (depth alone)
+        variant(trace::Stage::prepassFrag, 4);
+        // Backdrop portals: the same pipeline with their fragment shader,
+        // writing depth only.
+        const trace::ShaderCode portal = trace::shader(trace::Stage::portalFrag);
+        VkShaderModuleCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = portal.bytes, .pCode = portal.code};
+        VkShaderModule module = VK_NULL_HANDLE;
+        check(pipeline::createShaderModule(device, &info, nullptr, &module));
+        stages[1].module = module;
+        const auto result =
+            pipeline::createGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &pipelines[2]);
         pipeline::destroyShaderModule(device, module, nullptr);
+        check(result);
+      }
+    } catch (...) {
+      for (auto module : modules)
+        if (module)
+          pipeline::destroyShaderModule(device, module, nullptr);
+      throw;
     }
+    for (auto module : modules)
+      pipeline::destroyShaderModule(device, module, nullptr);
+  }
+
+  // After displacement, or a part of it, was turned on or off: the pipelines
+  // compile on the workers, and the present ones draw until all are there.
+  void PathTracer::Gpu::updatePrimaryPipelines() {
+    if (!preparedRasterPrimary || !primaryPass[0] || primaryReliefOut == reliefSettingsOff || sequence < primaryRetryAt)
+      return;
+    primaryRetryAt = sequence + LightingPipeline::retryFrames;
+    VkPipeline next[6] = {};
+    try {
+      createPrimaryPipelines(0, reliefSettingsOff, next);
+    } catch (VkResult result) {
+      if (result == VK_NOT_READY)
+        return;
+      if (result == VK_ERROR_DEVICE_LOST)
+        throw;
+      std::fprintf(stderr, "G-buffer for the changed displacement settings unavailable (%d); the earlier one stays\n",
+                   int(result));
+      primaryReliefOut = reliefSettingsOff;
+      return;
+    }
+    // (The pipeline service keeps the earlier ones: a frame may still use them.)
+    for (const unsigned i : {0u, 2u, 3u, 4u, 5u})
+      primaryPipeline[i] = next[i];
+    primaryReliefOut = reliefSettingsOff;
   }
 
   void PathTracer::Gpu::destroyPrimaryRecording(PrimaryRecording &recording) {
@@ -266,6 +317,8 @@ namespace remix {
   }
 
   void PathTracer::Gpu::recordPrimary(VkCommandBuffer command, bool rasterPrimary) {
+    if (rasterPrimary)
+      updatePrimaryPipelines();
     if (!rasterPrimary) {
       // Ray-primary tracing still writes previous-position and metering guides.
       // Keep every descriptor valid, including write access from first use.

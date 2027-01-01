@@ -152,17 +152,29 @@ namespace {
     return mix(above, below, clamp01(aboveGap / std::max(aboveGap - belowGap, 1e-6f)));
   }
 
+  // relief.glsl reliefSoftTerm and reliefPenumbra.
+  float softTerm(float gap, float remaining, float minStep, float penumbra, float least) {
+    const float width = remaining * penumbra + least;
+    return remaining > 2 * minStep && width > 0 ? clamp01(gap / width) : 1.f;
+  }
+  float penumbraOf(float softness, float cot) {
+    cot = std::max(cot, .57735f);
+    return softness * (1 + cot * cot) / cot;
+  }
+
   // relief.glsl reliefMarchVisibility.
   float marchVisibility(const Field &f, V3 start, V2 dirUv, float minStep, uint32_t coneSteps, uint32_t maxSteps,
-                        uint32_t binarySteps, float refinePrecision, float texelDepth) {
+                        uint32_t binarySteps, float refinePrecision, float texelDepth, float penumbra = 0,
+                        float least = 0) {
     const float occludedDepth = texelDepth - 1.5f * minStep, litDepth = texelDepth - .5f * minStep;
+    float soft = 1;
     const float rayRatio = std::hypot(dirUv.x, dirUv.y);
     V3 position = start, above = start;
     float gap = 1, aboveGap = 0;
     bool hasPrevious = false;
     for (uint32_t i = 0; i < maxSteps; ++i) {
       if (position.z >= texelDepth)
-        return 1;
+        return soft;
       const V2 dc = f.sample({position.x, position.y});
       gap = dc.x - position.z;
       if (gap <= 0)
@@ -171,6 +183,7 @@ namespace {
       if (i < coneSteps && dc.y > 0)
         advance = std::max(dc.y * gap / (rayRatio + dc.y), minStep);
       const float remaining = texelDepth - position.z;
+      soft = std::min(soft, softTerm(gap, remaining, minStep, penumbra, least));
       above = position;
       aboveGap = gap;
       hasPrevious = true;
@@ -179,7 +192,7 @@ namespace {
         position.z = texelDepth;
     }
     if (gap > 0)
-      return 1;
+      return soft;
     if (!hasPrevious)
       return clamp01(1.5f - (texelDepth - position.z) / minStep);
     V3 below = position;
@@ -187,7 +200,7 @@ namespace {
     if (below.z <= occludedDepth)
       return 0;
     if (above.z >= litDepth)
-      return 1;
+      return soft;
     uint32_t bisections = binarySteps > 0 ? binarySteps - 1 : 0;
     bool falsePosition = binarySteps > 0;
     if (refinePrecision > 0) {
@@ -204,8 +217,9 @@ namespace {
       if (middleGap > 0) {
         above = middle;
         aboveGap = middleGap;
+        soft = std::min(soft, softTerm(middleGap, texelDepth - middle.z, minStep, penumbra, least));
         if (above.z >= litDepth)
-          return 1;
+          return soft;
       } else {
         below = middle;
         belowGap = middleGap;
@@ -225,7 +239,39 @@ namespace {
       }
     }
     const V3 hit = mix(above, below, clamp01(aboveGap / std::max(aboveGap - belowGap, 1e-6f)));
-    return clamp01(1.5f - (texelDepth - hit.z) / minStep);
+    return std::min(clamp01(1.5f - (texelDepth - hit.z) / minStep), soft);
+  }
+
+  // relief.glsl reliefFade: pixels the relief spans, then the fade.
+  float fade(float worldDepth, float cosView, float pixelWorld, float start, float end) {
+    if (!(start > end) || !(pixelWorld > 0))
+      return 1;
+    const float slope = std::sqrt(1 - cosView * cosView) / std::max(cosView, .1f);
+    return clamp01((worldDepth * std::min(std::max(slope, 1.f), 10.f) / pixelWorld - end) / (start - end));
+  }
+
+  // relief.glsl reliefWallNormal in the texture's frame: n the plain normal,
+  // map the normal map's value on a plane at (along, up), both in UV.
+  template <class Map>
+  V3 wallNormal(V2 gradient, float worldDepth, V2 units, V2 at, float depth, V3 n, const Map &map) {
+    const auto normalized = [](V3 v) { return v * (1 / std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z)); };
+    const V3 wall = normalized({gradient.x * worldDepth / units.x, gradient.y * worldDepth / units.y, 1});
+    V3 w{std::fabs(wall.x), std::fabs(wall.y), wall.z};
+    w = w * (1 / (w.x + w.y + w.z));
+    w = {w.x < .02f ? 0 : w.x, w.y < .02f ? 0 : w.y, w.z < .02f ? 0 : w.z};
+    w = w * (1 / (w.x + w.y + w.z));
+    if (!(w.z < .999f))
+      return n;
+    V3 blended = n * w.z;
+    if (w.x > 0) {
+      const V3 t = map(V2{at.y, -worldDepth * depth / units.y});
+      blended = blended + V3{t.z * wall.x, t.x + wall.y, t.y + wall.z} * w.x;
+    }
+    if (w.y > 0) {
+      const V3 t = map(V2{at.x, -worldDepth * depth / units.x});
+      blended = blended + V3{t.x + wall.x, t.z * wall.y, t.y + wall.z} * w.y;
+    }
+    return normalized({blended.x, blended.y, std::max(blended.z, .001f)});
   }
 
   // relief.glsl reliefFootprintLod.
@@ -382,6 +428,102 @@ int main() {
     require(marchVisibility(pit, {39.f / 64 - steep.x * texelDepth, .5f, 0}, steep, minStep, 8, 80, 5, 0, texelDepth) ==
                 1,
             "a high light reaches the pit's floor away from the wall");
+  }
+
+  // Soft self-shadows: a wall 0.6 high on a floor, and lights that pass over
+  // its near edge. The added light reaches `added` degrees below the light's
+  // own direction, so the part of it that clears the edge is known.
+  {
+    Field wall = makeField(256, 0);
+    for (uint32_t y = 0; y < 256; ++y)
+      for (uint32_t x = 0; x < 256; ++x)
+        wall.height[size_t(y) * 256 + x] = x >= 128 && x < 160 ? 153.f / 255 : 0.f;
+    wall.cones = false;
+    const float parallax = .2f, toDegrees = 57.29578f; // UV per unit of depth
+    float worst = 0, average = 0;
+    int count = 0;
+    for (const float added : {3.f, 8.f}) {
+      const float softness = std::tan(added / toDegrees);
+      for (const float distance : {.05f, .1f, .2f, .3f}) {
+        // The filter widens the edge by half a texel; the ray meets its top.
+        const V2 texel{.5f - distance, .5f};
+        const float edge = std::atan2(.6f, (distance + .5f / 256) / parallax) * toDegrees;
+        for (float above = -2; above <= added + 4; above += .5f) {
+          const float light = edge + above, cot = 1 / std::tan(light / toDegrees);
+          const V2 dirUv{-cot * parallax, 0};
+          const float minStep = 1.f / 512;
+          const auto lit = [&](float tangent) {
+            return marchVisibility(wall, {texel.x - dirUv.x, texel.y, 0}, dirUv, minStep, 0, 600, 5, 0, 1,
+                                   tangent > 0 ? penumbraOf(tangent, cot) : 0.f);
+          };
+          const float hard = lit(0), soft = lit(softness);
+          require(soft <= hard, "the softness only darkens");
+          if (above < -.5f)
+            require(soft == 0, "the wall's own shadow stays dark");
+          if (above > added + 2)
+            require(soft == 1, "a light well clear of the edge stays whole");
+          const float error = std::fabs(soft - clamp01(above / added));
+          if (light <= 60) {
+            worst = std::max(worst, error);
+            average += error;
+            ++count;
+          }
+        }
+      }
+    }
+    std::printf("  soft shadows against the angle that clears the edge: %.3f off on average, %.3f at most (%d)\n",
+                average / float(count), worst, count);
+    require(average / float(count) < .04f && worst < .25f, "the penumbra is as wide as the angle asked for");
+    // The least width: a pixel wider than the penumbra.
+    require(softTerm(.05f, .5f, .01f, 0, .1f) == .5f && softTerm(.05f, .015f, .01f, 0, .1f) == 1,
+            "a wide pixel widens the penumbra, but not in the texel's own surroundings");
+  }
+
+  // The distance fade.
+  {
+    require(fade(1, .5f, 1, 0, 7) == 1, "off by default");
+    require(fade(8, 1, 1, 8, 4) == 1 && fade(6, 1, 1, 8, 4) == .5f && fade(4, 1, 1, 8, 4) == 0,
+            "the relief is whole at the start, half between and flat at the end");
+    require(fade(1, .1f, 1, 8, 4) == 1 && fade(1, 1, 1, 8, 4) == 0, "views along the surface keep it longer");
+    float last = 1;
+    for (float pixel = .1f; pixel < 10; pixel *= 1.02f) {
+      const float now = fade(8, .7f, pixel, 8, 4);
+      require(now <= last && last - now < .06f, "it falls evenly with distance");
+      last = now;
+    }
+  }
+
+  // The normal map on the relief's walls.
+  {
+    const auto flat = [](V2) { return V3{0, 0, 1}; };
+    const auto dot = [](V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    const V3 up{0, 0, 1};
+    const V3 level = wallNormal({0, 0}, 1, {1, 1}, {.3f, .4f}, .5f, up, flat);
+    require(level.x == 0 && level.y == 0 && level.z == 1, "level relief keeps its normal");
+    float before = 1;
+    for (float slope = .25f; slope < 40; slope *= 2) {
+      const float length = std::sqrt(1 + slope * slope);
+      const V3 truth{slope / length, 0, 1 / length};
+      const V3 n = wallNormal({slope, 0}, 1, {1, 1}, {.3f, .4f}, .5f, up, flat);
+      require(dot(n, truth) > dot(up, truth) && n.y == 0 && n.z < before, "a wall turns towards where it faces");
+      before = n.z;
+    }
+    // A steep wall facing u: the map is read along v and up the wall, by the
+    // same world length either way, whatever the texture's stretch.
+    std::vector<V2> read;
+    const auto record = [&](V2 uv) {
+      read.push_back(uv);
+      return V3{0, 0, 1};
+    };
+    wallNormal({1000, 0}, 2, {8, 4}, {.3f, .4f}, .25f, up, record);
+    wallNormal({1000, 0}, 2, {8, 4}, {.3f, .5f}, .75f, up, record);
+    require(read.size() == 2 && std::fabs((read[1].x - read[0].x) * 4 - .4f) < 1e-5f &&
+                std::fabs((read[0].y - read[1].y) * 4 - 1) < 1e-5f,
+            "the wall's texture has its own scale");
+    // Depth growing with u: the wall faces +u, with height as the third axis.
+    require(wallNormal({5, 0}, 1, {1, 1}, {}, 0, up, flat).x > 0 &&
+                wallNormal({0, -5}, 1, {1, 1}, {}, 0, up, flat).y < 0,
+            "walls face down the relief");
   }
 
   // Depth offset (reliefDepthOffset): a hit below the mesh is farther.

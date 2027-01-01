@@ -19,7 +19,10 @@
 // field's depth at the prism's UV with h. D is the material's depth times
 // referenceWorldUnitsPerUv (shell tracing forces world-unit depth and the zero
 // plane at the top, so layer 1 agrees at the hand-off); the fold guard caps
-// it per welded vertex where a triangle would fold.
+// it per welded vertex where a triangle would fold. With
+// rtx.displacement.shell.followWorldUnitDepth D is instead the depth layer 1
+// gives the entry triangle, by its own texture density; one D holds for a
+// whole march.
 //
 // Data: Surface.shell, read by device address. Triangles and vertices are the
 // surface's own (Surface.indices, the order the G-buffer record uses).
@@ -29,7 +32,7 @@
 layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer ShellWords { uint w[]; };
 
 // scene/relief_shell.h.
-const uint shellHeaderDwords=4u,shellVersion=3u,shellNeighbourMask=0x3fffffffu,shellNeighbourNonManifold=0x3fffffffu,
+const uint shellHeaderDwords=4u,shellVersion=4u,shellNeighbourMask=0x3fffffffu,shellNeighbourNonManifold=0x3fffffffu,
            shellNeighbourFlipped=0x7fffffffu,shellNeighbourDegenerate=0xbfffffffu,shellVertexDegenerate=1u<<17,
            shellVertexUnwelded=1u<<18;
 bool shellBoundary(uint word) { return (word&shellNeighbourMask)==shellNeighbourMask; }
@@ -37,7 +40,8 @@ bool shellBoundary(uint word) { return (word&shellNeighbourMask)==shellNeighbour
 // Why a march returned (ShellResult.reason), also the Shell Result debug
 // view's colours. shellMarch returns false for these, and layer 1 runs:
 // OFF (shell tracing off or the material does not displace), NO_DATA,
-// DISTANCE (beyond maxDistance, or D under a pixel), FAILED (the entry prism
+// DISTANCE (beyond maxDistance, D under minDepthPixels, a flat-skipped entry
+// triangle or one past the distortion limit), FAILED (the entry prism
 // is degenerate or the ray does not enter the shell). It returns true for
 // HIT, BOUNDARY (left through a boundary side) and OUTER (left through the
 // mesh, or ran out while rising above the field), and false again for LIMIT
@@ -67,8 +71,19 @@ const uint shellStepsPerCrossing=4u;
 // A crossing straight from a step keeps that step's field sample when both
 // triangles' UVs agree there within this fraction of the new UV extent.
 const float shellUvContinuity=2e-3;
-// The march runs only where D covers at least this many pixel footprints.
-const float shellMinDepthPixels=1.;
+// A march out of steps while rising is carried on straight to the top only
+// within this many prism sizes: the prisms bend, so a longer line could end
+// under the mesh.
+const float shellMaxTopExtrapolation=.5;
+// The relief's fade at borders (shellFieldDepth): the middle of a side that
+// joins two corners on the border counts as this share of its length away
+// from it (the diagonal of a square lies that far from its sides); the share
+// of the relief changes by at most this much per width of the fade.
+const float shellFadeSide=.35,shellFadeRate=1.5,shellFadeMost=4096;
+const uint shellNoFade=0xffffffffu;
+// A flat-skipped pixel's relief point counts as inside the entry triangle
+// within this much in barycentrics.
+const float shellCarvedInsideTolerance=1e-3;
 // The kinds of boundary exit: an open edge, a neighbour that does not load,
 // non-manifold, flipped winding, a degenerate direction.
 const uint shellBoundaryOpen=0u,shellBoundaryBlocked=1u,shellBoundaryNonManifold=2u,shellBoundaryFlipped=3u,
@@ -108,6 +123,13 @@ uvec2 shellVertexWords(ShellData d,uint vertex) {
   uint base=shellHeaderDwords+3u*d.triangles+2u*vertex;
   return uvec2(d.words.w[base],d.words.w[base+1u]);
 }
+// How far the vertex lies from the mesh's nearest boundary edge (object units).
+float shellBorderDistance(ShellData d,uint vertex) {
+  return uintBitsToFloat(d.words.w[shellHeaderDwords+3u*d.triangles+2u*d.vertices+vertex]);
+}
+// rtx.displacement.shell.borderFade: how wide the relief fades out towards
+// the mesh's borders, in D (0: borders stay open).
+float shellBorderFade() { return float((frame.reliefConfig.x>>16)&255u)/16; }
 vec3 shellDirection(uint packed) {
   ivec2 q=ivec2(int(packed<<16)>>16,int(packed)>>16);
   vec2 o=max(vec2(q)/32767.,vec2(-1));
@@ -133,6 +155,10 @@ struct ShellPrism {
   vec3 s0, f1, f2; // shell vector of vertex 0 (towards the viewer's side), s1 - s0, s2 - s0
   vec2 uv0, duv1, duv2;
   float maxStep, size; // shellMaxStepEdges of the shortest edge; the longest edge
+  // The fade towards borders (shellFieldDepth): the relief's share at the
+  // corners and what is added at the middle of the sides, as half floats, for
+  // the registers a march keeps; shellNoFade: the triangle keeps its relief.
+  uvec3 fade;
 };
 // X(x) - p0.
 vec3 shellPosition(ShellPrism p,vec3 x) { return x.x*p.e1+x.y*p.e2-x.z*(p.s0+x.x*p.f1+x.y*p.f2); }
@@ -144,24 +170,73 @@ vec3 shellClamp(vec3 x) {
   float sum=b.x+b.y+b.z;
   return vec3(sum>0?b.yz/sum:vec2(1./3),clamp(x.z,0.,1.));
 }
+// The field's depth at x where the height map's is `depth`: less within
+// borderFade x D of a border and 0 on it, so the relief ends on the mesh's
+// own edge, where a neighbouring mesh (another material's, say) carries on,
+// and no ray under the surface can leave through that side. The share is
+// linear between the corners' distances, plus a bump over each side that
+// joins two corners on the border without being one (else a quad, whose
+// corners all lie on it, would be flat). Along a side it depends on that side
+// alone, so both its triangles agree.
+float shellFieldDepth(ShellPrism p,float depth,vec3 x) {
+  if(p.fade.x==shellNoFade)return depth;
+  vec3 b=shellBarycentrics(x);
+  vec2 f0=unpackHalf2x16(p.fade.x),f1=unpackHalf2x16(p.fade.y),f2=unpackHalf2x16(p.fade.z);
+  return depth*clamp(dot(b,vec3(f0.x,f1.x,f2.x))+4*dot(b.yzx*b.zxy,vec3(f0.y,f1.y,f2.y)),0.,1.);
+}
+// How fast the share changes with t at most, for the cone steps.
+float shellFadeRateOf(Surface s,ShellPrism p,float worldDepth,vec3 rate) {
+  return p.fade.x==shellNoFade?0.:
+         shellFadeRate*length(s.model[0].xyz)/(shellBorderFade()*worldDepth)*length(rate.x*p.e1+rate.y*p.e2);
+}
 bool shellFinite(vec3 v) { return !any(isnan(v))&&!any(isinf(v)); }
 
-// Loads triangle t's prism at world depth D, the shell vectors on the side
-// orientation selects, each vertex's object depth capped at its fold limit
-// with the fold guard. False when the triangle or a vertex lies outside the
-// data, a vertex did not weld, or the prism is degenerate.
-bool shellPrismLoad(Surface s,ShellData d,uint t,float worldDepth,float orientation,out ShellPrism p) {
-  bool valid=t<d.triangles;
-  uint safeTriangle=valid?t:0u;
-  vec3 positions[3],shell[3];
+// A triangle as read from the mesh and the shell data; valid when it and its
+// vertices lie inside the data.
+struct ShellTriangle {
+  vec3 positions[3];
   vec2 uvs[3];
+  uvec2 words[3];
+  vec3 border;      // shellBorderDistance of the vertices, with borderFade
+  bvec3 borderSide; // the sides that are boundary edges
+  bool valid;
+};
+// fade (a constant at each call site): with the relief's fade at borders, as
+// the view march; the shadow march has none (shellShadowMarch).
+ShellTriangle shellTriangleLoad(Surface s,ShellData d,uint t,bool fade) {
+  ShellTriangle r;
+  r.valid=t<d.triangles;
+  uint safeTriangle=r.valid?t:0u;
+  bool fades=shellBorderFade()>0;
+  fade=fade&&fades;
+  r.border=vec3(0);
+  r.borderSide=bvec3(false);
   [[unroll]] for(uint k=0u;k<3u;++k) {
     uint vertex=s.indices.i[safeTriangle*3u+k];
     bool vertexValid=vertex<d.vertices;
     Vertex v=s.vertices.v[vertexValid?vertex:0u];
-    positions[k]=v.position.xyz;
-    uvs[k]=v.uv.xy*s.uv.xy+s.uv.zw;
-    uvec2 words=shellVertexWords(d,vertexValid?vertex:0u);
+    r.positions[k]=v.position.xyz;
+    r.uvs[k]=v.uv.xy*s.uv.xy+s.uv.zw;
+    r.words[k]=shellVertexWords(d,vertexValid?vertex:0u);
+    r.valid=r.valid&&vertexValid;
+    if(fade) {
+      r.border[k]=shellBorderDistance(d,vertexValid?vertex:0u);
+      r.borderSide[k]=shellBoundary(shellNeighbour(d,safeTriangle,k));
+    }
+  }
+  return r;
+}
+// Builds a loaded triangle's prism at world depth D, the shell vectors on the
+// side orientation selects, each vertex's object depth capped at its fold
+// limit with the fold guard. False when the triangle is not valid, a vertex
+// did not weld, or the prism is degenerate.
+bool shellPrismBuild(Surface s,ShellTriangle r,uint t,float worldDepth,float orientation,bool fade,
+                     out ShellPrism p) {
+  bool valid=r.valid;
+  vec3 positions[3]=r.positions,shell[3];
+  vec2 uvs[3]=r.uvs;
+  [[unroll]] for(uint k=0u;k<3u;++k) {
+    uvec2 words=r.words[k];
     vec3 direction=shellDirection(words.x)*orientation;
     // D / |M n| keeps the world depth along the shell direction under any
     // instance scale.
@@ -169,7 +244,7 @@ bool shellPrismLoad(Surface s,ShellData d,uint t,float worldDepth,float orientat
     float objectDepth=worldDepth/max(worldLength,1e-20);
     if((frame.reliefConfig.x&reliefFlagFoldGuard)!=0u)objectDepth=min(objectDepth,shellDepthLimit(words.y,orientation));
     shell[k]=direction*objectDepth;
-    valid=valid&&vertexValid&&(words.y&shellVertexUnwelded)==0u&&worldLength>0;
+    valid=valid&&(words.y&shellVertexUnwelded)==0u&&worldLength>0;
   }
   p.triangle=t;
   p.p0=positions[0];
@@ -184,7 +259,25 @@ bool shellPrismLoad(Surface s,ShellData d,uint t,float worldDepth,float orientat
   float e01=length(p.e1),e02=length(p.e2),e12=length(positions[2]-positions[1]);
   p.maxStep=shellMaxStepEdges*min(min(e01,e02),e12);
   p.size=max(max(e01,e02),e12);
+  // The fade, as wide on every triangle (D in object units by the instance's
+  // scale, not the capped shell vectors).
+  p.fade=uvec3(shellNoFade);
+  float width=fade?shellBorderFade():0.;
+  if(width>0) {
+    float perWidth=length(s.model[0].xyz)/(width*worldDepth);
+    vec3 share=min(r.border*perWidth,vec3(shellFadeMost)); // (infinite without a border)
+    if(min(share.x,min(share.y,share.z))<1) {
+      vec3 side=mix(min(vec3(e12,e02,e01)*(shellFadeSide*perWidth),vec3(shellFadeMost)),vec3(0),
+                    bvec3(r.borderSide.x||share.y+share.z>0,r.borderSide.y||share.z+share.x>0,
+                          r.borderSide.z||share.x+share.y>0));
+      p.fade=uvec3(packHalf2x16(vec2(share.x,side.x)),packHalf2x16(vec2(share.y,side.y)),
+                   packHalf2x16(vec2(share.z,side.z)));
+    }
+  }
   return valid&&p.maxStep>0&&shellFinite(p.p0)&&shellFinite(p.s0+p.f1+p.f2);
+}
+bool shellPrismLoad(Surface s,ShellData d,uint t,float worldDepth,float orientation,bool fade,out ShellPrism p) {
+  return shellPrismBuild(s,shellTriangleLoad(s,d,t,fade),t,worldDepth,orientation,fade,p);
 }
 
 // The inverse Jacobian at x, by rows (v * inverse applies it): J's columns
@@ -277,7 +370,7 @@ void shellRefine(ReliefField f,ShellPrism p,vec3 entryRelative,vec3 direction,fl
     mat3 unused;
     if(shellSolve(p,entryRelative+middleT*direction,detSign,solved,unused))middleX=solved;
     middleX.z=min(middleX.z,1.);
-    float middleGap=reliefSample(f,shellUv(p,middleX)).x-middleX.z;
+    float middleGap=shellFieldDepth(p,reliefSample(f,shellUv(p,middleX)).x,middleX)-middleX.z;
     ++steps;
     if(middleGap>0) { aboveT=middleT; aboveX=middleX; aboveGap=middleGap; }
     else { belowT=middleT; belowX=middleX; belowGap=middleGap; }
@@ -298,6 +391,15 @@ struct ShellResult {
   uint boundary;   // shellBoundary*
   float orientation;
   vec3 entryNormal; // the hit triangle's face normal on the viewer's side, object space, not normalised
+  // Where the ray leaves the relief for good, as t (below 0: not known): an
+  // OUTER exit through the top, or out of steps while rising and close to it;
+  // an exit through an open edge of the mesh.
+  float exitDistance;
+  float worldDepth;  // D
+  // DISTANCE by the flat skip: triangle and orientation are the entry's, and
+  // flatShell the shell vector at the hit (object space).
+  bool flatSkipped;
+  vec3 flatShell;
 };
 void shellResultSet(inout ShellResult r,uint reason,ShellPrism p,vec3 x,float t) {
   vec3 c=shellClamp(x);
@@ -307,22 +409,91 @@ void shellResultSet(inout ShellResult r,uint reason,ShellPrism p,vec3 x,float t)
   r.depth=c.z;
   r.uv=shellUv(p,c);
   r.distance=t;
+  r.exitDistance=-1;
 }
 // A march out of steps or prisms: an OUTER exit while rising above the
-// field, LIMIT otherwise.
-bool shellLimitReached(inout ShellResult r,ShellPrism p,vec3 x,float t,float rateDepth,float gap) {
+// field, LIMIT otherwise. objectToWorld scales the prism's size to t.
+bool shellLimitReached(inout ShellResult r,ShellPrism p,vec3 x,float t,float rateDepth,float gap,
+                       float objectToWorld) {
   bool rising=rateDepth<0&&gap>0;
   shellResultSet(r,rising?shellOuter:shellLimit,p,x,t);
+  if(rising) {
+    float toTop=max(x.z,0.)/-rateDepth;
+    if(toTop<=shellMaxTopExtrapolation*p.size*objectToWorld)r.exitDistance=t+toTop*(1+shellExitOvershoot);
+  }
   return rising;
 }
 // The march budgets (frame.reliefConfig z, w) and the world depth D of a
-// displaced surface (its material depth at referenceWorldUnitsPerUv).
+// displaced surface (its material depth at referenceWorldUnitsPerUv, or by
+// the triangle's own density: shellFollowDepth).
 uint shellMaxSteps() { return frame.reliefConfig.z>>16; }
 uint shellMaxPrisms() { return frame.reliefConfig.w&255u; }
 uint shellMaxShadowPrisms() { return (frame.reliefConfig.w>>8)&255u; }
 float shellWorldDepth(Surface s) {
   vec2 depths=reliefDepths(s);
   return (depths.x+depths.y)*frame.reliefDepth.z;
+}
+bool shellFollowsDepth() { return (frame.reliefConfig.x&reliefFlagFollowDepth)!=0u; }
+// Layer 1's world depth on a triangle (reliefPrimaryRay): its density by
+// world-unit depth's rule. The reference depth where the density is unknown.
+float shellFollowDepth(Surface s,ShellTriangle r) {
+  vec3 p0=(s.model*vec4(r.positions[0],1)).xyz;
+  vec3 p1=(s.model*vec4(r.positions[1],1)).xyz,p2=(s.model*vec4(r.positions[2],1)).xyz;
+  ReliefBase base;
+  if(!reliefBase(p0,p1,p2,r.uvs[0],r.uvs[1],r.uvs[2],vec3(1./3),vec4(0),base))return shellWorldDepth(s);
+  vec2 depths=reliefDepths(s);
+  return (depths.x+depths.y)*reliefDepthScale(base.uvToWorld)*base.uvToWorld;
+}
+// Flat skip (frame.reliefTrim.y, in pixels): layer 1 runs where its relief
+// lies within that many pixels of the shell's. It extends the relief along
+// one direction, the shell's at the hit, over the flat triangle's plane. The
+// shell's turns along an edge by the angle between its ends' directions, so
+// over the ray's sideways reach under the surface, as a multiple of that
+// edge, the relief moves by depth x sin(turn) x that multiple, and the mesh
+// bends off the plane by half the reach x sin(turn) x that multiple (seen
+// across the view: x its cosine). The worst edge counts. Without the shell's
+// direction in layer 1 (reliefFlagFlatSkipFrame) the relief also moves by
+// depth x sin(tilt) of the shell against the flat face. Remix Plus counts the
+// first move alone, over the longest edge and at most one triangle, which is
+// several pixels short at grazing views and on thin triangles.
+bool shellFlatSkip(ShellPrism p,float worldDepth,vec3 faceNormal,float viewSin,float rayLength,float pixelWorld) {
+  vec3 d0=normalize(p.s0),d1=normalize(p.s0+p.f1),d2=normalize(p.s0+p.f2);
+  vec3 turnCos=clamp(vec3(dot(d0,d1),dot(d0,d2),dot(d1,d2)),vec3(0),vec3(1));
+  vec3 edges=vec3(length(p.e1),length(p.e2),length(p.e2-p.e1))/rayLength;
+  float viewCos=sqrt(max(1-viewSin*viewSin,0.)),reachDepths=viewCos/max(viewSin,1e-4);
+  vec3 moves=sqrt(1-turnCos*turnCos)*(worldDepth*reachDepths/max(edges,vec3(1e-20)));
+  float share=max(moves.x,max(moves.y,moves.z))*(1+.5*reachDepths*viewCos);
+  if((frame.reliefConfig.x&reliefFlagFlatSkipFrame)==0u) {
+    float tiltCos=min(min(abs(dot(faceNormal,d0)),min(abs(dot(faceNormal,d1)),abs(dot(faceNormal,d2)))),1.);
+    share=max(share,sqrt(1-tiltCos*tiltCos));
+  }
+  // (Not a number compares false: the march runs.)
+  return worldDepth/max(pixelWorld,1e-20)*share<=frame.reliefTrim.y;
+}
+// Distortion limit (frame.reliefTrim.z): on bumps no wider than the relief is
+// deep, the shell's directions spread or squeeze the texture over the depth.
+// True where an edge of the inner triangle is longer or shorter than the
+// mesh's by more than the limit, or that triangle turns over. (The inner
+// corners lie at p - s, so its edges are e - f; Remix Plus measures e + f,
+// the same offset on the outer side.)
+bool shellDistorted(ShellPrism p) {
+  vec3 inner1=p.e1-p.f1,inner2=p.e2-p.f2;
+  vec3 ratio=vec3(length(inner1),length(inner2),length(inner2-inner1))/
+             max(vec3(length(p.e1),length(p.e2),length(p.e2-p.e1)),vec3(1e-20));
+  vec3 stretch=max(ratio,1/max(ratio,vec3(1e-6)));
+  bool kept=max(stretch.x,max(stretch.y,stretch.z))<=frame.reliefTrim.z&&
+            dot(cross(inner1,inner2),cross(p.e1,p.e2))>0;
+  return !kept;
+}
+// A side of the triangle is an open edge of the mesh, where only the shell
+// ends the relief at the edge.
+bool shellOpenEdge(ShellData d,uint triangle) {
+  bool open=false;
+  [[unroll]] for(uint e=0u;e<3u;++e) {
+    uint word=shellNeighbour(d,triangle,e);
+    open=open||(shellBoundary(word)&&shellBoundaryKind(word)==shellBoundaryOpen);
+  }
+  return open;
 }
 // Shell tracing runs this frame (a hand-off distance) and s has data.
 bool shellSurface(Surface s) { return frame.reliefShell.x>0&&s.shell!=0&&reliefSurface(s); }
@@ -345,6 +516,10 @@ bool shellMarch(Surface s,uint triangle,vec3 bary,vec3 direction,vec2 gx,vec2 gy
   r.boundary=shellBoundaryOpen;
   r.orientation=1;
   r.entryNormal=vec3(0);
+  r.exitDistance=-1;
+  r.worldDepth=0;
+  r.flatSkipped=false;
+  r.flatShell=vec3(0);
   if(!shellSurface(s)||s.uv.x==0||s.uv.y==0)return false;
   r.reason=shellNoData;
   ShellData d=shellData(s,triangle);
@@ -355,32 +530,59 @@ bool shellMarch(Surface s,uint triangle,vec3 bary,vec3 direction,vec2 gx,vec2 gy
     return false;
   }
   r.reason=shellFailed;
-  float worldDepth=shellWorldDepth(s);
+  bool follow=shellFollowsDepth();
+  ShellTriangle entry;
+  float worldDepth;
+  if(follow) {
+    entry=shellTriangleLoad(s,d,triangle,true);
+    worldDepth=shellFollowDepth(s,entry);
+  } else worldDepth=shellWorldDepth(s);
   if(!(worldDepth>0))return false;
-  // The pixel hand-off: where D is under a pixel, layer 1 looks the same.
-  if(worldDepth<shellMinDepthPixels*pixelWorld) {
+  // The pixel hand-off: where D is under minDepthPixels, layer 1 looks (close
+  // to) the same.
+  if(worldDepth<frame.reliefTrim.x*pixelWorld) {
     r.reason=shellDistance;
     r.distance=viewDistance;
     return false;
   }
+  if(!follow)entry=shellTriangleLoad(s,d,triangle,true);
+  r.worldDepth=worldDepth;
   // The view ray in object space, not normalised: t stays a world distance.
   vec3 rayDirection=inverse(mat3(s.model))*normalize(direction);
   float rayLength=length(rayDirection);
   if(!(rayLength>0))return false;
   // The inner shell lies on the mesh's far side from the viewer: the hit
-  // triangle picks the side (the welded directions follow the winding). The
-  // other side loads again for its own fold limits. With the shell vectors on
-  // the viewer's side, det(J) of a valid prism has the sign of -orientation.
+  // triangle picks the side (the welded directions follow the winding; each
+  // side has its own fold limits). With the shell vectors on the viewer's
+  // side, det(J) of a valid prism has the sign of -orientation.
   ShellPrism p;
-  float orientation=1;
-  [[dont_unroll]] for(uint side=0u;side<2u;++side) {
-    if(!shellPrismLoad(s,d,triangle,worldDepth,orientation,p))return false;
-    if(side==1u||dot(rayDirection,cross(p.e1,p.e2))<0)break;
-    orientation=-1;
-  }
+  float orientation=dot(rayDirection,cross(entry.positions[1]-entry.positions[0],
+                                           entry.positions[2]-entry.positions[0]))<0?1.:-1.;
+  if(!shellPrismBuild(s,entry,triangle,worldDepth,orientation,true,p))return false;
   float detSign=-orientation;
   r.orientation=orientation;
   r.entryNormal=cross(p.e1,p.e2)*orientation;
+  // (Layer 1 has no fade towards borders: where the relief fades, the shell
+  // stays, or the two would meet in a step.)
+  if(p.fade.x==shellNoFade&&(frame.reliefTrim.y>0||frame.reliefTrim.z>1)) {
+    vec3 faceNormal=normalize(r.entryNormal);
+    // The sine of the ray's angle above the triangle.
+    float viewSin=clamp(abs(dot(faceNormal,rayDirection))/rayLength,0.,1.);
+    if(frame.reliefTrim.y>0&&shellFlatSkip(p,worldDepth,faceNormal,viewSin,rayLength,pixelWorld)) {
+      r.reason=shellDistance;
+      r.distance=viewDistance;
+      r.flatSkipped=true;
+      r.flatShell=p.s0+bary.y*p.f1+bary.z*p.f2;
+      return false;
+    }
+    // The shell stays at grazing views, where it carves the outline, and at
+    // open edges of the mesh.
+    if(frame.reliefTrim.z>1&&viewSin>frame.reliefTrim.w&&shellDistorted(p)&&!shellOpenEdge(d,triangle)) {
+      r.reason=shellDistance;
+      r.distance=viewDistance;
+      return false;
+    }
+  }
   vec3 x=vec3(bary.yz,0);
   vec3 entryPoint=p.p0+shellPosition(p,x),entryRelative=entryPoint-p.p0;
   mat3 jacobian;
@@ -402,7 +604,7 @@ bool shellMarch(Surface s,uint triangle,vec3 bary,vec3 direction,vec2 gx,vec2 gy
     // The depth at the mesh's UV places the hit, in the entry triangle's
     // linearisation.
     vec2 entryUv=shellUv(p,x);
-    float depth=reliefSample(f,entryUv).x,t=depth/rate.z;
+    float depth=shellFieldDepth(p,reliefSample(f,entryUv).x,x),t=depth/rate.z;
     r.reason=shellHit;
     r.steps=1u;
     r.depth=depth;
@@ -412,7 +614,13 @@ bool shellMarch(Surface s,uint triangle,vec3 bary,vec3 direction,vec2 gx,vec2 gy
     return true;
   }
   uint maxPrisms=shellMaxPrisms();
-  uint maxSteps=max(min(shellMaxSteps(),reliefConeSteps()+uint(ceil(samples))+1u+shellStepsPerCrossing*maxPrisms),1u);
+  // Grazing steps: under grazingAngle above the surface the budget rises
+  // linearly to grazingMaxSteps along it (those views need the most steps and
+  // are few pixels).
+  float budget=float(shellMaxSteps());
+  if(frame.reliefShell.y>budget&&frame.reliefSoft.w>0)
+    budget=mix(budget,frame.reliefShell.y,clamp(1-clamp(rate.z*worldDepth,0.,1.)/frame.reliefSoft.w,0.,1.));
+  uint maxSteps=max(min(uint(budget+.5),reliefConeSteps()+uint(ceil(samples))+1u+shellStepsPerCrossing*maxPrisms),1u);
   r.stepBudget=maxSteps;
   float t=0;
   uint coneStepsLeft=reliefConeSteps();
@@ -435,7 +643,7 @@ bool shellMarch(Surface s,uint triangle,vec3 bary,vec3 direction,vec2 gx,vec2 gy
         depthCone=reliefSample(f,sampleUv);
       }
       keepSample=false;
-      gap=depthCone.x-x.z;
+      gap=shellFieldDepth(p,depthCone.x,x)-x.z;
       if(gap<=0) {
         float hitT=t;
         vec3 hitX=x;
@@ -453,16 +661,25 @@ bool shellMarch(Surface s,uint triangle,vec3 bary,vec3 direction,vec2 gx,vec2 gy
       pending=false;
       if(pendingFace==shellFaceTop) {
         shellResultSet(r,shellOuter,p,x,t);
+        r.exitDistance=t;
         return true;
       }
-      if(r.crossings>=maxPrisms||r.steps>=maxSteps)return shellLimitReached(r,p,x,t,rate.z,gap);
+      if(r.crossings>=maxPrisms||r.steps>=maxSteps)
+        return shellLimitReached(r,p,x,t,rate.z,gap,objectMaxStepScale);
       bool crossingFromStep=pendingFromStep;
       uint word=shellNeighbour(d,p.triangle,pendingFace);
       bool boundary=shellBoundary(word);
+      if(boundary&&shellBorderFade()>0) {
+        // The relief ends there: straight from a crossing, past a corner on
+        // the border (from a step the field's depth of 0 stops the ray).
+        shellResultSet(r,shellHit,p,x,t);
+        return true;
+      }
       ShellPrism next;
-      if(boundary||!shellPrismLoad(s,d,word&shellNeighbourMask,worldDepth,orientation,next)) {
+      if(boundary||!shellPrismLoad(s,d,word&shellNeighbourMask,worldDepth,orientation,true,next)) {
         shellResultSet(r,shellBoundaryExit,p,x,t);
         r.boundary=boundary?shellBoundaryKind(word):shellBoundaryBlocked;
+        if(r.boundary==shellBoundaryOpen)r.exitDistance=t;
         return true;
       }
       vec3 nextX=shellCarry(x,pendingFace,word>>30);
@@ -489,14 +706,15 @@ bool shellMarch(Surface s,uint triangle,vec3 bary,vec3 direction,vec2 gx,vec2 gy
       keepSample=crossingFromStep&&!pending&&length(shellUv(p,x)-sampleUv)<=shellUvContinuity*uvExtent;
       continue;
     }
-    if(r.steps>=maxSteps)return shellLimitReached(r,p,x,t,rate.z,gap);
+    if(r.steps>=maxSteps)return shellLimitReached(r,p,x,t,rate.z,gap,objectMaxStepScale);
     // The step along the ray: a is dh/dt, uvRate |duv/dt|.
     float a=rate.z,uvRate=length(p.duv1*rate.x+p.duv2*rate.y);
     float dt=minStepDepth/max(a,rateFloor);
     bool coneStep=false;
     if(coneStepsLeft>0u&&depthCone.y>0) {
       // Above the field while t (a + b / c) < gap; never shorter than linear.
-      dt=max(dt,gap/(shellConeSafety*(max(a,0.)+uvRate/depthCone.y)));
+      // (The fade raises the field as well.)
+      dt=max(dt,gap/(shellConeSafety*(max(a,0.)+uvRate/depthCone.y+shellFadeRateOf(s,p,worldDepth,rate))));
       coneStep=true;
     }
     if(lodUv>0&&uvRate>0)dt=max(dt,lodUv/uvRate);
@@ -528,11 +746,24 @@ bool shellMarch(Surface s,uint triangle,vec3 bary,vec3 direction,vec2 gx,vec2 gy
     pending=shellOutside(x,exitLimited,exitFace,pendingFace);
     pendingFromStep=true;
   }
-  return shellLimitReached(r,p,x,t,rate.z,gap);
+  return shellLimitReached(r,p,x,t,rate.z,gap,objectMaxStepScale);
+}
+// The shell's direction at a flat-skipped hit, for layer 1 (world; zero: the
+// frame's own normal).
+vec3 shellFlatFrame(Surface s,ShellResult r) {
+  return r.flatSkipped&&(frame.reliefConfig.x&reliefFlagFlatSkipFrame)!=0u?mat3(s.model)*r.flatShell:vec3(0);
+}
+// Whether layer 1's record of a flat-skipped hit keeps the shell's shadows:
+// it then names the entry triangle and the shell's side as a shell hit's.
+// (Not with the distance fade, which layer 1's own shadows follow.)
+bool shellFlatShadows(ShellResult r) {
+  return r.flatSkipped&&!(frame.reliefSoft.y>frame.reliefSoft.z)&&(frame.reliefConfig.x&reliefFlagShellShadows)!=0u&&
+         (frame.reliefConfig.x&reliefFlagFlatSkipShadows)!=0u;
 }
 
 // The world size of one unit of sampled UV on triangle t of s (0 unknown).
-float shellUvToWorld(Surface s,uint t) {
+// units (for reliefWallNormal): that of one unit along U and along V.
+float shellUvToWorld(Surface s,uint t,out vec2 units) {
   vec3 p[3];
   vec2 uv[3];
   [[unroll]] for(uint k=0u;k<3u;++k) {
@@ -541,7 +772,9 @@ float shellUvToWorld(Surface s,uint t) {
     uv[k]=v.uv.xy*s.uv.xy+s.uv.zw;
   }
   ReliefBase base;
-  return reliefBase(p[0],p[1],p[2],uv[0],uv[1],uv[2],vec3(1./3),vec4(0),base)?base.uvToWorld:0.;
+  bool known=reliefBase(p[0],p[1],p[2],uv[0],uv[1],uv[2],vec3(1./3),vec4(0),base);
+  units=vec2(length(base.tangent),length(base.bitangent))*base.uvToWorld;
+  return known?base.uvToWorld:0.;
 }
 // The frame of a HIT for shading (Remix Plus's sccrShellReframe): the
 // result triangle's face normal (world, unit, on the side the march entered
@@ -572,7 +805,12 @@ bool shellReframe(Surface s,ShellResult r,vec3 toward,out vec3 faceNormal,out ma
   basis=materialBasis(smoothNormal,mat3(s.model)*e1,mat3(s.model)*e2,v[1].uv.xy-v[0].uv.xy,v[2].uv.xy-v[0].uv.xy);
   // The entry's density over the result's (one call site for both).
   float density[2];
-  [[dont_unroll]] for(uint i=0u;i<2u;++i)density[i]=shellUvToWorld(s,i==0u?r.entryTriangle:r.triangle);
+  vec2 units;
+  [[dont_unroll]] for(uint i=0u;i<2u;++i)density[i]=shellUvToWorld(s,i==0u?r.entryTriangle:r.triangle,units);
+#ifdef RELIEF_WALLS
+  reliefWallDepth=r.worldDepth;
+  reliefWallUnits=units;
+#endif
   if(density[0]>0&&density[1]>0)uvScale=density[0]/density[1];
   return true;
 }
@@ -585,12 +823,20 @@ bool shellReframe(Surface s,ShellResult r,vec3 toward,out vec3 faceNormal,out ma
 // ray leaves it, from 1 at half a step of depth to 0 at 1.5 steps. Every
 // other way out keeps the visibility so far, since the scene's shadow ray is
 // traced anyway.
+// The light sees the relief without its fade at borders. The fade is there to
+// close the mesh's outline for the eye; for a light at a low angle it is a
+// ridge as high as D along every border, whose shadow, straight as the mesh's
+// edges, falls across the ground beside it. Near a border the shadow is so
+// that of the whole relief at the same texel, the carved point up to D deeper
+// than the drawn one, and a light ray that leaves through the border is lit
+// from there on.
 struct ShellCarved {
   ShellData d;
   ShellPrism p;
   vec3 x; // (b1, b2, h) with h the field's depth there
   float orientation, worldDepth;
   vec2 depthCone;
+  bool inside; // the texel lies in the record's triangle (always for a shell hit)
 };
 // False when there is no data, D is 0, the prism does not load or its UVs are
 // degenerate.
@@ -601,13 +847,24 @@ bool shellCarvedLoad(Surface s,ReliefField f,uvec4 record,out ShellCarved c) {
   c.orientation=reliefShellOrientation(record);
   c.worldDepth=shellWorldDepth(s);
   c.depthCone=vec2(0);
-  if(!c.d.valid||!(c.worldDepth>0)||!shellPrismLoad(s,c.d,triangle,c.worldDepth,c.orientation,c.p))return false;
+  c.inside=true;
+  if(!c.d.valid)return false;
+  // The view march's D is the entry triangle's, which the record does not
+  // hold; the result triangle's stands in for it (they differ only where the
+  // texture's density changes between the two).
+  ShellTriangle loaded=shellTriangleLoad(s,c.d,triangle,false);
+  if(shellFollowsDepth())c.worldDepth=shellFollowDepth(s,loaded);
+  if(!(c.worldDepth>0)||!shellPrismBuild(s,loaded,triangle,c.worldDepth,c.orientation,false,c.p))return false;
   // UVs are affine in (b1, b2): duv1 b1 + duv2 b2 = uv - uv0.
   float det=c.p.duv1.x*c.p.duv2.y-c.p.duv1.y*c.p.duv2.x;
   if(!(abs(det)>1e-6*length(c.p.duv1)*length(c.p.duv2)))return false;
   vec2 uv=uintBitsToFloat(record.xy)*s.uv.xy+s.uv.zw,d=uv-c.p.uv0;
   c.depthCone=reliefSample(f,uv);
-  c.x=shellClamp(vec3((d.x*c.p.duv2.y-d.y*c.p.duv2.x)/det,(c.p.duv1.x*d.y-c.p.duv1.y*d.x)/det,c.depthCone.x));
+  vec3 x=vec3((d.x*c.p.duv2.y-d.y*c.p.duv2.x)/det,(c.p.duv1.x*d.y-c.p.duv1.y*d.x)/det,0);
+  x.z=c.depthCone.x;
+  vec3 b=shellBarycentrics(x);
+  c.inside=min(b.x,min(b.y,b.z))>=-shellCarvedInsideTolerance;
+  c.x=shellClamp(x);
   return shellFinite(c.x);
 }
 // What a shadow march found. reason HIT: an occluder darkened it to 0;
@@ -620,7 +877,7 @@ bool shellCarvedLoad(Surface s,ReliefField f,uvec4 record,out ShellCarved c) {
 // do not shadow it.
 struct ShellShadow {
   uint reason, steps, crossings, stepBudget;
-  float visibility;
+  float visibility, worldDepth;
   bool exited;
   vec3 exitPosition, exitNormal;
 };
@@ -644,10 +901,15 @@ bool shellShadowMarch(Surface s,uvec4 record,vec3 light,out ShellShadow r) {
   r.stepBudget=1u;
   r.exited=false;
   r.exitPosition=r.exitNormal=vec3(0);
+  r.worldDepth=0;
   ReliefField f=reliefField(s);
   f.cones=f.cones&&(frame.reliefConfig.x&reliefFlagConservativeCones)!=0u;
   ShellCarved c;
   if(!shellCarvedLoad(s,f,record,c))return false;
+  // A flat-skipped pixel's texel, placed by layer 1, may lie outside the
+  // record's triangle: no prism to start from.
+  if((frame.reliefConfig.x&reliefFlagFlatSkipShadows)!=0u&&!c.inside)return false;
+  r.worldDepth=c.worldDepth;
   ShellPrism p=c.p;
   vec3 x=c.x,entryPoint=p.p0+shellPosition(p,x),entryRelative=entryPoint-p.p0;
   float texelDepth=x.z;
@@ -686,6 +948,13 @@ bool shellShadowMarch(Surface s,uvec4 record,vec3 light,out ShellShadow r) {
   // occluder.
   float progressRate=-rate.z,occludedT=1.5*rampStep/progressRate;
   float precisionT=lodUv>0?.125*rampStep/max(-rate.z,rateFloor):0.;
+  // Soft self-shadows as layer 1's (reliefSoftTerm), the light's elevation
+  // over the shell from its sine, -rate.z D.
+  float penumbra=0;
+  if(reliefSoftCapable&&frame.reliefSoft.x>0) {
+    float sine=clamp(progressRate*worldDepth,1e-4,1.);
+    penumbra=reliefPenumbra(sqrt(1-sine*sine)/sine);
+  }
   uint maxPrisms=shellMaxShadowPrisms();
   uint maxSteps=max(min(shellMaxSteps(),reliefConeShadowSteps()+uint(ceil(texelDepth/rampStep))+1u+
                                          shellStepsPerCrossing*maxPrisms),1u);
@@ -736,6 +1005,7 @@ bool shellShadowMarch(Surface s,uvec4 record,vec3 light,out ShellShadow r) {
             return true;
           }
         }
+        if(reliefSoftCapable&&gap>0)visibility=min(visibility,reliefSoftTerm(gap,t*progressRate,rampStep,penumbra,0));
       }
       sampleHere=true;
     }
@@ -751,7 +1021,8 @@ bool shellShadowMarch(Surface s,uvec4 record,vec3 light,out ShellShadow r) {
       uint word=shellNeighbour(c.d,p.triangle,pendingFace);
       ShellPrism next;
       r.reason=shellBoundaryExit;
-      if(shellBoundary(word)||!shellPrismLoad(s,c.d,word&shellNeighbourMask,worldDepth,c.orientation,next))return true;
+      if(shellBoundary(word)||
+         !shellPrismLoad(s,c.d,word&shellNeighbourMask,worldDepth,c.orientation,false,next))return true;
       vec3 nextX=shellCarry(x,pendingFace,word>>30),nextEntryRelative=entryPoint-next.p0;
       mat3 nextJacobian;
       r.reason=shellNoSolve;
@@ -822,16 +1093,19 @@ bool shellShadowVisibility(Surface s,uvec4 record,vec3 light,bool march,float fo
   if(!reliefShellPixel(record)||s.shell==0)return false;
   if(march&&footprintUv<0&&(frame.reliefConfig.x&reliefFlagShellShadows)!=0u) {
     ShellShadow r;
-    if(!shellShadowMarch(s,record,light,r))return false;
-    visibility=r.visibility;
-    if(r.exited) {
-      vec3 n=transpose(inverse(mat3(s.model)))*r.exitNormal;
-      float l=length(n);
-      exitNormal=l>0?n/l:light;
-      exitPosition=(s.model*vec4(r.exitPosition,1)).xyz+exitNormal*(shellShadowExitOffset*shellWorldDepth(s));
-      hasExit=shellFinite(exitPosition)&&shellFinite(exitNormal);
+    if(shellShadowMarch(s,record,light,r)) {
+      visibility=r.visibility;
+      if(r.exited) {
+        vec3 n=transpose(inverse(mat3(s.model)))*r.exitNormal;
+        float l=length(n);
+        exitNormal=l>0?n/l:light;
+        exitPosition=(s.model*vec4(r.exitPosition,1)).xyz+exitNormal*(shellShadowExitOffset*r.worldDepth);
+        hasExit=shellFinite(exitPosition)&&shellFinite(exitNormal);
+      }
+      return true;
     }
-    return true;
+    // Only a flat-skipped pixel can go on, in its triangle's frame.
+    if((frame.reliefConfig.x&reliefFlagFlatSkipShadows)==0u)return false;
   }
   ShellCarved c;
   if(!shellCarvedLoad(s,reliefField(s),record,c))return false;
@@ -851,7 +1125,7 @@ bool shellShadowVisibility(Surface s,uvec4 record,vec3 light,bool march,float fo
   float frameLength=length(frameLight);
   if(!(frameLength>0))return false;
   visibility=reliefVisibility(s,uintBitsToFloat(record.xy)*s.uv.xy+s.uv.zw,frameLight/frameLength,depthScale,
-                              footprintUv);
+                              footprintUv,0);
   if(isnan(visibility))visibility=1;
   return true;
 }

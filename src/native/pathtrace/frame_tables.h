@@ -845,6 +845,29 @@ namespace remix::trace {
       if (found != m_geometryUnits.end())
         m_readdress.insert(m_readdress.end(), found->second.begin(), found->second.end());
     }
+    // How many kept units compacted() writes.
+    size_t unitsWith(const void *geometry) const {
+      const auto found = m_geometryUnits.find(geometry);
+      return found == m_geometryUnits.end() ? 0 : found->second.size();
+    }
+    // From resolveViews: the kept units that are drawn, of the slots from
+    // `from` on, at most `count`, as (span, view). Those that are built anew
+    // in this frame are among the instances there. Returns the next slot, 0
+    // after the last.
+    template <class Each> uint32_t eachUnit(uint32_t from, uint32_t count, Each &&each) const {
+      if (!m_statics)
+        return 0;
+      const auto &units = m_statics->units();
+      const auto slots = uint32_t(std::min(units.size(), m_units.size()));
+      const uint32_t end = from < slots ? from + std::min(count, slots - from) : 0;
+      for (uint32_t slot = from; slot < end; ++slot) {
+        const auto &unit = m_units[slot];
+        if (units[slot].live && unit.built && unit.view && unit.generation == units[slot].generation)
+          each(unitSpan(slot), *unit.view);
+      }
+      return end < slots ? end : 0;
+    }
+    size_t unitSlots() const { return m_units.size(); }
     // Forget every kept table (the views they refer to are gone).
     void reset() {
       m_units.clear();

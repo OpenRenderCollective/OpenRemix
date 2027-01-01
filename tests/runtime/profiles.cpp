@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <sstream>
+#include <string_view>
 
 using namespace remix;
 namespace fs = std::filesystem;
@@ -174,6 +175,77 @@ int main(int argc, char **argv) {
             "The Low level sets its budgets");
     o.coneSteps = 7;
     require(remix::displacementQuality(o) == std::size(remix::displacementQualities), "Changed budgets are Custom");
+    remix::applyDisplacementQuality(o, 1);
+    o.shell.enable = o.enableStableFrame = true;
+    require(remix::displacementQuality(o) == 1, "Shell tracing beside a plain level keeps the level");
+    remix::DisplacementOptions max;
+    max.mode = 3;
+    max.enableWorldUnitDepth = true;
+    max.coneMap.worldUnitsPerUv = 64;
+    remix::applyDisplacementQuality(max, remix::displacementQualityMax);
+    require(remix::displacementQuality(max) == remix::displacementQualityMax && max.shellActive() &&
+                max.shell.maxSteps == 32 && max.shell.maxDistance == 3500 &&
+                max.shell.distortionKeepAngle == 0 && !max.enableWorldUnitDepth && !max.worldUnitDepth() &&
+                max.shadowSoftness == 3 && max.wallProjection == 3 && max.coneMap.softenSteepEdges &&
+                max.coneMap.smoothWallRadius == 4 && max.coneMap.worldUnitsPerUv == 64,
+            "Max turns every optional part on");
+    auto less = max;
+    less.coneMap.softenCurve = .7f;
+    require(remix::displacementQuality(less) == std::size(remix::displacementQualities),
+            "A changed part of Max is Custom");
+    remix::applyDisplacementQuality(max, 0);
+    require(remix::displacementQuality(max) == 0 && !max.shell.enable && !max.enableStableFrame &&
+                !max.shell.flatSkipMaxErrorPixels && !max.coneMap.softenSteepEdges &&
+                !max.shadowSoftness && !max.wallProjection,
+            "High after Max is SCCR without them");
+    // Every setting's name, as in Remix Plus, so one settings file does for both.
+    config::Settings named;
+    for (const char *entry : {"shell.grazingMaxSteps=128",
+                              "shell.grazingAngle=20",
+                              "shell.minDepthPixels=8",
+                              "shell.flatSkipMaxErrorPixels=1",
+                              "shell.flatSkipShadows=1",
+                              "shell.flatSkipShellFrame=1",
+                              "shell.distortionLimit=1.2",
+                              "shell.distortionKeepAngle=0",
+                              "shell.followWorldUnitDepth=1",
+                              "shadowSoftness=3",
+                              "wallProjection=3",
+                              "distanceFadeStartPixels=0",
+                              "distanceFadeEndPixels=7",
+                              "coneMap.replacementTextures=1",
+                              "coneMap.softenSteepEdges=1",
+                              "coneMap.softenMaxAngle=35",
+                              "coneMap.softenMinHeight=0",
+                              "coneMap.softenCurve=0.6",
+                              "coneMap.softenCut=0",
+                              "coneMap.smoothWallFaces=1",
+                              "coneMap.smoothWallAngle=12",
+                              "coneMap.smoothWallRadius=4",
+                              "coneMap.worldUnitsPerUv=0",
+                              "shell.enable=1",
+                              "enableStableFrame=1",
+                              "shell.maxSteps=32",
+                              "shell.maxPrisms=24",
+                              "shell.maxShadowPrisms=3",
+                              "shell.maxDistance=3500",
+                              "coneSteps=12",
+                              "binarySteps=4",
+                              "coneShadowSteps=6",
+                              "indirectShadowSteps=1",
+                              "stepLodScale=0.75"}) {
+      const std::string_view text(entry);
+      const auto split = text.find('=');
+      require(config::set(named, "rtx.displacement." + std::string(text.substr(0, split)), text.substr(split + 1)) ==
+                  config::SetResult::Success,
+              "A displacement setting of Remix Plus is missing");
+    }
+    require(remix::displacementQuality(named.trace.displacement) == remix::displacementQualityMax,
+            "Remix Plus's Max settings are Max here");
+    require(config::set(named, "rtx.displacement.shell.borderFade", "0.5") == config::SetResult::Success &&
+                named.trace.displacement.shell.borderFade == .5f &&
+                remix::displacementQuality(named.trace.displacement) == remix::displacementQualityMax,
+            "The fade at borders is a setting of its own beside the levels");
   }
   parsed = partial;
   require(config::set(parsed, "rtx.native.vsync", "TrUe") == config::SetResult::Success && parsed.vsync,

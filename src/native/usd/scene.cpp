@@ -442,7 +442,7 @@ namespace remix::usd {
       if (!translucent) {
         if (auto height = texture(shader, "inputs:height_texture", warnings); !height.empty()) {
           result["height_texture"] = height;
-          result["displace_in"] = std::clamp(attribute(shader, "inputs:displace_in", 0.05f), 0.f, 65504.f);
+          result["displace_in"] = std::min(std::fabs(attribute(shader, "inputs:displace_in", 0.05f)), 65504.f);
           result["displace_out"] = std::clamp(attribute(shader, "inputs:displace_out", 0.0f), 0.f, 65504.f);
         }
       }

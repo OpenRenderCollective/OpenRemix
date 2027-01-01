@@ -219,6 +219,45 @@ namespace remix::scene::relief {
       }
       return !out.blocks.empty();
     }
+    // Edits the heights of every level (scene/relief_edges.h): level 0 as the
+    // field had them, the others as its means.
+    void editHeights(Heights &heights, const EdgeParams &params, const Rows &rows) {
+      std::vector<float> level(heights.field.depth.size());
+      for (size_t i = 0; i < level.size(); ++i)
+        level[i] = 1 - heights.field.depth[i];
+      editEdges(level, heights.width, heights.height, params, rows);
+      const size_t levels = heights.hdr ? heights.pixels.hdrMips.size() : heights.blocks.size();
+      std::vector<uint8_t> bytes;
+      for (uint32_t i = 0, w = heights.width, h = heights.height; i < levels; ++i) {
+        if (i) {
+          level = halveHeights(level, w, h);
+          w = std::max(1u, w / 2);
+          h = std::max(1u, h / 2);
+        }
+        bytes.resize(level.size());
+        for (size_t t = 0; t < level.size(); ++t)
+          bytes[t] = uint8_t(std::lround(level[t] * 255));
+        if (!heights.hdr) {
+          heights.blocks[i] = bc4Level(bytes.data(), 1, w, h, false);
+          continue;
+        }
+        auto &hdr = heights.pixels.hdrMips[i];
+        for (size_t t = 0; t < level.size() && 4 * t < hdr.size(); ++t)
+          hdr[4 * t] = level[t];
+        if (i < heights.pixels.mips.size())
+          for (size_t t = 0; t < level.size() && 4 * t < heights.pixels.mips[i].size(); ++t)
+            heights.pixels.mips[i][4 * t] = bytes[t];
+      }
+      depths(heights);
+    }
+    // The source of a cache key: the map, or the map and its edits.
+    uint64_t sourceKey(uint64_t hash, const EdgeParams &params) {
+      if (!params.any())
+        return hash;
+      const float words[] = {params.step,          params.curve, params.minHeight,           params.cut,
+                             float(params.radius), params.slope, float(params.smoothRadius), float(Maps::edgesVersion)};
+      return fastHash(words, sizeof(words), hash);
+    }
     // (With the blocks already read, only the depths are made.)
     bool readHeights(const Pixels &source, Heights &out) {
       if (!out.blocks.empty()) {
@@ -348,6 +387,7 @@ namespace remix::scene::relief {
     Heights heights;
     CacheKey key;
     GenerationParams params;
+    EdgeParams edges;
     std::filesystem::path cacheDirectory; // empty: not written
     std::atomic<bool> cancelled{false}, done{false};
     // A map over immediateTexels: its heights, its cached or coarse cones and
@@ -398,6 +438,14 @@ namespace remix::scene::relief {
         generate = readHeights(job->texture ? job->texture->pixels : job->payload, job->heights);
         job->texture.reset();
         job->payload = {};
+        if (generate && job->edges.any())
+          editHeights(job->heights, job->edges, [&](size_t count, const std::function<void(size_t)> &body) {
+            pool->run(count, [&](size_t i) {
+              if (!job->cancelled.load(std::memory_order_relaxed))
+                body(i);
+            });
+          });
+        generate = generate && !job->cancelled;
         if (generate) {
           job->key.levels = job->heights.hdr ? 65535 : 255;
           if (job->readCones)
@@ -478,6 +526,27 @@ namespace remix::scene::relief {
       s.diskCache = false;
       s.cacheDirectory.clear();
       s.cacheMaxBytes = 0;
+      // Settings of an edit that is off, and depths without one, change nothing.
+      if (!s.enabled || !s.cones)
+        s.edges = {};
+      Edges used;
+      if (s.edges.any()) {
+        used.inScale = s.edges.inScale;
+        used.outScale = s.edges.outScale;
+      }
+      if (s.edges.soften) {
+        used.soften = true;
+        used.maxAngle = s.edges.maxAngle;
+        used.minHeight = s.edges.minHeight;
+        used.curve = s.edges.curve;
+        used.cut = s.edges.cut;
+      }
+      if (s.edges.smooth) {
+        used.smooth = true;
+        used.smoothAngle = s.edges.smoothAngle;
+        used.smoothRadius = s.edges.smoothRadius;
+      }
+      s.edges = used;
       return s;
     };
     if (fields(previous) == fields(resolved))
@@ -488,7 +557,7 @@ namespace remix::scene::relief {
     return any;
   }
 
-  Maps::Entry Maps::make(const std::shared_ptr<Texture> &height) {
+  Maps::Entry Maps::make(const std::shared_ptr<Texture> &height, float depth) {
     Entry entry;
     entry.source = height;
     entry.field.texture = height;
@@ -499,7 +568,8 @@ namespace remix::scene::relief {
         p.height > m_settings.maxResolution)
       return entry;
     const auto params = generationParams(p.width, p.height, m_settings.nearRadius, m_settings.raySteps);
-    if (size_t(p.width) * p.height > immediateTexels) {
+    const auto edges = edgeParams(m_settings.edges, depth, p.width, p.height);
+    if (size_t(p.width) * p.height > (edges.any() ? size_t(64) * 64 : immediateTexels)) {
       // Sampled as it is, without cones, until the thread has a field.
       auto job = std::make_shared<Job>();
       if (p.compressed && (p.compressed->block == 4 || p.compressed->block == 5)) {
@@ -518,7 +588,8 @@ namespace remix::scene::relief {
       job->prepare = true;
       job->coarseOnly = m_settings.coarseOnly;
       job->readCones = m_settings.diskCache && !m_settings.coarseOnly;
-      job->key.source = height->getHash();
+      job->edges = edges;
+      job->key.source = sourceKey(height->getHash(), edges);
       job->key.width = p.width;
       job->key.height = p.height;
       job->key.nearRadius = params.nearRadius;
@@ -533,8 +604,13 @@ namespace remix::scene::relief {
     Heights heights;
     if (!readHeights(p, heights))
       return entry;
+    if (edges.any())
+      editHeights(heights, edges, [](size_t count, const std::function<void(size_t)> &body) {
+        for (size_t i = 0; i < count; ++i)
+          body(i);
+      });
     CacheKey key;
-    key.source = height->getHash();
+    key.source = sourceKey(height->getHash(), edges);
     key.width = p.width;
     key.height = p.height;
     key.levels = heights.hdr ? 65535 : 255;
@@ -578,15 +654,22 @@ namespace remix::scene::relief {
     return entry;
   }
 
-  Maps::Field Maps::field(const std::shared_ptr<Texture> &height) {
+  Maps::Field Maps::field(const std::shared_ptr<Texture> &height, float displaceIn, float displaceOut) {
     if (!height || !m_settings.enabled)
       return {};
-    auto it = m_entries.find(height.get());
+    float depth = 0;
+    if (const auto &e = m_settings.edges; m_settings.cones && e.any()) {
+      depth = displaceIn * e.inScale + displaceOut * e.outScale;
+      if (!(depth > 0) || !std::isfinite(depth))
+        depth = 0;
+    }
+    const Key key{height.get(), depth};
+    auto it = m_entries.find(key);
     if (it != m_entries.end() && it->second.source.lock() == height)
       return it->second.field;
     if (it != m_entries.end() && it->second.job)
       it->second.job->cancelled = true;
-    return (m_entries[height.get()] = make(height)).field;
+    return (m_entries[key] = make(height, depth)).field;
   }
 
   bool Maps::collect() {
@@ -613,6 +696,12 @@ namespace remix::scene::relief {
         }
         if (done)
           entry.job = nullptr;
+      }
+      const bool unused = it->first.second > 0 && !entry.job && entry.field.texture.use_count() == 1;
+      entry.unused = unused ? entry.unused + 1 : 0;
+      if (entry.unused > unusedCollects) {
+        it = m_entries.erase(it);
+        continue;
       }
       ++it;
     }

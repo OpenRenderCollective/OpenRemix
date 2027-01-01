@@ -17,7 +17,7 @@
 #include "scene/light_bvh.h"
 #include "scene/light_gather.h"
 #include "scene/opacity.h"
-#include "scene/relief_shell.h"
+#include "scene/relief_shell_builds.h"
 #include "scene/static_scene.h"
 #include "scene/up_axis.h"
 #include <algorithm>
@@ -325,14 +325,16 @@ namespace remix::trace::detail {
     // radians a pixel spans.
     float volumeNoise[4] = {}, volumeNoiseOffset[4] = {}, volumeNoiseSun[4] = {}, volumeNoiseDetail[4] = {};
     // SCCR displacement (relief.glsl; rendering.cpp fills them, zero: off).
-    // reliefConfig: x flags (relief.glsl reliefFlag*), y cone steps | binary
+    // reliefConfig: x flags (relief.glsl reliefFlag*) | the shell's border
+    // fade in sixteenths of its depth << 16, y cone steps | binary
     // steps << 8 | shadow cone steps << 16 | indirect shadow steps << 24,
     // z most iterations | shell steps << 16, w shell prisms | shell shadow
     // prisms << 8. reliefDepth: in and out factors, reference world units
     // per UV, largest world-unit depth scale (1: off). reliefParams: step LOD
     // scale (0 off), curvature scale (0 off), zero plane (negative: the
     // material's split), indirect shadow footprint scale. reliefShell: the
-    // shell march's hand-off distance (0: no shell march); reliefShell[2..3]
+    // shell march's hand-off distance (0: no shell march) and its steps along
+    // the surface (grazingMaxSteps; 0: none extra); reliefShell[2..3]
     // hold the uint64 device address of PsrShadeQueue (0: none).
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
@@ -340,12 +342,22 @@ namespace remix::trace::detail {
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
     uint32_t indirectFallbackPad[2] = {};
+    // SCCR displacement, more of it (relief_shell.glsl; zero: off).
+    // reliefTrim: where the shell march hands over to layer 1: the least
+    // depth in pixels, the flat skip's error in pixels (0 off), the
+    // distortion limit (up to 1: off) and the sine of the angle under which
+    // the shell stays. reliefSoft: the tangent of the angle soft self-shadows
+    // add to the light (0: hard), the relief's pixels where the distance fade
+    // starts and where it ends (off unless start > end), the sine of the angle
+    // under which grazing views get more steps.
+    float reliefTrim[4] = {}, reliefSoft[4] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
                 offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
                 offsetof(Frame, indirectFallback) == 3456 + volumeShaftSlots * 80 + 144 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160);
+                offsetof(Frame, reliefTrim) == 3456 + volumeShaftSlots * 80 + 160 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 192);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -566,8 +578,8 @@ namespace remix {
       bool supportsSplitPrimary = false; // stage uses primaryRole=1/2 when splitPrimary is enabled
       bool baseEarlyOut = false;         // the source's shadowEarlyOut specialization
       bool baseSeparateIndirect = false; // the source consumes the separate indirect pass
-      bool baseNoSubsurface = false;     // the source's subsurfaceCapable=false specialization
-      bool baseNoDisplacement = false;   // the source's displacementCapable=false specialization
+      uint32_t baseOut = 0;              // variantNo*: what the source is compiled without
+      uint32_t reliefBits = 0;           // the variantNo* of the displacement parts its code has
       bool variants = true;              // selected through selectLightingPipeline: variants prewarmed
     };
     std::unordered_map<VkPipeline, LightingPipeline> lightingPipelines;
@@ -595,7 +607,26 @@ namespace remix {
       // SCCR displacement compiled out (pathtrace.comp displacementCapable):
       // no displaced material in the scene, or displacement off.
       variantNoDisplacement = 1u << 22,
+      // Its two parts that are for the look alone, compiled out while their
+      // settings are off (relief.glsl reliefSoftCapable, reliefWallsCapable):
+      // soft self-shadows and the wall projection. Never chosen by the scene.
+      variantNoReliefSoft = 1u << 23,
+      variantNoReliefWalls = 1u << 24,
+      variantNoRelief = variantNoDisplacement | variantNoReliefSoft | variantNoReliefWalls,
     };
+    // The displacement parts the settings turn off, as variantNo* bits.
+    static uint32_t reliefOff(const DisplacementOptions &options) {
+      return !options.on() ? uint32_t(variantNoRelief)
+                           : (options.shadowSoftness > 0 ? 0u : uint32_t(variantNoReliefSoft)) |
+                                 (options.wallProjection ? 0u : uint32_t(variantNoReliefWalls));
+    }
+    // leanLighting for one source: without the bits its code does not have.
+    // With software ray queries a stage only stays without what it was
+    // compiled without: a leaner one compiles for minutes and is no faster.
+    uint32_t leanFor(const LightingPipeline &source) const {
+      const uint32_t lean = leanLighting & (~uint32_t(variantNoRelief) | source.reliefBits);
+      return software ? lean & source.baseOut : lean;
+    }
     // The options the lighting pipelines were last configured with
     // (beginFrame): the settings the scene variants are prewarmed for.
     TraceOptions lightingOptions{};
@@ -652,7 +683,10 @@ namespace remix {
     bool localFirstHitActive = false;
     bool decalMaterialsActive = false;
     bool subsurfaceActive = false; // a subsurface material in the frame, subsurface scattering on
-    uint32_t leanLighting = 0;     // variantNoPaint | variantNoSubsurface | variantNoDisplacement for the frame's scene
+    // variantNoPaint | variantNoSubsurface | variantNoRelief: what the lighting stages compile out.
+    uint32_t leanLighting = 0;
+    // What of displacement the settings turn off (reliefOff), from configureFrame on.
+    uint32_t reliefSettingsOff = variantNoRelief;
     bool shadowEarlyOutActive = false; // rtx.native.pathtrace.shadowEarlyOut
     bool localIlluminationActive = false;
     bool localResamplingActive = false;
@@ -667,6 +701,10 @@ namespace remix {
     // queue, bit 1 the paint peel queue), null until compiled.
     VkPipeline selectLightingPipeline(VkPipeline pipeline, bool combinedDirect = false, bool separateIndirect = false,
                                       uint32_t sparse = 0, uint32_t primaryRole = 0, uint32_t queues = 0);
+    // What bindTrace binds for a stage without scene variants: the stage, or
+    // its variant with the displacement or subsurface code it lacks, or
+    // without the displacement code the settings have turned off.
+    VkPipeline selectStagePipeline(VkPipeline pipeline);
     void forgetLightingPipeline(VkPipeline pipeline);
     VkShaderModule shaders[3] = {};
     VkQueryPool compaction = VK_NULL_HANDLE, timestamps = VK_NULL_HANDLE;
@@ -804,7 +842,14 @@ namespace remix {
     // 0: the G-buffer, 1: the stable depth, 2: backdrop portals' depth; the
     // G-buffer with depth tested before shading: 3: surfaces that discard
     // nowhere, 4: the depth of those that may, 5: their shading at that depth.
+    // 0, 3 and 5 are compiled without the displacement parts the settings
+    // turn off (primaryReliefOut); after a change the new ones take over
+    // together once they have compiled (updatePrimaryPipelines).
     VkPipeline primaryPipeline[6] = {};
+    uint32_t primaryReliefOut = 0;
+    uint64_t primaryRetryAt = 0;
+    void createPrimaryPipelines(unsigned pass, uint32_t reliefOut, VkPipeline (&pipelines)[6]);
+    void updatePrimaryPipelines();
     VkPipelineLayout primaryLayout{};
     bool primaryInitialized = false;
     void createPrimary(VkFormat depthFormat, VkImageView depthView);
@@ -1127,10 +1172,15 @@ namespace remix {
       bool deform = false, pending = true, update = false;
       // SCCR shell data (scene/relief_shell.h) of a static geometry, per
       // surface: sized while shell tracing is on once a displaced draw uses it
-      // (requestShells), an entry of shellCache once built; and each surface's
-      // cache key, worked out once.
+      // (requestShells), an entry of the cache once built; and what each
+      // surface without one waits for.
+      struct ShellWant {
+        scene::shell::Builds::Ticket ticket = 0; // 0: not asked for
+        uint64_t retry = 0;                      // Gpu::shellFrame; did not fit before
+        bool unsupported = false;
+      };
       std::vector<std::shared_ptr<scene::shell::Cache::Entry>> shells;
-      std::vector<scene::shell::Key> shellKeys;
+      std::vector<ShellWant> shellWants;
       VkAccelerationStructureBuildSizesInfoKHR sizes = {
           .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     };
@@ -1237,28 +1287,61 @@ namespace remix {
     // Creates the micromap of a conversion's BLAS input (built by buildBottom).
     std::shared_ptr<Micromap> micromap(VkCommandBuffer command, const GeometryScratch &data);
     void commitMesh(VkCommandBuffer command, MeshConversion &conversion);
-    // SCCR shell tracing (geometry.cpp): the cache of built shell data, the
-    // surfaces each queued build is for, and this frame's settings.
-    scene::shell::Cache shellCache;
-    struct ShellSource {
-      std::weak_ptr<scene::Surface> surface;
-      std::vector<std::pair<std::weak_ptr<Geometry>, uint32_t>> targets;
+    // SCCR shell tracing (geometry.cpp): the shell data that is built and its
+    // builder's thread, the surfaces that wait for some, and this frame's
+    // settings.
+    scene::shell::Builds shellBuilds;
+    struct ShellTarget {
+      std::weak_ptr<Geometry> geometry;
+      uint32_t surface = 0;
     };
-    std::unordered_map<scene::shell::Key, ShellSource, scene::shell::KeyHash> shellSources;
+    std::unordered_map<scene::shell::Builds::Ticket, ShellTarget> shellTargets;
+    scene::shell::Builds::Ticket shellTicket = 0; // the last one given
+    // Finished ones that the surfaces are still to be given.
+    std::deque<std::pair<ShellTarget, std::shared_ptr<scene::shell::Cache::Entry>>> shellsFinished;
+    // The oldest built data on its way to the card, a part a frame.
+    struct {
+      std::shared_ptr<Buffer> buffer;
+      size_t copied = 0;
+    } shellUpload;
+    // What a frame may bring of it: what its new meshes leave of 8 MB
+    // (counted as 90 bytes a triangle), and never more than half a millisecond's worth of copying.
+    static constexpr size_t meshBytesPerFrame = size_t(8) << 20, shellBytesPerFrame = size_t(1) << 20;
+    // After this many frames without room beside the meshes a small part goes
+    // all the same.
+    static constexpr uint32_t shellPatience = 60;
+    static constexpr size_t shellBytesAtLeast = size_t(256) << 10;
+    // Kept instances that get a finished shell's address in a frame (more only
+    // if one mesh has more).
+    static constexpr size_t shellWritesPerFrame = 256;
+    static constexpr unsigned shellsPerFrame = 32;
+    size_t newMeshBytes = 0; // since the last deliverShells (commitMesh)
+    uint32_t shellCrowded = 0;
     bool shellActive = false;
-    float shellWeld = 0;
-    uint64_t shellFrame = 0, shellTriangles = 1;
+    // rtx.displacement.shell.buildTrianglesPerFrame, in bytes: a lower limit.
+    size_t shellBytesAsked = shellBytesPerFrame;
+    float shellWeld = 0, shellEye[3] = {};
+    scene::shell::Reach shellReach;
+    std::chrono::steady_clock::time_point shellClock{};
+    uint64_t shellFrame = 0, shellRound = 0;
+    uint32_t shellSweep = 0;                          // the static unit that is looked at next
+    size_t shellRoom = 0;                             // the cache's, this frame
+    uint32_t shellRefused = 0, shellRefusedRound = 0; // for want of room: in this round, in the last
+    uint32_t shellUnsupported = 0;
     uint64_t shellCountedVersion = 0;
     uint32_t shellPrefixSurfaces = 0, shellPrefixReady = 0;
     // Once per frame before the tables: settings, and everything dropped when
     // shell tracing stops or the weld tolerance changes.
-    void configureShells(const TraceOptions &options);
-    // From resolveViews: finds or queues the shell data of every displaced
-    // surface on static geometry, then builds queued meshes within the
-    // frame's triangle budget on the workers and uploads them.
+    void configureShells(const TraceOptions &options, const scene::Matrix &view);
+    // From resolveViews: asks for the shell data of the displaced surfaces on
+    // static geometry that are near enough to use it, of these instances and,
+    // a part a frame, of all kept static ones.
     void requestShells(const std::vector<scene::TraceFrame::InstanceList::ConstSpan> &instances,
                        const std::vector<const MeshView *> &views);
-    void buildShells(VkCommandBuffer command);
+    void requestShells(const scene::TraceFrame::InstanceList::ConstSpan &instance, const MeshView &view);
+    // Hands finished shell data over, within the frame's limits.
+    void deliverShells(VkCommandBuffer command);
+    void finishShell(scene::shell::Builds::Ticket ticket, const std::shared_ptr<scene::shell::Cache::Entry> &entry);
     void clearShells();
     // After the tables: publishes scene::shell::status.
     void publishShells();
