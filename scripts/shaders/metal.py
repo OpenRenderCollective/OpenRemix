@@ -18,6 +18,8 @@ ROOT = generate.ROOT
 LOCK = json.loads(Path(__file__).with_name('toolchain.lock.json').read_text())['spirv-cross-msl']
 # MSL 3.0 / macOS 13: the authored deployment target of the macOS builds.
 MSL_VERSION, METAL_STD, MACOS_MIN = '30000', 'metal3.0', '13.0'
+# The scene's texture table: an argument buffer needs its size (metal/tracer.h textureLimit).
+TEXTURE_SLOTS = ['-DTEXTURE_SLOTS=4096']
 # The composition stages compose the camera's media themselves here: the Vulkan backend's
 # camera fog pass (pathtrace.comp cameraFog) has no Metal dispatch.
 INLINE_FOG = ['-DCAMERA_FOG_INLINE=1']
@@ -205,7 +207,7 @@ def structured(backend, stage, path, extra=()):
     """The stage's glslang SPIR-V before spirv-opt (generate.compile_stage's input)."""
     _, environment, stages = generate.BACKENDS[backend]
     defines, source = generate.defines_for(backend, stage, stages)
-    defines = defines + list(extra)
+    defines = defines + TEXTURE_SLOTS + list(extra)
     generate.glslang(['--target-env', environment, *defines, '-I' + str(ROOT / 'third_party/nrd/Shaders'),
                       '-I' + str(ROOT / 'third_party/sharc/include'), str(source)], path)
 

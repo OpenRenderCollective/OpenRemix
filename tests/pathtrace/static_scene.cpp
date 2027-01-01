@@ -7,6 +7,7 @@
 // transitions, history resets and uncommitted frames. CPU only: the mesh
 // views are stand-ins with addresses derived from their content.
 #include "pathtrace/frame_tables.h"
+#include "pathtrace/texture_slots.h"
 #include "platform/render_thread.h"
 #include "scene/fixtures.h"
 #include "scene/static_scene.h"
@@ -144,6 +145,7 @@ namespace {
   // One tracer: its temporal history, opacity cache and frame tables.
   struct Pipeline {
     bool persistent = false;
+    size_t textureLimit = 4096;
     scene::StaticScene statics;
     scene::OpacityCache opacity;
     scene::SurfaceEmissionCache emission;
@@ -186,7 +188,7 @@ namespace {
       pending.clear();
       history.setFallback(&statics);
       const trace::FrameTables<FakeEnv>::Inputs in{frame,   &statics, history, previous, pending,
-                                                   workers, ++serial, true,    true,     4096};
+                                                   workers, ++serial, true,    true,     textureLimit};
       tables.build(env, in);
       validation = tables.validate(env, in);
       signature = {};
@@ -259,6 +261,19 @@ namespace {
     check(p.requestCount() == q.requestCount(), "descriptor count");
     for (size_t i = 0; i < p.requestCount(); ++i)
       check(p.request(i) == q.request(i), "descriptor");
+    // Textures past the table are left out, never the frame: every slot a
+    // surface names is a request's, or the stand-in's right after them.
+    check(p.leftOut() == q.leftOut(), "left out textures");
+    check(p.requestCount() <= a.textureLimit, "descriptors past the limit");
+    check(!p.leftOut() || p.requestCount() == a.textureLimit, "textures left out with slots free");
+    const size_t slots = p.requestCount() + (p.leftOut() ? 1 : 0);
+    for (size_t i = 0; i < p.surfaceCount(); ++i) {
+      const auto &surface = p.surface(i);
+      check(surface.textureState[0] < slots, "albedo slot");
+      for (unsigned map = 0; map < 3; ++map)
+        check(surface.pbrTextures[map] <= p.requestCount(), "map slot");
+      check(surface.textureState[2] <= p.requestCount(), "emission slot");
+    }
     check(p.flags() == q.flags(), "surface flags");
     check(p.geometryDigest() == q.geometryDigest(), "geometry digest");
     check(p.reuseSignature() == q.reuseSignature(), "PBR reuse signature");
@@ -584,7 +599,8 @@ namespace {
     }
   }
 
-  void sequence() {
+  // textureLimit: the same with fewer texture slots than the scene wants.
+  size_t sequence(size_t textureLimit = 4096) {
     NativeResources resources, legacy;
     Scene scene, legacyScene;
     camera(resources);
@@ -594,6 +610,8 @@ namespace {
     resources.setPersistentStatic(true);
     Pipeline kept, rebuilt;
     kept.persistent = true;
+    kept.textureLimit = rebuilt.textureLimit = textureLimit;
+    size_t leftOut = 0;
     uint64_t reused = 0, rebuiltSurfaces = 0, unitFrames = 0, layouts = 0, temporal = 0, emitterFrames = 0;
     uint64_t mixedGroups = 0;
     for (int frame = 0; frame < 270; ++frame) {
@@ -623,6 +641,7 @@ namespace {
       compareDrawLists(resources, legacy, frame);
       rebuilt.prepare(resources);
       compare(kept, rebuilt, frame);
+      leftOut = std::max(leftOut, kept.tables.leftOut());
       if (kept.frame.staticUnits) {
         const auto &s = kept.tables.statistics();
         reused += s.staticReused;
@@ -655,6 +674,17 @@ namespace {
     require(temporal > 0 && emitterFrames >= 250 && mixedGroups > 0, "Scenario coverage");
     const auto &settled = *resources.retained(scene.handles[5]);
     require(settled.member && !settled.moving, "A settled instance did not return to the static set");
+    return leftOut;
+  }
+
+  // The slots a device gets for its limits (texture_slots.h).
+  void slots() {
+    using trace::textureSlots;
+    require(textureSlots(~0u, ~0u) == 16384, "the maximum where the device has room");
+    require(textureSlots(1048576, 1048576) == 16384, "a common desktop device");
+    require(textureSlots(4096, 4110) == 4096, "the least a tracing device has");
+    require(textureSlots(~0u, 10000) == 10000 - trace::otherStageResources, "room for the other descriptors");
+    require(textureSlots(8192, ~0u) == 8192, "a device with fewer samplers");
   }
 
   // Asynchronous presentation: the same scene, each frame published
@@ -1237,7 +1267,10 @@ int main() {
   signatures();
   woundTables();
   membership();
-  sequence();
+  require(!sequence(), "Textures were left out with slots free");
+  for (const size_t limit : {0, 1, 2, 3, 4})
+    require(sequence(limit) > 0, "A full texture table left nothing out");
+  slots();
   published();
   std::puts("persistent static set matches the rebuild path");
 }
