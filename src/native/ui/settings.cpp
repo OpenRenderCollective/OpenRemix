@@ -1542,6 +1542,12 @@ namespace remix {
         ImGui::SetTooltip("Paths from glass and other translucent layers end at their first hit, lit there by\n"
                           "the radiance cache or by its direct light. Off: they bounce on like an opaque\n"
                           "surface's paths (deeper bounces in glass reflections, much slower).");
+      ui::Checkbox("Thin glass is as thick as its material says", &options.thickPanes);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("On: a ray goes on behind the whole thickness of the pane, shifted as by a slab of glass.\n"
+                          "What stands nearer behind it than that is not seen. Off: it goes on right at the pane, as\n"
+                          "in RTX Remix, and the thickness sets the tint only.\n"
+                          "rtx.native.pathtrace.thickPanes");
       ImGui::BeginDisabled(rrActive || options.indirectClamp > 0);
       ui::Checkbox("Reuse opaque lighting through translucency", &options.translucencyReuse);
       if (ImGui::IsItemHovered())

@@ -957,7 +957,7 @@ namespace remix {
     frame.target[2] =
         (topCombined ? uint32_t(staticInstances || dynamicInstances)
                      : uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1) |
-        uint32_t(faceCulling) << 2 |
+        uint32_t(faceCulling) << 2 | (options.thickPanes ? 512u : 0u) | // sheetOrigin, sheet.glsl
         (options.traversalDebug == 1   ? 8u
          : options.traversalDebug == 2 ? 16u
                                        : 0u) |
