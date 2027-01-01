@@ -19,6 +19,7 @@ namespace remix::scene {
   // particles/shaders/systems.glsl System, std430.
   struct ParticleSystem {
     static constexpr uint32_t keys = 16;
+    static constexpr uint32_t linearColors = 32; // of flags[2] (systems.glsl SYSTEM_LINEAR)
     float size[keys][4] = {};
     uint32_t look[keys][4] = {};  // smallest and largest colour (RGBA8), spin (float bits)
     float acceleration[4] = {};   // world; w: drag

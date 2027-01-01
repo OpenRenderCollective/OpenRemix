@@ -996,8 +996,13 @@ namespace remix {
       uint32_t slot = 0;
       bool pipelineFailed = false;
     } xrEyes;
-    SurfacePaint surfacePaint;   // setSurfacePaint, until the frame it is for
-    bool surfacePainted = false; // the last traced frame shows paint
+    SurfacePaint surfacePaint;        // setSurfacePaint, until the frame it is for
+    bool surfacePainted = false;      // the last traced frame shows paint
+    Reflections reflections;          // setReflections, until the frame it is for
+    bool reflected = false;           // the last traced frame shows what it added
+    uint32_t overlayCellInterval = 0; // setOverlayCells
+    bool overlayCellsWanted = false;  // its `wanted`
+    bool overlayCellsSparse = false;  // that, in a frame without LIT sprites (they ask for no cells)
     void recordXrEyes(VkCommandBuffer command);
     // Sparse rendering (sparse.cpp): this frame's selected pixels, listed by
     // a compaction pass for the indirect launch of the opaque lighting pass.
@@ -1039,6 +1044,7 @@ namespace remix {
       bool active = false, pipelineFailed = false;
       bool valid = false; // the cells belong to `eye` and the sizes below
       uint32_t cellsPerSide = 0, levels = 0, counter = 0;
+      uint32_t idleFrames = 0; // since cells were last lit
       float cellUnits = 0, eye[3] = {};
       VkDeviceSize bytes = 0; // requested size of `cells`
       const char *inactiveReason = "not requested";

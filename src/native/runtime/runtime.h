@@ -25,6 +25,7 @@
 #include "pathtrace/renderer.h"
 #include "forward/renderer.h"
 #include "particles/renderer.h"
+#include "particles/systems.h"
 #include "platform/gpu_frames.h"
 #include "platform/frame_latency.h"
 #include "platform/frame_stamps.h"
@@ -507,7 +508,12 @@ namespace remix {
     // true when drawParticles has something to draw inside the target pass,
     // after the world layer (it captures the scene's depth first if no one has).
     void publishParticles();
+    // Before the tracer prepares the frame: the light and the reflections the
+    // particle systems (particles/systems.h) ask of it.
+    void prepareParticleSystems();
     bool simulateParticles(VkCommandBuffer buffer);
+    bool simulateEmitters(VkCommandBuffer buffer);
+    bool simulateParticleSystems(VkCommandBuffer buffer);
     void drawParticles(VkCommandBuffer buffer, VkRenderPassBeginInfo &pass);
 
     RemixSdlWindow m_window;
@@ -648,6 +654,11 @@ namespace remix {
     // Particles: render-owned, except the frame Present publishes (render thread idle).
     std::unique_ptr<particles::Renderer> m_particles;
     scene::ParticleFrame m_particleFrame;
+    std::unique_ptr<particles::Systems> m_particleSystems; // made by the first frame with one
+    scene::ParticleSystemFrame m_systemFrame;
+    bool m_particlesDrawn = false, m_systemsDrawn = false; // what simulateParticles left to draw
+    double m_systemsLogged = -1e9;
+    std::chrono::steady_clock::time_point m_systemsSeen{}; // m_particleClock when one last lived
     std::chrono::steady_clock::time_point m_particleClock{}, m_particleStart = std::chrono::steady_clock::now();
     uint32_t m_particleUpAxis = 2; // the up axis the last traced frame resolved
     bool m_snapshotSupported = false, m_snapshotAllocationFailed = false;

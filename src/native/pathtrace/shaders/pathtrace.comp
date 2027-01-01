@@ -7342,6 +7342,9 @@ void main() {
     // (denoise.comp, mode 6).
     imageStore(rrHitDistance,pixel,vec4(opaque&&primary.pbr?min(specularDistance,65504):65504));
   }
+  // For the host's particles in reflections (PathTracer::setReflections).
+  if(temporal.motionNoise.z!=0)
+    imageStore(validation,pixel,opaque&&primary.pbr?vec4(guideSpecularAlbedo(primary),min(specularDistance,65504)):vec4(0,0,0,65504));
   imageStore(guideMotion,pixel,mv);imageStore(guideDepth,pixel,vec4(z));
   // NRD material IDs (NRD sample: default 0, metal 1): diffuse never mixes
   // across them, specular does between PBR dielectrics and metals

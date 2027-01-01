@@ -212,11 +212,20 @@ void main() {
   }
   if(pass.mode==2) {
     float z=depthAt(p);vec4 material=imageLoad(guideAlbedo,p);vec3 color;
+    // The host's particles before what the surface reflects (step bit 1,
+    // particles/shaders/systems_reflect.comp): their light, and how much of
+    // the reflection they let through. Not the denoiser's: they hold no noise,
+    // and the reflection's distance and motion stay those of its surface.
+    vec4 particles=(pass.step&2u)!=0u?imageLoad(validation,p):vec4(0,0,0,1);
+    Mirror mirror=loadMirror(p);vec3 hidden=vec3(0);
     // The tracer's resolved sky (directLight on sky pixels): the raster sky
     // layer alone (skyColor) is its clear colour wherever a dome shows.
     // material.a == 0 also catches sky seen through a screen camera, whose
     // guide depth is the monitor's rather than 1e10.
-    if(z>=500000||material.a==0)color=imageLoad(directLight,p).rgb;
+    if(z>=500000||material.a==0) {
+      color=imageLoad(directLight,p).rgb;
+      if(mirror.replaced)hidden=color;
+    }
     else {
       vec3 indirect=imageLoad(lighting,p).rgb,specular=vec3(0);
       bool pbr=material.a>1.5;
@@ -264,14 +273,26 @@ void main() {
         local+=REBLUR_BackEnd_UnpackRadianceAndNormHitDist(localDenoised?imageLoad(emissiveOutput,p):imageLoad(emissiveInput,p)).rgb;
 #endif
       color=direct+safeRadiance(indirect+local)*material.rgb+safeRadiance(specular);
-      Mirror mirror=loadMirror(p);
       if(mirror.replaced)color*=mirror.reflectance;
+      hidden=mirror.replaced?color:safeRadiance(specular);
+    }
+    float moved=0;
+    if((pass.step&2u)!=0u) {
+      vec3 change=particles.rgb-hidden*(1-particles.a),was=color;
+      color=max(color+change,vec3(0));change=abs(change);
+      moved=min(max(change.r,max(change.g,change.b))/max(max(max(was.r,color.r),max(max(was.g,color.g),max(was.b,color.b))),1e-8),1);
     }
     color*=screenTint(p);
     if(pass.step==0) {
       imageStore(composed,p,vec4(safeRadiance(color),1));return;
     }
     vec4 tr=imageLoad(transmittance,p);
+    // They move on their own over a surface whose motion the temporal passes
+    // follow: the pixel keeps less history (TAA, FSR), as under a sheet.
+    if(moved>.02) {
+      tr.a*=1-.8*moved;
+      imageStore(transmittance,p,tr);
+    }
     vec3 foreground=imageLoad(transparentLight,p).rgb;
     if(temporal.translucency.x!=0) {
       vec4 factor=imageLoad(frontAlbedo,p);

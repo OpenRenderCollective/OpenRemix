@@ -111,6 +111,8 @@ namespace remix::denoise {
     float motionGradient[4] = {0, 1, .2f, 1 / 3.f};
     // A measured relative indirect change below this is sampling noise.
     // y: native TAA's current-frame weight where history is resampled half a texel off.
+    // z: 1, the opaque pass leaves each surface's specular albedo and its
+    // reflection's distance in the validation image (PathTracer::setReflections).
     float motionNoise[4] = {.5f, .15f, 0, 0};
   };
   static_assert(sizeof(Frame) == 528 && offsetof(Frame, families) == 464 && offsetof(Frame, local) == 432 &&
@@ -142,7 +144,9 @@ namespace remix::denoise {
     void beginConfidence(VkCommandBuffer command);
     void setLocalTuning(const LocalTuning &tuning);
     void recordOpaque(VkCommandBuffer command);
-    void record(VkCommandBuffer command);
+    // `particles`: the validation image holds what lies before each pixel's
+    // reflection (PathTracer::setReflections).
+    void record(VkCommandBuffer command, bool particles = false);
     void submitted();
     remixapi_ShadowStatisticsEXT shadowStatistics() const;
     float localMilliseconds() const;

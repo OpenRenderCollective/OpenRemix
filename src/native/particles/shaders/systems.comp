@@ -1,0 +1,298 @@
+#version 460
+// Particle systems attached to instances, one pass per PASS value:
+//   SIMULATE  last frame's particles aged, moved and lit, the living kept
+//   BIRTH     the frame's new particles, made on the CPU, lit and appended
+//   FINISH    the count, the indirect arguments, and where each depth starts
+//   PLACE     the draw order, far to near; with reflections, each particle's
+//             light and shade added to a coarse world grid
+//   RESOLVE   that grid as a 3D texture
+#extension GL_GOOGLE_include_directive : require
+#ifdef PASS_SIMULATE
+#extension GL_EXT_ray_query : require
+#endif
+#ifdef PASS_RESOLVE
+layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
+#else
+layout(local_size_x=64) in;
+#endif
+#include "systems.glsl"
+layout(set=0,binding=1,std430) readonly buffer Source { Particle source[]; };
+layout(set=0,binding=3,std430) buffer State {
+  uint count[2];
+  uint dropped, unused;
+  uvec4 dispatch; // a thread per particle of the frame just finished
+  uvec4 draw;
+  uvec4 low, high; // the reflection grid's cells that hold any (systems_reflect.comp)
+} state;
+// Particles per depth, then where each depth's begin; the sums of 128 follow.
+layout(set=0,binding=5,std430) buffer Buckets { uint buckets[]; };
+layout(set=0,binding=6,std430) readonly buffer Births { Particle births[]; };
+layout(set=0,binding=7,std430) readonly buffer Cells { vec4 cells[]; };
+// Exposed light and extinction, fixed point.
+layout(set=0,binding=8,std430) buffer Splat { uint splat[]; };
+// The volumetric cells again, for the stamps after them (volume.glsl volumeDue).
+layout(set=0,binding=11,std430) buffer Stamps { uint stamps[]; };
+const ivec3 gridSize = ivec3(64, 32, 64); // along the axes across, up and across (gridAxes)
+const float gridFixed = 4096.0;
+
+// The grid's middle axis is the up axis.
+ivec3 gridAxes(ivec3 cell) { return frame.worldUp.y > .5 ? cell : frame.worldUp.z > .5 ? cell.xzy : cell.yxz; }
+uint gridIndex(ivec3 cell) { return uint((cell.z * gridSize.y + cell.y) * gridSize.x + cell.x) * 4u; }
+
+// The light at p: the mean radiance arriving there from all around, as the
+// path tracer's volumetric cells hold it (volume.glsl volumeLookup: sun, sky,
+// lamps and bounces, each by its own rays).
+float cellUnits(uint level) { return frame.cellEye.w * float(1u << level); }
+ivec3 cellOrigin(uint level) { return ivec3(floor(frame.cellEye.xyz / cellUnits(level))) - int(frame.cells.x >> 1); }
+vec4 cellFetch(uint level, vec3 p) {
+  int n = int(frame.cells.x);
+  ivec3 origin = cellOrigin(level);
+  vec3 q = clamp(p / cellUnits(level) - .5, vec3(origin), vec3(origin + n - 1));
+  ivec3 base = min(ivec3(floor(q)), origin + n - 2);
+  vec3 f = q - vec3(base);
+  vec4 sum = vec4(0);
+  for (int corner = 0; corner < 8; ++corner) {
+    ivec3 offset = ivec3(corner & 1, (corner >> 1) & 1, corner >> 2);
+    ivec3 cell = base + offset;
+    uvec3 m = uvec3(cell - ivec3(floor(vec3(cell) / float(n))) * n);
+    vec4 value = cells[((level * uint(n) + m.z) * uint(n) + m.y) * uint(n) + m.x];
+    vec3 w = mix(1.0 - f, f, vec3(offset));
+    if (value.w > 0.0) sum += vec4(value.rgb, 1.0) * (w.x * w.y * w.z);
+  }
+  return sum;
+}
+// The finest level that holds p, faded into coarser ones towards its border
+// and where its cells are empty.
+vec3 lightAt(vec3 p) {
+  if (frame.cellEye.w == 0.0) return frame.ambient.rgb;
+  uint levels = frame.cells.y;
+  int n = int(frame.cells.x);
+  vec3 light = vec3(0);
+  float left = 1.0;
+  for (uint level = 0u; level < levels; ++level) {
+    vec3 q = p / cellUnits(level) - .5 - vec3(cellOrigin(level));
+    vec3 inside = min(q, float(n - 1) - q);
+    float border = min(inside.x, min(inside.y, inside.z));
+    if (border <= 0.0) continue;
+    vec4 value = cellFetch(level, p);
+    if (value.w <= 0.0) continue;
+    float weight = clamp(border * .5, 0.0, 1.0);
+    light += value.rgb / value.w * (left * weight);
+    left *= 1.0 - weight;
+    if (left <= 0.0) return light;
+  }
+  return light + cells[uint(n * n * n) * levels].rgb * left;
+}
+// Asks for the light around p in the next frames: the cells lightAt reads
+// there (the finest level's eight, towards its border the next one's too).
+void wantLight(vec3 p) {
+  if (frame.cellEye.w == 0.0 || frame.cells.z == 0u) return;
+  int n = int(frame.cells.x);
+  for (uint level = 0u; level < frame.cells.y; ++level) {
+    ivec3 origin = cellOrigin(level);
+    vec3 q = p / cellUnits(level) - .5;
+    vec3 inside = min(q - vec3(origin), vec3(origin + n - 1) - q);
+    float border = min(inside.x, min(inside.y, inside.z));
+    if (border <= 0.0) continue;
+    ivec3 base = min(ivec3(floor(q)), origin + n - 2);
+    for (int corner = 0; corner < 8; ++corner) {
+      ivec3 cell = base + ivec3(corner & 1, (corner >> 1) & 1, corner >> 2);
+      uvec3 m = uvec3(cell - ivec3(floor(vec3(cell) / float(n))) * n);
+      uint index = frame.cells.z + ((level * uint(n) + m.z) * uint(n) + m.y) * uint(n) + m.x;
+      if (stamps[index] != frame.cells.w) stamps[index] = frame.cells.w;
+    }
+    if (border >= 2.0) return;
+  }
+}
+void relight(inout Particle p) {
+  vec3 light = clamp(lightAt(p.position.xyz) * frame.ambient.w, vec3(0), vec3(65000));
+  if (any(isnan(light))) light = vec3(0);
+  if (p.light.w != 0u) light = mix(unpackLight(p.light), light, frame.worldUp.w);
+  p.light.x = packHalf2x16(light.rg);
+  p.light.y = packHalf2x16(vec2(light.b, 0));
+  p.light.w = 1u;
+  // Where it is, and where it will be in a quarter of a second.
+  wantLight(p.position.xyz);
+  vec3 next = p.velocity.xyz * min(.25, max(p.velocity.w - p.position.w, 0.0));
+  if (dot(next, next) > frame.cellEye.w * frame.cellEye.w * .25) wantLight(p.position.xyz + next);
+}
+// Far first: 546 depths an octave, from 5 cm on (in units).
+uint depthBucket(vec3 p) {
+  float depth = max(dot(p - frame.camera.xyz, frame.forward.xyz), 1e-6);
+  return DEPTH_BUCKETS - 1u - uint(clamp((log2(depth) + 4.32) * 546.0, 0.0, float(DEPTH_BUCKETS - 1u)));
+}
+void append(Particle p) {
+  uint slot = atomicAdd(state.count[frame.counts.z], 1u);
+  if (slot >= frame.counts.y) {
+    atomicAdd(state.dropped, 1u);
+    return;
+  }
+  target[slot] = p;
+  uint bucket = depthBucket(p.position.xyz);
+  atomicAdd(buckets[bucket], 1u);
+  atomicAdd(buckets[DEPTH_BUCKETS + bucket / 128u], 1u);
+}
+
+#if defined(PASS_SIMULATE)
+layout(set=0,binding=10) uniform accelerationStructureEXT scene;
+// The opaque world (trace::skyOccluderInstanceMask).
+const uint occluderMask = 8u;
+float traceDistance(vec3 origin, vec3 direction, float tMax) {
+  rayQueryEXT query;
+  rayQueryInitializeEXT(query, scene, gl_RayFlagsOpaqueEXT, occluderMask, origin, 0.0, direction, tMax);
+  while (rayQueryProceedEXT(query)) {
+  }
+  return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionTriangleEXT
+             ? rayQueryGetIntersectionTEXT(query, true)
+             : -1.0;
+}
+// The way out of what a particle met: from two more points of the surface
+// beside the first, or back where it came from at an edge.
+vec3 surfaceNormal(vec3 origin, vec3 direction, float t) {
+  vec3 across = normalize(abs(direction.y) < .9 ? cross(direction, vec3(0, 1, 0)) : cross(direction, vec3(1, 0, 0)));
+  vec3 along = cross(direction, across);
+  float side = t * .05 + 1e-3;
+  float a = traceDistance(origin + across * side, direction, t * 2.0 + side * 8.0);
+  float b = traceDistance(origin + along * side, direction, t * 2.0 + side * 8.0);
+  if (a < 0.0 || b < 0.0) return -direction;
+  vec3 n = normalize(cross(across * side + direction * (a - t), along * side + direction * (b - t)));
+  return dot(n, direction) > 0.0 ? -n : n;
+}
+void main() {
+  uint index = gl_GlobalInvocationID.x;
+  if (index >= min(state.count[1u - frame.counts.z], frame.counts.y)) return;
+  Particle p = source[index];
+  uint s = p.light.z;
+  float dt = systems[s].emission.w;
+  p.position.w += dt;
+  if (p.position.w >= p.velocity.w) return;
+  uint flags = systems[s].flags.z;
+  vec4 turbulence = systems[s].turbulence;
+  vec3 acceleration = systems[s].acceleration.xyz;
+  if (turbulence.x > 0.0) {
+    // A flow without sources (Arnold, Beltrami and Childress), drifting.
+    vec3 q = p.position.xyz * turbulence.y * 6.28318531 + frame.camera.w * turbulence.y * vec3(6.3, 5.1, 7.7);
+    acceleration += vec3(sin(q.z) + cos(q.y), sin(q.x) + cos(q.z), sin(q.y) + cos(q.x)) * (.58 * turbulence.x);
+  }
+  if (systems[s].attractor.w != 0.0) {
+    vec3 to = systems[s].attractor.xyz - p.position.xyz;
+    float square = max(dot(to, to), 1e-4), radius = max(systems[s].limit.w, 1e-3);
+    acceleration += to * (inversesqrt(square) * systems[s].attractor.w / (1.0 + square / (radius * radius)));
+  }
+  // Drag solved over the step.
+  float drag = systems[s].acceleration.w, kept = exp(-drag * dt);
+  float travel = drag * dt > 1e-3 ? (1.0 - kept) / drag : dt;
+  vec3 velocity = p.velocity.xyz * kept + acceleration * travel;
+  if ((flags & SYSTEM_HOLD_X) != 0u) velocity.x = 0.0;
+  if ((flags & (SYSTEM_HOLD_X << 1)) != 0u) velocity.y = 0.0;
+  if ((flags & (SYSTEM_HOLD_X << 2)) != 0u) velocity.z = 0.0;
+  vec3 limit = systems[s].limit.xyz;
+  velocity = mix(velocity, clamp(velocity, -limit, limit), greaterThan(limit, vec3(0)));
+  vec3 step = (p.velocity.xyz + velocity) * (.5 * dt);
+  float far = length(step);
+  if (systems[s].collision.z > 0.0 && far > 1e-6) {
+    vec3 direction = step / far;
+    float radius = min(systems[s].collision.x, .25 * systemSize(p).x);
+    float t = traceDistance(p.position.xyz, direction, far + radius);
+    if (t >= 0.0) {
+      vec3 n = surfaceNormal(p.position.xyz, direction, t);
+      step = direction * max(t - radius, 0.0) + n * 1e-3;
+      if (systems[s].collision.z > 2.5) return;
+      velocity = systems[s].collision.z > 1.5 ? vec3(0) : reflect(velocity, n) * systems[s].collision.y;
+    }
+  }
+  p.position.xyz += step;
+  p.velocity.xyz = velocity;
+  uint key;
+  float blend;
+  systemKey(p, key, blend);
+  vec2 spin = mix(uintBitsToFloat(systems[s].look[key].zw), uintBitsToFloat(systems[s].look[key + 1u].zw), blend);
+  p.data.y = mod(p.data.y + mix(spin.x, spin.y, chance(p.data.z, 3.0)) * dt, 6.28318531);
+  relight(p);
+  append(p);
+}
+
+#elif defined(PASS_BIRTH)
+void main() {
+  if (gl_GlobalInvocationID.x >= frame.counts.x) return;
+  Particle p = births[gl_GlobalInvocationID.x];
+  relight(p);
+  append(p);
+}
+
+#elif defined(PASS_FINISH)
+shared uint before[COARSE_BUCKETS];
+void main() {
+  uint block = gl_LocalInvocationIndex;
+  before[block] = buckets[DEPTH_BUCKETS + block];
+  barrier();
+  uint start = 0u, all = 0u;
+  for (uint i = 0u; i < COARSE_BUCKETS; ++i) {
+    if (i == block) start = all;
+    all += before[i];
+  }
+  for (uint i = block * 128u; i < block * 128u + 128u; ++i) {
+    uint here = buckets[i];
+    buckets[i] = start;
+    start += here;
+  }
+  if (block == 0u) {
+    state.count[frame.counts.z] = all;
+    state.dispatch = uvec4((all + 63u) / 64u, 1u, 1u, 0u);
+    state.draw = uvec4(6u, all, 0u, 0u);
+  }
+}
+
+#elif defined(PASS_PLACE)
+void main() {
+  uint index = gl_GlobalInvocationID.x;
+  if (index >= state.count[frame.counts.z]) return;
+  Particle p = target[index];
+  order[atomicAdd(buckets[depthBucket(p.position.xyz)], 1u)] = index;
+  if (frame.counts.w == 0u) return;
+  // As a ray through the grid meets it: a puff's sprite covers about a third
+  // of its square. Eight cells share it.
+  uint s = p.light.z;
+  vec2 size = systemSize(p);
+  vec4 color = systemColor(p);
+  float cell = frame.grid.w;
+  float share = color.a * size.x * size.y * .35 / (cell * cell * cell);
+  if (!(share > 0.0)) return;
+  vec3 shown = systemLinear(color.rgb, (systems[s].flags.z & SYSTEM_LINEAR) != 0u) *
+               (unpackLight(p.light) * systems[s].tint.rgb * frame.forward.w + systemGlow(s));
+  // Light an amount of extinction gives, per unit of length.
+  vec4 value = vec4(min(shown, vec3(64)), systems[s].tint.w) * (share * gridFixed);
+  vec3 q = (p.position.xyz - frame.grid.xyz) / cell - .5;
+  ivec3 base = ivec3(floor(q));
+  vec3 f = q - vec3(base);
+  ivec3 first = gridAxes(base), last = first + 1;
+  if (all(greaterThanEqual(last, ivec3(0))) && all(lessThan(first, gridSize))) {
+    // (Read first: most particles lie within what others marked.)
+    uvec3 from = uvec3(max(first, ivec3(0))), to = uvec3(min(last, gridSize - 1));
+    if (from.x < state.low.x) atomicMin(state.low.x, from.x);
+    if (from.y < state.low.y) atomicMin(state.low.y, from.y);
+    if (from.z < state.low.z) atomicMin(state.low.z, from.z);
+    if (to.x > state.high.x) atomicMax(state.high.x, to.x);
+    if (to.y > state.high.y) atomicMax(state.high.y, to.y);
+    if (to.z > state.high.z) atomicMax(state.high.z, to.z);
+  }
+  for (int corner = 0; corner < 8; ++corner) {
+    ivec3 offset = ivec3(corner & 1, (corner >> 1) & 1, corner >> 2);
+    ivec3 at = gridAxes(base + offset);
+    if (any(lessThan(at, ivec3(0))) || any(greaterThanEqual(at, gridSize))) continue;
+    vec3 w = mix(1.0 - f, f, vec3(offset));
+    uvec4 amount = uvec4(value * (w.x * w.y * w.z) + .5);
+    uint i = gridIndex(at);
+    for (uint c = 0u; c < 4u; ++c)
+      if (amount[c] != 0u) atomicAdd(splat[i + c], amount[c]);
+  }
+}
+
+#elif defined(PASS_RESOLVE)
+layout(set=0,binding=9,rgba16f) uniform writeonly image3D reflected;
+void main() {
+  ivec3 cell = ivec3(gl_GlobalInvocationID);
+  uint i = gridIndex(cell);
+  imageStore(reflected, cell, vec4(splat[i], splat[i + 1u], splat[i + 2u], splat[i + 3u]) / gridFixed);
+}
+#endif

@@ -1,0 +1,161 @@
+#version 460
+// Particles in reflections (rtx.native.particles.reflections): past each
+// shiny pixel of the lit frame the mirror direction is marched through the
+// coarse grid of particles (systems.comp) up to what the path tracer's
+// reflection met. One pass over the screen, however many particles there are.
+// With Ray Reconstruction the frame, its input, takes them here; else what
+// lies before each reflection is left for the denoised frame's composition
+// (denoise.comp), as it holds no noise: one of the two, never both.
+#extension GL_GOOGLE_include_directive : require
+#define NRD_GLSL 1
+#include "NRD.hlsli"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler3D particles; // light and extinction per unit of length, exposed
+// PathTracer::ReflectionInputs.
+layout(set=0,binding=1,rgba16f) uniform image2D result;
+layout(set=0,binding=2) uniform sampler2D diffuseAlbedo;
+layout(set=0,binding=3) uniform sampler2D specularGuide;
+layout(set=0,binding=4) uniform sampler2D normalRoughness;
+layout(set=0,binding=5,r32f) uniform image2D hitDistance;
+layout(set=0,binding=6) uniform sampler2D viewDepth;
+layout(set=0,binding=7,rgba32ui) uniform readonly uimage2D mirrors; // denoise/shaders/inputs.glsl loadMirror
+layout(set=0,binding=8,std430) readonly buffer State { uvec4 counts, dispatch, draw, low, high; } state; // systems.comp
+layout(push_constant) uniform Push {
+  mat4 inverseCamera; // clip to world, relative to the eye
+  vec4 eye;           // w: 1 / exposure the grid was filled at
+  vec4 forward;       // w: 1 when mirrors holds this frame's
+  vec4 grid;          // its corner; w: its cell
+  vec4 jitter;        // pixels; z: the up axis; w: -1 Ray Reconstruction, else REBLUR's hit distance scale (0: no REBLUR)
+} push;
+
+vec3 decodeNormal(vec2 e) {
+  vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+  float t = clamp(-n.z, 0.0, 1.0);
+  n.xy += mix(vec2(t), vec2(-t), greaterThanEqual(n.xy, vec2(0)));
+  return normalize(n);
+}
+vec3 gridAxes(vec3 v) { return push.jitter.z == 1.0 ? v : push.jitter.z == 2.0 ? v.xzy : v.yxz; }
+// Light added and what passes along a ray of the world; `mean`: how far off
+// what hides the rest lies. Only through the cells that hold particles, a
+// step a cell where 32 are enough. The first cell of the way fades in: what
+// touches the surface is drawn over it already, and the grid, coarser than
+// that, would show it there a second time.
+vec4 march(vec3 origin, vec3 direction, float far, out float mean) {
+  mean = 0.0;
+  if (state.low.x > state.high.x) return vec4(0, 0, 0, 1);
+  vec3 size = vec3(textureSize(particles, 0));
+  vec3 o = gridAxes((origin - push.grid.xyz) / push.grid.w), d = gridAxes(direction) / push.grid.w;
+  vec3 inverse = 1.0 / mix(d, vec3(1e-9), lessThan(abs(d), vec3(1e-9)));
+  vec3 a = (vec3(state.low.xyz) - .5 - o) * inverse, b = (vec3(state.high.xyz) + 1.5 - o) * inverse;
+  vec3 low = min(a, b), high = max(a, b);
+  float from = max(max(low.x, low.y), max(low.z, 0.0)), to = min(min(high.x, high.y), min(high.z, far));
+  if (to <= from) return vec4(0, 0, 0, 1);
+  int steps = clamp(int(ceil((to - from) / push.grid.w)), 1, 32);
+  float step = (to - from) / float(steps), passed = 1.0;
+  vec3 light = vec3(0);
+  for (int i = 0; i < steps && passed > .02; ++i) {
+    float t = from + (float(i) + .5) * step;
+    // (Clamped to the edge: nothing lies past it.)
+    vec3 q = o + d * t;
+    if (any(lessThan(q, vec3(0))) || any(greaterThan(q, size))) continue;
+    vec4 s = textureLod(particles, q / size, 0.0) * smoothstep(0.0, 1.0, t / push.grid.w);
+    float depth = s.a * step, through = exp(-depth);
+    light += s.rgb * (passed * step * (depth > 1e-4 ? (1.0 - through) / depth : 1.0));
+    mean += t * passed * (1.0 - through);
+    passed *= through;
+  }
+  mean = passed < 1.0 ? mean / (1.0 - passed) : 0.0;
+  return vec4(light * push.eye.w, passed);
+}
+// REBLUR's denoised distance: the frame's own sample is noise, which nothing
+// filters here. Full scale: that far or farther. 0: no sample, also where the
+// normal turns away from the camera (main), whatever the filter left there.
+// (The scales after the first: denoise::Frame::hitDistance.)
+const float edgeOn = .01;
+float denoisedDistance(ivec2 pixel, float depth, vec3 direction) {
+  vec4 surface = NRD_FrontEnd_UnpackNormalAndRoughness(texelFetch(normalRoughness, pixel, 0));
+  if (dot(surface.xyz, direction) > -edgeOn) return 0.0;
+  float normalized = texelFetch(specularGuide, pixel, 0).a;
+  return normalized < .98 ? REBLUR_GetHitDist(normalized, depth, vec3(push.jitter.w, .1, 20.0), surface.w) : 65504.0;
+}
+// The distance the reflection travelled; a pixel without a sample of its own
+// this frame (0) takes a neighbour's on the same surface.
+float reflectionDistance(ivec2 pixel, float own, float depth, vec3 direction, bool reconstruction) {
+  if (own > 0.0) return own;
+  const ivec2 around[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(2, 1), ivec2(-2, -1), ivec2(-1, 2), ivec2(1, -2));
+  for (int i = 0; i < 8; ++i) {
+    ivec2 q = clamp(pixel + around[i], ivec2(0), imageSize(result) - 1);
+    float met = reconstruction        ? imageLoad(hitDistance, q).r
+                : push.jitter.w > 0.0 ? denoisedDistance(q, texelFetch(viewDepth, q, 0).r, direction)
+                                      : 0.0;
+    if (met > 0.0 && abs(texelFetch(viewDepth, q, 0).r - depth) < .025 * depth) return met;
+  }
+  return 65504.0;
+}
+void main() {
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), size = imageSize(result);
+  if (any(greaterThanEqual(pixel, size))) return;
+  bool reconstruction = push.jitter.w < 0.0;
+  vec4 stored = imageLoad(result, pixel);
+  // Without Ray Reconstruction every pixel gets an answer: nothing, first.
+  if (!reconstruction) imageStore(result, pixel, vec4(0, 0, 0, 1));
+  float depth = texelFetch(viewDepth, pixel, 0).r;
+  uvec4 mirror = push.forward.w != 0.0 ? imageLoad(mirrors, pixel) : uvec4(0);
+  if (!(depth > 0.0) || (depth > 1e6 && mirror.w == 0u)) return;
+  vec2 ndc = (vec2(pixel) + .5 + push.jitter.xy) / vec2(size) * 2.0 - 1.0;
+  vec4 near = push.inverseCamera * vec4(ndc, 0, 1), far = push.inverseCamera * vec4(ndc, .99999, 1);
+  vec3 direction = normalize(far.xyz / far.w - near.xyz / near.w);
+  float distance = depth / max(abs(dot(direction, push.forward.xyz)), 1e-4), mean;
+  if (mirror.w != 0u) {
+    // The pixel shows what a plane mirror does: the way from the mirror to
+    // that surface, or to the sky. A curved one's and a screen's way is not
+    // known here.
+    uint tag = mirror.w >> 16;
+    if (tag == 0xffffu || tag == 0x4000u) return;
+    vec3 n = decodeNormal(unpackSnorm2x16(mirror.x));
+    float plane = uintBitsToFloat(mirror.y), toward = dot(n, direction);
+    if (abs(toward) < 1e-5) return;
+    float at = (plane - dot(n, push.eye.xyz)) / toward;
+    if (at <= 0.0 || at >= distance) return;
+    vec4 between = march(push.eye.xyz + direction * at, reflect(direction, n), distance - at, mean);
+    if (between.a > .999 && all(lessThan(between.rgb, vec3(1e-6)))) return;
+    between.rgb *= vec3(unpackHalf2x16(mirror.z), unpackHalf2x16(mirror.w).x);
+    imageStore(result, pixel, reconstruction ? vec4(min(stored.rgb * between.a + between.rgb, vec3(65000)), stored.a)
+                                             : vec4(min(between.rgb, vec3(65000)), between.a));
+    return;
+  }
+  vec4 surface = texelFetch(normalRoughness, pixel, 0);
+  if (!reconstruction) surface = NRD_FrontEnd_UnpackNormalAndRoughness(surface);
+  vec3 specular = reconstruction ? texelFetch(specularGuide, pixel, 0).rgb : stored.rgb;
+  // Rough surfaces spread the particles past recognition.
+  float shown = 1.0 - smoothstep(.35, .65, surface.w);
+  float shine = max(specular.r, max(specular.g, specular.b));
+  if (shown * shine < .01 || dot(surface.xyz, surface.xyz) < .25) return;
+  // Smooth normals turn away from the camera on the thin folds and at the rims
+  // of a mesh. The path tracer has no reflection there (brdf.glsl lobeSample)
+  // and so no distance either: such a pixel is seen edge on, as its neighbours
+  // nearly are, or it stays a black dot among them.
+  vec3 n = normalize(surface.xyz);
+  float toward = dot(n, direction);
+  if (toward > -edgeOn) n = normalize(n - direction * (toward + edgeOn));
+  vec3 away = reflect(direction, n);
+  float own = reconstruction ? imageLoad(hitDistance, pixel).r : stored.a;
+  float met = push.jitter.w > 0.0 ? denoisedDistance(pixel, depth, direction) : own;
+  met = reflectionDistance(pixel, met, depth, direction, reconstruction);
+  vec4 between = march(push.eye.xyz + direction * distance + n * (.1 * push.grid.w), away, met, mean);
+  if (between.a > .999 && all(lessThan(between.rgb, vec3(1e-6)))) return;
+  between.rgb = min(between.rgb * specular * shown, vec3(65000));
+  float hidden = shown * (1.0 - between.a);
+  if (!reconstruction) {
+    imageStore(result, pixel, vec4(between.rgb, 1.0 - hidden));
+    return;
+  }
+  // The frame holds diffuse and reflected light in one: what the particles
+  // hide of it is taken as the share the reflection has of the surface.
+  vec3 diffuse = texelFetch(diffuseAlbedo, pixel, 0).rgb;
+  float share = shine / max(shine + max(diffuse.r, max(diffuse.g, diffuse.b)), 1e-4);
+  imageStore(result, pixel, vec4(min(stored.rgb * (1.0 - share * hidden) + between.rgb, vec3(65000)), stored.a));
+  // The reflection moves on screen as what it shows most of: nearer, as much
+  // as the smoke hides what is behind it.
+  if (own > 0.0 && hidden > .02) imageStore(hitDistance, pixel, vec4(1.0 / mix(1.0 / met, 1.0 / max(mean, 1e-3), hidden)));
+}

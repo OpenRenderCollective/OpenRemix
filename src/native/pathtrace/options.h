@@ -689,6 +689,9 @@ namespace remix {
     // bake in the background and attach a few frames after their surfaces.
     bool opacityMicromaps = false;
     uint32_t opacityMicromapLevel = 8;
+    // The most a particle's glow shows (rtx.native.particles.systems), in units
+    // of display white after exposure (0: no limit).
+    float glowDisplayLevel = 0;
     // DLSS 5 Neural Uplift (DLSS-NR)
     bool neuralUplift = false;
     uint32_t neuralUpliftPasses = 1;

@@ -142,6 +142,11 @@ namespace remix {
     return m_gpu->denoiser ? m_gpu->denoiser->image(denoise::SheetTransmittance).view : VK_NULL_HANDLE;
   }
   void PathTracer::setSurfacePaint(SurfacePaint paint) { m_gpu->surfacePaint = std::move(paint); }
+  void PathTracer::setReflections(Reflections draw) { m_gpu->reflections = std::move(draw); }
+  void PathTracer::setOverlayCells(uint32_t interval, bool wanted) {
+    m_gpu->overlayCellInterval = interval;
+    m_gpu->overlayCellsWanted = wanted;
+  }
   PathTracer::OverlayLighting PathTracer::overlayLighting() const {
     auto out = m_gpu->overlay;
     const auto &accel = m_gpu->tlas[m_gpu->topCombined ? 2 : 0].accel;

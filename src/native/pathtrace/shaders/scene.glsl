@@ -124,7 +124,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   uvec4 sparseConfig; // sparse rendering active, threshold levels passed of 256, sheet resolve active (pathtrace.comp SheetBehinds), reserved
   uint64_t volumeGrid; // volumetrics (volume.glsl): the cells of every level
   float animationTime, upAxis; // seconds (wrapped), for scrolling maps; the world's up axis (0 x, 1 y, 2 z)
-  uvec4 volumeConfig; // bit 0 a medium is marched, bit 1 the cells are lit for overlays alone, bit 2 they take reflected light; cells per side, levels, update interval (frames); x 0 y 1: raster fog (volume_policy.h rasterFog)
+  uvec4 volumeConfig; // bit 0 a medium is marched, bit 1 the cells are lit for overlays alone, bit 2 they take reflected light, bit 3 only those asked for are kept fresh (volume.glsl volumeDue); cells per side, levels, update interval (frames); x 0 y 1: raster fog (volume_policy.h rasterFog)
   uvec4 volumeFrame; // update counter, history samples, march steps, reset
   vec4 volumeParams; // smallest cell (world units), march distance, scattered light scale, base height
   vec4 volumeMedium; // scattering albedo; extinction per world unit

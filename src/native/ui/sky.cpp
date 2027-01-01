@@ -499,6 +499,27 @@ namespace remix::ui {
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Scales the rate of emitters that follow the weather while the NUMOS sky is off;\n"
                         "with the sky on, its weather's precipitation does.");
+    ImGui::SeparatorText("The game's particles");
+    Checkbox("Draw them", &particles.systems);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Smoke, dust, fire and debris the game attaches to its objects (path tracing).");
+    if (particles.systems) {
+      SliderFloat("Brightness in the scene's light", &particles.systemLightScale, 0.f, 8.f, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How bright smoke and dust look in the light around them. Fire keeps its own brightness.");
+      int interval = int(particles.systemLightInterval);
+      if (SliderInt("Light update, frames", &interval, 1, 32))
+        particles.systemLightInterval = uint32_t(std::clamp(interval, 1, 32));
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Every part of the light around the camera is traced once in this many frames.\n"
+                          "Fewer follows moving lamps faster and costs more. Fog, where there is some, sets its own.");
+      Checkbox("Update the light around them only", &particles.systemLightSparse);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Places without particles are updated seldom, which costs less. Off: everywhere alike.");
+      Checkbox("Show them in reflections", &particles.reflections);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("On wet roads, paint and other shiny surfaces, as soft shapes.");
+    }
     ImGui::SeparatorText("Test emitters");
     Checkbox("Rain", &particles.rain);
     ImGui::SameLine();

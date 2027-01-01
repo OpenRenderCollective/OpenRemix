@@ -80,6 +80,8 @@ vec3 volumeLookup(vec3 p) {
     if(border<0&&!last)continue;
     if(border<=0)break;
     vec4 value=volumeFetch(level,p,origin);
+    // (Where few cells are kept, the finer ones may all be empty.)
+    if(value.w<=0&&!last&&(frame.volumeConfig.x&8u)!=0u)continue;
     vec3 result=value.w>0?value.rgb/value.w:vec3(0);
     float weight=clamp(border*.5,0,1)*(value.w>0?1.:0.);
     if(weight<1) {
@@ -397,6 +399,26 @@ vec3 volumeLocal(vec3 p,float size,inout uint state) {
   if(chosenWeight>0)sum+=chosen*(rest/chosenWeight)*localVisibility(p,chosenEndpoint,chosenCarried);
   return sum;
 }
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer VolumeStamps { uint data[]; };
+// Whether a cell takes a sample this frame. All of them in turn, each once in
+// volumeConfig.w frames; or (volumeConfig.x bit 3) those at that rate that
+// whoever reads the cells asked for in the last frames (particles/shaders/
+// systems.comp wantLight). Those begin with a sample every frame until they
+// hold their history, and every other cell keeps a short one, taken seldom:
+// the coarser the cell the more often, as a place no finer cell holds yet
+// starts from it. What enters the last level has nothing coarser to start
+// from but the open sky, so it is lit at once. `most`: the history kept.
+bool volumeDue(uint index,uint level,bool entered,out float most) {
+  uint interval=max(frame.volumeConfig.w,1u),turn=hash(index)+frame.volumeFrame.x;
+  most=float(max(frame.volumeFrame.y,1u));
+  if((frame.volumeConfig.x&8u)==0u)return turn%interval==0u;
+  uint total=volumeSkyFirst()-1u,stamp=VolumeStamps(frame.volumeGrid).data[(total+1u)*8u+index];
+  if(stamp!=0u&&frame.volumeFrame.x+1u-stamp<=4u)
+    return turn%interval==0u||VolumeCells(frame.volumeGrid).data[index].w<most;
+  most=min(most,2);
+  bool last=level+1u==frame.volumeConfig.z;
+  return last&&entered||turn%max(interval,last?16u:level+2u==frame.volumeConfig.z?32u:64u)==0u;
+}
 void volumeUpdate(uint index) {
   if(frame.volumeConfig.x==0u&&frame.volumeConfig.y==1u){rasterShadowTexel(index);return;}
   uint n=frame.volumeConfig.y,levels=frame.volumeConfig.z,perLevel=n*n*n,total=perLevel*levels;
@@ -427,16 +449,19 @@ void volumeUpdate(uint index) {
   ivec3 origin=volumeOrigin(frame.volumeEye.xyz,level);
   ivec3 cell=origin+volumeWrap(slot-origin);
   float size=volumeCell(level);
+  // A cell that was outside last frame's window holds another place's light:
+  // it starts from the next level's value there, or empty.
+  ivec3 previous=volumeOrigin(frame.volumePrevious.xyz,level);
+  bool entered=frame.volumeFrame.w!=0u||any(lessThan(cell,previous))||any(greaterThanEqual(cell,previous+int(n)));
+  float history;
+  bool due=volumeDue(index,level,entered,history);
+  if(!due&&!entered)return;
   // What the cell holds, and the environment's share of it. The two are
   // averaged apart: the sun and the lamps change and a few samples of them
   // are little noise, while the sky seen through an opening is most often
   // missed and needs many samples (a short average of it made the cells of a
   // covered place flicker like static) but hardly changes.
   vec4 stored=cells.data[index],storedSky=cells.data[skyFirst+index];
-  // A cell that was outside last frame's window holds another place's light:
-  // it starts from the next level's value there, or empty.
-  ivec3 previous=volumeOrigin(frame.volumePrevious.xyz,level);
-  bool entered=frame.volumeFrame.w!=0u||any(lessThan(cell,previous))||any(greaterThanEqual(cell,previous+int(n)));
   if(entered) {
     stored=storedSky=vec4(0);
     if(frame.volumeFrame.w==0u) {
@@ -449,7 +474,6 @@ void volumeUpdate(uint index) {
       if(outerSky.w>0)storedSky=vec4(outerSky.rgb/outerSky.w,1);
     }
   }
-  bool due=(hash(index)+frame.volumeFrame.x)%max(frame.volumeConfig.w,1u)==0u;
   if(!due) {
     if(entered){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
     return;
@@ -497,8 +521,7 @@ void volumeUpdate(uint index) {
   }
   if(any(isnan(light))||any(isinf(light)))light=vec3(0);
   if(any(isnan(sky))||any(isinf(sky)))sky=vec3(0);
-  float history=float(max(frame.volumeFrame.y,1u));
-  float count=min(stored.w+1,history),skyCount=min(storedSky.w+1,history*16);
+  float count=min(stored.w+1,history),skyCount=min(storedSky.w+1,float(max(frame.volumeFrame.y,1u))*16);
   vec3 direct=mix(max(stored.rgb-storedSky.rgb,vec3(0)),light,1/count);
   storedSky=vec4(mix(storedSky.rgb,sky,1/skyCount),skyCount);
   // Even so a cell the sky seldom reaches glowed for seconds after a sample

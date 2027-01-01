@@ -28,6 +28,17 @@ namespace {
     info.colorStart = info.colorEnd = {1, 1, 1, 1};
     return info;
   }
+
+  // The shaders' own colour rule, compiled as C++.
+  struct vec3 {
+    float x, y, z;
+    explicit vec3(float all) : x(all), y(all), z(all) {}
+    vec3(float r, float g, float b) : x(r), y(g), z(b) {}
+  };
+  vec3 operator*(vec3 a, vec3 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
+  vec3 pow(vec3 a, vec3 b) { return {std::pow(a.x, b.x), std::pow(a.y, b.y), std::pow(a.z, b.z)}; }
+  bool same(vec3 a, vec3 b) { return approx(a.x, b.x) && approx(a.y, b.y) && approx(a.z, b.z); }
+#include "particles/shaders/system_color.glsl"
 } // namespace
 
 int main() {
@@ -229,6 +240,25 @@ int main() {
     require(registry.create(info, other) == REMIXAPI_ERROR_CODE_GENERAL_FAILURE, "The emitter limit was exceeded");
   }
   std::puts("Particle registry checks passed");
+  {
+    // One material colour, sent as each picture format wants it, is the same
+    // light in the picture (systems.vert, systems.frag: the undecoded texel
+    // times an encoded colour) and in reflections (systems.comp: linear), at
+    // the start and the end of a life.
+    static_assert(ParticleSystem::linearColors == 32);
+    const vec3 decode(2.2f), encode(1 / 2.2f), light(.7f, .5f, .3f), texel(.8f, .6f, .4f);
+    for (const vec3 color : {vec3(.1166f, .1166f, .1166f), vec3(1, .3f, .05f), vec3(.6f, .55f, .5f)})
+      for (const bool srgb : {true, false}) {
+        const vec3 sent = srgb ? color : pow(color, encode);
+        const vec3 meant = pow(texel, decode) * color * light;
+        const vec3 lit = texel * pow(systemLinear(sent, srgb) * light, encode);
+        const vec3 glowing = texel * (systemEncoded(sent, srgb) * pow(light, encode));
+        const vec3 reflected = pow(texel, decode) * (systemLinear(sent, srgb) * light);
+        require(same(pow(lit, decode), meant), "A lit particle's colour is not the one sent");
+        require(same(pow(glowing, decode), meant), "A glowing particle's colour is not the one sent");
+        require(same(reflected, meant), "A particle's colour in reflections is not the one sent");
+      }
+  }
   {
     // Particle systems attached to instances (scene/particle_systems.h).
     ParticleSystemRegistry registry;

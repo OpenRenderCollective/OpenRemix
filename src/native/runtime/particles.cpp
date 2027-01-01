@@ -2,7 +2,9 @@
 // frame published at Present, simulated before the target pass and drawn over
 // the world.
 #include "runtime/runtime.h"
+#include "scene/particle_systems.h"
 #include "scene/particles.h"
+#include <SDL3/SDL_log.h>
 #include <algorithm>
 #include <cstring>
 
@@ -44,9 +46,109 @@ namespace remix {
     publish.followWeather = p.followWeather;
     publish.intensity = p.intensity;
     m_particleFrame = registry.publish(publish);
+    // The instances' particle systems: without the tracer (its scene, its
+    // light) their emitters are plain instances, as with the setting off.
+    m_systemFrame =
+        scene::particleSystems().publish({.enabled = publish.enabled && p.systems && m_pathTracer && m_rayQueries,
+                                          .seconds = seconds,
+                                          .timeScale = p.timeScale,
+                                          .capacity = p.budget,
+                                          .spawnBudget = p.spawnBudget,
+                                          .metersPerUnit = publish.metersPerUnit,
+                                          .upAxis = publish.upAxis});
+  }
+
+  void RemixNativeRuntime::prepareParticleSystems() {
+    const auto &p = m_profiles.current().particles;
+    const bool live = m_systemFrame.enabled && m_systemFrame.live && !m_loading;
+    // The light around them is kept for two seconds after the last one: what
+    // follows a pause that short finds it.
+    if (live)
+      m_systemsSeen = m_particleClock;
+    const bool lit = m_systemFrame.enabled && m_particleClock - m_systemsSeen < std::chrono::seconds(2);
+    m_pathTracer->setOverlayCells(lit ? p.systemLightInterval : 0, p.systemLightSparse);
+    PathTracer::Reflections draw;
+    if (live && p.reflections && m_particleSystems)
+      draw = [this](VkCommandBuffer command, const PathTracer::ReflectionInputs &in) {
+        particles::ReflectionTarget target{in.extent,   in.reconstruction, in.hitDistanceScale, in.target, in.diffuse,
+                                           in.specular, in.normal,         in.hitDistance,      in.depth,  in.mirrors};
+        target.mirrored = in.mirrored;
+        target.inverseCameraRelative = in.inverseCameraRelative;
+        target.view = in.view;
+        std::copy_n(in.eye, 3, target.eye);
+        std::copy_n(in.jitter, 2, target.jitter);
+        return m_particleSystems->reflect(command, target);
+      };
+    m_pathTracer->setReflections(std::move(draw));
   }
 
   bool RemixNativeRuntime::simulateParticles(VkCommandBuffer buffer) {
+    m_particlesDrawn = simulateEmitters(buffer);
+    m_systemsDrawn = simulateParticleSystems(buffer);
+    if (m_particlesDrawn || m_systemsDrawn)
+      // Soft edges sample the scene's depth.
+      renderer().requestSceneDepth();
+    return m_particlesDrawn || m_systemsDrawn;
+  }
+
+  bool RemixNativeRuntime::simulateParticleSystems(VkCommandBuffer buffer) {
+    auto &raster = renderer();
+    particles::SystemInputs inputs;
+    if (!m_systemFrame.enabled || !m_systemFrame.live || m_loading || !raster.cameraValid() || !m_pathTracer) {
+      if (m_particleSystems && !m_loading)
+        m_particleSystems->simulate(buffer, {}, inputs, {}, m_renderPass); // forgets its particles
+      return false;
+    }
+    if (!m_particleSystems) {
+      m_particleSystems = std::make_unique<particles::Systems>(m_physicalDevice, m_device);
+      m_particleSystems->selectFrame(m_frameIndex);
+    }
+    const auto &p = m_profiles.current().particles;
+    const auto &options = m_traceOptions;
+    const auto lighting = m_pathTracer->overlayLighting();
+    inputs.viewProjection = raster.camera(REMIXAPI_CAMERA_TYPE_WORLD);
+    inputs.view = raster.view(REMIXAPI_CAMERA_TYPE_WORLD);
+    inputs.upAxis = lighting.upAxis;
+    inputs.scene = lighting.scene;
+    inputs.cells = lighting.volumeCells;
+    std::copy_n(lighting.volumeEye, 3, inputs.cellEye);
+    inputs.cellUnits = lighting.volumeCellUnits;
+    inputs.cellsPerSide = lighting.volumeCellsPerSide;
+    inputs.cellLevels = lighting.volumeLevels;
+    inputs.cellStamps = lighting.volumeStamps;
+    inputs.cellStamp = lighting.volumeStamp;
+    // Until the cells are lit (their pass compiles): the sun's mean over all
+    // directions, unshadowed, in the cells' unit (volume.glsl), and a plain sky's.
+    for (int i = 0; i < 3; ++i)
+      inputs.ambient[i] = lighting.sunRadiance[i] * lighting.sunMedium * .25f +
+                          (lighting.skyRadiance[3] > 0 ? 0.f : .5f * lighting.skyRadiance[i]);
+    inputs.lightScale = p.systemLightScale;
+    inputs.exposure = options.exposure * (options.autoExposure ? postProcessingStatistics().exposure : 1.f);
+    inputs.glowLevel = options.glowDisplayLevel;
+    const auto display = displayOutput();
+    inputs.display[0] = display.mode();
+    std::memcpy(&inputs.display[1], &display.peakNits, sizeof(float));
+    std::memcpy(&inputs.display[2], &display.paperWhiteNits, sizeof(float));
+    inputs.metersPerUnit = options.sceneScale;
+    inputs.reflections = p.reflections;
+    const auto texture = [&raster](const std::shared_ptr<scene::Material> &material, VkCommandBuffer command) {
+      const auto image = raster.sampledMaterial(material, command);
+      return particles::Systems::Picture{image, raster.textureSrgb(material->texture.get())};
+    };
+    // With the pass timers on, what there is of it every ten seconds.
+    if (const double now = std::chrono::duration<double>(m_particleClock - m_particleStart).count();
+        m_gpuTimersEnabled && now - m_systemsLogged >= 10) {
+      m_systemsLogged = now;
+      SDL_Log(
+          "Particle systems: %u looks, %u particles, %zu born this frame, %u past the spawn budget, %u past the pool, "
+          "light from %s",
+          m_systemFrame.live, m_particleSystems->live(), m_systemFrame.births.size(), m_systemFrame.dropped,
+          m_particleSystems->dropped(), inputs.cells ? "the volumetric cells" : "the sun and sky alone");
+    }
+    return m_particleSystems->simulate(buffer, m_systemFrame, inputs, texture, m_renderPass);
+  }
+
+  bool RemixNativeRuntime::simulateEmitters(VkCommandBuffer buffer) {
     if (!m_particles)
       return false;
     auto &raster = renderer();
@@ -110,11 +212,7 @@ namespace remix {
         return {};
       return raster.sampledTexture(raster.defaultMaterial(), it->second, command);
     };
-    if (!m_particles->simulate(buffer, m_particleFrame, inputs, texture, m_renderPass))
-      return false;
-    // Soft edges sample the scene's depth.
-    raster.requestSceneDepth();
-    return true;
+    return m_particles->simulate(buffer, m_particleFrame, inputs, texture, m_renderPass);
   }
 
   void RemixNativeRuntime::drawParticles(VkCommandBuffer buffer, VkRenderPassBeginInfo &pass) {
@@ -127,6 +225,9 @@ namespace remix {
       pass.renderPass = m_resumePass;
       vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
     }
-    m_particles->draw(buffer, m_swapchainExtent, raster.sceneDepth());
+    if (m_particlesDrawn)
+      m_particles->draw(buffer, m_swapchainExtent, raster.sceneDepth());
+    if (m_systemsDrawn)
+      m_particleSystems->draw(buffer, m_swapchainExtent, raster.sceneDepth());
   }
 } // namespace remix

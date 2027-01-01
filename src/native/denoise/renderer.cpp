@@ -589,7 +589,7 @@ namespace remix::denoise {
     }
     synchronize(command);
   }
-  void Renderer::record(VkCommandBuffer command) {
+  void Renderer::record(VkCommandBuffer command, bool particles) {
     auto &g = *m_gpu;
     if (g.timestamps)
       vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, g.timestamps, 9);
@@ -603,7 +603,7 @@ namespace remix::denoise {
       vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, g.timestamps, 10);
     if (g.frame.hitDistance[3] == 0) {
       gpu::GpuScope scope(command, "Denoised lighting compose", g.extent);
-      g.pass(command, 2, 1);
+      g.pass(command, 2, particles ? 3 : 1);
     } else {
       if (g.frame.translucency[0]) {
         gpu::GpuScope scope(command, "DLSS-RR foreground compose", g.extent);
