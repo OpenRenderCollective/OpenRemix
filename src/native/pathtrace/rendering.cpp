@@ -178,7 +178,7 @@ namespace remix {
                                                              history,         previousVertices,
                                                              pendingVertices, *workers,
                                                              ++prepareSerial, options.pbrLocalReuse,
-                                                             digestEnabled,   PathTracer::textureLimit,
+                                                             digestEnabled,   textureSlots - trace::reservedTextureSlots,
                                                              &materialTicks,  &temporalTicks,
                                                              rrActive()};
     tables.build(views, tableInputs);
@@ -277,7 +277,19 @@ namespace remix {
         if (srgb(request))
           srgbSlots.push_back(uint32_t(textures.size() - 1));
       }
+      // Textures past the table: the slot after the materials' last is the
+      // white one their surfaces show instead.
+      if (const size_t leftOut = tables.leftOut()) {
+        textures.push_back(resources.sampledMaterial(resources.defaultMaterial(), command));
+        if (leftOut > texturesLeftOut) {
+          texturesLeftOut = leftOut;
+          std::fprintf(stderr, "Path tracer: %zu textures do not fit the %u texture slots and are left out\n", leftOut,
+                       textureSlots - trace::reservedTextureSlots);
+        }
+      }
     }
+    // What follows the materials leaves the last slot to the host's paint.
+    const size_t sceneSlots = textureSlots - 1;
     uploadTime.close();
     breakdown.traceInstances += tables.instanceCount();
     lap(breakdown.traceSurfacesMilliseconds);
@@ -779,9 +791,7 @@ namespace remix {
       for (unsigned row = 0; row < 3; ++row)
         for (unsigned col = 0; col < 3; ++col)
           frame.domeTransform[row][col] = dome.worldToLocal[col * 4 + row];
-      if (dome.texture) {
-        if (textures.size() >= PathTracer::textureLimit)
-          throw VK_ERROR_TOO_MANY_OBJECTS;
+      if (dome.texture && textures.size() < sceneSlots) {
         // Nearest sampling showed every dome texel as a block on screen.
         auto material = resources.domeMaterial();
         frame.skyRadiance[3] = float(textures.size() + 1);
@@ -797,10 +807,9 @@ namespace remix {
       const auto &cookies = resources.cookieTextures();
       std::vector<uint32_t> table(cookies.size());
       for (size_t i = 0; i < cookies.size(); ++i) {
-        if (!cookies[i])
+        // (Past the table a light shines without its cookie.)
+        if (!cookies[i] || textures.size() >= sceneSlots)
           continue;
-        if (textures.size() >= PathTracer::textureLimit)
-          throw VK_ERROR_TOO_MANY_OBJECTS;
         table[i] = uint32_t(textures.size() + 1);
         textures.push_back(resources.sampledTexture(resources.cookieMaterial(), cookies[i], command));
         if (resources.textureSrgb(cookies[i].get()))
@@ -817,7 +826,7 @@ namespace remix {
 #if REMIX_HAS_NUMOS
     if (options.sky && numosActive) {
       const auto environment = numosSky->environment();
-      if (environment.imageView && textures.size() < PathTracer::textureLimit) {
+      if (environment.imageView && textures.size() < sceneSlots) {
         const float scale = numosSky->environmentScale() * skySettings.radianceScale;
         std::fill_n(frame.skyRadiance, 3, scale);
         frame.skyRadiance[3] = float(textures.size() + 1);
@@ -828,7 +837,7 @@ namespace remix {
         skyApplied = true;
       }
       const auto cloudShadow = numosSky->cloudShadow();
-      if (cloudShadow.imageView && numosSky->sun().cloudShadowed && textures.size() < PathTracer::textureLimit) {
+      if (cloudShadow.imageView && numosSky->sun().cloudShadowed && textures.size() < sceneSlots) {
         std::copy_n(&numosSky->cloudShadowTransform()[0][0], 12, &frame.cloudShadow[0][0]);
         frame.cloudShadowConfig[0] = uint32_t(textures.size() + 1);
         frame.cloudShadowConfig[1] = sky::Renderer::cloudShadowSlices;
@@ -860,14 +869,13 @@ namespace remix {
     // ahead of this frame's passes. Its sources are in no table: their
     // digest stands for them in the scene signature.
     if (const auto cut = resources.cutCoverage();
-        cut.count && textures.size() + cut.count <= PathTracer::textureLimit) {
+        cut.count && textures.size() + cut.count <= sceneSlots) {
       frame.cutConfig[0] = uint32_t(textures.size() + 1);
       frame.cutConfig[1] = cut.count;
       std::copy_n(cut.slots, 4, frame.cutSlots);
       textures.insert(textures.end(), cut.images, cut.images + cut.count);
       append(&cut.digest, sizeof(cut.digest));
     }
-    static_assert(PathTracer::textureLimit <= 32 * 128);
     for (const uint32_t slot : srgbSlots)
       frame.srgbTextures[slot >> 7][(slot >> 5) & 3] |= 1u << (slot & 31);
     // remixapi_InstanceInfoCameraCullingEXT: what the camera sees of the scene
@@ -931,6 +939,7 @@ namespace remix {
         trace::packVolumeShaft(shafts[chosen[slot]], frame.volumeShafts[slot]);
       frame.volumeShaftConfig[0] = uint32_t(chosen.size());
       append(frame.volumeShafts, sizeof(float) * 20 * chosen.size());
+      frame.volumeShaftConfig[1] = textureSlots - 1;
       append(frame.volumeShaftConfig, sizeof(frame.volumeShaftConfig));
     }
     frame.upAxis = float(std::min(options.volumetricUpAxis, 2u));
@@ -1500,10 +1509,13 @@ namespace remix {
     // The host's paint takes the table's last slot (pathtrace.comp
     // surfacePaint), while the scene's textures leave it free.
     auto paint = std::exchange(surfacePaint, {});
-    const bool painting = denoiser && paint.view && paint.draw && textures.size() < PathTracer::textureLimit;
-    textures.resize(PathTracer::textureLimit, textures.front());
-    if (painting)
-      textures.back() = {textures.front().sampler, paint.view, VK_IMAGE_LAYOUT_GENERAL};
+    const bool painting = denoiser && paint.view && paint.draw;
+    const VkDescriptorImageInfo paintSlot = {textures.front().sampler, paint.view, VK_IMAGE_LAYOUT_GENERAL};
+    if (!partialTextures) {
+      textures.resize(textureSlots, textures.front());
+      if (painting)
+        textures.back() = paintSlot;
+    }
     VkDescriptorBufferInfo buffers[] = {{table->handle, 0, tableBytes}, {uniform->handle, 0, sizeof(frame)}};
     VkDescriptorImageInfo images[] = {
         {VK_NULL_HANDLE, world->view, VK_IMAGE_LAYOUT_GENERAL},
@@ -1523,7 +1535,7 @@ namespace remix {
     VkWriteDescriptorSetAccelerationStructureKHR structures[2] = {};
     // Software: the first word of each top level (pathtrace.comp).
     VkDescriptorBufferInfo softwareScenes[2] = {};
-    VkWriteDescriptorSet writes[18] = {};
+    VkWriteDescriptorSet writes[19] = {};
     for (unsigned i = 0; i < 18; ++i) {
       writes[i] = {
           .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1};
@@ -1545,10 +1557,17 @@ namespace remix {
             i != 6 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         writes[i].pImageInfo = i >= 7 ? &images[i - 5] : i < 6 ? &images[i - 4] : textures.data();
         if (i == 6)
-          writes[i].descriptorCount = PathTracer::textureLimit;
+          writes[i].descriptorCount = uint32_t(textures.size());
       }
     }
-    vkUpdateDescriptorSets(device, 18, writes, 0, nullptr);
+    uint32_t writeCount = 18;
+    if (partialTextures && painting) {
+      writes[writeCount] = writes[6];
+      writes[writeCount].dstArrayElement = textureSlots - 1;
+      writes[writeCount].descriptorCount = 1;
+      writes[writeCount++].pImageInfo = &paintSlot;
+    }
+    vkUpdateDescriptorSets(device, writeCount, writes, 0, nullptr);
     if (!imagesInitialized) {
       VkImageMemoryBarrier barriers[2] = {};
       for (unsigned i = 0; i < 2; ++i)

@@ -7659,7 +7659,7 @@ void main() {
   // guides painted alike. The sheets' own transmittance stays theirs.
   const vec3 sheetTint=guideTint;
   if(surfacePaint) {
-    vec3 paint=texelFetch(textures[4095],pixel,0).rgb;
+    vec3 paint=texelFetch(textures[frame.volumeShaftConfig.y],pixel,0).rgb;
     tint*=paint;guideTint*=paint;
   }
 #endif

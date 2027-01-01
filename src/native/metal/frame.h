@@ -111,7 +111,7 @@ namespace remix::metal::trace {
     uint32_t cloudShadowConfig[4] = {};
     // A bit per texture slot (slot / 32, its bit slot % 32): the slot holds
     // sRGB-encoded texels (stored UNORM), decoded with pow 2.2 (scene.glsl).
-    uint32_t srgbTextures[32][4] = {};
+    uint32_t srgbTextures[128][4] = {};
     // Path inspector (pathtrace.comp pathDebugRecord): its record buffer's
     // address (low, high words), the pixel (x | y << 16; ~0 none) and the
     // record capacity.
@@ -151,14 +151,14 @@ namespace remix::metal::trace {
     uint64_t indirectFallback = 0; // Vulkan fast-path indirect fallback list (0 here)
     uint32_t indirectFallbackPad[2] = {};
   };
-  static_assert(offsetof(Frame, volumeShafts) == 3456 && offsetof(Frame, volumeShaftConfig) == 3456 + 32 * 80 &&
-                offsetof(Frame, reliefConfig) == 6096 && offsetof(Frame, indirectFallback) == 6160);
-  static_assert(sizeof(Frame) == 6176 && offsetof(Frame, previousRayPortals) == 2944 &&
-                offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, rayPortalPlanes) == 2880 &&
-                offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPadding) == 2344 &&
-                offsetof(Frame, woundVertices) == 2328 && offsetof(Frame, sheetMaterials) == 2320 &&
-                offsetof(Frame, screenCameras) == 1808 && offsetof(Frame, srgbTextures) == 1280 &&
-                offsetof(Frame, pathDebug) == 1792 && offsetof(Frame, localProbeRead) == 1168 &&
+  static_assert(offsetof(Frame, volumeShafts) == 4992 && offsetof(Frame, volumeShaftConfig) == 4992 + 32 * 80 &&
+                offsetof(Frame, reliefConfig) == 7632 && offsetof(Frame, indirectFallback) == 7696);
+  static_assert(sizeof(Frame) == 7712 && offsetof(Frame, previousRayPortals) == 4480 &&
+                offsetof(Frame, wavefrontPaths) == 4448 && offsetof(Frame, rayPortalPlanes) == 4416 &&
+                offsetof(Frame, rayPortals) == 3888 && offsetof(Frame, rayPortalPadding) == 3880 &&
+                offsetof(Frame, woundVertices) == 3864 && offsetof(Frame, sheetMaterials) == 3856 &&
+                offsetof(Frame, screenCameras) == 3344 && offsetof(Frame, srgbTextures) == 1280 &&
+                offsetof(Frame, pathDebug) == 3328 && offsetof(Frame, localProbeRead) == 1168 &&
                 offsetof(Frame, localProbeParams) == 1184 && offsetof(Frame, volumeLightScales) == 1200 &&
                 offsetof(Frame, cloudShadow) == 1216 && offsetof(Frame, cloudShadowConfig) == 1264 &&
                 offsetof(Frame, inverseCameraRelative) == 1104 && offsetof(Frame, skyGuideRead) == 1064 &&

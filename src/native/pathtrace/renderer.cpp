@@ -620,12 +620,24 @@ namespace remix {
       g.micromapLevelLimit = std::min(micromap.maxOpacity4StateSubdivisionLevel, scene::OpacityMicromap::maxLevel);
     }
 #undef LOAD
+    {
+      const auto &l = g.properties.limits;
+      g.textureSlots = trace::textureSlots(
+          std::min({l.maxPerStageDescriptorSamplers, l.maxPerStageDescriptorSampledImages, l.maxDescriptorSetSamplers,
+                    l.maxDescriptorSetSampledImages}),
+          l.maxPerStageResources);
+      // Enabled wherever it is supported (runtime/device.cpp).
+      VkPhysicalDeviceVulkan12Features vulkan12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+      VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &vulkan12};
+      vkGetPhysicalDeviceFeatures2(physical, &features);
+      g.partialTextures = vulkan12.descriptorBindingPartiallyBound == VK_TRUE;
+    }
     // 8-14 and 17: the primary images (pathtrace.comp; 17 the SCCR relief
     // record), 15 the material guide, 16 the view effects.
     VkDescriptorSetLayoutBinding bindings[18] = {};
     for (unsigned i = 0; i < 18; ++i) {
       bindings[i] = {.binding = i,
-                     .descriptorCount = i == 6 ? textureLimit : 1u,
+                     .descriptorCount = i == 6 ? g.textureSlots : 1u,
                      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT |
                                    ((i == 2 || i == 3) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
                                     : (i == 4 || i == 5 || i == 6) ? VK_SHADER_STAGE_FRAGMENT_BIT
@@ -637,15 +649,23 @@ namespace remix {
           : i != 6 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
                    : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     }
+    VkDescriptorBindingFlags bindingFlags[18] = {};
+    bindingFlags[6] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    const VkDescriptorSetLayoutBindingFlagsCreateInfo partial = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+        .bindingCount = 18,
+        .pBindingFlags = bindingFlags};
     VkDescriptorSetLayoutCreateInfo setLayout = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 18, .pBindings = bindings};
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .pNext = g.partialTextures ? &partial : nullptr,
+        .bindingCount = 18, .pBindings = bindings};
     check(pipeline::createDescriptorSetLayout(device, &setLayout, nullptr, &g.setLayout));
     VkDescriptorPoolSize poolSizes[] = {
         {g.software ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 2},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 13},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, textureLimit}};
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g.textureSlots}};
     for (auto &size : poolSizes)
       size.descriptorCount *= gpuFrameCount;
     VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,

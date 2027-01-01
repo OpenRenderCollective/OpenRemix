@@ -22,6 +22,7 @@
 
 #include "runtime/runtime.h"
 #include "forward/probes/cube_storage.h"
+#include "pathtrace/texture_slots.h"
 #include "platform/frame_commands.h"
 #include "upscale/ngx.h"
 #include "upscale/xess.h"
@@ -217,7 +218,7 @@ namespace remix {
     bool extensionsSupported = true;
     for (const char *extension : traceExtensions)
       extensionsSupported &= supportsDeviceExtension(selection.physicalDevice, extension);
-    bool hardwareRays = false;
+    bool hardwareRays = false, partiallyBound = false;
     uint32_t queueCount = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(selection.physicalDevice, &queueCount, nullptr);
     std::vector<VkQueueFamilyProperties> queues(queueCount);
@@ -246,12 +247,14 @@ namespace remix {
       missing(vulkan12.bufferDeviceAddress, "bufferDeviceAddress");
       missing(features.features.shaderInt64, "shaderInt64");
       missing(vulkan12.shaderSampledImageArrayNonUniformIndexing, "nonuniform sampled-image indexing");
-      missing(properties.limits.maxPerStageDescriptorSamplers >= PathTracer::textureLimit &&
-                  properties.limits.maxPerStageDescriptorSampledImages >= PathTracer::textureLimit &&
-                  properties.limits.maxDescriptorSetSamplers >= PathTracer::textureLimit &&
-                  properties.limits.maxDescriptorSetSampledImages >= PathTracer::textureLimit,
+      missing(vulkan12.runtimeDescriptorArray, "runtime-sized descriptor arrays");
+      partiallyBound = vulkan12.descriptorBindingPartiallyBound == VK_TRUE;
+      missing(properties.limits.maxPerStageDescriptorSamplers >= trace::minimumTextureSlots &&
+                  properties.limits.maxPerStageDescriptorSampledImages >= trace::minimumTextureSlots &&
+                  properties.limits.maxDescriptorSetSamplers >= trace::minimumTextureSlots &&
+                  properties.limits.maxDescriptorSetSampledImages >= trace::minimumTextureSlots,
               "4096 sampled-image descriptors");
-      missing(properties.limits.maxPerStageResources >= PathTracer::textureLimit + 14, "4110 compute-stage resources");
+      missing(properties.limits.maxPerStageResources >= trace::minimumTextureSlots + 14, "4110 compute-stage resources");
       missing(properties.limits.maxPerStageDescriptorStorageImages >= 10 &&
                   properties.limits.maxDescriptorSetStorageImages >= 10,
               "ten tracing storage images");
@@ -335,6 +338,9 @@ namespace remix {
       if (m_traceSupported) {
         features.features.shaderInt64 = VK_TRUE;
         vulkan12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+        vulkan12.runtimeDescriptorArray = VK_TRUE;
+        // Unused slots of the texture table stay unwritten (pathtrace/texture_slots.h).
+        vulkan12.descriptorBindingPartiallyBound = partiallyBound;
       }
       if (sharcSupported) {
         vulkan11.storageBuffer16BitAccess = VK_TRUE;

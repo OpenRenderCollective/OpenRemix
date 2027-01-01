@@ -89,7 +89,6 @@ namespace remix {
     // Records the paths of render pixel (x, y) each frame; x < 0 stops.
     void inspectPixel(int x, int y);
     PathInspection pathInspection() const;
-    static constexpr uint32_t textureLimit = 4096;
     PathTracer();
     ~PathTracer();
     // opacityMicromaps: VK_EXT_opacity_micromap and synchronization2 are

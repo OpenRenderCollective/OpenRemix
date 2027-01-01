@@ -143,7 +143,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 volumeLightScales; // volumetrics: sun, lights, emissive surfaces, sky
   vec4 cloudShadow[3]; // rows: world position (w 1) to the sky's cloud shadow box, (u, v, slice) in [0, 1]
   uvec4 cloudShadowConfig; // its texture + 1 (0: no cloud shadow), slices, reserved
-  uvec4 srgbTextures[32]; // a bit per texture slot: sRGB-encoded texels (stored UNORM), decoded with pow 2.2
+  uvec4 srgbTextures[128]; // a bit per texture slot: sRGB-encoded texels (stored UNORM), decoded with pow 2.2
   uvec4 pathDebug; // path inspector: record buffer address (x low, y high), pixel (x | y << 16; ~0 none), capacity
   vec4 screenCameras[32]; // remixapi_CameraScreensEXT, 4 per slot: position (w: 1 set, +2 moved), right and up (half extents), forward
   uint64_t sheetMaterials; // Optional measured-sheet optics, keyed by albedo descriptor.
@@ -156,7 +156,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   uint64_t sheetTiles; // the sheet passes' tiles (pathtrace.comp SheetTiles; 0: they launch over the screen)
   vec4 previousRayPortals[32]; // rayPortals as the previous traced frame had them (zero: the pair was closed)
   vec4 volumeShafts[160]; // remixapi_DrawVolumeShaftsEXT, 5 per shaft (volume_policy.h packVolumeShaft)
-  uvec4 volumeShaftConfig; // shafts drawn, reserved
+  uvec4 volumeShaftConfig; // shafts drawn, the texture slot of the host's paint, reserved
   vec4 volumeNoise; // raster fog noise (pathtrace.comp rasterFogDensity): strength (0 off), cells per world unit, reach (world units), fog colour samples
   vec4 volumeNoiseOffset; // the wind's offset in the noise's cells (wrapped by 512); w the warp's phase in its cells (wrapped by 256)
   vec4 volumeNoiseSun; // the sun glow's noise: the wind's offset in its cells, w its cells per world unit (0: the fog's noise)
@@ -200,7 +200,13 @@ const uint decalInstanceMask=32u;
 // the ray to one.
 bool shadowWithoutPlayer=false;
 uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath&&!shadowWithoutPlayer?reflectionOnlySecondaryMask():0u);}
-layout(set=0,binding=6) uniform sampler2D textures[4096];
+// The scene's textures. The device decides how many slots there are
+// (texture_slots.h); a backend that needs the number defines it (metal.py).
+#ifdef TEXTURE_SLOTS
+layout(set=0,binding=6) uniform sampler2D textures[TEXTURE_SLOTS];
+#else
+layout(set=0,binding=6) uniform sampler2D textures[];
+#endif
 // remixapi_InstanceInfoMaskEXT CUT: the camera does not see a surface where
 // its mask group's coverage is set (state.w bits 16-21: the group). Coverage
 // is one output-resolution texture per cutting group, zero or one.

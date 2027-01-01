@@ -16,6 +16,7 @@
 #include "metal/tracer.h"
 #include "metal/frame.h"
 #include "pathtrace/frame_tables.h"
+#include "pathtrace/texture_slots.h"
 #include "pathtrace/tlas_policy.h"
 #include "pathtrace/volume_policy.h"
 #include "platform/timing.h"
@@ -467,6 +468,7 @@ namespace remix::metal {
     VertexHistory previousVertices, pendingVertices, retiredPreviousVertices;
     std::vector<std::shared_ptr<const void>> retiredStates;
     uint64_t prepareSerial = 0;
+    size_t texturesLeftOut = 0; // the most a frame left out so far (logged)
     scene::OpacityCache opacityCache;
     scene::SurfaceEmissionCache surfaceEmissionCache;
     std::unique_ptr<WorkerPool> workers;

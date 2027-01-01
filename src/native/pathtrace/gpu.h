@@ -6,6 +6,7 @@
 #include "pathtrace/renderer.h"
 #include "pathtrace/shader_code.h"
 #include "pathtrace/software_bvh.h"
+#include "pathtrace/texture_slots.h"
 #include <unordered_map>
 #include "pathtrace/tlas_policy.h"
 #include "pathtrace/volume_policy.h"
@@ -268,7 +269,7 @@ namespace remix::trace::detail {
     uint32_t cloudShadowConfig[4] = {};
     // A bit per texture slot (slot / 32, its bit slot % 32): the slot holds
     // sRGB-encoded texels (stored UNORM), decoded with pow 2.2 (scene.glsl).
-    uint32_t srgbTextures[32][4] = {};
+    uint32_t srgbTextures[maximumTextureSlots / 128][4] = {};
     // Path inspector (pathtrace.comp pathDebugRecord): its record buffer's
     // address (low, high words), the pixel (x | y << 16; ~0 none) and the
     // record capacity.
@@ -313,7 +314,8 @@ namespace remix::trace::detail {
     // was closed then; this frame's after a history reset): what is seen
     // through a pair that moved is reprojected through its previous map.
     alignas(16) float previousRayPortals[scene::rayPortalSlots][4][4] = {};
-    // remixapi_DrawVolumeShaftsEXT: the shafts drawn (volumeShaftConfig[0]),
+    // remixapi_DrawVolumeShaftsEXT: the shafts drawn (volumeShaftConfig[0];
+    // [1] is the texture slot of the host's paint, pathtrace.comp),
     // 5 vec4 each (volume_policy.h packVolumeShaft).
     alignas(16) float volumeShafts[volumeShaftSlots][5][4] = {};
     uint32_t volumeShaftConfig[4] = {};
@@ -341,17 +343,17 @@ namespace remix::trace::detail {
     uint64_t indirectFallback = 0;
     uint32_t indirectFallbackPad[2] = {};
   };
-  static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
-                offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
-                offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
-                offsetof(Frame, indirectFallback) == 3456 + volumeShaftSlots * 80 + 144 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160);
-  static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
-                offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, rayPortalPadding) == 2344 &&
-                offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
-                offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, primaryLocal) == 2928 &&
-                offsetof(Frame, screenCameras) == 1808 && offsetof(Frame, srgbTextures) == 1280 &&
-                offsetof(Frame, pathDebug) == 1792 && offsetof(Frame, localProbeRead) == 1168 &&
+  static_assert(offsetof(Frame, previousRayPortals) == 4480 && offsetof(Frame, volumeShafts) == 4992 &&
+                offsetof(Frame, volumeNoise) == 4992 + volumeShaftSlots * 80 + 16 &&
+                offsetof(Frame, reliefConfig) == 4992 + volumeShaftSlots * 80 + 80 &&
+                offsetof(Frame, indirectFallback) == 4992 + volumeShaftSlots * 80 + 144 &&
+                sizeof(Frame) == 4992 + volumeShaftSlots * 80 + 160);
+  static_assert(offsetof(Frame, sheetMaterials) == 3856 && offsetof(Frame, woundVertices) == 3864 &&
+                offsetof(Frame, subsurfaceUnits) == 3872 && offsetof(Frame, rayPortalPadding) == 3880 &&
+                offsetof(Frame, rayPortals) == 3888 && offsetof(Frame, rayPortalPlanes) == 4416 &&
+                offsetof(Frame, wavefrontPaths) == 4448 && offsetof(Frame, primaryLocal) == 4464 &&
+                offsetof(Frame, screenCameras) == 3344 && offsetof(Frame, srgbTextures) == 1280 &&
+                offsetof(Frame, pathDebug) == 3328 && offsetof(Frame, localProbeRead) == 1168 &&
                 offsetof(Frame, localProbeParams) == 1184 && offsetof(Frame, volumeLightScales) == 1200 &&
                 offsetof(Frame, cloudShadow) == 1216 && offsetof(Frame, cloudShadowConfig) == 1264 &&
                 offsetof(Frame, inverseCameraRelative) == 1104 && offsetof(Frame, skyGuideRead) == 1064 &&
@@ -424,6 +426,11 @@ namespace remix {
     using Frame = trace::detail::Frame;
 
     VkPhysicalDevice physical = VK_NULL_HANDLE;
+    // The texture table (texture_slots.h): its slots, whether unused ones may
+    // stay unwritten, and the most textures a frame left out so far (logged).
+    uint32_t textureSlots = trace::minimumTextureSlots;
+    bool partialTextures = false;
+    size_t texturesLeftOut = 0;
     VkDevice device = VK_NULL_HANDLE;
     // The device has no ray queries: acceleration structures are built on the
     // CPU (pathtrace/software_bvh.h) and the shaders traverse them

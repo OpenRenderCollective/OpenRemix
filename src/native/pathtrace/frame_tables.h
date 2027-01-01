@@ -37,6 +37,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <span>
@@ -661,6 +662,9 @@ namespace remix::trace {
       WorkerPool &workers;
       uint64_t serial = 0; // numbers this prepared frame
       bool pbrReuse = false, digest = false;
+      // Texture slots for the scene's materials. What does not fit is left out
+      // (leftOut()) and never fails the frame; the slot after the last one,
+      // textureLimit itself, then holds a white stand-in.
       size_t textureLimit = 4096;
       uint64_t *materialTicks = nullptr, *temporalTicks = nullptr;
       // Texture motion in the motion vectors (Ray Reconstruction, which keeps
@@ -680,7 +684,7 @@ namespace remix::trace {
       std::unordered_map<const scene::Material *, MaterialSlots> materials;
       std::map<MapKey, uint32_t> maps;
       std::vector<uint32_t> first; // by unit slot: its first surface, or ~0u
-      size_t instances = 0;
+      size_t instances = 0, leftOut = 0;
       Flags flags;
       uint64_t geometryDigest = seed, reuseSignature = seed;
       bool reuse = false; // reuseSignature covers the prefix
@@ -692,6 +696,7 @@ namespace remix::trace {
       std::vector<InstanceInput> inputs[2];
       std::vector<uint8_t> staticBytes, dynamicBytes, instanceBytes, materialBytes;
       std::vector<DescriptorRequest> requests;
+      size_t leftOut = 0;
     };
     struct Statistics {
       // Static surfaces taken from kept tables, and written this frame
@@ -774,6 +779,7 @@ namespace remix::trace {
       std::unordered_map<const scene::Material *, MaterialSlots> materials;
       std::map<MapKey, uint32_t> maps;
       std::vector<const MaterialSlots *> slots;
+      size_t leftOut = 0;
       Flags flags;
       uint64_t digest = seed;
       for (size_t i = 0; i < spans.size(); ++i) {
@@ -781,7 +787,7 @@ namespace remix::trace {
           flags |= surfaceFlags(surface.draw);
           auto [entry, first] = materials.try_emplace(surface.draw.material.get());
           if (first)
-            entry->second = assign(surface.draw.material, requests, materialBytes, maps, 0, in.textureLimit, env);
+            entry->second = assign(surface.draw.material, requests, materialBytes, maps, 0, in.textureLimit, leftOut);
           slots.push_back(&entry->second);
         }
         flags.shadowBlended |= blendedShadows(spans[i]);
@@ -867,6 +873,8 @@ namespace remix::trace {
     size_t primaryCount() const { return (m_current ? m_current->primary.size() : 0) + m_tail.primary.size(); }
     size_t instanceCount() const { return (m_current ? m_current->instances : 0) + m_tailInstances; }
     size_t requestCount() const { return (m_current ? m_current->requests.size() : 0) + m_tail.requests.size(); }
+    // Textures of this frame's materials that got no slot of their own.
+    size_t leftOut() const { return (m_current ? m_current->leftOut : 0) + m_tail.leftOut; }
     const TraceSurface &surface(size_t i) const {
       const size_t prefix = prefixSurfaces();
       return i < prefix ? m_current->surfaces[i] : m_tail.surfaces[i - prefix];
@@ -1012,6 +1020,13 @@ namespace remix::trace {
       return f;
     }
 
+    // A measured sheet's optics are found by its albedo slot (sheetMaterials):
+    // the stand-in, which many materials share, has none.
+    static void standInFields(const Inputs &in, TraceSurface &value) {
+      if (value.textureState[0] == in.textureLimit)
+        value.material[0] &= ~measuredSheetMaterialFlag;
+    }
+
     // A material's slot fields that do not depend on descriptor numbering.
     static MaterialSlots values(const scene::Material &material) {
       MaterialSlots entry;
@@ -1038,10 +1053,13 @@ namespace remix::trace {
 
     // The material's slot fields at its first use in a frame: descriptors are
     // numbered from base + requests.size(), fingerprints appended to bytes.
-    // maps deduplicates PBR maps; prefixMaps holds the prefix's.
+    // maps deduplicates PBR maps; prefixMaps holds the prefix's. Past the limit
+    // (Inputs::textureLimit) a texture is left out and counted once: a colour
+    // texture becomes the white stand-in, a map is absent, and a surface whose
+    // emission texture is left out does not glow (rather than all over).
     static MaterialSlots assign(const std::shared_ptr<scene::Material> &source,
                                 std::vector<DescriptorRequest> &requests, std::vector<uint8_t> &bytes,
-                                std::map<MapKey, uint32_t> &maps, size_t base, size_t limit, Env &env,
+                                std::map<MapKey, uint32_t> &maps, size_t base, size_t limit, size_t &leftOut,
                                 const std::map<MapKey, uint32_t> *prefixMaps = nullptr) {
       const auto &material = *source;
       auto append = [&](const void *data, size_t size) {
@@ -1049,13 +1067,23 @@ namespace remix::trace {
         bytes.insert(bytes.end(), p, p + size);
       };
       auto count = [&] { return base + requests.size(); };
+      const uint32_t standIn = uint32_t(limit);
+      // What changes between left out and not is part of the signature.
+      auto leave = [&] {
+        ++leftOut;
+        const uint64_t none = 0;
+        append(&none, sizeof(none));
+      };
       TraceSurface value;
-      if (count() >= limit)
-        env.tooManyObjects();
-      value.textureState[0] = uint32_t(count());
-      requests.push_back({source, nullptr, DescriptorRequest::Albedo});
-      const auto fingerprint = material.texture->fingerprint();
-      append(&fingerprint, sizeof(fingerprint));
+      if (count() < limit) {
+        value.textureState[0] = uint32_t(count());
+        requests.push_back({source, nullptr, DescriptorRequest::Albedo});
+        const auto fingerprint = material.texture->fingerprint();
+        append(&fingerprint, sizeof(fingerprint));
+      } else {
+        value.textureState[0] = standIn;
+        leave();
+      }
       const uint8_t sampler[] = {material.filter, material.wrapU, material.wrapV};
       append(sampler, sizeof(sampler));
       detail::materialFields(material, value.pbr, value.material, value.pbrTextures[3]);
@@ -1110,13 +1138,15 @@ namespace remix::trace {
         const MapKey key{map.get(), material.filter, material.wrapU, material.wrapV};
         if (prefixMaps)
           if (const auto found = prefixMaps->find(key); found != prefixMaps->end()) {
+            // (~0u, left out: slot + 1 is 0, no map.)
             *slotsOut[i] = found->second + 1;
             continue;
           }
         auto [index, added] = maps.emplace(key, uint32_t(count()));
-        if (added) {
-          if (count() >= limit)
-            env.tooManyObjects();
+        if (added && count() >= limit) {
+          index->second = ~0u;
+          leave();
+        } else if (added) {
           requests.push_back({source, textures[i], DescriptorRequest::Map});
           const auto mapFingerprint = map->fingerprint();
           append(&mapFingerprint, sizeof(mapFingerprint));
@@ -1126,7 +1156,9 @@ namespace remix::trace {
       value.filmMaps[3] |= filmMap;
       if (flow) {
         detail::flowFields(*flow, value.subsurfaceColor, value.subsurfaceThin, value.subsurfaceMaps);
-        std::copy_n(flowMaps, 2, value.subsurfaceMaps);
+        // Read without asking whether they are there.
+        for (unsigned i = 0; i < 2; ++i)
+          value.subsurfaceMaps[i] = flowMaps[i] || !*textures[19 + i] ? flowMaps[i] : standIn + 1;
       }
       // The slot + 1 fits 16 bits (textureLimit is far below); beyond, the
       // surface is not displaced.
@@ -1137,13 +1169,19 @@ namespace remix::trace {
       // A gradient map's or portal rim's textures, each through its own
       // sampler (a sampler material's albedo descriptor), in the film's fields.
       auto sampled = [&](const std::shared_ptr<scene::Material> &sampler) {
-        if (count() >= limit)
-          env.tooManyObjects();
+        if (count() >= limit) {
+          leave();
+          return standIn;
+        }
         const auto index = uint32_t(count());
         requests.push_back({sampler, nullptr, DescriptorRequest::Albedo});
         const auto samplerFingerprint = sampler->texture->fingerprint();
         append(&samplerFingerprint, sizeof(samplerFingerprint));
         return index;
+      };
+      auto optional = [&](const std::shared_ptr<scene::Material> &sampler) {
+        const auto slot = sampled(sampler);
+        return slot == standIn ? 0 : slot + 1;
       };
       if (material.portalRim)
         detail::portalRimFields(*material.portalRim, sampled(material.portalRim->rampSampler), value.film,
@@ -1175,8 +1213,8 @@ namespace remix::trace {
       if (material.gradient) {
         const auto &g = *material.gradient;
         const uint32_t gradient = sampled(g.gradientSampler);
-        const uint32_t detail = g.detailSampler ? sampled(g.detailSampler) + 1 : 0;
-        const uint32_t burn = g.burnSampler && g.burnStrength > 0 ? sampled(g.burnSampler) + 1 : 0;
+        const uint32_t detail = g.detailSampler ? optional(g.detailSampler) : 0;
+        const uint32_t burn = g.burnSampler && g.burnStrength > 0 ? optional(g.burnSampler) : 0;
         detail::gradientFields(g, gradient, detail, burn, value.film, value.filmMaps, value.gradient[0]);
       }
       std::copy_n(material.emission, 3, value.emission);
@@ -1184,12 +1222,15 @@ namespace remix::trace {
       if (material.emissionTexture &&
           (material.selfIllumination || material.emission[0] > 0 || material.emission[1] > 0 ||
            material.emission[2] > 0)) {
-        if (count() >= limit)
-          env.tooManyObjects();
-        value.textureState[2] = uint32_t(count()) + 1;
-        requests.push_back({source, nullptr, DescriptorRequest::Emission});
-        const auto emissionFingerprint = material.emissionTexture->fingerprint();
-        append(&emissionFingerprint, sizeof(emissionFingerprint));
+        if (count() >= limit) {
+          std::fill_n(value.emission, 4, 0.f);
+          leave();
+        } else {
+          value.textureState[2] = uint32_t(count()) + 1;
+          requests.push_back({source, nullptr, DescriptorRequest::Emission});
+          const auto emissionFingerprint = material.emissionTexture->fingerprint();
+          append(&emissionFingerprint, sizeof(emissionFingerprint));
+        }
       }
       MaterialSlots entry;
       entry.albedo = value.textureState[0];
@@ -1368,8 +1409,15 @@ namespace remix::trace {
         if (wounded) {
           value.textureState[1] = uint32_t(recordIndex);
           const auto vertices = uint32_t(surface.surface->vertices.size());
-          *recordOut++ =
+          auto record =
               detail::woundFields(*draw.wound, detail::bindPose(view, surface), cut, vertices, uint32_t(woundVertex));
+          // The cut texture was left out: its stand-in would cut everything,
+          // so only the ellipsoids do.
+          if (cut == in.textureLimit) {
+            const float never = std::numeric_limits<float>::max();
+            std::memcpy(&record.state[2], &never, sizeof(never));
+          }
+          *recordOut++ = record;
           ++recordIndex;
           woundVertex += vertices;
         }
@@ -1455,6 +1503,7 @@ namespace remix::trace {
           write(staticCursor, value.layers, sizeof(value.layers));
           write(staticCursor, &entry.sheet, sizeof(entry.sheet));
         }
+        standInFields(in, value);
         *primaryOut = {model,     uint32_t(next), uint32_t(surface.surface->indices.size()),
                        b.enabled, draw.viewModel, draw.reflectionOnly, draw.backdrop};
         primaryOut->solid = value.state[1] == 7 && !b.enabled && !surface.cutGroup && !value.textureState[1] &&
@@ -1715,6 +1764,7 @@ namespace remix::trace {
       p.instanceBytes.clear();
       p.materialBytes.clear();
       p.requests.clear();
+      p.leftOut = 0;
       p.materials.clear();
       p.maps.clear();
       p.first.assign(m_units.size(), ~0u);
@@ -1737,7 +1787,7 @@ namespace remix::trace {
         for (const auto &material : unit.materials) {
           auto [entry, first] = p.materials.try_emplace(material.get());
           if (first)
-            entry->second = assign(material, p.requests, p.materialBytes, p.maps, 0, in.textureLimit, env);
+            entry->second = assign(material, p.requests, p.materialBytes, p.maps, 0, in.textureLimit, p.leftOut);
           m_placementSlots.push_back(&entry->second);
         }
         p.first[slot] = uint32_t(surfaces);
@@ -1773,6 +1823,7 @@ namespace remix::trace {
             value.gradient[0] = entry.burn;
             std::copy_n(entry.pbr, 4, value.pbr);
             std::copy_n(entry.decode, 4, value.material);
+            standInFields(in, value);
             std::copy_n(entry.maps, 4, value.pbrTextures);
             std::copy_n(entry.emission, 4, value.emission);
             std::copy_n(entry.film, 4, value.film);
@@ -1843,6 +1894,7 @@ namespace remix::trace {
       t.instanceBytes.clear();
       t.materialBytes.clear();
       t.requests.clear();
+      t.leftOut = 0;
       m_tailMaterials.clear();
       m_tailMaps.clear();
       m_flags = p ? p->flags : Flags{};
@@ -1873,7 +1925,7 @@ namespace remix::trace {
             auto [slots, firstUse] = m_tailMaterials.try_emplace(surface.material.get());
             if (firstUse)
               slots->second = assign(surface.material, t.requests, t.materialBytes, m_tailMaps, base, in.textureLimit,
-                                     env, p ? &p->maps : nullptr);
+                                     t.leftOut, p ? &p->maps : nullptr);
             entry = &slots->second;
           }
           m_surfaceSlots[slot++] = entry;
@@ -1884,8 +1936,8 @@ namespace remix::trace {
         if (const auto &wound = instance[0].draw.wound) {
           auto [slots, firstUse] = m_tailMaterials.try_emplace(wound->sampler.get());
           if (firstUse)
-            slots->second = assign(wound->sampler, t.requests, t.materialBytes, m_tailMaps, base, in.textureLimit, env,
-                                   p ? &p->maps : nullptr);
+            slots->second = assign(wound->sampler, t.requests, t.materialBytes, m_tailMaps, base, in.textureLimit,
+                                   t.leftOut, p ? &p->maps : nullptr);
           m_woundSlots[index] = slots->second.albedo;
           const auto *bytes = reinterpret_cast<const uint8_t *>(wound->ellipsoids);
           t.materialBytes.insert(t.materialBytes.end(), bytes, bytes + sizeof(wound->ellipsoids));

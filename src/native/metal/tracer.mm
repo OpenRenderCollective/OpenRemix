@@ -692,9 +692,10 @@ namespace remix::metal {
       workers = std::make_unique<WorkerPool>();
     history.setFallback(&statics);
     TableViews views{this};
+    constexpr size_t materialSlots = PathTracer::textureLimit - remix::trace::reservedTextureSlots;
     const remix::trace::FrameTables<TableViews>::Inputs tableInputs{
         prepared,        &statics, history, previousVertices,         pendingVertices, *workers,
-        ++prepareSerial, false,    false,   PathTracer::textureLimit, &materialTicks,  &temporalTicks};
+        ++prepareSerial, false,    false,   materialSlots, &materialTicks,  &temporalTicks};
     tables.build(views, tableInputs);
     const auto flags = tables.flags();
     // Texture descriptors in first-use order (the static prefix's, then the rest).
@@ -720,6 +721,18 @@ namespace remix::metal {
           sampled(request);
       for (const auto &request : tables.tail().requests)
         sampled(request);
+      // Textures past the table: the slot after the materials' last is the
+      // white one their surfaces show instead.
+      if (const size_t leftOut = tables.leftOut()) {
+        const auto image = raster.sampledMaterial(resources.defaultMaterial());
+        textures.push_back(image.texture);
+        samplers.push_back(image.sampler);
+        if (leftOut > texturesLeftOut) {
+          texturesLeftOut = leftOut;
+          std::fprintf(stderr, "Path tracer: %zu textures do not fit the %zu texture slots and are left out\n", leftOut,
+                       materialSlots);
+        }
+      }
     }
     // Retire unused deformation views; rigid views live as long as their CPU mesh.
     auto retireView = [&](decltype(meshes)::iterator it) {
@@ -973,10 +986,9 @@ namespace remix::metal {
       const auto &cookies = resources.cookieTextures();
       std::vector<uint32_t> table(cookies.size());
       for (size_t i = 0; i < cookies.size(); ++i) {
-        if (!cookies[i])
+        // (Past the table a light shines without its cookie.)
+        if (!cookies[i] || textures.size() >= PathTracer::textureLimit)
           continue;
-        if (textures.size() >= PathTracer::textureLimit)
-          throw Error("too many textures for the frame's table");
         table[i] = uint32_t(textures.size() + 1);
         const auto image = raster.sampledTexture(resources.cookieMaterial(), cookies[i]);
         if (image.srgb)
@@ -1129,7 +1141,7 @@ namespace remix::metal {
     frame.visibilityProbe[3] = options.rayOffset;
     frame.visibilityProbe[2] =
         c.displayHeight && height < c.displayHeight ? float(height) / float(c.displayHeight) : 1.f;
-    static_assert(PathTracer::textureLimit <= 32 * 128);
+    static_assert(PathTracer::textureLimit <= remix::trace::maximumTextureSlots);
     for (const uint32_t slot : srgbSlots)
       frame.srgbTextures[slot >> 7][(slot >> 5) & 3] |= 1u << (slot & 31);
     append(&frame, sizeof(frame));

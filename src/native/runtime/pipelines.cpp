@@ -765,11 +765,20 @@ namespace remix::pipeline {
   }
   VKAPI_ATTR VkResult VKAPI_CALL createDescriptorSetLayout(VkDevice d, const VkDescriptorSetLayoutCreateInfo *i,
                                                            const VkAllocationCallbacks *a, VkDescriptorSetLayout *out) {
-    require(!a && !i->pNext);
+    // The binding flags are the one extension known here (one per binding).
+    const auto *flags = static_cast<const VkDescriptorSetLayoutBindingFlagsCreateInfo *>(i->pNext);
+    require(!a && (!flags || (flags->sType == VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO &&
+                              !flags->pNext && flags->bindingCount == i->bindingCount)));
     auto &g = service(d);
     Key k;
     k.add(i->flags);
     k.add(i->bindingCount);
+    if (flags)
+      for (uint32_t n = 0; n < i->bindingCount; ++n)
+        if (flags->pBindingFlags[n]) {
+          k.add(i->pBindings[n].binding);
+          k.add(flags->pBindingFlags[n]);
+        }
     std::vector<VkDescriptorSetLayoutBinding> bindings;
     if (i->bindingCount)
       bindings.assign(i->pBindings, i->pBindings + i->bindingCount);
