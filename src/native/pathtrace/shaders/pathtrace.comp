@@ -5957,7 +5957,18 @@ float mediumFar(ivec2 pixel,vec3 origin,float depth) {
   if(kind>=32)kind-=32; // a screen camera's surface
   if(kind>=16)kind-=16; // a thin film
   if(kind>=8)kind-=8; // a view model
-  if(kind>0&&kind<2)far=length(imageLoad(primaryPosition,pixel).xyz-origin);
+  if(kind>0&&kind<2) {
+    vec3 p=imageLoad(primaryPosition,pixel).xyz;
+    far=length(p-origin);
+#ifdef TEMPORAL
+    // One seen in a mirror, through glass, past a portal or on a screen: the
+    // way the light took to the eye, and for a screen's picture the screen.
+    const Mirror mirror=loadMirror(pixel);const Screen screen=loadScreen(pixel);
+    if(mirror.replaced)far=mirror.planar?length(mirrorPoint(mirror,p)-origin):mirror.d;
+    else if(portalView(screen))far=length(portalVirtualPoint(screen,p)-origin);
+    else if(screen.shown)far=screen.distance;
+#endif
+  }
   else if(kind!=0&&depth<1) {
     vec4 surface=frame.inverseCamera*vec4((vec2(pixel)+.5)/vec2(frame.target.xy)*2-1,depth,1);
     far=length(surface.xyz/surface.w-origin);

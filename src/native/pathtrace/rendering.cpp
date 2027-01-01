@@ -2166,9 +2166,14 @@ namespace remix {
     const bool media = (frame.volumeConfig[0] & 1) || rasterFog || frame.volumeShaftConfig[0];
     // (It compiles with the raw or the temporal lighting passes; never a frame
     // without the media for want of it.)
-    if (media && !cameraFogCompute)
-      awaitLightingPipelines({{trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false}});
-    const bool cameraFog = media && cameraFogCompute;
+    // With the denoiser the variant that reads what a mirror, glass, a portal
+    // or a screen shows, as the composition does: both take the same distance.
+    VkPipeline &fogCompute = denoiser ? cameraFogTemporalCompute : cameraFogCompute;
+    const VkPipelineLayout fogLayout = denoiser ? temporalLayout : layout;
+    if (media && !fogCompute)
+      awaitLightingPipelines({{denoiser ? trace::Stage::cameraFogTemporal : trace::Stage::cameraFog, fogLayout,
+                               &fogCompute, false, false, false, false}});
+    const bool cameraFog = media && fogCompute;
     // The scattered light at half resolution: a sample of each 2x2 block
     // (rtx.native.pathtrace.volumetricHalfResolution).
     const bool fogHalf = options.volumetricHalfResolution;
@@ -2176,8 +2181,12 @@ namespace remix {
     if (cameraFog) {
       const VkExtent2D fogExtent = fogHalf ? VkExtent2D{(extent.width + 1) / 2, (extent.height + 1) / 2} : extent;
       gpu::GpuScope scope(command, "Camera fog (volumetrics)", fogExtent);
-      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-      bindTrace(command, cameraFogCompute, layout, defaultFeatures | fogFeatures);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, fogLayout, 0, 1, &set, 0, nullptr);
+      if (denoiser) {
+        auto inputs = denoiser->inputs();
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, fogLayout, 1, 1, &inputs, 0, nullptr);
+      }
+      bindTrace(command, fogCompute, fogLayout, defaultFeatures | fogFeatures);
       vkCmdDispatch(command, (fogExtent.width + 7) / 8, (fogExtent.height + 7) / 8, 1);
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);

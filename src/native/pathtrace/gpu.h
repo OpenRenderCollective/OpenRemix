@@ -471,7 +471,7 @@ namespace remix {
     // composition pass, and its transport (16 bytes a pixel), then the camera
     // fog pass's (CAMERA_FOG_PASS: the media and depth for every composition
     // stage, 16 bytes a pixel).
-    VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{};
+    VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{}, cameraFogTemporalCompute{};
     bool multiSheetFailed = false; // the multi-sheet pass's compile failed: the composition pass composes layers
     std::unique_ptr<Buffer> sheetResults;
     // Compacted reflection-shading work queue written by PSR_PASS and
