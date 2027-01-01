@@ -254,6 +254,89 @@ namespace {
     require(files(cache) == 0, "The cache is trimmed to its size limit");
   }
 
+  // Edited height maps (Settings::edges): a field for each depth, its cones
+  // those of the edited heights, cached beside the plain map's.
+  void edited(const std::filesystem::path &cache) {
+    relief::Settings settings;
+    settings.enabled = true;
+    settings.cacheDirectory = cache;
+    auto source = heightMap(128, 0x71);
+    relief::Maps maps;
+    maps.configure(settings);
+    const auto plain = maps.field(source, .05f);
+    require(maps.field(source, .1f) == plain, "Without edits a map has one field for every depth");
+    maps.wait();
+    maps.collect();
+    require(files(cache) == 1, "and one file");
+    settings.edges.maxAngle = 50;
+    settings.edges.inScale = 2;
+    require(!maps.configure(settings), "Settings of an edit that is off keep the fields");
+    settings.edges.soften = settings.edges.smooth = true;
+    settings.edges.outScale = 3;
+    require(maps.configure(settings), "An edit re-resolves them");
+    require(maps.field(source, .02f, .01f).texture == source && maps.progress().pending == 1,
+            "The map is sampled as it is while its edit is made");
+    maps.field(source, .25f);
+    require(maps.progress().pending == 2, "Each depth has a field of its own");
+    maps.wait();
+    require(maps.collect(), "Edited fields are published");
+    auto thin = maps.field(source, .02f, .01f);
+    const auto deep = maps.field(source, .25f);
+    require(thin.cones && deep.cones && thin.texture != deep.texture && maps.field(source, .0625f, .125f) == deep,
+            "a field goes by the depth its material is drawn with");
+    require(files(cache) == 3, "Edited cones have files of their own");
+    require(fullCones(*thin.texture, settings) && fullCones(*deep.texture, settings),
+            "Cones are the kernel's for the edited heights");
+    // The edit starts from the heights as the plain field holds them.
+    std::vector<float> heights = decode(*plain.texture)[0].r;
+    for (float &h : heights)
+      h /= 255;
+    const auto before = heights;
+    relief::editEdges(heights, 128, 128, relief::edgeParams(settings.edges, .5f, 128, 128),
+                      [](size_t count, const std::function<void(size_t)> &body) {
+                        for (size_t i = 0; i < count; ++i)
+                          body(i);
+                      });
+    const auto levels = decode(*deep.texture);
+    float change = 0;
+    for (uint32_t y = 0; y < 128; ++y)
+      for (uint32_t x = 0; x < 128; ++x) {
+        const size_t i = y * 128 + x;
+        change = std::max(change, std::abs(before[i] - heights[i]));
+        require(std::abs(levels[0].r[i] - heights[i] * 255) <= blockRange(heights, 128, 128, x, y) * 255 / 14 + 1.1f,
+                "The field has the edited heights");
+      }
+    require(change > .1f, "The edit changes them");
+    float mean = 0, meanTop = 0;
+    for (const float v : levels[0].r)
+      mean += v / float(levels[0].r.size());
+    for (const float v : levels.back().r)
+      meanTop += v / float(levels.back().r.size());
+    require(levels.size() == source->pixels.mips.size() && std::abs(mean - meanTop) < 3,
+            "Every level has the edited heights");
+    const auto kept = deep.texture;
+    std::weak_ptr<scene::Texture> dropped = thin.texture;
+    {
+      relief::Maps again;
+      again.configure(settings);
+      again.field(source, .25f);
+      again.wait();
+      again.collect();
+      require(again.progress().full == 1 && files(cache) == 3 &&
+                  fullCones(*again.field(source, .25f).texture, settings),
+              "Edited cones come from the disk cache");
+    }
+    const auto count = maps.progress().maps;
+    thin.texture.reset();
+    for (uint32_t i = 0; i < relief::Maps::unusedCollects + 2; ++i)
+      maps.collect();
+    require(dropped.expired() && maps.progress().maps == count - 1 && maps.field(source, .25f).texture == kept,
+            "A field no material keeps is let go");
+    auto tile = heightMap(32, 0x72);
+    require(maps.field(tile, .2f).cones && fullCones(*maps.field(tile, .2f).texture, settings),
+            "A map of one tile is edited at once");
+  }
+
   // Finished cones re-create the materials that use the map.
   void swap(const std::filesystem::path &cache) {
     remix::NativeResources r;
@@ -324,6 +407,7 @@ int main() {
       ("remix-relief-maps-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   std::filesystem::remove_all(cache);
   registry(cache);
+  edited(cache / "edited");
   swap(cache / "swap");
   std::filesystem::remove_all(cache);
   std::puts("SCCR field registry passed");

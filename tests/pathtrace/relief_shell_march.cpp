@@ -50,6 +50,10 @@
 //   crossings, outer exits only where the ray really leaves the mesh, carved rays never deeper than the relief, limits
 //   never shaded where they stopped (and with a budget of 8 prisms, rare once rising rays count as exits), and six
 //   grazing rays against the brute-force walk.
+// - what the shell hands to layer 1 and where a carved ray goes on (Remix Plus 6c07677fd38, by TommyCreo21): exits
+//   beyond which the ray no longer meets the mesh from behind, at open edges and after running out of steps too; the
+//   grazing step budget; the pixel hand-off; the flat skip's error, measured against the shell's own hit, within the
+//   pixels asked for; the distortion limit against a cylinder's known squeeze, and its exceptions.
 // The brute-force shell data (welded directions, adjacency, fold limits) is built here with the conventions of
 // scene/relief_shell.h; tests/scene/relief_shell.cpp checks the runtime's builder. Object space is world space here
 // (identity instance transform), so D_obj = D. The step LOD is off (it needs a pixel footprint).
@@ -118,6 +122,7 @@ namespace {
   bool isBoundary(uint32_t word) { return (word & kNeighbourTriangleMask) == kNeighbourTriangleMask; }
 
   // sccr_shell_march.slangh
+  constexpr uint32_t kResultDistance = 2;
   constexpr uint32_t kResultFailed = 3;
   constexpr uint32_t kResultHit = 4;
   constexpr uint32_t kResultBoundary = 5;
@@ -140,6 +145,8 @@ namespace {
   constexpr float kExitNudge = 1e-5f;
   constexpr uint32_t kStepsPerCrossing = 4;
   constexpr float kUvContinuity = 2e-3f;
+  constexpr float kMaxTopExtrapolation = 0.5f;
+  constexpr float kExitLift = 1e-3f; // shellShadowExitOffset, as shellExitStart lifts a carved ray
   constexpr uint32_t kBoundaryOpen = 0;
   constexpr uint32_t kBoundaryBlocked = 1;
   constexpr uint32_t kBoundaryNonManifold = 2;
@@ -163,6 +170,15 @@ namespace {
     // Shell shadows: rtx.displacement.coneShadowSteps and shell.maxShadowPrisms defaults.
     uint32_t coneShadowSteps = 8;
     uint32_t maxShadowPrisms = 4;
+    float shadowSoftness = 0.0f; // frame.reliefSoft.x
+    // The hand-offs to layer 1 and the grazing steps (frame.reliefTrim, reliefSoft.w, reliefShell.y): their defaults.
+    float pixelWorld = 0.0f; // a pixel's world size at the hit
+    float minDepthPixels = 1.0f;
+    float flatSkipPixels = 0.0f;
+    bool flatSkipShellFrame = true;
+    float distortionLimit = 0.0f, distortionKeepSin = 0.34202014f;
+    uint32_t grazingMaxSteps = 0;
+    float grazingSin = 0.34202014f;
   };
 
   struct Mesh {
@@ -458,6 +474,11 @@ namespace {
     Float2 uv{};
     float t = 0.0f;
     uint32_t boundary = kBoundaryOpen;
+    uint32_t stepBudget = 1;
+    // Where the ray leaves the relief for good (below 0: not known), and the flat skip's shell vector at the hit.
+    float exitDistance = -1.0f;
+    bool flatSkipped = false;
+    Float3 flatShell{};
   };
 
   void setResult(Result &result, uint32_t reason, const Prism &prism, Float3 x, float t) {
@@ -468,6 +489,7 @@ namespace {
     result.x = clamped;
     result.uv = prism.textureCoordinates(clamped);
     result.t = t;
+    result.exitDistance = -1.0f;
   }
 
   void refine(const Field &field, const Prism &prism, Float3 entryRelative, Float3 rayDirection, float detSign,
@@ -505,7 +527,61 @@ namespace {
 
   // sccrShellLimit: out of steps or prisms while rising above the field is an outer exit, otherwise LIMIT (plain SCCR).
   void limit(Result &result, const Prism &prism, Float3 x, float t, float rateDepth, float gap) {
-    setResult(result, rateDepth < 0.0f && gap > 0.0f ? kResultOuter : kResultLimit, prism, x, t);
+    const bool rising = rateDepth < 0.0f && gap > 0.0f;
+    setResult(result, rising ? kResultOuter : kResultLimit, prism, x, t);
+    if (rising) {
+      const float toTop = std::max(x.z, 0.0f) / -rateDepth;
+      if (toTop <= kMaxTopExtrapolation * prism.size) {
+        result.exitDistance = t + toTop * (1.0f + kExitOvershoot);
+      }
+    }
+  }
+
+  // shellFlatSkip's estimate, in pixels (identity instance transform).
+  float flatSkipError(const Prism &prism, float worldDepth, float viewSin, const Params &params) {
+    const Float3 faceNormal = normalize(cross(prism.e1, prism.e2));
+    const Float3 d0 = normalize(prism.s0);
+    const Float3 d1 = normalize(prism.s0 + prism.f1);
+    const Float3 d2 = normalize(prism.s0 + prism.f2);
+    const float viewCos = std::sqrt(std::max(1.0f - viewSin * viewSin, 0.0f));
+    const float reachDepths = viewCos / std::max(viewSin, 1e-4f);
+    const auto move = [&](Float3 from, Float3 to, Float3 edge) {
+      const float turnCos = saturate(dot(from, to));
+      return std::sqrt(1.0f - turnCos * turnCos) * worldDepth * reachDepths / length(edge);
+    };
+    float share =
+        std::max(move(d0, d1, prism.e1), std::max(move(d0, d2, prism.e2), move(d1, d2, prism.e2 - prism.e1))) *
+        (1.0f + 0.5f * reachDepths * viewCos);
+    if (!params.flatSkipShellFrame) {
+      const float tiltCos =
+          std::min(1.0f, std::min(std::fabs(dot(faceNormal, d0)),
+                                  std::min(std::fabs(dot(faceNormal, d1)), std::fabs(dot(faceNormal, d2)))));
+      share = std::max(share, std::sqrt(1.0f - tiltCos * tiltCos));
+    }
+    return worldDepth / std::max(params.pixelWorld, 1e-20f) * share;
+  }
+
+  // shellDistorted's stretch; infinite where the inner triangle turns over.
+  float stretch(const Prism &prism) {
+    const Float3 inner1 = prism.e1 - prism.f1;
+    const Float3 inner2 = prism.e2 - prism.f2;
+    float worst = 1.0f;
+    for (const float ratio : {length(inner1) / length(prism.e1), length(inner2) / length(prism.e2),
+                              length(inner2 - inner1) / length(prism.e2 - prism.e1)}) {
+      worst = std::max(worst, std::max(ratio, 1.0f / std::max(ratio, 1e-6f)));
+    }
+    return dot(cross(inner1, inner2), cross(prism.e1, prism.e2)) > 0.0f ? worst
+                                                                        : std::numeric_limits<float>::infinity();
+  }
+
+  bool openEdge(const ShellData &data, uint32_t tri) {
+    for (uint32_t e = 0; e < 3; ++e) {
+      const uint32_t word = data.neighbours[3 * tri + e];
+      if (isBoundary(word) && boundaryKind(word) == kBoundaryOpen) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Field samples the march took (instrumentation, not in the shader).
@@ -516,6 +592,10 @@ namespace {
                Float3 rayDirection, float worldDepth, const Params &params) {
     Result result;
     result.triangle = entryTriangle;
+    if (worldDepth < params.minDepthPixels * params.pixelWorld) {
+      result.reason = kResultDistance;
+      return result;
+    }
     Prism prism;
     if (!loadPrism(mesh, data, entryTriangle, worldDepth, 1.0f, prism)) {
       return result;
@@ -525,6 +605,20 @@ namespace {
       return result;
     }
     const float detSign = -orientation;
+    if (params.flatSkipPixels > 0.0f || params.distortionLimit > 1.0f) {
+      const float viewSin = saturate(std::fabs(dot(normalize(cross(prism.e1, prism.e2)), rayDirection)));
+      if (params.flatSkipPixels > 0.0f && flatSkipError(prism, worldDepth, viewSin, params) <= params.flatSkipPixels) {
+        result.reason = kResultDistance;
+        result.flatSkipped = true;
+        result.flatShell = prism.s0 + prism.f1 * entryB12.x + prism.f2 * entryB12.y;
+        return result;
+      }
+      if (params.distortionLimit > 1.0f && viewSin > params.distortionKeepSin &&
+          !(stretch(prism) <= params.distortionLimit) && !openEdge(data, entryTriangle)) {
+        result.reason = kResultDistance;
+        return result;
+      }
+    }
     Float3 x{entryB12.x, entryB12.y, 0.0f};
     if (g_marchPath) {
       g_marchPath->assign(1, entryTriangle);
@@ -545,9 +639,15 @@ namespace {
     const float rateFloor = kMinRate / worldDepth;
     const float objectMaxStepScale = 1.0f / length(rayDirection);
     const uint32_t maxPrisms = params.maxPrisms;
-    const uint32_t maxSteps = std::max(std::min(params.maxSteps, params.coneSteps + uint32_t(std::ceil(numSamples)) +
-                                                                     1 + kStepsPerCrossing * maxPrisms),
-                                       1u);
+    float budget = float(params.maxSteps);
+    if (float(params.grazingMaxSteps) > budget && params.grazingSin > 0.0f) {
+      budget = lerp(budget, float(params.grazingMaxSteps), saturate(1.0f - cosView / params.grazingSin));
+    }
+    const uint32_t maxSteps =
+        std::max(std::min(uint32_t(budget + 0.5f),
+                          params.coneSteps + uint32_t(std::ceil(numSamples)) + 1 + kStepsPerCrossing * maxPrisms),
+                 1u);
+    result.stepBudget = maxSteps;
 
     float t = 0.0f;
     uint32_t coneStepsLeft = params.coneSteps;
@@ -587,6 +687,7 @@ namespace {
         pending = false;
         if (pendingFace == kFaceTop) {
           setResult(result, kResultOuter, prism, x, t);
+          result.exitDistance = t;
           return result;
         }
         if (result.crossings >= maxPrisms || result.steps >= maxSteps) {
@@ -600,6 +701,9 @@ namespace {
         if (boundaryEdge || !loadPrism(mesh, data, word & kNeighbourTriangleMask, worldDepth, orientation, next)) {
           setResult(result, kResultBoundary, prism, x, t);
           result.boundary = boundaryEdge ? boundaryKind(word) : kBoundaryBlocked;
+          if (result.boundary == kBoundaryOpen) {
+            result.exitDistance = t;
+          }
           return result;
         }
         Float3 nextX = carry(x, pendingFace, word >> kNeighbourSlotShift);
@@ -1283,6 +1387,12 @@ namespace {
     const float rampStep = std::min(minStepDepth, texelDepth);
     const float progressRate = -rate.z;
     const float occludedT = 1.5f * rampStep / progressRate;
+    float penumbra = 0.0f; // relief.glsl reliefPenumbra
+    if (params.shadowSoftness > 0.0f) {
+      const float sine = std::min(std::max(progressRate * worldDepth, 1e-4f), 1.0f);
+      const float cot = std::max(std::sqrt(1.0f - sine * sine) / sine, 0.57735f);
+      penumbra = params.shadowSoftness * (1.0f + cot * cot) / cot;
+    }
     shadow.rampStep = rampStep;
     shadow.progressRate = progressRate;
     const uint32_t maxPrisms = params.maxShadowPrisms;
@@ -1338,6 +1448,9 @@ namespace {
             if (visibility <= 0.0f) {
               return finish(kResultHit, 0.0f);
             }
+          }
+          if (gap > 0.0f && penumbra > 0.0f && t * progressRate > 2.0f * rampStep) { // reliefSoftTerm
+            visibility = std::min(visibility, saturate(gap / (t * progressRate * penumbra)));
           }
         }
         sampleHere = true;
@@ -1645,6 +1758,43 @@ namespace {
                                               shadow.progressRate, worldDepth / 4000.0f, 4.0f * worldDepth);
       check(reference == 1.0f, "shadow pit: the reference is lit");
     }
+  }
+
+  void testSoftShadow() {
+    // A wall 0.6 D high on a floor, across the quad's diagonal: the part of the added light that clears its edge.
+    const Mesh mesh = flatQuad();
+    const ShellData data = buildShell(mesh);
+    Field field;
+    field.depth = [](Float2 uv) { return uv.x >= 0.6f && uv.x < 0.7f ? 0.4f : 1.0f; };
+    const float worldDepth = 0.2f, toDegrees = 57.29578f, added = 8.0f;
+    Params params;
+    params.maxIterations = 256;
+    params.maxSteps = 1024;
+    params.maxShadowPrisms = 8;
+    float sum = 0.0f;
+    int count = 0;
+    for (const float u : {0.3f, 0.42f, 0.5f}) {
+      const float edge = std::atan2(0.6f * worldDepth, 0.6f - u) * toDegrees;
+      for (float above = -2.0f; above <= added + 4.0f; above += 0.5f) {
+        const float angle = (edge + above) / toDegrees;
+        if (edge + above > 60.0f) {
+          continue;
+        }
+        const Float3 light{std::cos(angle), 0.0f, std::sin(angle)};
+        params.shadowSoftness = 0.0f;
+        const float hard = shadowMarch(mesh, data, field, 0, {u, 0.35f}, light, worldDepth, 1.0f, params).visibility;
+        params.shadowSoftness = std::tan(added / toDegrees);
+        const float soft = shadowMarch(mesh, data, field, 0, {u, 0.35f}, light, worldDepth, 1.0f, params).visibility;
+        check(soft <= hard, "soft shadow: only darkens");
+        const float error = std::fabs(soft - saturate(above / added));
+        check(error < 0.25f, "soft shadow: " + std::to_string(soft) + " lit with the light " + std::to_string(above) +
+                                 " degrees above the edge");
+        sum += error;
+        ++count;
+      }
+    }
+    std::cout << "  soft shell shadows: " << sum / float(count) << " off on average" << std::endl;
+    check(sum / float(count) < 0.05f, "soft shadow: as wide as asked for");
   }
 
   void testShadowCrossing() {
@@ -1989,6 +2139,200 @@ namespace {
     check(compared == 6, "boulder grazing: six grazing rays compared");
   }
 
+  // Carved outlines: past exitDistance (lifted as shellExitStart lifts it) the ray lies outside the mesh, so what it
+  // meets next it meets from the front. With enough steps, and with so few that rising rays run out of them.
+  void testCarvedRays() {
+    const Mesh mesh = boulder(3, 1.0f);
+    const ShellData data = buildShell(mesh);
+    Field field;
+    field.depth = [](Float2 uv) { return 0.5f + 0.35f * std::sin(6.0f * uv.x + 1.0f) * std::cos(5.0f * uv.y + 0.5f); };
+    const Float3 direction = normalize(Float3{0.1f, -0.05f, -1.0f});
+    const float worldDepth = 0.15f;
+    for (const uint32_t maxSteps : {128u, 12u}) {
+      Params params;
+      params.maxSteps = maxSteps;
+      const std::string name = "carved rays, " + std::to_string(maxSteps) + " steps";
+      uint32_t carved = 0, unknown = 0, behind = 0;
+      for (float py = -1.3f; py <= 1.3f; py += 0.02f) {
+        for (float px = -1.3f; px <= 1.3f; px += 0.02f) {
+          uint32_t tri;
+          Float2 b12;
+          float tHit;
+          if (!rayMesh(mesh, Float3{px, py, 5.0f}, direction, true, 0.0f, tri, b12, tHit)) {
+            continue;
+          }
+          const Result r = march(mesh, data, field, tri, b12, direction, worldDepth, params);
+          if (r.reason != kResultOuter || r.exitDistance < 0.0f) {
+            unknown += r.reason == kResultOuter ? 1u : 0u;
+            check(r.exitDistance < 0.0f, name + ": only an exit has an exit distance");
+            continue;
+          }
+          ++carved;
+          const Float3 start = entryPointOf(mesh, tri, b12) + direction * (r.exitDistance + kExitLift * worldDepth);
+          uint32_t frontTri, backTri;
+          Float2 unused;
+          float tFront, tBack;
+          rayMesh(mesh, start, direction, true, 0.0f, frontTri, unused, tFront);
+          rayMesh(mesh, start, direction, false, 0.0f, backTri, unused, tBack);
+          behind += tBack < tFront ? 1u : 0u;
+        }
+      }
+      std::cout << "  " << name << ": " << carved << " carved, " << unknown << " too far below the top to carry on, "
+                << behind << " inside the mesh" << std::endl;
+      check(carved > 100, name + ": outlines are carved (" + std::to_string(carved) + ")");
+      check(maxSteps != 128u || behind == 0, name + ": no ray goes on inside the mesh");
+      // The straight line to the top is an estimate on bent prisms: rare misses.
+      check(behind * 50u <= carved,
+            name + ": rays that go on inside the mesh stay rare (" + std::to_string(behind) + ")");
+    }
+    // An open edge: the ray goes on from the edge, in line with it.
+    const Mesh quad = flatQuad();
+    Field deep;
+    deep.depth = [](Float2) { return 1.0f; };
+    const Float3 out = normalize(Float3{-0.9f, 0.0f, -0.3f});
+    const Result r = march(quad, buildShell(quad), deep, 0, {0.05f, 0.1f}, out, 0.2f, Params{});
+    check(r.reason == kResultBoundary && std::fabs(r.exitDistance + 0.05f / out.x) < 2e-4f,
+          "carved rays: an open edge's exit distance (" + std::to_string(r.exitDistance) + ")");
+  }
+
+  void testGrazingBudget() {
+    const Mesh mesh = flatQuad();
+    const ShellData data = buildShell(mesh);
+    const Field field = smoothField(false);
+    Params params;
+    params.maxSteps = 32;
+    const auto budget = [&](float sine) {
+      return march(mesh, data, field, 0, {0.3f, 0.3f}, Float3{std::sqrt(1.0f - sine * sine), 0.0f, -sine}, 0.2f, params)
+          .stepBudget;
+    };
+    check(budget(0.05f) == 32 && budget(0.9f) == 32, "grazing steps: off by default");
+    params.grazingMaxSteps = 128;
+    check(budget(params.grazingSin + 0.01f) == 32, "grazing steps: none above the angle");
+    check(budget(0.5f * params.grazingSin) == 80, "grazing steps: halfway at half the sine");
+    check(budget(0.001f) == 128, "grazing steps: all along the surface");
+  }
+
+  // Where layer 1 draws the texel at uv, h deep: on the flat triangle's own UV map, the relief along `normal` (unit).
+  Float3 layerOnePosition(const Prism &prism, Float2 uv, float h, Float3 normal, float worldDepth) {
+    const Float2 d = uv - prism.uv0;
+    const float det = prism.duv1.x * prism.duv2.y - prism.duv1.y * prism.duv2.x;
+    const float b1 = (d.x * prism.duv2.y - d.y * prism.duv2.x) / det;
+    const float b2 = (prism.duv1.x * d.y - prism.duv1.y * d.x) / det;
+    return prism.p0 + prism.e1 * b1 + prism.e2 * b2 - normal * (h * worldDepth);
+  }
+
+  void testFlatSkip() {
+    // A flat mesh is always skipped; layer 1 there is the shell itself.
+    Params params;
+    params.pixelWorld = 1e-4f;
+    params.flatSkipPixels = 1.0f;
+    const Mesh quad = flatQuad();
+    const Result flat = march(quad, buildShell(quad), smoothField(false), 0, {0.3f, 0.3f},
+                              normalize(Float3{0.7f, 0.1f, -0.3f}), 0.1f, params);
+    check(flat.reason == kResultDistance && flat.flatSkipped && !flat.used, "flat skip: a flat mesh is skipped");
+    // On a cylinder: how far apart, in pixels across the view, the two layers draw the texels a view ray passes in the
+    // shell, to its full depth, over many views.
+    const Mesh mesh = cylinderSegment();
+    const ShellData data = buildShell(mesh);
+    Field field;
+    field.depth = [](Float2) { return 0.5f; };
+    const float worldDepth = 0.02f;
+    uint32_t skipped = 0, kept = 0;
+    float worst = 0.0f;
+    for (const float pixels : {4.0f, 10.0f, 30.0f}) {
+      params.pixelWorld = worldDepth / pixels;
+      for (uint32_t tri = 6; tri < 18; ++tri) {
+        for (float along = -0.9f; along < 1.0f; along += 0.3f) {
+          for (const float down : {0.15f, 0.3f, 0.6f, 1.0f}) {
+            const Float2 b12{0.35f, 0.3f};
+            const Float3 entry = entryPointOf(mesh, tri, b12);
+            const Float3 normal = normalize(Float3{entry.x, 0.0f, entry.z});
+            const Float3 tangent{normal.z, 0.0f, -normal.x};
+            const Float3 direction = normalize(tangent * along + Float3{0.0f, 0.4f, 0.0f} - normal * down);
+            const Result r = march(mesh, data, field, tri, b12, direction, worldDepth, params);
+            if (!r.flatSkipped) {
+              ++kept;
+              continue;
+            }
+            ++skipped;
+            Prism prism;
+            const float orientation = entryOrientation(mesh, tri, direction);
+            loadPrism(mesh, data, tri, worldDepth, orientation, prism);
+            for (uint32_t i = 1; i <= 100; ++i) {
+              const Float3 point = entry + direction * (worldDepth * 0.1f * float(i));
+              const Location shell = locate(mesh, data, worldDepth, orientation, point);
+              if (!shell.inside) {
+                break;
+              }
+              const Float3 moved =
+                  layerOnePosition(prism, shell.uv, shell.x.z, normalize(r.flatShell), worldDepth) - point;
+              const float across = length(moved - direction * dot(moved, direction)) / params.pixelWorld;
+              worst = std::max(worst, across);
+            }
+          }
+        }
+      }
+    }
+    std::cout << "  flat skip: " << skipped << " skipped, " << kept << " marched; layer 1 at most " << worst
+              << " pixels off for 1 asked" << std::endl;
+    check(skipped > 50 && kept > 50, "flat skip: some views skipped, some not");
+    check(worst <= 1.0f, "flat skip: layer 1 stays within the pixels asked for (" + std::to_string(worst) + ")");
+    // Without the shell's direction in layer 1 the tilt counts in full: never fewer pixels of error.
+    Prism prism;
+    loadPrism(mesh, data, 8, worldDepth, 1.0f, prism);
+    Params tilted = params;
+    tilted.flatSkipShellFrame = false;
+    check(flatSkipError(prism, worldDepth, 0.5f, tilted) >= flatSkipError(prism, worldDepth, 0.5f, params),
+          "flat skip: the flat face's frame counts the tilt too");
+  }
+
+  void testDistortionLimit() {
+    // A cylinder of radius 1: D deep, the inner shell's edges round it shrink to 1 - D of the mesh's. The middle
+    // triangles have neighbours on two sides and an open edge (y = 0 or 1) on the third.
+    const Mesh mesh = cylinderSegment();
+    ShellData data = buildShell(mesh);
+    const float worldDepth = 0.4f;
+    Prism prism;
+    loadPrism(mesh, data, 12, worldDepth, 1.0f, prism);
+    check(std::fabs(stretch(prism) - 1.0f / (1.0f - worldDepth)) < 2e-2f,
+          "distortion: a cylinder's squeeze (" + std::to_string(stretch(prism)) + ")");
+    Field field;
+    field.depth = [](Float2) { return 0.5f; };
+    const Float2 b12{0.3f, 0.3f};
+    const Float3 entry = entryPointOf(mesh, 12, b12);
+    const Float3 normal = normalize(Float3{entry.x, 0.0f, entry.z});
+    const auto reason = [&](Float3 direction, float limit) {
+      Params params;
+      params.distortionLimit = limit;
+      return march(mesh, data, field, 12, b12, normalize(direction), worldDepth, params).reason;
+    };
+    check(reason(-normal, 1.2f) == kResultHit, "distortion: kept at an open edge of the mesh");
+    // The same triangle inside a closed mesh.
+    for (uint32_t e = 0; e < 3; ++e) {
+      if (data.neighbours[36 + e] == kNeighbourNone) {
+        data.neighbours[36 + e] = kNeighbourNonManifold;
+      }
+    }
+    check(reason(-normal, 0.0f) == kResultHit, "distortion: off by default");
+    check(reason(-normal, 1.2f) == kResultDistance, "distortion: past the limit layer 1 takes over");
+    check(reason(-normal, 1.8f) == kResultHit, "distortion: within the limit the shell stays");
+    const Float3 tangent{normal.z, 0.0f, -normal.x};
+    check(reason(tangent - normal * 0.2f, 1.2f) != kResultDistance, "distortion: kept at grazing views");
+  }
+
+  void testPixelHandOff() {
+    const Mesh mesh = flatQuad();
+    const ShellData data = buildShell(mesh);
+    Params params;
+    params.pixelWorld = 0.05f;
+    const auto reason = [&] {
+      return march(mesh, data, smoothField(false), 0, {0.3f, 0.3f}, Float3{0.0f, 0.0f, -1.0f}, 0.2f, params).reason;
+    };
+    check(reason() == kResultHit, "pixel hand-off: relief four pixels deep is marched");
+    params.minDepthPixels = 8.0f;
+    check(reason() == kResultDistance, "pixel hand-off: not with eight asked for");
+  }
+
   void run() {
     testFlatQuadEqualsPom(false);
     testFlatQuadEqualsPom(true);
@@ -2002,9 +2346,15 @@ namespace {
     testShellRecord();
     testProductionWords();
     testShadowPit();
+    testSoftShadow();
     testShadowCrossing();
     testShadowCrease();
     testBoulderGrazing();
+    testCarvedRays();
+    testGrazingBudget();
+    testPixelHandOff();
+    testFlatSkip();
+    testDistortionLimit();
     if (g_failures > 0) {
       throw std::runtime_error(std::to_string(g_failures) + " check(s) failed");
     }

@@ -14,15 +14,49 @@
 #ifndef RELIEF_GLSL
 #define RELIEF_GLSL
 
+// What a stage is compiled without (gpu.h VariantBit): all of it for a scene
+// without a displaced material or with displacement off; and the two parts
+// that are for the look alone while their settings are off, the soft
+// self-shadows (rtx.displacement.shadowSoftness) and the wall projection
+// (wallProjection). RELIEF_LEFT_OUT: never there (Metal's G-buffer).
+#ifdef RELIEF_LEFT_OUT
+const bool displacementCapable=false,reliefSoftCapable=false,reliefWallsCapable=false;
+#else
+layout(constant_id=19) const bool displacementCapable=true;
+layout(constant_id=20) const bool reliefSoftCapable=true;
+layout(constant_id=21) const bool reliefWallsCapable=true;
+#endif
+
 // frame.reliefConfig.x.
 const uint reliefFlagOn=1u,reliefFlagDepthOffset=2u,reliefFlagStableFrame=4u,reliefFlagDirectShadows=8u,
            reliefFlagIndirectShadows=16u,reliefFlagIndirectHits=32u,reliefFlagFoldGuard=64u,
            reliefFlagShellShadows=128u,reliefFlagConservativeCones=256u,reliefFlagPsr=512u,
-           reliefFlagIgnoreCones=1024u;
+           reliefFlagIgnoreCones=1024u,
+           // The shell march (relief_shell.glsl): shell
+           // self-shadows and the shell's direction on flat-skipped pixels,
+           // depth by the triangle's own texture density.
+           reliefFlagFlatSkipShadows=4096u,reliefFlagFlatSkipFrame=8192u,
+           reliefFlagFollowDepth=16384u,
+           // The normal map projected onto the relief's walls.
+           reliefFlagWalls=32768u;
 // Surface.relief.x.
 const uint reliefSlotMask=0xffffu,reliefConeBit=0x10000u,reliefShellBit=0x20000u;
 
-bool reliefOn() { return (frame.reliefConfig.x&reliefFlagOn)!=0u; }
+// Angle between neighbouring pixel rays at the screen centre, scaled to output
+// pixels (visibilityProbe.z: render/output size, the upscaler's mip bias).
+// Orthographic cameras give zero: finest mip.
+float pixelAngle=-1;
+float cameraPixelAngle() {
+  if(pixelAngle<0) {
+    vec2 step=vec2(0,2./float(frame.target.y));
+    vec4 o0=frame.inverseCamera*vec4(0,0,0,1),f0=frame.inverseCamera*vec4(0,0,.99999,1);
+    vec4 o1=frame.inverseCamera*vec4(step,0,1),f1=frame.inverseCamera*vec4(step,.99999,1);
+    vec3 d0=normalize(f0.xyz/f0.w-o0.xyz/o0.w),d1=normalize(f1.xyz/f1.w-o1.xyz/o1.w);
+    pixelAngle=length(d1-d0)*frame.visibilityProbe.z;
+  }
+  return pixelAngle;
+}
+bool reliefOn() { return displacementCapable&&(frame.reliefConfig.x&reliefFlagOn)!=0u; }
 // Whether a surface displaces this frame.
 bool reliefSurface(Surface s) { return reliefOn()&&(s.relief.x&reliefSlotMask)!=0u; }
 uint reliefConeSteps() { return frame.reliefConfig.y&255u; }
@@ -129,26 +163,48 @@ vec3 reliefMarch(ReliefField f,vec3 start,vec2 dirUv,float minStep,uint coneStep
   return mix(above,below,clamp(aboveGap/max(aboveGap-belowGap,1e-6),0.,1.));
 }
 
+// Soft self-shadows (rtx.displacement.shadowSoftness; for the look): how
+// much a ray passing `gap` (depth) above the field, `remaining` (depth)
+// before the texel, is lit: all of it from remaining x penumbra + floor up.
+// Within two steps of the texel it passes the texel's own surroundings: lit.
+float reliefSoftTerm(float gap,float remaining,float minStep,float penumbra,float least) {
+  float width=remaining*penumbra+least;
+  return remaining>2*minStep&&width>0?clamp(gap/width,0.,1.):1.;
+}
+// The penumbra's width per unit of depth for a light whose elevation e over
+// the surface has cotangent cot: an occluder a vertical gap g above the ray, d
+// deep before the texel, is g cos(e) off the ray, whose penumbra there is
+// d / sin(e) x tan(a) wide (a: the added angle, frame.reliefSoft.x its
+// tangent). The elevation counts as 60 degrees at most, where the vertical gap
+// stops measuring the distance to the ray.
+float reliefPenumbra(float cot) {
+  cot=max(cot,.57735);
+  return frame.reliefSoft.x*(1+cot*cot)/cot;
+}
 // The self-shadow march: the light ray from start (depth 0) down to the
 // texel at texelDepth, in reliefMarch's steps. Returns
 // clamp(1.5 - (texelDepth - hit) / minStep) for the first crossing, 1
 // without one. It returns early once the crossing's bracket lies wholly in
-// the 0 or the 1 range, with the value full refinement gives.
+// the 0 or the 1 range, with the value full refinement gives. With a penumbra
+// or least width (reliefSoftTerm) above 0, every sample above the field may
+// darken the result.
 float reliefMarchVisibility(ReliefField f,vec3 start,vec2 dirUv,float minStep,uint coneSteps,uint maxSteps,
-                            uint binarySteps,float refinePrecision,float texelDepth,inout uint iterations) {
-  float occludedDepth=texelDepth-1.5*minStep,litDepth=texelDepth-.5*minStep;
+                            uint binarySteps,float refinePrecision,float texelDepth,float penumbra,float least,
+                            inout uint iterations) {
+  float occludedDepth=texelDepth-1.5*minStep,litDepth=texelDepth-.5*minStep,soft=1;
   float rayRatio=length(dirUv);
   vec3 position=start,above=start;
   float gap=1,aboveGap=0;
   bool hasPrevious=false;
   for(uint i=0u;i<maxSteps;++i) {
-    if(position.z>=texelDepth)return 1;
+    if(position.z>=texelDepth)return soft;
     vec2 dc=reliefSample(f,position.xy);
     gap=dc.x-position.z;
     if(gap<=0)break;
     float advance=minStep;
     if(i<coneSteps&&dc.y>0)advance=max(dc.y*gap/(rayRatio+dc.y),minStep);
     float remaining=texelDepth-position.z;
+    if(reliefSoftCapable)soft=min(soft,reliefSoftTerm(gap,remaining,minStep,penumbra,least));
     above=position;
     aboveGap=gap;
     hasPrevious=true;
@@ -157,12 +213,12 @@ float reliefMarchVisibility(ReliefField f,vec3 start,vec2 dirUv,float minStep,ui
     if(advance>=remaining)position.z=texelDepth;
     ++iterations;
   }
-  if(gap>0)return 1;
+  if(gap>0)return soft;
   if(!hasPrevious)return clamp(1.5-(texelDepth-position.z)/minStep,0.,1.);
   vec3 below=position;
   float belowGap=gap;
   if(below.z<=occludedDepth)return 0;
-  if(above.z>=litDepth)return 1;
+  if(above.z>=litDepth)return soft;
   uint bisections=binarySteps>0u?binarySteps-1u:0u;
   bool falsePosition=binarySteps>0u;
   if(refinePrecision>0) {
@@ -176,7 +232,8 @@ float reliefMarchVisibility(ReliefField f,vec3 start,vec2 dirUv,float minStep,ui
     ++iterations;
     if(middleGap>0) {
       above=middle; aboveGap=middleGap;
-      if(above.z>=litDepth)return 1;
+      if(reliefSoftCapable)soft=min(soft,reliefSoftTerm(middleGap,texelDepth-middle.z,minStep,penumbra,least));
+      if(above.z>=litDepth)return soft;
     } else {
       below=middle; belowGap=middleGap;
       if(below.z<=occludedDepth)return 0;
@@ -190,7 +247,7 @@ float reliefMarchVisibility(ReliefField f,vec3 start,vec2 dirUv,float minStep,ui
     else { below=secant; belowGap=secantGap; }
   }
   vec3 hit=mix(above,below,clamp(aboveGap/max(aboveGap-belowGap,1e-6),0.,1.));
-  return clamp(1.5-(texelDepth-hit.z)/minStep,0.,1.);
+  return min(clamp(1.5-(texelDepth-hit.z)/minStep,0.,1.),soft);
 }
 
 // Step LOD (frame.reliefParams.x, 0 off): a march resolves only its
@@ -231,6 +288,27 @@ float reliefDepthScale(float uvToWorld) {
   if(frame.reliefDepth.z<=0||!(uvToWorld>0))return 1;
   float most=max(frame.reliefDepth.w,1.);
   return clamp(frame.reliefDepth.z/uvToWorld,1/most,most);
+}
+
+// A camera pixel's world size at a point, from its distance alone.
+float reliefCameraPixel(vec3 position) { return length(position-frame.eye.xyz)*cameraPixelAngle(); }
+// Distance fade (frame.reliefSoft.y, z: the pixels where it starts and where
+// the surface is flat; off unless start > end): layer 1's depth scale by the
+// parallax the relief can show, in camera pixels: its world depth x the
+// view's slope over the surface (1 to 10) over a pixel's world size there.
+// From the camera's position alone, so the relief and its self-shadows fade
+// alike. 1 where the density is unknown.
+float reliefFade(Surface s,vec3 position,float uvToWorld,vec3 normal) {
+  if(!(frame.reliefSoft.y>frame.reliefSoft.z)||!(uvToWorld>0))return 1;
+  vec3 toEye=frame.eye.xyz-position;
+  float distance=length(toEye),pixelWorld=distance*cameraPixelAngle();
+  if(!(pixelWorld>0))return 1;
+  vec2 depths=reliefDepths(s);
+  float worldDepth=(depths.x+depths.y)*reliefDepthScale(uvToWorld)*uvToWorld;
+  float cosView=min(abs(dot(normal,toEye))/distance,1.);
+  float slope=sqrt(1-cosView*cosView)/max(cosView,.1);
+  float pixels=worldDepth*clamp(slope,1.,10.)/pixelWorld;
+  return clamp((pixels-frame.reliefSoft.z)/(frame.reliefSoft.y-frame.reliefSoft.z),0.,1.);
 }
 
 // What the march needs from the triangle at a hit, all in the sampled
@@ -308,15 +386,15 @@ vec3 reliefTriangleNormal(ReliefBase base,vec3 facing) {
 // to the flat triangle's depth t = (tau - alpha) / beta, whose mesh point is
 // t = meshDepth. worldPerDepth is the world size of one unit of t along the
 // frame's normal. viewDir is the unit direction toward the viewer in the
-// parallax frame (tangent, bitangent, normal). Returns false when the
-// material does not displace.
+// parallax frame (tangent, bitangent, normal). fade scales the depth
+// (reliefFade). Returns false when the material does not displace.
 struct ReliefRay {
   vec3 start;
   vec2 dirUv;
   ReliefField field;
   float alpha, beta, meshDepth, worldPerDepth;
 };
-bool reliefPrimaryRay(Surface s,ReliefBase base,vec2 uv,vec3 viewDir,out ReliefRay ray) {
+bool reliefPrimaryRay(Surface s,ReliefBase base,vec2 uv,vec3 viewDir,float fade,out ReliefRay ray) {
   ray.field=reliefField(s);
   ray.field.origin=uv;
   ray.alpha=0;
@@ -324,14 +402,14 @@ bool reliefPrimaryRay(Surface s,ReliefBase base,vec2 uv,vec3 viewDir,out ReliefR
   ray.meshDepth=0;
   ray.worldPerDepth=0;
   vec2 depths=reliefDepths(s);
-  float total=depths.x+depths.y,scale=reliefDepthScale(base.uvToWorld);
+  float total=depths.x+depths.y,scale=reliefDepthScale(base.uvToWorld)*fade;
   ray.dirUv=-viewDir.xy/max(viewDir.z,1e-4)*(total*scale);
   // The mesh lies (1 - neutral) units of depth below the top of the field;
   // frame.reliefParams.z >= 0 overrides the material's split.
   float neutral=frame.reliefParams.z>=0?frame.reliefParams.z:(total>0?depths.x/total:1);
   ray.meshDepth=1-neutral;
   ray.start=vec3(uv-ray.dirUv*ray.meshDepth,0);
-  if(!(total>0))return false;
+  if(!(total*fade>0))return false;
   float worldPerDepth=total*scale*base.uvToWorld;
   ray.worldPerDepth=worldPerDepth;
   float bound=base.baseLinear.w;
@@ -401,6 +479,12 @@ float reliefDepthOffset(ReliefRay ray,vec3 viewDir,float viewDirFrameLength,floa
   return isnan(offset)||isinf(offset)?0:offset;
 }
 
+#ifdef RELIEF_WALLS
+// For reliefWallNormal, of the last displaced hit: the world size of the
+// field's depth range, and of one unit of sampled UV along U and along V.
+float reliefWallDepth=0;
+vec2 reliefWallUnits=vec2(0);
+#endif
 // The view march of a hit (layer 1): where the ray toward the hit from
 // `viewer` (unit, toward the eye) meets the relief. p0..p2 are the
 // triangle's world corners, m0..m2 their mesh UVs, n0..n2 their world vertex
@@ -408,9 +492,13 @@ float reliefDepthOffset(ReliefRay ray,vec3 viewDir,float viewDirFrameLength,floa
 // interpolated normal (zero: the triangle's), bary the hit's barycentrics,
 // meshUv its mesh UV and gx, gy the footprint in mesh UV. Returns false where
 // the surface does not displace; otherwise the displaced mesh UV and the
-// depth offset (zero with that option off).
+// depth offset (zero with that option off). flatShell: the shell's direction
+// at the hit (world, any length), which a flat-skipped pixel takes in place of
+// the frame's normal, within 60 degrees of it, without curvature correction
+// (the shell has none); zero: no flat-skipped pixel.
 bool reliefDisplace(Surface s,vec3 p0,vec3 p1,vec3 p2,vec2 m0,vec2 m1,vec2 m2,vec3 n0,vec3 n1,vec3 n2,vec3 smoothNormal,
-                    vec3 bary,vec3 viewer,vec2 meshUv,vec2 gx,vec2 gy,out vec2 displaced,out float depthOffset) {
+                    vec3 bary,vec3 viewer,vec2 meshUv,vec2 gx,vec2 gy,vec3 flatShell,out vec2 displaced,
+                    out float depthOffset) {
   displaced=meshUv;
   depthOffset=0;
   if(s.uv.x==0||s.uv.y==0)return false;
@@ -422,6 +510,9 @@ bool reliefDisplace(Surface s,vec3 p0,vec3 p1,vec3 p2,vec2 m0,vec2 m1,vec2 m2,ve
   // Vertex normals on the triangle normal's side.
   float side=dot(n0+n1+n2,triangleNormal)<0?-1.:1.;
   vec4 curvature=reliefEdgeCurvature(p0,p1,p2,n0*side,n1*side,n2*side,triangleNormal);
+  float flatLength=length(flatShell);
+  bool flatSkipped=flatLength>0&&!isinf(flatLength);
+  if(flatSkipped)curvature=vec4(0);
   ReliefBase base;
   if(!reliefBase(p0,p1,p2,m0*s.uv.xy+s.uv.zw,m1*s.uv.xy+s.uv.zw,m2*s.uv.xy+s.uv.zw,bary,curvature,base))return false;
   // The parallax frame: the UV tangents with the interpolated normal, or
@@ -431,28 +522,90 @@ bool reliefDisplace(Surface s,vec3 p0,vec3 p1,vec3 p2,vec2 m0,vec2 m1,vec2 m2,ve
     frameNormal=normalize(smoothNormal);
     if(dot(frameNormal,viewer)<0)frameNormal=-frameNormal;
   }
+  if(flatSkipped) {
+    vec3 shellNormal=flatShell/flatLength;
+    float facing=dot(shellNormal,frameNormal);
+    if(abs(facing)>.5)frameNormal=facing<0?-shellNormal:shellNormal;
+  }
   vec3 viewFrame=inverse(mat3(base.tangent,base.bitangent,frameNormal))*viewer;
   float frameLength=length(viewFrame);
   if(!(frameLength>0))return false;
   vec3 viewDir=viewFrame/frameLength;
   vec2 uv=meshUv*s.uv.xy+s.uv.zw;
   ReliefRay ray;
-  if(!reliefPrimaryRay(s,base,uv,viewDir,ray))return false;
+  if(!reliefPrimaryRay(s,base,uv,viewDir,reliefFade(s,p0*bary.x+p1*bary.y+p2*bary.z,base.uvToWorld,triangleNormal),
+                       ray))
+    return false;
   uint iterations=0u;
   vec3 hit=reliefTrace(ray,uv,gx*s.uv.xy,gy*s.uv.xy,viewDir,iterations);
   vec2 moved=(hit.xy-s.uv.zw)/s.uv.xy;
   if(any(isnan(moved))||any(isinf(moved)))return false;
   displaced=moved;
   if((frame.reliefConfig.x&reliefFlagDepthOffset)!=0u)depthOffset=reliefDepthOffset(ray,viewDir,frameLength,hit.z);
+#ifdef RELIEF_WALLS
+  reliefWallDepth=ray.worldPerDepth;
+  reliefWallUnits=vec2(length(base.tangent),length(base.bitangent))*base.uvToWorld;
+#endif
   return true;
 }
+
+#ifdef RELIEF_WALLS
+// Wall projection (reliefFlagWalls; Remix Plus's rtx.displacement.
+// wallProjection): on the relief's steep sides one texel of the normal map
+// covers a long stretch of wall. The map is read there once more on the
+// planes standing along v and u, at the texture's own scale down the wall,
+// and the three normals are blended by how the relief's surface faces each
+// plane. uv: the displaced mesh UV; basis: the shading frame (texture U, V,
+// normal), in which n is the plain normal map's result; wo toward the viewer.
+// Colour and roughness keep their stretched texels.
+vec3 reliefWallNormal(Surface s,vec2 uv,mat3 basis,vec3 wo,vec3 n) {
+  // (Water and flow maps move by themselves; without a map there is nothing.)
+  if(!reliefWallsCapable||(frame.reliefConfig.x&reliefFlagWalls)==0u||s.pbrTextures.z==0u||(s.pbrTextures.w&80u)!=0u||
+     !(reliefWallDepth>0)||!(min(reliefWallUnits.x,reliefWallUnits.y)>0))
+    return n;
+  vec2 at=uv*s.uv.xy+s.uv.zw,keepX=uvGradX,keepY=uvGradY,gx=keepX*s.uv.xy,gy=keepY*s.uv.xy;
+  // The relief's slope: forward differences a pixel's footprint wide.
+  float eps=clamp(max(length(gx),length(gy)),1./4096,1./64),depths[3];
+  ReliefField f=reliefField(s);
+  [[dont_unroll]] for(uint i=0u;i<3u;++i)depths[i]=reliefSample(f,at+vec2(float(i==1u),float(i==2u))*eps).x;
+  vec2 gradient=vec2(depths[1]-depths[0],depths[2]-depths[0])/eps;
+  // Its normal, in the texture's frame: height falls where depth grows.
+  vec3 wall=normalize(vec3(gradient*reliefWallDepth/reliefWallUnits,1));
+  vec3 weights=abs(wall)/(abs(wall.x)+abs(wall.y)+abs(wall.z));
+  weights*=step(vec3(.02),weights);
+  weights/=weights.x+weights.y+weights.z;
+  if(!(weights.z<.999))return n;
+  vec3 blended=weights.z*(n*basis);
+  vec3 z=-reliefWallDepth*vec3(depths[0],dot(gradient,gx),dot(gradient,gy));
+  [[dont_unroll]] for(uint plane=0u;plane<2u;++plane) {
+    float weight=plane==0u?weights.x:weights.y;
+    if(!(weight>0))continue;
+    // Plane 0 faces U and lies along (V, up), plane 1 faces V, along (U, up).
+    float scale=1/(plane==0u?reliefWallUnits.y:reliefWallUnits.x);
+    vec2 side=vec2(plane==0u?at.y:at.x,z.x*scale);
+    uvGradX=vec2(plane==0u?gx.y:gx.x,z.y*scale)/s.uv.xy;
+    uvGradY=vec2(plane==0u?gy.y:gy.x,z.z*scale)/s.uv.xy;
+    vec3 t=materialLocalNormal(s,(side-s.uv.zw)/s.uv.xy);
+    t=t==vec3(0)?vec3(0,0,1):normalize(t);
+    // The side's normal as a turn of the wall's own.
+    blended+=weight*(plane==0u?vec3(t.z*wall.x,t.x+wall.y,t.y+wall.z):vec3(t.x+wall.x,t.z*wall.y,t.y+wall.z));
+  }
+  uvGradX=keepX;
+  uvGradY=keepY;
+  if(!(dot(blended,blended)>1e-10)||any(isinf(blended)))return n;
+  vec3 turned=normalize(basis*vec3(blended.xy,max(blended.z,.001)));
+  return dot(turned,wo)>1e-4?turned:n;
+}
+#endif
 
 // Self-shadow toward rayDirection (unit, in the parallax frame) of the texel
 // at uv (sampled UV). depthScale is the primary march's world-unit depth
 // scale. footprintUv >= 0 asks for a coarse indirect-light query (that
 // footprint in UV, or 0 when unknown); reliefFullShadow for full detail.
+// pixelUv: a camera pixel's size there in UV (0 unknown), the least width of
+// half a soft penumbra, so that distant shadows stay soft instead of aliased.
 const float reliefFullShadow=-1.;
-float reliefVisibility(Surface s,vec2 uv,vec3 rayDirection,float depthScale,float footprintUv) {
+float reliefVisibility(Surface s,vec2 uv,vec3 rayDirection,float depthScale,float footprintUv,float pixelUv) {
   vec2 depths=reliefDepths(s);
   float total=(depths.x+depths.y)*depthScale;
   if(total<=0)return 1;
@@ -476,9 +629,15 @@ float reliefVisibility(Surface s,vec2 uv,vec3 rayDirection,float depthScale,floa
   if(lod.skip)return 1;
   float refinePrecision=lod.refinePrecision>0?.125*lod.minStep:0;
   uint iterations=0u;
+  float penumbra=0,least=0;
+  if(reliefSoftCapable&&frame.reliefSoft.x>0) {
+    penumbra=reliefPenumbra(length(rayDirection.xy)/max(rayDirection.z,1e-4));
+    if(parallaxUv>0)least=.5*(coarse?footprint:pixelUv)/parallaxUv;
+  }
   return reliefMarchVisibility(f,vec3(uv-dirUv*texelDepth,0),dirUv,lod.minStep,reliefConeShadowSteps(),
                                reliefConeShadowSteps()+uint(ceil(texelDepth/lod.minStep))+1u,
-                               coarse?0u:reliefBinarySteps(),refinePrecision,texelDepth,iterations);
+                               coarse?0u:reliefBinarySteps(),refinePrecision,texelDepth,penumbra,least,
+                               iterations);
 }
 
 // The G-buffer record (primaryRelief, RGBA32UI; all zero: not displaced):

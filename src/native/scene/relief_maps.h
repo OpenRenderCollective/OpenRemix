@@ -5,16 +5,18 @@
 // on the GPU; here they are made on the CPU (scene/relief_cones.h) (MIT;
 // LICENSE-sccr.txt).
 #pragma once
+#include "scene/relief_edges.h"
 #include "scene/types.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace remix::scene::relief {
@@ -27,6 +29,7 @@ namespace remix::scene::relief {
     bool diskCache = true;
     std::filesystem::path cacheDirectory; // empty: defaultCacheDirectory()
     uint64_t cacheMaxBytes = uint64_t(1024) << 20;
+    Edges edges; // height maps edited before their cones are made
     bool operator==(const Settings &) const = default;
   };
   // <REMIX_CONFIG_DIR or ./openremix>/cache/relief_cones.
@@ -56,7 +59,14 @@ namespace remix::scene::relief {
   // NativeResources::refreshRelief) and written to the disk cache. Maps wider
   // or taller than maxResolution, dynamic textures, block-compressed textures
   // whose payload is gone and every map without `cones` use the height map
-  // itself, without cones. Not thread safe: one thread (the API thread) calls
+  // itself, without cones.
+  //
+  // With settings.edges a field's heights are edited (scene/relief_edges.h) by
+  // the depth of the material that asks, so a map has a field for each depth.
+  // One of more than 64x64 texels is made by the background thread. A field
+  // that no material has kept for a while is let go.
+  //
+  // Not thread safe: one thread (the API thread) calls
   // everything but the destructor's join.
   class Maps {
   public:
@@ -77,7 +87,9 @@ namespace remix::scene::relief {
     // True when fields change: every material's field must be resolved again.
     bool configure(const Settings &settings);
     const Settings &settings() const { return m_settings; }
-    Field field(const std::shared_ptr<Texture> &height);
+    // displaceIn, displaceOut: the material's depths in texture widths, for
+    // settings.edges.
+    Field field(const std::shared_ptr<Texture> &height, float displaceIn = 0, float displaceOut = 0);
     // Publishes finished cones; true when a field changed. Also drops maps
     // whose source is gone.
     bool collect();
@@ -94,6 +106,10 @@ namespace remix::scene::relief {
     // A map of more texels gets its field from the background thread (see
     // the class comment): the thread that asks for it is the game's frame.
     static constexpr size_t immediateTexels = 512 * 512;
+    // The same for edited heights, part of an edited field's key only.
+    static constexpr uint32_t edgesVersion = 1;
+    // How many collect() calls (one a frame) an edited field is kept unused.
+    static constexpr uint32_t unusedCollects = 600;
 
   private:
     struct Job;
@@ -102,14 +118,17 @@ namespace remix::scene::relief {
       Field field;
       bool full = false;
       std::shared_ptr<Job> job;
+      uint32_t unused = 0;
     };
-    Entry make(const std::shared_ptr<Texture> &height);
+    // The source, and the depth its heights are edited for (0: as they are).
+    using Key = std::pair<const Texture *, float>;
+    Entry make(const std::shared_ptr<Texture> &height, float depth);
     void queue(const std::shared_ptr<Job> &job);
     void cancelAll();
     void work();
 
     Settings m_settings;
-    std::unordered_map<const Texture *, Entry> m_entries;
+    std::map<Key, Entry> m_entries;
     std::mutex m_mutex;
     std::condition_variable m_wake, m_idle;
     std::deque<std::shared_ptr<Job>> m_queue;

@@ -29,6 +29,15 @@ namespace remix {
     uint32_t indirectShadowSteps = 2;
     float indirectShadowFootprintScale = 1;
     bool enableDepthOffset = true;
+    // Degrees added round the light for the relief's own shadows (0: as sharp
+    // as the light), for the look: no light is that much larger there.
+    float shadowSoftness = 0;
+    // 3 (any but 0): the normal map projected onto the relief's steep sides,
+    // on the G-buffer's surfaces (Remix Plus's number; 1 and 2 were never used).
+    uint32_t wallProjection = 0;
+    // Layer 1 fades to a flat surface while the parallax it can show falls
+    // from start to end, in output pixels (off unless start > end).
+    float distanceFadeStartPixels = 0, distanceFadeEndPixels = 7;
     // rtx.displacement.coneMap.*: cone maps derived from height maps on the
     // CPU (scene/relief_maps.h). quality 0 full, 1 coarse cones only.
     struct ConeMap {
@@ -37,6 +46,19 @@ namespace remix {
       bool enableDiskCache = true;
       std::string cachePath; // empty: <configuration folder>/cache/relief_cones
       uint32_t cacheMaxMB = 1024;
+      // Remix Plus's switch for the cones of replacement textures. Every
+      // height map gets cones here: read, and without effect.
+      bool replacementTextures = false;
+      // Edits of the height maps, for the look (scene/relief_edges.h). Angles
+      // in degrees of the relief as drawn, heights in the map's 0..1.
+      bool softenSteepEdges = false;
+      float softenMaxAngle = 35, softenMinHeight = 0, softenCurve = .7f, softenCut = 0;
+      bool smoothWallFaces = false;
+      float smoothWallAngle = 12;
+      uint32_t smoothWallRadius = 8;
+      // The world size of one texture repeat the angles count with, with
+      // world-unit depth (0: referenceWorldUnitsPerUv).
+      float worldUnitsPerUv = 0;
       bool operator==(const ConeMap &) const = default;
     } coneMap;
     // rtx.displacement.shell.*: layer 2, the march through prisms between a
@@ -49,26 +71,60 @@ namespace remix {
       uint32_t maxShadowPrisms = 4;
       float weldEpsilon = 0;
       uint32_t maxMB = 128, buildTrianglesPerFrame = 500000;
+      // Under grazingAngle (degrees) above the surface the steps rise to
+      // grazingMaxSteps (0, or at most maxSteps: no more than maxSteps).
+      uint32_t grazingMaxSteps = 0;
+      float grazingAngle = 20;
+      // Handed to layer 1: relief under minDepthPixels pixels deep; triangles
+      // where layer 1 stays within flatSkipMaxErrorPixels of the shell (0
+      // off), with the shell's shadows and its direction there; meshes whose
+      // texture the shell stretches by more than distortionLimit (up to 1:
+      // off), seen from more than distortionKeepAngle above the surface.
+      float minDepthPixels = 1;
+      float flatSkipMaxErrorPixels = 0;
+      bool flatSkipShadows = true, flatSkipShellFrame = true;
+      float distortionLimit = 0, distortionKeepAngle = 20;
+      // The shell takes enableWorldUnitDepth as it is, and each triangle's
+      // own depth without it; false: always world-unit depth.
+      bool followWorldUnitDepth = false;
       bool operator==(const Shell &) const = default;
     } shell;
     bool on() const { return mode != 0; }
     // Shell tracing runs: SCCR with a reference density for its depth.
     bool shellActive() const { return mode >= 2 && shell.enable && referenceWorldUnitsPerUv > 0; }
+    // World-unit depth is in effect for layer 1.
+    bool worldUnitDepth() const {
+      return referenceWorldUnitsPerUv > 0 && (enableWorldUnitDepth || (shellActive() && !shell.followWorldUnitDepth));
+    }
+    // What the relief's depth is multiplied with on a surface of
+    // coneMap.worldUnitsPerUv, for the angles of the height map edits.
+    float editDepthScale() const {
+      float scale = displacementFactor;
+      if (worldUnitDepth() && coneMap.worldUnitsPerUv > 0) {
+        const float most = maxWorldUnitDepthScale > 1 ? maxWorldUnitDepthScale : 1,
+                    ratio = referenceWorldUnitsPerUv / coneMap.worldUnitsPerUv;
+        scale *= ratio < 1 / most ? 1 / most : ratio > most ? most : ratio;
+      }
+      return scale;
+    }
     bool operator==(const DisplacementOptions &) const = default;
   };
   // The march budgets of each quality level (Remix Plus's SccrShellManager
   // levels: High is the default). The hand-off distance is in units of
-  // referenceWorldUnitsPerUv (2000 world units at 256).
+  // referenceWorldUnitsPerUv (2000 world units at 256). Max is Medium's march
+  // with few shell steps, more of them along surfaces, and every optional part
+  // of SCCR on (applyDisplacementQuality).
   struct DisplacementQuality {
     const char *name;
     uint32_t shellSteps, shellPrisms, shellShadowPrisms, coneSteps, binarySteps, coneShadowSteps,
         indirectShadowSteps;
     float handOffReferenceUvs, stepLodScale;
   };
-  inline constexpr DisplacementQuality displacementQualities[] = {
-      {"High", 128, 32, 4, 16, 5, 8, 2, 7.8125f, 1.f},
-      {"Medium", 96, 24, 3, 12, 4, 6, 1, 5.859375f, .75f},
-      {"Low", 64, 16, 2, 8, 3, 4, 1, 3.90625f, .5f}};
+  inline constexpr DisplacementQuality displacementQualities[] = {{"High", 128, 32, 4, 16, 5, 8, 2, 7.8125f, 1.f},
+                                                                  {"Medium", 96, 24, 3, 12, 4, 6, 1, 5.859375f, .75f},
+                                                                  {"Low", 64, 16, 2, 8, 3, 4, 1, 3.90625f, .5f},
+                                                                  {"Max", 32, 24, 3, 12, 4, 6, 1, 13.671875f, .75f}};
+  inline constexpr uint32_t displacementQualityMax = 3;
   inline void applyDisplacementQuality(DisplacementOptions &o, uint32_t level) {
     if (level >= std::size(displacementQualities))
       return;
@@ -82,13 +138,49 @@ namespace remix {
     o.coneShadowSteps = q.coneShadowSteps;
     o.indirectShadowSteps = q.indirectShadowSteps;
     o.stepLodScale = q.stepLodScale;
+    // The optional parts: all on for Max, at their defaults (off) for the
+    // others, with shell tracing and the stable frame that Max turns on.
+    // World-unit depth and the distance fade's end stay as they are there.
+    const bool max = level == displacementQualityMax;
+    const DisplacementOptions plain;
+    o.shell.grazingMaxSteps = max ? 128 : plain.shell.grazingMaxSteps;
+    o.shell.flatSkipMaxErrorPixels = max ? 1 : plain.shell.flatSkipMaxErrorPixels;
+    o.shell.distortionLimit = max ? 1.2f : plain.shell.distortionLimit;
+    o.shell.minDepthPixels = max ? 8 : plain.shell.minDepthPixels;
+    o.shell.followWorldUnitDepth = max;
+    o.coneMap.replacementTextures = max;
+    o.coneMap.softenSteepEdges = max;
+    o.coneMap.smoothWallFaces = max;
+    o.shadowSoftness = max ? 3 : plain.shadowSoftness;
+    o.distanceFadeStartPixels = plain.distanceFadeStartPixels;
+    o.wallProjection = max ? 3 : plain.wallProjection;
+    o.shell.enable = max;
+    o.enableStableFrame = max;
+    if (!max)
+      return;
+    o.shell.grazingAngle = plain.shell.grazingAngle;
+    o.shell.distortionKeepAngle = 0;
+    o.shell.flatSkipShadows = o.shell.flatSkipShellFrame = true;
+    o.coneMap.softenMaxAngle = plain.coneMap.softenMaxAngle;
+    o.coneMap.softenMinHeight = plain.coneMap.softenMinHeight;
+    o.coneMap.softenCurve = .6f;
+    o.coneMap.softenCut = plain.coneMap.softenCut;
+    o.coneMap.smoothWallAngle = plain.coneMap.smoothWallAngle;
+    o.coneMap.smoothWallRadius = 4;
+    o.enableWorldUnitDepth = false;
   }
-  // The level the budgets match, or std::size(displacementQualities): Custom.
+  // The level the budgets and optional parts match, or
+  // std::size(displacementQualities): Custom. Shell tracing and the stable
+  // frame count for Max alone: both may be ticked on beside the others.
   inline uint32_t displacementQuality(const DisplacementOptions &o) {
     uint32_t level = 0;
     for (; level < std::size(displacementQualities); ++level) {
       auto same = o;
       applyDisplacementQuality(same, level);
+      if (level != displacementQualityMax) {
+        same.shell.enable = o.shell.enable;
+        same.enableStableFrame = o.enableStableFrame;
+      }
       if (same == o)
         break;
     }

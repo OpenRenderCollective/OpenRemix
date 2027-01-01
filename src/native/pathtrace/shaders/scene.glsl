@@ -163,12 +163,16 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 volumeNoiseDetail; // octaves, warp (in the noise's cells), radians a pixel spans, reserved
   // SCCR displacement (pathtrace/gpu.h, relief.glsl; zero: off): flags and
   // budgets; depth factors and scales; step LOD, curvature, zero plane,
-  // indirect shadow footprint; the shell's hand-off distance.
+  // indirect shadow footprint; the shell's hand-off distance and most steps
+  // along the surface.
   uvec4 reliefConfig;
   vec4 reliefDepth, reliefParams, reliefShell;
   // Compacted fallback pixel list written by INDIRECT_FAST_PASS and
   // indirect-dispatched by INDIRECT_PASS (0: single-launch indirect pass).
   uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
+  // SCCR displacement, more of it (gpu.h Frame): the shell march's hand-offs
+  // to layer 1, and its softness, distance fade and grazing angle.
+  vec4 reliefTrim, reliefSoft;
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;

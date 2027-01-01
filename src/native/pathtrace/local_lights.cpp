@@ -52,14 +52,14 @@ namespace remix {
     // A split primary launch or a queue variant has no stand-in: the caller
     // keeps what it had.
     const bool roleOnly = sparse || primaryRole || queues || (separateIndirect && !source.baseSeparateIndirect);
-    const uint32_t baseKey =
-        (source.baseEarlyOut ? variantEarlyOut : 0u) | (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) |
-        (source.baseNoSubsurface ? variantNoSubsurface : 0u) | (source.baseNoDisplacement ? variantNoDisplacement : 0u);
+    const uint32_t baseKey = (source.baseEarlyOut ? variantEarlyOut : 0u) |
+                             (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) | source.baseOut;
+    const uint32_t lean = leanFor(source);
     selectedLightingKey = key;
     // A scene without paint, subsurface scattering or displacement takes the
     // role's lean variant (or the base pipeline itself when it already matches).
-    if (leanLighting) {
-      const uint32_t leanKey = key | leanLighting;
+    if (lean) {
+      const uint32_t leanKey = key | lean;
       if (leanKey == baseKey) {
         selectedLightingKey = baseKey;
         return pipeline;
@@ -135,7 +135,9 @@ namespace remix {
                                                               : 0u,
                                 bit(variantLocalQueue),
                                 bit(variantPeelQueue),
-                                !bit(variantNoDisplacement)};
+                                !bit(variantNoDisplacement),
+                                !bit(variantNoReliefSoft),
+                                !bit(variantNoReliefWalls)};
     const VkSpecializationMapEntry entries[] = {{1, 0, sizeof(VkBool32)},
                                                 {4, sizeof(VkBool32), sizeof(VkBool32)},
                                                 {7, 2 * sizeof(VkBool32), sizeof(VkBool32)},
@@ -147,8 +149,10 @@ namespace remix {
                                                 {16, 8 * sizeof(VkBool32), sizeof(uint32_t)},
                                                 {17, 9 * sizeof(VkBool32), sizeof(VkBool32)},
                                                 {18, 10 * sizeof(VkBool32), sizeof(VkBool32)},
-                                                {19, 11 * sizeof(VkBool32), sizeof(VkBool32)}};
-    const VkSpecializationInfo specialization{12, entries, sizeof(enabled), enabled};
+                                                {19, 11 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                {20, 12 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                {21, 13 * sizeof(VkBool32), sizeof(VkBool32)}};
+    const VkSpecializationInfo specialization{uint32_t(std::size(entries)), entries, sizeof(enabled), enabled};
     const VkComputePipelineCreateInfo create{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                              .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                        .stage = VK_SHADER_STAGE_COMPUTE_BIT,
@@ -166,8 +170,7 @@ namespace remix {
 
   void PathTracer::Gpu::prewarmLightingVariants(LightingPipeline &source, bool everyRole) {
     const auto &o = lightingOptions;
-    const uint32_t baseFeatures =
-        (source.baseNoSubsurface ? variantNoSubsurface : 0u) | (source.baseNoDisplacement ? variantNoDisplacement : 0u);
+    const uint32_t baseFeatures = source.baseOut, lean = leanFor(source);
     const uint32_t base = (source.baseEarlyOut ? variantEarlyOut : 0u) |
                           (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) | baseFeatures;
     const uint32_t earlyOut =
@@ -185,7 +188,7 @@ namespace remix {
                   : std::vector<uint32_t>{0u, variantSplit};
     // Prewarm the current scene's lean feature mask (or the base pipeline's
     // feature mask before a scene has been seen).
-    const uint32_t featureMask = leanLighting ? leanLighting : baseFeatures;
+    const uint32_t featureMask = lean ? lean : baseFeatures;
     auto schedule = [&](uint32_t key) {
       if (key == base)
         return;
@@ -205,8 +208,43 @@ namespace remix {
     }
   }
 
+  // A stage without scene variants (LightingPipeline::variants false: mirrors,
+  // front guides, sheet compositions, the OpenXR eye pass...) is compiled for
+  // the settings of its creation: with displacement or subsurface scattering
+  // off, without their code. Once the frame needs what the stage lacks, its
+  // variant that has it takes over when it has compiled; the stage itself is
+  // bound until then. (They otherwise stayed flat for good when
+  // rtx.displacement.mode was turned on in a running game.) Displacement, or
+  // a part of it, turned off there leaves the stages the same way. What the
+  // scene has never asks for a compile here, only a changed setting.
+  VkPipeline PathTracer::Gpu::selectStagePipeline(VkPipeline pipeline) {
+    const auto found = lightingPipelines.find(pipeline);
+    if (found == lightingPipelines.end() || found->second.variants)
+      return pipeline;
+    auto &source = found->second;
+    // A feature it lacks comes back when a frame needs it, and one turned off
+    // goes; a feature the scene alone lacks is no reason for another compile.
+    const uint32_t out = (source.baseOut & leanFor(source)) | (software ? 0u : reliefSettingsOff & source.reliefBits);
+    if (out == source.baseOut)
+      return pipeline;
+    const uint32_t key = (source.baseEarlyOut ? variantEarlyOut : 0u) |
+                         (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) | out;
+    auto &[variant, attempted] = source.specialized[key];
+    if (!attempted && sequence >= source.retryAt[key]) {
+      attempted = true;
+      const auto result = requestLightingVariant(source, key, &variant, false);
+      if (result == VK_NOT_READY) {
+        attempted = false;
+        source.retryAt[key] = sequence + LightingPipeline::retryFrames;
+      } else if (result == VK_ERROR_DEVICE_LOST)
+        throw result;
+    }
+    return variant ? variant : pipeline;
+  }
+
   void PathTracer::Gpu::bindTrace(VkCommandBuffer command, VkPipeline pipeline, VkPipelineLayout pipelineLayout,
                                   uint32_t features) {
+    pipeline = selectStagePipeline(pipeline);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vkCmdPushConstants(command, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, featuresOffset, sizeof(features),
                        &features);

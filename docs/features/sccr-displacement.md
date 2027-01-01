@@ -3,19 +3,22 @@
 Materials with a height map can show real depth in the path tracer: bricks,
 cobbles and bark stand out of their surface, hide each other and cast small
 shadows. The method is SCCR (Silhouette Curvature-Corrected Cone Relief),
-adapted from Remix Plus at commit 8086a7a1528 (MIT; see
+adapted from Remix Plus at commit 8086a7a1528, with TommyCreo21's update of it
+(pull request 100, commit 6c07677fd38) (MIT; see
 `src/native/scene/LICENSE-sccr.txt`). It has two layers:
 
 | Layer | What it does |
 |---|---|
 | 1. Cone relief | A parallax march in the height map's texture space with relaxed cone stepping, a correction for the mesh's curvature and optional depth in world units. Every displaced surface. |
-| 2. Shell tracing | A march in object space through prisms between a static mesh and an inner copy of it, across triangles. It stops the relief from sliding at large depths. Rasterized primaries and mirror (PSR) images only. Off by default. |
+| 2. Shell tracing | A march in object space through prisms between a static mesh and an inner copy of it, across triangles. It stops the relief from sliding at large depths. Primaries and mirror (PSR) images only. Off by default. |
 
-Outlines are not carved: a silhouette keeps the mesh's own outline.
+A silhouette keeps the mesh's own outline.
 
 **Displacement is off by default** (`rtx.displacement.mode = 0`) until it has
 been checked on GPUs. Turn it on with **Height-map displacement** in the
-Materials tab (shell tracing: **Trace relief silhouettes on static meshes**), or `rtx.displacement.mode = SCCR`.
+Materials tab (shell tracing: **Trace relief silhouettes on static meshes**;
+every optional part at once: Quality **Max**), or `rtx.displacement.mode = SCCR`.
+A host can set every `rtx.displacement.*` option with `SetConfigVariable`.
 
 ## Where it runs
 
@@ -31,6 +34,30 @@ Materials tab (shell tracing: **Trace relief silhouettes on static meshes**), or
 Cutouts (alpha-tested displaced materials) keep the mesh's UV for coverage, in
 the prepass, the stable-depth pass and ray any-hit tests: the cutout's outline
 does not move with the relief.
+
+Displacement can be turned on and off in a running game: the height fields are
+made then, and every tracing stage takes the variant that marches once it has
+compiled (the picture stays flat until then).
+
+### Compiled out while off
+
+A stage is compiled for the settings, so what is off is not in it. Three
+specialization constants (`relief.glsl`; the variants are `variantNoRelief*` in
+`gpu.h`):
+
+| Constant | Off while | Leaves out |
+|---|---|---|
+| 19 `displacementCapable` | `rtx.displacement.mode` is 0, or by the scene ([lean variants](gpu-optimizations.md)) | everything here |
+| 20 `reliefSoftCapable` | `shadowSoftness` is 0 | the soft self-shadows |
+| 21 `reliefWallsCapable` | `wallProjection` is 0 | the wall projection |
+
+The rasterized G-buffer (`gbuffer.frag`) has them too. The edits of the height
+maps, the third part that is for the look alone, run on the CPU and are in no
+stage. 20 and 21 follow the settings only: a scene never asks for a compile
+because of them. Changed in a running game, the stages that read the constant
+compile in the background while the present ones go on. A stage that does not
+read it (seen in its SPIR-V) is not compiled again. The other optional parts
+are frame settings within the marching code.
 
 ## Material inputs
 
@@ -65,11 +92,20 @@ repeat. With `L` the triangle's world units per UV (the larger of `|dP/du|` and
 | shell tracing | prisms of depth `D` | `D = H · R` |
 
 `v` is the view direction in the parallax frame, `R` is
-`rtx.displacement.referenceWorldUnitsPerUv` (256) and `M` is
+`rtx.displacement.referenceWorldUnitsPerUv` (256; see
+[the reference size](#the-reference-size)) and `M` is
 `rtx.displacement.maxWorldUnitDepthScale` (4). `tests/relief_depth_mapping.py`
 checks the table. The march runs in the coordinates the material samples
 (`uv · scale + offset` of its texture transform) and converts the result back
 to mesh UV.
+
+### The reference size
+
+`R` is a property of a game's data: 256 is Remix Plus's default. In a scene in
+metres it makes relief up to 14 m deep under shell tracing. Measure it: over the
+triangles of the displaced materials, the larger of `|dP/du|` and `|dP/dv|` in
+world units (what the shader calls `L`), weighted by area, and take the median of
+the materials with the deepest relief.
 
 ### Cone maps
 
@@ -99,6 +135,33 @@ that unit tests cover.
   `rtx.displacement.coneMap.maxResolution`, dynamic textures, and BC maps whose
   pixels were already released after upload. BC maps are decoded to 8 bits.
 
+### Edited height maps
+
+Off by default, and **for the look, not for the light**: the relief drawn is no
+longer the height map's. `scene/relief_edges.{h,cpp}` edits the heights before
+the cones are made, so the march, the shadows, the shell and every mip level
+see the same relief, and a frame costs no more than without.
+
+- **`coneMap.softenSteepEdges`**: a cliff becomes a slope of at most
+  `softenMaxAngle` (35°) at a curve of 1. The height may change by
+  `s = tan(angle) / (depth · texels)` per texel, and an edge reaches
+  `(s · d)^softenCurve` below itself `d` texels away (0.7: steeper at the edge,
+  flatter at the foot), at most 128 texels. `softenCut` 0 fills the foot, 1 cuts
+  the top, between them it does both. Edges lower than `softenMinHeight` stay.
+- **`coneMap.smoothWallFaces`**: texels steeper than `smoothWallAngle` (12°) take
+  the mean along their side, `smoothWallRadius` (8) texels either way. Grooves
+  that a march draws down a steep side go, the side keeps its place.
+
+The angles are those of the relief as drawn, so they need its depth: the
+material's `displace_in` and `displace_out` with the displacement factors, and
+with world-unit depth also `R / coneMap.worldUnitsPerUv` (0: 1), the world size
+of a texture repeat a map cannot know. Each depth a map is used with has a field
+and a cache file of its own. Maps over 64 × 64 are edited by the background
+thread and sampled as they are until then: 0.4 s for 2048 × 2048 with both edits
+on one thread of a desktop processor, before its cones. Every change of a
+setting makes all fields again. A depth changed in the live material editor
+keeps the edit of the material's own depth. The edits need `coneMap.enable`.
+
 ### The march
 
 ```
@@ -127,6 +190,33 @@ advance = max(c · gap / (|dirUv| + c), minStep)
   light on primaries uses full detail; light on bounce surfaces and the first
   bounce leaving a displaced primary use a coarse march of
   `indirectShadowSteps` at a footprint mip.
+
+### Soft self-shadows, distance fade and wall textures
+
+All off by default, and all in both layers unless noted.
+
+- **`shadowSoftness`** (degrees, 0 off, at most 45): a light ray that passes
+  close above the relief is darkened as if the light reached this many degrees
+  further down: `min(gap / (remaining · tan(a) (1 + cot² e) / cot e + w))` over the
+  march's samples, `e` the light's elevation (60° at most) and `w` half a camera
+  pixel. **This is for the look, not for the light:** the sun is 0.53° across and
+  its rays are already spread over its disk, so its true penumbra is there with
+  0. The softness comes on top of it and only ever darkens outward from the hard
+  edge. Occluders that reach the very top of the height map give little of it:
+  the march starts there and has no samples above them.
+- **`distanceFadeStartPixels`, `distanceFadeEndPixels`** (0 and 7; off unless
+  start is above end): layer 1's depth falls to nothing while the parallax the
+  relief can show (`depth · clamp(tan(view angle), 1, 10)` over a pixel's size)
+  falls from start to end. A flat surface costs no march. It is wrong by up to
+  the start's number of pixels. The shell is not faded: `shell.minDepthPixels`
+  hands it over.
+- **`wallProjection`** (0 or 3): on steep sides one texel of the normal map
+  covers a long stretch of wall. The normal is read there again on the planes
+  that stand along U and V, at the texture's own scale down the wall, and
+  blended by how the relief faces each plane. Colour and roughness keep their
+  stretched texels. Only the rasterized G-buffer has it, so
+  mirror images and surfaces seen through glass keep the plain normal. Up to
+  two more normal map samples and three height samples a displaced pixel.
 
 The G-buffer gains one RGBA32UI attachment (`primaryRelief`, set 0 binding 17)
 holding the displaced UV, the triangle, the surface and the depth offset, from
@@ -184,10 +274,49 @@ triangle.
   marks it as a shell pixel; the depth offset is the march distance.
 - Any other outcome (leaving the shell, a boundary, a budget, a failed solve, a
   hit triangle more than 60° off the entry triangle) falls back to layer 1 at
-  the original hit. So does everything beyond `shell.maxDistance` and where `D`
-  covers less than a pixel.
+  the original hit. So does everything beyond `shell.maxDistance`, where `D`
+  covers less than `shell.minDepthPixels` (1) pixels, and what the flat skip and
+  the distortion limit hand over (below).
+- **Grazing steps:** with `shell.grazingMaxSteps` above `shell.maxSteps`, the
+  step budget rises linearly in the sine of the view's angle, from `maxSteps` at
+  `shell.grazingAngle` (20°) to `grazingMaxSteps` along the surface.
 - While shell tracing runs, layer 1 uses world-unit depth with the mesh at the
   top of the relief, so the two layers agree at the hand-off.
+- **`shell.followWorldUnitDepth`** lets `enableWorldUnitDepth` decide the depth
+  in both layers instead: `D` is then layer 1's depth on the triangle the ray
+  enters. Without world-unit depth, it steps where the texture density changes
+  between triangles.
+
+### Handing over to layer 1 sooner
+
+These trade a set error for speed:
+
+- `shell.minDepthPixels`: relief less than this many pixels deep.
+- `shell.flatSkipMaxErrorPixels` (0: off): triangles where layer 1 draws the
+  relief within this many pixels of where the shell does. Along an edge of
+  length `e` over which the shell's direction turns by `θ`, with `r = cot(view
+  angle)`, the difference is at most `D · sin θ · (D r / e) · (1 + r · cos / 2)`:
+  the turn of the relief's direction and the bend of the mesh itself. Such
+  pixels take the shell's direction at the hit as layer 1's normal
+  (`flatSkipShellFrame`) and keep the shell's sun and sky shadows
+  (`flatSkipShadows`), where the relief point lies in the triangle.
+- `shell.distortionLimit` (0 or 1: off): triangles whose inner copy has an edge
+  longer or shorter than the mesh's by more than this factor, where the shell
+  would smear the texture. The shell stays for views under
+  `shell.distortionKeepAngle` (20°), and at open edges of the mesh. This one is
+  a choice between two approximations, not a speed-up with a known error.
+
+Two of these differ from Remix Plus (at 6c07677fd38). The figures are for the
+cylinder in `tests/pathtrace/relief_shell_march.cpp`, which checks ours; its
+own formulas were put in a copy of that test:
+
+- Its flat skip is called an upper bound there but counts `D · sin θ · min(1,
+  D r / e)` with the longest edge and leaves the mesh's bend out. Asked for 1
+  pixel, layer 1 was up to 9.6 pixels off on even triangles and 28.8 on long
+  thin ones; with the estimate above, 0.54. Fewer triangles are skipped.
+- Its distortion limit measures `e + f`, a copy outside the mesh, while the
+  inner copy lies at `p − s`, so its edges are `e − f`. At `D` 0.4 of the
+  radius the inner copy is squeezed 1.67 times, and it finds 1.40.
 
 ### Shell self-shadows
 
@@ -201,13 +330,31 @@ self-shadow in the frame of the triangle the relief point lies in.
 ## Settings
 
 The RTX Remix names (`rtx.displacement.*`), as the subsurface settings keep
-theirs. The panel's **Quality** combo sets the march budgets together:
+theirs, so a settings file works in both. The panel's **Quality** combo sets the
+march budgets together:
 
 | Quality | Shell steps | Shell prisms | Shadow prisms | Cone steps | Refinement steps | Shadow cone steps | Bounce shadow steps | Hand-off (× reference) | Step LOD scale |
 |---|---|---|---|---|---|---|---|---|---|
 | High (defaults) | 128 | 32 | 4 | 16 | 5 | 8 | 2 | 7.8125 (2000 at 256) | 1.0 |
 | Medium | 96 | 24 | 3 | 12 | 4 | 6 | 1 | 5.859 | 0.75 |
 | Low | 64 | 16 | 2 | 8 | 3 | 4 | 1 | 3.906 | 0.5 |
+| Max | 32, up to 128 along surfaces | 24 | 3 | 12 | 4 | 6 | 1 | 13.67 (3500) | 0.75 |
+
+**Max** is Remix Plus's level of that name: it also turns on every optional part.
+Shell tracing, `enableStableFrame`,
+`shell.followWorldUnitDepth`, `shell.minDepthPixels` 8,
+`shell.flatSkipMaxErrorPixels` 1 (with both of its options),
+`shell.distortionLimit` 1.2 at every angle, `shadowSoftness` 3,
+`wallProjection` 3, `coneMap.softenSteepEdges` (35°, curve 0.6) and
+`coneMap.smoothWallFaces` (12°, 4 texels); `enableWorldUnitDepth` off. It is not
+the truest level: the soft shadows and edited height maps are for the look, it
+may be 8 pixels of depth or 1 pixel off where it hands over, and relief is as
+deep as each surface's own texture size makes it, with a step where that
+changes. High with shell tracing on is truer to the height map.
+
+Choosing High, Medium or Low puts all of these back to their defaults and turns
+shell tracing and the stable frame off. Both can be ticked on again and the level
+keeps its name; any other change shows **Custom**.
 
 OpenRemix has no global graphics preset, so the levels are set from the panel
 only.
@@ -227,12 +374,24 @@ only.
 | `zeroPlane` | where the mesh sits in the relief, 0 top to 1 bottom; below 0 the material's own split | −1 |
 | `indirectShadowFootprintScale` | footprint of coarse shadows | 1 |
 | `enableDepthOffset` | relief depth in the depth and motion guides | on |
+| `shadowSoftness` | degrees added round the light for the relief's own shadows (for the look) | 0 (off) |
+| `wallProjection` | 3: the normal map projected onto steep sides | 0 (off) |
+| `distanceFadeStartPixels`, `distanceFadeEndPixels` | relief fades to flat between these many pixels of parallax | 0 (off), 7 |
 | `coneMap.enable`, `coneMap.quality` | cone maps; quality 1 coarse cones only | on, 0 |
 | `coneMap.maxResolution`, `coneMap.nearRadius`, `coneMap.rayStepsPerCandidate` | generator limits | 4096, 2, 4 |
+| `coneMap.softenSteepEdges`, `coneMap.softenMaxAngle`, `coneMap.softenMinHeight`, `coneMap.softenCurve`, `coneMap.softenCut` | steep edges widened into slopes (for the look) | off, 35, 0, 0.7, 0 |
+| `coneMap.smoothWallFaces`, `coneMap.smoothWallAngle`, `coneMap.smoothWallRadius` | grooves of steep sides evened out (for the look) | off, 12, 8 |
+| `coneMap.worldUnitsPerUv` | world size of a texture repeat the edits' angles count with, with world-unit depth | 0 (the reference) |
+| `coneMap.replacementTextures` | read and without effect: every height map has cones here | off |
 | `coneMap.enableDiskCache`, `coneMap.cachePath`, `coneMap.cacheMaxMB` | the disk cache | on, (config folder), 1024 |
 | `shell.enable` | shell tracing (needs mode SCCR and a reference size above 0) | off |
 | `shell.maxDistance`, `shell.maxSteps`, `shell.maxPrisms` | hand-off distance and march budgets | 2000, 128, 32 |
 | `shell.foldGuard`, `shell.shadows`, `shell.maxShadowPrisms` | fold guard; shell shadows and their budget | on, on, 4 |
+| `shell.grazingMaxSteps`, `shell.grazingAngle` | more steps for views along the surface | 0 (off), 20 |
+| `shell.minDepthPixels` | the least depth in pixels the shell marches | 1 |
+| `shell.flatSkipMaxErrorPixels`, `shell.flatSkipShadows`, `shell.flatSkipShellFrame` | layer 1 where it looks the same within this many pixels; its shadows and direction there | 0 (off), on, on |
+| `shell.distortionLimit`, `shell.distortionKeepAngle` | layer 1 where the shell stretches the texture by more than this; the view angle under which the shell stays | 0 (off), 20 |
+| `shell.followWorldUnitDepth` | world-unit depth stays a choice with shell tracing | off |
 | `shell.weldEpsilon`, `shell.maxMB`, `shell.buildTrianglesPerFrame` | welding grid; memory cap; build rate | 0, 128, 500000 |
 
 RTX Remix's `generateTexelsPerFrame`, `bakeTexelsPerFrame` and `bakeNow` have
@@ -266,6 +425,23 @@ the plain albedo. The diagnostics panel's help text gives every colour.
 - The stock RaymarchPOM and QuadtreePOM modes are not ported; mode 1 is the
   SCCR march without cones, for comparison.
 - Traced primaries get layer 1 only; cutouts keep the mesh UV.
+- Remix Plus's carved outlines (`shell.continueAtExits`) are not ported: a
+  rasterized G-buffer has no ray to carry on.
+- The flat skip's estimate also counts the bend of the mesh and every edge's
+  own length. Remix Plus's estimate counts the turn over the longest edge, at
+  most one triangle; on the unit test's cylinder of long thin triangles it let
+  layer 1 be up to 29 pixels off for 1 asked, ours 0.54. Ours therefore skips
+  fewer pixels.
+- The distortion limit measures the inner triangle (`e − f`). Remix Plus adds
+  where the shell subtracts, and so measures an outer one.
+- With `followWorldUnitDepth`, shell shadows take the depth of the triangle the
+  relief point lies in, not of the one the view ray entered: the G-buffer does
+  not hold it. The shadow depth is off where the texture density changes
+  between the two.
+- The height map edits run on the CPU and count the in and out factors and the
+  shell's world-unit depth in the relief's depth. Remix Plus counts neither.
+- Wall projection uses the texture's true world size along U and along V;
+  Remix Plus takes the larger of the two for both.
 - The shell shadow march runs for the sun and sky only.
 - With deferred wavefront shadows the scene shadow ray keeps its usual origin
   instead of the shell exit.
@@ -273,15 +449,17 @@ the plain albedo. The diagnostics panel's help text gives every colour.
 
 ## Status
 
-Built and unit-tested on the CPU (cone kernel, cache, march twin, shell data and
-shell march twin, depth mapping). The shaders compile but have not yet been run
-on a GPU; `tests/pathtrace/relief.cpp` (GPU tests) is the fixture for that. Cost
-in OpenRemix has not been measured.
+Unit-tested on the CPU: cone kernel, height map edits, fields and their cache,
+both marches with their shadows, shell data, depth mapping and quality levels.
+Layer 1 has run in a game on an NVIDIA card (debug view 16 shows the displaced
+surfaces). The parts from Remix Plus's update (everything under Max) compile for
+every path tracer stage and have not run on a card yet. Costs have not been
+measured.
 
 ## Sources
 
-- `src/native/scene/relief_cones.{h,cpp}`, `relief_maps.{h,cpp}`, `relief_shell.{h,cpp}`
+- `src/native/scene/relief_cones.{h,cpp}`, `relief_edges.{h,cpp}`, `relief_maps.{h,cpp}`, `relief_shell.{h,cpp}`
 - `src/native/pathtrace/shaders/relief.glsl`, `relief_shell.glsl`
-- Tests: `tests/scene/relief_cones.cpp`, `relief_maps.cpp`, `relief_shell.cpp`;
+- Tests: `tests/scene/relief_cones.cpp`, `relief_edges.cpp`, `relief_maps.cpp`, `relief_shell.cpp`;
   `tests/pathtrace/relief_march.cpp`, `relief_shell_march.cpp`;
   `tests/relief_depth_mapping.py`
