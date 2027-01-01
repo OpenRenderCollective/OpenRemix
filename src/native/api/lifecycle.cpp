@@ -7,6 +7,7 @@
 #include "usd/mods.h"
 #endif
 #include "api/entrypoints.h"
+#include "api/camera_path.h"
 #include "pathtrace/block_costs.h"
 #include "pathtrace/volume_policy.h"
 #include "platform/gpu_timings.h"
@@ -95,6 +96,8 @@ namespace {
   //                      (LightBvh::save)
   //   sequence.request   N (default 60) consecutive captures to sequence/NNN.png,
   //                      one per present while the previous one has completed
+  //   path.request       a recorded camera path, some of its frames to path/
+  //                      (camera_path.h)
   // Each request file is deleted when served.
   // The host's frame pacing as Present sees it, since the last timings dump:
   // the intervals between Present calls and where the calls' own time went.
@@ -163,6 +166,20 @@ namespace {
         --sequenceLeft;
       }
     }
+    // A recorded camera path (camera_path.h): its kept steps, and on by one.
+    bool followed = false; // to its last step, in this present
+    if (std::lock_guard lock(g_apiMutex); remix::api::g_cameraPath.playing()) {
+      auto &path = remix::api::g_cameraPath;
+      if (const int step = path.kept(); step >= 0) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "%04d.png", step);
+        const auto to = std::filesystem::absolute(directory / "path" / name, ec).string();
+        g_runtime.requestScreenshot(to.c_str());
+      }
+      followed = !path.advance();
+    }
+    if (followed)
+      std::ofstream(directory / "path" / "done.txt") << "done\n";
     if (++calls % 30)
       return;
     auto take = [&](const char *name, std::string *contents) {
@@ -198,6 +215,14 @@ namespace {
       const auto path = std::filesystem::absolute(directory / "screenshot.png", ec).string();
       std::lock_guard lock(g_apiMutex);
       g_runtime.requestScreenshot(path.c_str());
+    }
+    std::string path;
+    if (take("path.request", &path)) {
+      std::filesystem::remove_all(directory / "path", ec);
+      std::filesystem::create_directories(directory / "path", ec);
+      std::lock_guard lock(g_apiMutex);
+      if (!remix::api::g_cameraPath.begin(path))
+        std::ofstream(directory / "path" / "done.txt") << "no path: " << path << "\n";
     }
     std::string sequence;
     if (!sequenceLeft && take("sequence.request", &sequence)) {
