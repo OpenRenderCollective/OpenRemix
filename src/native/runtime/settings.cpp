@@ -643,6 +643,7 @@ namespace remix::config {
         TRACE(traversalDebug, 0, 2);
         TRACE(shadowMicromap2State, 0, 2);
         TRACE(opacityMicromaps, 0, 1);
+        TRACE(glowDisplayLevel, 0, 64);
         TRACE(opacityMicromapLevel, 1, 8);
         TRACE(neuralUplift, 0, 1);
         TRACE(neuralUpliftPasses, 1, 7);
@@ -745,6 +746,12 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.particles.shelter", FIELD(particles.shelter), 0, 1));
         result.push_back(scalar("rtx.native.particles.followWeather", FIELD(particles.followWeather), 0, 1));
         result.push_back(scalar("rtx.native.particles.intensity", FIELD(particles.intensity), 0, 1));
+        result.push_back(scalar("rtx.native.particles.systems", FIELD(particles.systems), 0, 1));
+        result.push_back(scalar("rtx.native.particles.systemLightScale", FIELD(particles.systemLightScale), 0, 16));
+        result.push_back(scalar("rtx.native.particles.systemLightInterval", FIELD(particles.systemLightInterval), 1, 64));
+        result.push_back(scalar("rtx.native.particles.systemLightSparse", FIELD(particles.systemLightSparse), 0, 1));
+        result.push_back(scalar("rtx.native.particles.reflections", FIELD(particles.reflections), 0, 1));
+        result.push_back(scalar("rtx.native.particles.timeScale", FIELD(particles.timeScale), 0, 16));
         result.push_back({"rtx.hideInstanceTextures",
             [](const Settings &s) {
               std::string text;

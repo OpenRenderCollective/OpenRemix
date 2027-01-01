@@ -839,6 +839,7 @@ namespace remix {
     // The sun and sky effects drawn over the frame are lit by.
     std::copy_n(frame.direction, 3, overlay.sunDirection);
     std::copy_n(frame.radiance, 3, overlay.sunRadiance);
+    overlay.sunMedium = frame.radiance[3];
     std::copy_n(frame.skyRadiance, 4, overlay.skyRadiance);
     overlay.environment = frame.skyRadiance[3] > 0 && size_t(frame.skyRadiance[3]) <= textures.size()
                               ? textures[size_t(frame.skyRadiance[3]) - 1]
@@ -1085,8 +1086,9 @@ namespace remix {
     // An unchanged world can reuse its cached output once both histories are warm.
     // The host's paint is no part of the signature: it is drawn while there is
     // any, and the first frame without it is traced.
-    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !profileEveryFrame &&
-        !std::getenv("REMIX_PATH_LINEAR_CAPTURE") && !options.accumulate && !debugView &&
+    // So with the host's particles: their reflections and their light.
+    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !reflections && !reflected && !overlayCellInterval &&
+        !profileEveryFrame && !std::getenv("REMIX_PATH_LINEAR_CAPTURE") && !options.accumulate && !debugView &&
         !postProcessing->needsGuide() && denoiser && !denoiser->statistics().redrawRequested && !history.reset() &&
         !((upscaler || options.neuralUplift) && reconstructionWarmFrames < 128) &&
         !(sharc.stats.active && sharc.hasReceivers && sharc.warmFrames < 2 * options.sharcAccumulationFrames))
@@ -1269,6 +1271,9 @@ namespace remix {
     temporalFrame.motionGradient[3] = options.sceneScale / options.movingLightScale;
     temporalFrame.motionNoise[0] = options.movingGradientNoise;
     temporalFrame.motionNoise[1] = options.taaMotionRate;
+    // The opaque pass leaves what setReflections' pass reads (Ray
+    // Reconstruction has it anyway) in the validation image, unless that shows.
+    temporalFrame.motionNoise[2] = reflections && denoiser && !rrActive() && !options.validation ? 1.f : 0.f;
     temporalFrame.flags[0] = history.reset() || frame.sun[2] != previousSun[7];
     temporalFrame.flags[1] = postReblur;
     temporalFrame.flags[2] = postTaa;
@@ -1438,7 +1443,8 @@ namespace remix {
     }
     configureSparse(command, frame, options, extent);
     configureSheetTiles(frame, options, extent, denoiser != nullptr);
-    configureVolume(command, frame, options, resources.litOverlays());
+    overlayCellsSparse = overlayCellsWanted && !resources.litOverlays();
+    configureVolume(command, frame, options, resources.litOverlays() || overlayCellInterval);
     beginRayProfile(command, frame);
     beginPathInspector(command, frame);
     frame.config[2] = uint32_t(sequence++);
@@ -2126,6 +2132,33 @@ namespace remix {
       painted = paint.draw(command, denoiser->image(denoise::Depth).view, temporalFrame.jitter);
     }
     surfacePainted = painted;
+    // What the host's particles add to reflections (setReflections), under the
+    // sheets composed below: into Ray Reconstruction's input, or for the
+    // denoised frame's composition (denoise.comp mode 2), past the denoiser.
+    reflected = false;
+    if (const auto draw = std::exchange(reflections, {});
+        draw && denoiser && (rrActive() || temporalFrame.motionNoise[2] != 0)) {
+      const auto view = [&](denoise::ImageSlot slot) { return denoiser->image(slot).view; };
+      PathTracer::ReflectionInputs inputs{.extent = extent, .reconstruction = rrActive()};
+      inputs.hitDistanceScale = !rrActive() && postReblur ? temporalFrame.hitDistance[0] : 0.f;
+      inputs.target = view(rrActive() ? denoise::Composed : denoise::Validation);
+      inputs.diffuse = view(denoise::RrDiffuse);
+      inputs.specular = view(rrActive() ? denoise::RrSpecular : denoise::PbrSpecularOutput);
+      inputs.normal = view(rrActive() ? denoise::RrNormal : denoise::Normal);
+      inputs.hitDistance = view(denoise::RrHitDistance);
+      inputs.depth = view(denoise::Depth);
+      inputs.mirrors = view(denoise::PsrMirror);
+      inputs.mirrored = (temporalFrame.translucency[2] & 5u) != 0;
+      inputs.inverseCameraRelative = frame.inverseCameraRelative;
+      inputs.view = resources.view();
+      std::copy_n(frame.eye, 3, inputs.eye);
+      std::copy_n(frame.jitter, 2, inputs.jitter);
+      reflected = draw(command, inputs);
+      // (Its pass bound a set of its own.)
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 0, 1, &set, 0, nullptr);
+      auto tracer = denoiser->inputs();
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 1, 1, &tracer, 0, nullptr);
+    }
     // The multi-sheet pass compiles off the activation batch; until it is
     // ready the composition pass composes layered pixels from the front
     // sheet's light (REMIX_MULTI_SHEET_FALLBACK=1 keeps it so, for comparison).
@@ -2337,7 +2370,7 @@ namespace remix {
       });
 #endif
     if (denoiser)
-      denoiser->record(command);
+      denoiser->record(command, reflected && !rrActive());
 #if REMIX_HAS_NUMOS
     // Over: the game's sky stays in place of NUMOS's.
     skyComposited = skyActive && denoiser && skySettings.gameSky != config::SkySettings::GameSky::Over;

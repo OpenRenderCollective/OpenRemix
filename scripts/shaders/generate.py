@@ -100,7 +100,9 @@ BACKENDS = {
     'raster': ('raster', 'vulkan1.1', ('vert', 'frag', 'haloMask', 'haloVert', 'haloBlur', 'haloComposite', 'maskWithin', 'maskOverlay', 'spriteVert', 'spriteFrag', 'skyComposite', 'infectedVert', 'infectedFrag', 'linearAdd')),
     'pathtrace': ('trace', 'vulkan1.2', ('vert', 'frag', 'comp', 'temporal', 'transparency', 'temporalTransparency', 'frontGuides', 'psr', 'sharcPsr', 'psrShade', 'sharcPsrShade', 'regirPresample', 'volumeUpdate', 'orcaSparse', 'sharcOrcaSparse', 'singleTransparency', 'singleTemporalTransparency', 'sharcSingleTransparency', 'sharcSingleTemporalTransparency', 'confidence', 'gbufferVert', 'gbufferFrag', 'depthFrag', 'portalFrag', 'solidFrag', 'prepassFrag', 'testedFrag', 'sharcUpdate', 'sharcResolve', 'sharcQuery', 'sharcTransparency', 'sharcTemporal', 'sharcTemporalTransparency', 'sharcConfidence', 'sigmaTemporal', 'sharcSigmaTemporal', 'localTemporal', 'localSigmaTemporal', 'sharcLocalTemporal', 'sharcLocalSigmaTemporal', 'splitLocalTemporal', 'splitLocalSigmaTemporal', 'sharcSplitLocalTemporal', 'sharcSplitLocalSigmaTemporal', 'splitLocalDirect', 'splitRestirInitial', 'splitRestirSpatial', 'indirectTemporal', 'sharcIndirectTemporal', 'sharcIndirectFastTemporal', 'vertexAssemble', 'vertexSkin', 'vertexWound', 'sparseCompact', 'sparseArgs', 'sheetTiles', 'plainComposition', 'plainCompositionTemporal', 'indirect', 'sharcIndirect', 'sheetLighting', 'sheetLightingTemporal', 'sharcSheetLighting', 'sharcSheetLightingTemporal', 'wavefrontStartTemporal', 'wavefrontTraceTemporal', 'wavefrontShadeTemporal', 'wavefrontFinishTemporal', 'sharcWavefrontStartTemporal', 'sharcWavefrontTraceTemporal', 'sharcWavefrontShadeTemporal', 'sharcWavefrontFinishTemporal', 'wavefrontTailTemporal', 'sharcWavefrontTailTemporal', 'wavefrontArgs', 'wavefrontShadowTemporal', 'sharcWavefrontShadowTemporal', 'wavefrontShadeDeferTemporal', 'sharcWavefrontShadeDeferTemporal', 'wavefrontSkyTemporal', 'sharcWavefrontSkyTemporal', 'wavefrontShadePlainTemporal', 'sharcWavefrontShadePlainTemporal', 'wavefrontShadeDeferPlainTemporal', 'sharcWavefrontShadeDeferPlainTemporal', 'wavefrontLightsTemporal', 'wavefrontPeelTemporal', 'cameraFog', 'frontComposition', 'frontCompositionTemporal', 'sharcXrEye')),
     'denoise': ('denoise', 'vulkan1.2', ('comp', 'sigma', 'local', 'localSigma', 'splitLocal', 'splitLocalSigma')),
-    'particles': ('particles', 'vulkan1.1', ('simulate', 'spawn', 'args', 'vert', 'frag', 'light', 'spawnTraced')),
+    'particles': ('particles', 'vulkan1.1', ('simulate', 'spawn', 'args', 'vert', 'frag', 'light', 'spawnTraced',
+                                               'systemSimulate', 'systemBirth', 'systemFinish', 'systemPlace', 'systemResolve',
+                                               'systemReflect', 'systemVert', 'systemFrag')),
 }
 # Reflection consumers share one image layout per device.
 CUBE_VARIANTS = {
@@ -116,7 +118,8 @@ for backend, variants in CUBE_VARIANTS.items():
     BACKENDS[backend] = namespace, target, stages + tuple(stage + 'Cube' for stage in variants)
 
 # Stages that need a newer target than their backend's (ray queries: SPIR-V 1.4).
-STAGE_ENVIRONMENTS = {('particles', 'light'): 'vulkan1.2', ('particles', 'spawnTraced'): 'vulkan1.2'}
+STAGE_ENVIRONMENTS = {('particles', 'light'): 'vulkan1.2', ('particles', 'spawnTraced'): 'vulkan1.2',
+                      ('particles', 'systemSimulate'): 'vulkan1.2'}
 
 
 def shader_directory(backend):
@@ -411,7 +414,13 @@ def defines_for(backend, stage, stages):
     if backend == 'raster' and stage == 'skyComposite':
         # The NUMOS sky's fullscreen composite (raster/sky.cpp).
         source = directory / 'sky.frag'
-    if backend == 'particles' and stage not in ('vert', 'frag'):
+    if backend == 'particles' and stage.startswith('system'):
+        # Particle systems attached to instances (particles/systems.cpp): one
+        # compute source, a pass per stage; the reflections and the draw apart.
+        source = directory / {'systemReflect': 'systems_reflect.comp', 'systemVert': 'systems.vert',
+                              'systemFrag': 'systems.frag'}.get(stage, 'systems.comp')
+        defines = ['-DPASS_' + stage[len('system'):].upper() + '=1']
+    elif backend == 'particles' and stage not in ('vert', 'frag'):
         # Particles: one compute source, a pass per stage; the traced stages
         # with ray queries against the scene.
         defines = ['-DPASS_' + {'simulate': 'SIMULATE', 'spawn': 'SPAWN', 'args': 'ARGS', 'light': 'LIGHT',

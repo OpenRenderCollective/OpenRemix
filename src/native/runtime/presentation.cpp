@@ -758,6 +758,8 @@ namespace remix {
         m_forward->selectFrame(m_frameIndex);
       if (m_particles)
         m_particles->selectFrame(m_frameIndex);
+      if (m_particleSystems)
+        m_particleSystems->selectFrame(m_frameIndex);
       if (m_postProcessing)
         m_postProcessing->selectFrame(m_frameIndex);
       if (m_pathTracer)
@@ -1012,6 +1014,8 @@ namespace remix {
         m_forward->selectFrame(m_frameIndex);
       if (m_particles)
         m_particles->selectFrame(m_frameIndex);
+      if (m_particleSystems)
+        m_particleSystems->selectFrame(m_frameIndex);
       if (m_postProcessing)
         m_postProcessing->selectFrame(m_frameIndex);
       if (m_pathTracer)
@@ -1604,6 +1608,7 @@ namespace remix {
           return m_hostPasses.recordPaint(command, opaqueDepth, jitter);
         };
       m_pathTracer->setSurfacePaint(std::move(paint));
+      prepareParticleSystems();
       m_pathTracer->prepare(buffer, raster, m_traceOptions, *traceScene);
     }
     if (m_forward && !m_loading && sceneEnabled) {

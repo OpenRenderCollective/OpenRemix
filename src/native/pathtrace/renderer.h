@@ -137,6 +137,38 @@ namespace remix {
       std::function<bool(VkCommandBuffer, VkImageView opaqueDepth, const float jitter[2])> draw;
     };
     void setSurfacePaint(SurfacePaint paint);
+    // Called by the next prepared frame once its opaque surfaces are lit, to
+    // add to their reflections: images in GENERAL, with storage and sampled
+    // usage. Taken by that prepare; not called without any temporal pass
+    // (raw frames, accumulation). Returns whether it recorded its pass.
+    struct ReflectionInputs {
+      VkExtent2D extent{};
+      // For Ray Reconstruction (`reconstruction`), whose input this is: `target`
+      // is the frame's light, to add to; diffuse and specular albedo; normal
+      // and roughness; the distance a reflection travelled, to update.
+      // Else the surfaces' light is denoised already, and `target` takes what
+      // lies before each reflection: its light, times the surface's
+      // reflectance, and in w how much of the reflection it lets through.
+      // It holds the specular albedo and the reflection's distance; `normal`
+      // is NRD's packing; with hitDistanceScale (REBLUR's A, world units; 0:
+      // no REBLUR) `specular` holds the denoised reflection, its distance in w.
+      bool reconstruction = false;
+      float hitDistanceScale = 0;
+      VkImageView target, diffuse, specular, normal, hitDistance;
+      // View depth; mirrors (inputs.glsl loadMirror), this frame's when `mirrored`.
+      VkImageView depth, mirrors;
+      bool mirrored = false;
+      scene::Matrix inverseCameraRelative{}, view{};
+      float eye[3] = {}, jitter[2] = {};
+    };
+    using Reflections = std::function<bool(VkCommandBuffer, const ReflectionInputs &)>;
+    void setReflections(Reflections draw);
+    // Keeps the volumetric cells lit for what is drawn over the frame and reads
+    // overlayLighting()'s, each cell once in `interval` frames when no medium
+    // needs them (0: only as LIT sprites ask, every 16). `wanted`: at that rate
+    // only the cells asked for (OverlayLighting::volumeStamps), the others
+    // seldom.
+    void setOverlayCells(uint32_t interval, bool wanted = false);
     // What lit the frame last prepared, for effects drawn over it (particles):
     // the sun (propagation direction, radiance), the sky (radiance; w above
     // zero with an environment, which `environment` samples through
@@ -145,7 +177,8 @@ namespace remix {
     // effect and the scene's TLAS.
     struct OverlayLighting {
       float sunDirection[3] = {0, 0, -1};
-      float sunRadiance[3] = {};
+      float sunRadiance[3] = {}; // irradiance, as surfaces take it
+      float sunMedium = 1;       // times it: what the volumetric cells take (irradiance / pi)
       float skyRadiance[4] = {};
       VkDescriptorImageInfo environment{};
       bool environmentSrgb = false; // its texels are sRGB-encoded: decoded with pow 2.2
@@ -162,6 +195,9 @@ namespace remix {
       float volumeEye[3] = {};
       float volumeCellUnits = 0;
       uint32_t volumeCellsPerSide = 0, volumeLevels = 0;
+      // Who reads a cell asks for the next frames' light there by storing
+      // volumeStamp at uint volumeStamps + the cell's index (0: not kept).
+      uint32_t volumeStamps = 0, volumeStamp = 0;
     };
     OverlayLighting overlayLighting() const;
     upscale::Statistics upscalingStatistics() const;

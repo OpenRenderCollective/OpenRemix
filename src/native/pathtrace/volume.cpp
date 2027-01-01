@@ -18,6 +18,7 @@ namespace remix {
     std::fill_n(frame.volumeConfig, 4, 0u);
     std::fill_n(frame.volumeFrame, 4, 0u);
     v.active = false;
+    ++v.idleFrames; // (lightCells: none)
     v.glowThreads = 0;
     v.spriteThreads = 0;
     // The update pass, compiled in the background: false until it is ready.
@@ -83,19 +84,27 @@ namespace remix {
       const float reachMeters = std::max(options.volumetricMaxDistance, cellMeters);
       const float cellUnits = cellMeters / options.sceneScale;
       // Every level's cells and the one for the medium beyond them, twice:
-      // what they hold, and the environment's share of it (volume.glsl).
-      const VkDeviceSize bytes = (VkDeviceSize(cells) * cells * cells * levels + 1) * 2 * 16;
+      // what they hold, and the environment's share of it (volume.glsl). For
+      // overlays the frame each cell was last asked for follows (volumeStamp).
+      const VkDeviceSize count = VkDeviceSize(cells) * cells * cells * levels, stamps = (count + 1) * 2 * 16;
+      const VkDeviceSize bytes = stamps + (overlaysOnly ? count * 4 : 0);
       if (!allocateIn(cellBuffer, size, valid, bytes))
         return false;
       // A buffer just allocated is empty (allocateIn clears `valid`).
-      const bool reset = !valid || v.cellsPerSide != cells || v.levels != levels || v.cellUnits != cellUnits;
+      // Only the cells asked for: after a while without them their light is
+      // of another time, or place, and starts over.
+      const bool sparse = overlaysOnly && overlayCellsSparse;
+      const bool reset = !valid || v.cellsPerSide != cells || v.levels != levels || v.cellUnits != cellUnits ||
+                         (sparse && v.idleFrames > 30);
+      v.idleFrames = 0;
       v.cellsPerSide = cells;
       v.levels = levels;
       v.cellUnits = cellUnits;
       target.volumeGrid = cellBuffer->address;
       // Bit 0: a medium is marched; bit 1: the cells are lit for overlays alone.
       // Bit 2: the cells take reflected light (volumetricIndirect).
-      target.volumeConfig[0] = (marched ? 1 : 2) | (options.volumetricIndirect ? 4 : 0);
+      // Bit 3: only cells asked for are kept fresh (volume.glsl volumeDue).
+      target.volumeConfig[0] = (marched ? 1 : 2) | (options.volumetricIndirect ? 4 : 0) | (sparse ? 8 : 0);
       overlay.volumeCells = cellBuffer->handle;
       std::copy_n(frame.eye, 3, overlay.volumeEye);
       overlay.volumeCellUnits = cellUnits;
@@ -103,7 +112,10 @@ namespace remix {
       overlay.volumeLevels = levels;
       target.volumeConfig[1] = cells;
       target.volumeConfig[2] = levels;
-      target.volumeConfig[3] = overlaysOnly ? 16u : std::clamp(options.volumetricUpdateInterval, 1u, 64u);
+      target.volumeConfig[3] = overlaysOnly ? (overlayCellInterval ? overlayCellInterval : 16u)
+                                            : std::clamp(options.volumetricUpdateInterval, 1u, 64u);
+      overlay.volumeStamps = overlaysOnly ? uint32_t(stamps / 4) : 0;
+      overlay.volumeStamp = v.counter + 1;
       target.volumeFrame[0] = v.counter++;
       target.volumeFrame[1] = overlaysOnly ? 8u : std::clamp(options.volumetricHistory, 1u, 256u);
       target.volumeFrame[2] = std::clamp(options.volumetricSteps, 1u, 64u);

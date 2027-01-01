@@ -187,4 +187,7 @@ mean radiance incident where the sprite is, looked up per vertex, times the
 sprite's colour, exposed and tone mapped as the traced frame. While such
 sprites are drawn and no medium is marched the cells are kept for them alone:
 32 a side in four levels from cells of half a metre, a sixteenth of them relit
-each frame, whatever the quality settings above say.
+each frame, whatever the quality settings above say. The particle systems
+attached to instances ([particles.md](particles.md)) use the same cells and set
+their own share (`rtx.native.particles.systemLightInterval`), and by default
+only those around particles are kept fresh.

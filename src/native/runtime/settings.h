@@ -40,6 +40,14 @@ namespace remix::config {
     // their presets' rates, kept out from under cover (path tracer).
     bool rain = false, snow = false, shelter = true, followWeather = false;
     float intensity = .5f;
+    // Particle systems attached to instances (remixapi_InstanceInfoParticleSystemEXT,
+    // particles/systems.h): off, their emitters draw as plain instances.
+    bool systems = false;
+    float systemLightScale = 2;       // of the light around a particle; RTX Remix's particles take 4
+    uint32_t systemLightInterval = 4; // frames in which each cell of that light is traced once
+    bool systemLightSparse = true;    // that light kept fresh around particles alone; off: everywhere
+    bool reflections = false;         // systems' particles in shiny surfaces
+    float timeScale = 1;              // of the systems' motion
     bool operator==(const ParticleSettings &) const = default;
   };
   // OpenXR stereo (runtime/xr_session.h, scene/stereo.h). The world is traced
