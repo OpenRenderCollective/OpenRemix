@@ -145,7 +145,7 @@ namespace remix::usd {
     // Composed meshes, lights and cameras in host coordinates, with their
     // capture hashes.
     void toHost(Json &scene, const GfMatrix4d &conversion) {
-      for (const char *group : {"meshes", "lights", "cameras"})
+      for (const char *group : {"meshes", "lights", "emitters", "cameras"})
         for (auto &item : scene[group]) {
           GfMatrix4d matrix(1);
           for (int row = 0; row < 4; ++row)

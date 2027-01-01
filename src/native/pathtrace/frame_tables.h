@@ -1,4 +1,7 @@
 #pragma once
+#include <atomic>
+#include <cstdio>
+#include <string>
 // The per-frame tables of the path tracer (surface table, primary draws, TLAS
 // inputs, SHARC and scene signature bytes, material descriptors, temporal
 // staging), built from a TraceFrame and, when in use, the persistent static
@@ -502,6 +505,7 @@ namespace remix::trace {
     // gbuffer.frag discards none of its fragments (no alpha test or blending,
     // CUT group, wound, camera culling or backdrop role; back faces are
     // gbuffer.vert's): the G-buffer tests their depth before shading them.
+    // Not water, which gives way to its moving mesh (water_waves.glsl).
     bool solid = false;
   };
   // Per-material surface fields; the texture slots are frame indices.
@@ -1073,6 +1077,34 @@ namespace remix::trace {
       return entry;
     }
 
+    // What fills the texture table, told the first time it is full.
+    static void slotsFull(const std::vector<DescriptorRequest> &requests, size_t base) {
+      static std::atomic<bool> told{false};
+      if (told.exchange(true))
+        return;
+      std::map<std::pair<uint64_t, int>, std::pair<uint32_t, const DescriptorRequest *>> uses;
+      for (const auto &r : requests) {
+        const auto *t = r.kind == DescriptorRequest::Map         ? r.texture->get()
+                        : r.kind == DescriptorRequest::Emission ? r.material->emissionTexture.get()
+                                                                 : r.material->texture.get();
+        auto &use = uses[{t ? t->hash : 0, int(r.kind)}];
+        ++use.first, use.second = &r;
+      }
+      std::vector<std::pair<uint32_t, std::string>> rows;
+      for (const auto &[key, use] : uses) {
+        const auto &m = *use.second->material;
+        char row[240];
+        std::snprintf(row, sizeof(row), "  %u x texture %016llx (%ux%u) kind %d, source %016llx, filter %d alpha test %d\n", use.first,
+                      (unsigned long long)key.first, m.texture ? m.texture->pixels.width : 0, m.texture ? m.texture->pixels.height : 0,
+                      key.second, (unsigned long long)m.sourceHash, int(m.filter), int(m.compare));
+        rows.push_back({use.first, row});
+      }
+      std::sort(rows.rbegin(), rows.rend());
+      std::string out = "[remix] the texture table is full: prefix " + std::to_string(base) + ", then " + std::to_string(requests.size()) + " of " + std::to_string(uses.size()) + " textures\n";
+      for (size_t i = 0; i < std::min<size_t>(rows.size(), 12); ++i)
+        out += rows[i].second;
+      std::fputs(out.c_str(), stderr);
+    }
     // The material's slot fields at its first use in a frame: descriptors are
     // numbered from base + requests.size(), fingerprints appended to bytes.
     // maps deduplicates PBR maps; prefixMaps holds the prefix's.
@@ -1087,10 +1119,14 @@ namespace remix::trace {
       };
       auto count = [&] { return base + requests.size(); };
       TraceSurface value;
+      // With the table full, a material shows the first texture and has no maps:
+      // wrong, but drawn, where a failure would end rendering.
       if (count() >= limit)
-        env.tooManyObjects();
-      value.textureState[0] = uint32_t(count());
-      requests.push_back({source, nullptr, DescriptorRequest::Albedo});
+        slotsFull(requests, base);
+      else {
+        value.textureState[0] = uint32_t(count());
+        requests.push_back({source, nullptr, DescriptorRequest::Albedo});
+      }
       const auto fingerprint = material.texture->fingerprint();
       append(&fingerprint, sizeof(fingerprint));
       const uint8_t sampler[] = {material.filter, material.wrapU, material.wrapV};
@@ -1150,10 +1186,10 @@ namespace remix::trace {
             *slotsOut[i] = found->second + 1;
             continue;
           }
+        if (count() >= limit && !maps.contains(key))
+          continue;
         auto [index, added] = maps.emplace(key, uint32_t(count()));
         if (added) {
-          if (count() >= limit)
-            env.tooManyObjects();
           requests.push_back({source, textures[i], DescriptorRequest::Map});
           const auto mapFingerprint = map->fingerprint();
           append(&mapFingerprint, sizeof(mapFingerprint));
@@ -1175,7 +1211,7 @@ namespace remix::trace {
       // sampler (a sampler material's albedo descriptor), in the film's fields.
       auto sampled = [&](const std::shared_ptr<scene::Material> &sampler) {
         if (count() >= limit)
-          env.tooManyObjects();
+          return uint32_t(0);
         const auto index = uint32_t(count());
         requests.push_back({sampler, nullptr, DescriptorRequest::Albedo});
         const auto samplerFingerprint = sampler->texture->fingerprint();
@@ -1218,11 +1254,9 @@ namespace remix::trace {
       }
       std::copy_n(material.emission, 3, value.emission);
       value.emission[3] = decode.selfIlluminationScale;
-      if (material.emissionTexture &&
+      if (material.emissionTexture && count() < limit &&
           (material.selfIllumination || material.emission[0] > 0 || material.emission[1] > 0 ||
            material.emission[2] > 0)) {
-        if (count() >= limit)
-          env.tooManyObjects();
         value.textureState[2] = uint32_t(count()) + 1;
         requests.push_back({source, nullptr, DescriptorRequest::Emission});
         const auto emissionFingerprint = material.emissionTexture->fingerprint();
@@ -1362,6 +1396,7 @@ namespace remix::trace {
       }
       input.viewModel = draw.viewModel;
       input.reflectionOnly = draw.reflectionOnly;
+      input.rasterOnly = draw.waterSpray || draw.bloodDrops;
       input.cameraOnly = std::all_of(instance.begin(), instance.end(), [](const auto &surface) {
         const auto &material = *surface.draw.material;
         return surface.draw.cameraOnly || (material.rayPortal && !material.rayPortalOverOpaque);
@@ -1448,13 +1483,16 @@ namespace remix::trace {
         value.state[0] = (b.colorOp & 3u) | (b.colorOp & 4u) << 10 | (b.alphaOpTexture & 4u) << 11 | b.color1 << 2 |
                          b.color2 << 4 | (b.alphaOpTexture & 3u) << 6 | alphaArg(b.alpha1) << 8 |
                          alphaArg(b.alpha2) << 10 | detail::additiveBits(surface);
+        value.shellReserved = draw.waterSpray ? 0 : draw.water;
         value.state[1] = surface.ignoreAlpha ? 7 : surface.alphaOverride ? surface.compare : material.compare;
         const float reference = surface.alphaOverride ? surface.reference : material.reference;
         std::memcpy(&value.state[2], &reference, 4);
         const uint8_t sun = input.causticKinds ? sunKinds(surface) : 0;
         // (Glass is not displaced: the word is free.) Bit 0: it shades the sun by its shape;
         // bit 1: its instance is one skipBlendedSecondaryRays leaves out.
-        value.relief[3] = uint32_t(surface.blend.enabled && shadesSun(sun)) | uint32_t(input.blended) << 1;
+        value.relief[3] = uint32_t(surface.blend.enabled && shadesSun(sun)) | uint32_t(input.blended) << 1 |
+                          // Bit 2: the host's terrain (waves break on it: water.comp).
+                          uint32_t(draw.terrain) << 2;
         value.state[3] = uint32_t(surface.ignoreAlpha) | uint32_t(b.enabled) << 1 | uint32_t(surface.doubleSided) << 2 |
                          uint32_t(material.transmission) << 3 | uint32_t(draw.classification == 0) << 4 |
                          uint32_t(material.translucent && !surface.decal) << 5 | uint32_t(surface.decal) << 6 |
@@ -1509,7 +1547,7 @@ namespace remix::trace {
         }
         *primaryOut = {model,     uint32_t(next), uint32_t(surface.surface->indices.size()),
                        b.enabled, draw.viewModel, draw.reflectionOnly, draw.backdrop};
-        primaryOut->solid = value.state[1] == 7 && !b.enabled && !surface.cutGroup && !value.textureState[1] &&
+        primaryOut->solid = !scene::waterMaterial(material) && value.state[1] == 7 && !b.enabled && !surface.cutGroup && !value.textureState[1] &&
                             !(surface.cameraCull & 3u) && !(draw.backdrop & 3u);
         if (!geometry.deform) {
           primaryOut->bounded = true;

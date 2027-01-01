@@ -5,8 +5,16 @@
 // usage: remix-cornell-sample [LIBRARY] [FRAMES] [BACKEND] [SCREENSHOT.png]
 //   FRAMES 0 runs until the window closes; BACKEND is pathtrace (default) or raster;
 //   SCREENSHOT (an absolute path) saves the last of FRAMES presented frames.
+// EXPLODE=N: an explosion (remix_physics_ext.h) on the floor at frame N, its
+// statistics printed each 10 frames after it.
+// FIRE=1: a fire that goes on burning on the floor, statistics each 60 frames.
+// PASSES=N: the GPU passes' mean times over the last N frames.
 #include <remix/remix_c.h>
 #include <remix/remix_native_ext.h>
+#include <remix/remix_physics_ext.h>
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#endif
 
 #include <array>
 #include <chrono>
@@ -16,6 +24,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -196,6 +205,38 @@ int main(int argc, char **argv) {
               {mesh(0xd3, blocks, white), true},
               {mesh(0xd4, panel, light), true}};
   }
+  // WATER=1: the box flooded, and a block bobbing about in it (WATER=0: still).
+  remixapi_MeshHandle float_ = nullptr;
+  const char *water = std::getenv("WATER");
+  if (!status && water) {
+    remixapi_MaterialNormalEncodingEXT encoding = {};
+    encoding.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_NORMAL_ENCODING_EXT;
+    encoding.encoding = 5;
+    remixapi_MaterialTranslucentFogEXT fade = {};
+    fade.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_TRANSLUCENT_FOG_EXT;
+    fade.pNext = &encoding;
+    fade.fogEnd = 4;
+    fade.refractTint = {1, 1, 1};
+    remixapi_MaterialInfoTranslucentEXT translucent = {};
+    translucent.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
+    translucent.pNext = &fade;
+    translucent.refractiveIndex = 1.333f;
+    translucent.transmittanceColor = {.05f, .18f, .2f};
+    translucent.transmittanceMeasurementDistance = 4;
+    remixapi_MaterialInfo info = {};
+    info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+    info.pNext = &translucent;
+    info.hash = 0xc5;
+    remixapi_MaterialHandle surface = nullptr;
+    check(api.CreateMaterial(&info, &surface), "CreateMaterial (water)");
+    Geometry sheet, box;
+    sheet.quad({-1, -.55f, 2}, {1, -.55f, 2}, {1, -.55f, 0}, {-1, -.55f, 0});
+    box.block({0, -.12f, 0}, .24f, .24f, .24f, 0);
+    box.quad({-.12f, -.12f, .12f}, {.12f, -.12f, .12f}, {.12f, -.12f, -.12f}, {-.12f, -.12f, -.12f});
+    meshes.push_back({mesh(0xd5, sheet, surface), true});
+    float_ = mesh(0xd6, box, material(0xc6, {.7f, .4f, .1f}));
+  }
+  unsigned drawn = 0;
   if (!status)
 #if defined(__APPLE__)
     std::fprintf(stderr, "Cmd+X: settings panel (the runtime's shortcut; set it in the panel's header)\n");
@@ -212,6 +253,15 @@ int main(int argc, char **argv) {
     parameters.forward = {0, 0, 1};
     parameters.up = {0, 1, 0};
     parameters.right = {1, 0, 0};
+    // EYE=height,pitch,distance: another view (degrees down).
+    if (const char *eye = std::getenv("EYE")) {
+      float height = 0, pitch = 0, distance = 2.75f;
+      std::sscanf(eye, "%f,%f,%f", &height, &pitch, &distance);
+      const float c = std::cos(pitch * 3.14159265f / 180), d = std::sin(pitch * 3.14159265f / 180);
+      parameters.position = {0, height, -distance};
+      parameters.forward = {0, -d, c};
+      parameters.up = {0, c, d};
+    }
     parameters.aspect = state.drawableHeight ? float(state.drawableWidth) / state.drawableHeight : 1;
     parameters.fovYInDegrees = 40;
     parameters.nearPlane = .05f;
@@ -237,20 +287,132 @@ int main(int argc, char **argv) {
       instance.transform.matrix[0][0] = instance.transform.matrix[1][1] = instance.transform.matrix[2][2] = 1;
       check(api.DrawInstance(&instance), "DrawInstance");
     }
+    if (float_) {
+      remixapi_InstanceIdentityEXT identity = {};
+      identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+      identity.instanceId = 1000;
+      identity.classification = 1;
+      identity.rasterVisible = true;
+      remixapi_InstanceInfo instance = {};
+      instance.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+      instance.pNext = &identity;
+      instance.mesh = float_;
+      auto &m = instance.transform.matrix;
+      m[0][0] = m[1][1] = m[2][2] = 1;
+      const float t = std::atoi(water) ? float(drawn) * .004f : 0;
+      m[0][3] = .6f * std::sin(t);
+      m[1][3] = -.55f + .03f * std::sin(t * 9);
+      m[2][3] = .3f + .15f * std::cos(t * 1.7f);
+      check(api.DrawInstance(&instance), "DrawInstance (float)");
+    }
+    ++drawn;
     if (capture)
       check(api.RequestPresentedScreenshot(screenshot), "RequestPresentedScreenshot");
     if (!status)
       check(api.Present(nullptr), "Present");
   };
+  const char *explodeAt = std::getenv("EXPLODE");
+  const long explodeFrame = explodeAt ? std::strtol(explodeAt, nullptr, 10) : -1;
+#if defined(_WIN32)
+  const auto explode =
+      reinterpret_cast<PFN_remixapi_CreateExplosionEXT>(GetProcAddress(library, "remixapi_CreateExplosionEXT"));
+  const auto physicsOf = reinterpret_cast<PFN_remixapi_GetPhysicsStatisticsEXT>(
+      GetProcAddress(library, "remixapi_GetPhysicsStatisticsEXT"));
+#else
+  const auto explode = reinterpret_cast<PFN_remixapi_CreateExplosionEXT>(dlsym(library, "remixapi_CreateExplosionEXT"));
+  const auto physicsOf =
+      reinterpret_cast<PFN_remixapi_GetPhysicsStatisticsEXT>(dlsym(library, "remixapi_GetPhysicsStatisticsEXT"));
+#endif
+  const bool fire = std::getenv("FIRE") != nullptr;
+#if defined(_WIN32)
+  const auto capabilitiesOf = reinterpret_cast<PFN_remixapi_GetPhysicsCapabilitiesEXT>(
+      GetProcAddress(library, "remixapi_GetPhysicsCapabilitiesEXT"));
+#else
+  const auto capabilitiesOf =
+      reinterpret_cast<PFN_remixapi_GetPhysicsCapabilitiesEXT>(dlsym(library, "remixapi_GetPhysicsCapabilitiesEXT"));
+#endif
+  if (capabilitiesOf && (fire || explodeFrame >= 0)) {
+    remixapi_PhysicsCapabilitiesEXT capabilities = {};
+    capabilities.sType = REMIXAPI_STRUCT_TYPE_PHYSICS_CAPABILITIES_EXT;
+    capabilitiesOf(&capabilities); // the simulations start now
+  }
+#if defined(_WIN32)
+  const auto emit =
+      reinterpret_cast<PFN_remixapi_EmitVolumeSourcesEXT>(GetProcAddress(library, "remixapi_EmitVolumeSourcesEXT"));
+#else
+  const auto emit =
+      reinterpret_cast<PFN_remixapi_EmitVolumeSourcesEXT>(dlsym(library, "remixapi_EmitVolumeSourcesEXT"));
+#endif
+  const unsigned timed = std::getenv("PASSES") ? unsigned(std::strtoul(std::getenv("PASSES"), nullptr, 10)) : 0;
+#if defined(_WIN32)
+  const auto timingsOf =
+      reinterpret_cast<PFN_remixapi_GetGpuPassTimingsEXT>(GetProcAddress(library, "remixapi_GetGpuPassTimingsEXT"));
+#else
+  const auto timingsOf =
+      reinterpret_cast<PFN_remixapi_GetGpuPassTimingsEXT>(dlsym(library, "remixapi_GetGpuPassTimingsEXT"));
+#endif
+  std::map<std::string, std::pair<double, unsigned>> passes; // milliseconds, frames
+  if (timed)
+    api.SetConfigVariable("rtx.native.gpuPassTimers", "1");
   for (unsigned frame = 0; !status && (!maxFrames || frame < maxFrames); ++frame) {
     if (!check(api.PumpEvents(), "PumpEvents"))
       break;
+    // BURST=n,k: n explosions, k frames apart, side by side (one: EXPLODE alone).
+    static const auto burst = [] {
+      std::pair<long, long> b{1, 1};
+      if (const char *v = std::getenv("BURST"))
+        std::sscanf(v, "%ld,%ld", &b.first, &b.second);
+      return b;
+    }();
+    const long since = long(frame) - explodeFrame, shot = since / std::max(burst.second, 1L);
+    if (explode && explodeFrame >= 0 && since >= 0 && since % std::max(burst.second, 1L) == 0 && shot < burst.first) {
+      remixapi_ExplosionInfoEXT info = {};
+      info.sType = REMIXAPI_STRUCT_TYPE_EXPLOSION_INFO_EXT;
+      info.position = {-.45f + .3f * float(shot % 4), -.75f, .45f - .25f * float(shot / 4 % 3)};
+      info.radius = std::getenv("RADIUS") ? float(std::atof(std::getenv("RADIUS"))) : .45f;
+      info.energy = 1;
+      info.smoke = 1;
+      check(explode(&info, nullptr), "CreateExplosionEXT");
+    }
+    if (emit && fire) {
+      remixapi_VolumeSourceEXT source = {};
+      source.sType = REMIXAPI_STRUCT_TYPE_VOLUME_SOURCE_EXT;
+      source.flags = REMIXAPI_VOLUME_SOURCE_FLAME_EXT;
+      source.position = {-.35f, -.85f, .5f};
+      source.radius = .18f;
+      source.density = 1;
+      source.group = 1;
+      check(emit(&source, 1), "EmitVolumeSourcesEXT");
+    }
+    if (physicsOf && ((explodeFrame >= 0 && long(frame) >= explodeFrame && (frame - explodeFrame) % 10 == 0) ||
+                      (fire && frame % 60 == 0))) {
+      remixapi_PhysicsStatisticsEXT physics = {};
+      physics.structSize = sizeof(physics);
+      if (!physicsOf(&physics))
+        std::fprintf(stderr, "physics frame %u: flags %u live %u blocks %u volume %u B latency %u sim %.2f ms\n", frame,
+                     physics.flags, physics.explosions, physics.activeBlocks, physics.volumeBytes,
+                     physics.latencyFrames, physics.simulateMilliseconds);
+    }
     remixapi_WindowState state = {};
     if (!check(api.GetWindowState(&state), "GetWindowState") || state.closeRequested)
       break;
     drawFrame(state, screenshot && frame + 1 == maxFrames);
+    // PASSES=N: the GPU passes' mean times over the last N frames.
+    if (timingsOf && maxFrames - frame <= timed) {
+      static remixapi_GpuPassTimingsEXT timings;
+      timings = {};
+      timings.structSize = sizeof(timings);
+      if (!timingsOf(&timings) && timings.available) {
+        for (uint32_t i = 0; i < timings.passCount; ++i) {
+          auto &[sum, count] = passes[timings.passes[i].name];
+          sum += timings.passes[i].milliseconds, ++count;
+        }
+      }
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(state.drawableWidth ? 1 : 50));
   }
+  for (const auto &[label, pass] : passes)
+    std::fprintf(stderr, "pass %-48s %.3f ms in %u frames\n", label.c_str(), pass.first / pass.second, pass.second);
   // The capture is written once a presented frame completes; frames the
   // window system did not present (an occluded window) leave it pending.
   for (unsigned extra = 0; screenshot && !status && extra < 600 && !std::filesystem::exists(screenshot); ++extra) {

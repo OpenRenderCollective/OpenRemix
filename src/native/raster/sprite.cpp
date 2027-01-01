@@ -58,9 +58,10 @@ namespace remix {
     if (!s.lightLayout) {
       const VkDescriptorSetLayoutBinding bindings[] = {
           {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-          {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}};
+          {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
+          {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
       const VkDescriptorSetLayoutCreateInfo info = {
-          .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = bindings};
+          .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = bindings};
       check(pipeline::createDescriptorSetLayout(device, &info, nullptr, &s.lightLayout));
     }
     if (!s.layout) {
@@ -100,7 +101,7 @@ namespace remix {
     auto &pool = s.lightPools[frameIndex];
     if (!pool) {
       const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-                                            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+                                            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
       const VkDescriptorPoolCreateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                                                .maxSets = 1,
                                                .poolSizeCount = 2,
@@ -127,6 +128,8 @@ namespace remix {
       float eye[4];       // the cells' eye; w: a cell of the first level (world units)
       uint32_t config[4]; // lit, cells a side, levels, display bits (1: HDR10, 8: prism in BT.709)
       float display[4];   // exposure, peak nits, paper white nits
+      uint32_t smoke[4];  // the smoke's grid (0: none), its first sample
+      float smokeScale[4]; // the grid's samples a target pixel
     } block = {};
     const bool lit = l.cells != VK_NULL_HANDLE && l.cellsPerSide && l.levels;
     std::copy_n(l.worldFromClip.data(), 16, block.worldFromClip);
@@ -139,11 +142,19 @@ namespace remix {
     block.display[0] = l.exposure;
     block.display[1] = l.peakNits;
     block.display[2] = l.paperWhiteNits;
+    if (l.smoke && l.smokeExtent[0] && l.smokeExtent[1] && extent.width && extent.height) {
+      block.smoke[0] = l.smokeExtent[0];
+      block.smoke[1] = l.smokeExtent[1];
+      block.smoke[2] = l.smokeFirst;
+      block.smokeScale[0] = float(l.smokeExtent[0]) / float(extent.width);
+      block.smokeScale[1] = float(l.smokeExtent[1]) / float(extent.height);
+    }
     auto parameters =
         buffer(&block, sizeof(block), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const VkDescriptorBufferInfo uniform = {parameters->buffer, parameters->offset, sizeof(block)};
     const VkDescriptorBufferInfo cells =
         lit ? VkDescriptorBufferInfo{l.cells, 0, VK_WHOLE_SIZE} : uniform;
+    const VkDescriptorBufferInfo smoke = block.smoke[0] ? VkDescriptorBufferInfo{l.smoke, 0, VK_WHOLE_SIZE} : uniform;
     const VkWriteDescriptorSet writes[] = {{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                             .dstSet = s.lightSet,
                                             .dstBinding = 0,
@@ -155,9 +166,49 @@ namespace remix {
                                             .dstBinding = 1,
                                             .descriptorCount = 1,
                                             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                            .pBufferInfo = &cells}};
-    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+                                            .pBufferInfo = &cells},
+                                           {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                                            .dstSet = s.lightSet,
+                                            .dstBinding = 2,
+                                            .descriptorCount = 1,
+                                            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                            .pBufferInfo = &smoke}};
+    vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
     uploads.push_back(std::move(parameters));
+  }
+
+  // How the smoke in front of an overlay takes from it (raster.frag, state.w
+  // bits 16-17), by what its blend does with its colour and alpha; 0: not at
+  // all. The world's blended overlays over a traced frame with fire or smoke
+  // in it.
+  uint32_t RasterRenderer::smokeMode(const scene::Draw &draw, bool tracing) const {
+    const auto &b = draw.blend;
+    if (!tracing || !b.enabled || uint32_t(b.op) != VK_BLEND_OP_ADD || draw.ui || draw.viewModel || draw.maskGroup ||
+        draw.cutGroup || draw.wound || draw.camera != REMIXAPI_CAMERA_TYPE_WORLD ||
+        (draw.material && (draw.material->gradient || draw.material->portalRim)))
+      return 0;
+    const auto &volumes = flowRender().volumes;
+    if (std::none_of(volumes.begin(), volumes.end(), [](const auto &volume) { return bool(volume); }))
+      return 0;
+    // The sprite stages have no texture factor but what folds into the tint
+    // (prepare()).
+    const auto keepsFactor = [](uint32_t op, uint32_t arg1, uint32_t arg2) {
+      return (arg1 == 3 || arg2 == 3) && !(op >= 1 && op <= 5);
+    };
+    if (keepsFactor(b.colorOp, b.color1, b.color2) || keepsFactor(b.alphaOpTexture, b.alpha1, b.alpha2))
+      return 0;
+    const uint32_t src = uint32_t(b.src), dst = uint32_t(b.dst);
+    if (src == VK_BLEND_FACTOR_SRC_ALPHA && (dst == VK_BLEND_FACTOR_ONE || dst == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA))
+      return 1; // its alpha
+    if ((src == VK_BLEND_FACTOR_ONE && (dst == VK_BLEND_FACTOR_ONE || dst == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA ||
+                                        dst == VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR)) ||
+        (src == VK_BLEND_FACTOR_ZERO && dst == VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR) ||
+        (src == VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR && dst == VK_BLEND_FACTOR_ONE))
+      return 2; // its colour and alpha
+    if ((src == VK_BLEND_FACTOR_DST_COLOR && (dst == VK_BLEND_FACTOR_ZERO || dst == VK_BLEND_FACTOR_SRC_COLOR)) ||
+        (src == VK_BLEND_FACTOR_ZERO && dst == VK_BLEND_FACTOR_SRC_COLOR))
+      return 3; // towards the colour that changes nothing
+    return 0;
   }
 
   bool RasterRenderer::litOverlays() const {

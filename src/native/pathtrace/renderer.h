@@ -89,6 +89,8 @@ namespace remix {
     // Records the paths of render pixel (x, y) each frame; x < 0 stops.
     void inspectPixel(int x, int y);
     PathInspection pathInspection() const;
+    // The water over a place (scene::WaterBodies::surfaceOver). Any thread.
+    bool waterOver(const float p[3], float deep, float &height) const;
     static constexpr uint32_t textureLimit = 4096;
     PathTracer();
     ~PathTracer();
@@ -162,6 +164,11 @@ namespace remix {
       float volumeEye[3] = {};
       float volumeCellUnits = 0;
       uint32_t volumeCellsPerSide = 0, volumeLevels = 0;
+      // The camera fog pass's results (pathtrace.comp CameraFogTransport),
+      // while there is fire or smoke in the frame (null: none): the first
+      // one's index, and the grid they are of.
+      VkBuffer smoke = VK_NULL_HANDLE;
+      uint32_t smokeFirst = 0, smokeExtent[2] = {};
     };
     OverlayLighting overlayLighting() const;
     upscale::Statistics upscalingStatistics() const;

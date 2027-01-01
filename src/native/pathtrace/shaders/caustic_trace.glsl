@@ -56,14 +56,25 @@ CausticSurface causticMeet(Surface s,Intersection x,inout CausticBeam b) {
   vec3 normals[5];vec2 steps[3];
   for(int i=0;i<3;++i)steps[i]=along[i]*min(1.,.5/max(max(abs(along[i].x),abs(along[i].y)),1e-6));
   const bool banded=dot(b.p[2],b.p[2])>0;
+  // The water's own waves (water_waves.glsl) tilt it too, and their foam shades what lies below.
+  WaterField field;
+  const bool waves=frame.waterField!=0ul&&waterAt(s,m.p,field);
+  float foam=0;
   for(int i=0;i<(banded?5:4);++i) {
     vec2 at=x.bary+(i==4?steps[2]:(float(i&1)-.5)*steps[0]+(float(i>>1)-.5)*steps[1]);
     vec3 n=na*(1-at.x-at.y)+nb*at.x+nc*at.y;
     n=dot(n,n)>1e-12?normalize(n):m.face;
     if(dot(n,m.face)<0)n=-n;
     if(mapped)n=materialNormal(s,va.uv.xy+at.x*ub+at.y*uc,materialBasis(n,e1,e2,ub,uc),-b.d);
+    if(waves) {
+      vec2 off=at-x.bary;
+      vec4 wave=waterSample(field,waterPlaneAxes(m.p+off.x*e1+off.y*e2,field.config.y),0u);
+      n=waterTilted(field,n,wave.xy);
+      if(i<4)foam+=.25*wave.w;
+    }
     normals[i]=n;
   }
+  if(foam>0)b.light*=1-.7*min(foam*field.uvAxes[0].w,1.);
   uvGradX=uvGradY=vec2(0);
   vec3 middle=normals[0]+normals[1]+normals[2]+normals[3];
   middle=dot(middle,middle)>1e-12?normalize(middle):m.face;
@@ -110,7 +121,7 @@ Intersection causticInside(vec3 origin,vec3 direction,float least) {
       s.indices=s.traceIndices;
       if((s.state.w&causticRefracts)!=0u||
          (((s.state.w&4u)!=0u||rayQueryGetIntersectionFrontFaceEXT(query,false))&&
-          acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false))))
+          acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false)))
         rayQueryConfirmIntersectionEXT(query);
     }
     if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)continue;
@@ -273,7 +284,7 @@ void causticTrace(uint index) {
         // step shows where one gives way to the next.
         float share=1-abs(causticSpacing(c,m.p,uintBitsToFloat(source.range.w),radius,mirrors)-uintBitsToFloat(source.rays.z));
         if(share<=0)return;
-        b.light*=share*causticWindow(m.p)*cloudShadow(m.p);
+        b.light*=share*causticWindow(m.p)*cloudShadow(m.p)*flowShadow(m.p,-b.d);
         // Nothing in shadow, nor behind another body that bends the sun: its own rays come through here.
         causticShadows=true;
         b.light*=shadow(offsetRay(m.p,m.face),-b.d);

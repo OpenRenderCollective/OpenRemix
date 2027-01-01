@@ -51,10 +51,10 @@ struct Surface {
   vec4 pbrSurface;
   // SCCR displacement (frame_tables.h reliefFields): x the relief field's
   // slot + 1 (bits 0-15) | cones in G (bit 16) | shell eligible (bit 17)
-  // (0: not displaced); y, z float bits of displace in and out; w: causticUnseen.
+  // (0: not displaced); y, z float bits of displace in and out; w: bits 0, 1 causticUnseen, 2 terrain.
   // shell: the mesh's shell data (relief_shell.glsl; 0: none).
   uvec4 relief;
-  uint64_t shell, shellReserved;
+  uint64_t shell, shellReserved; // shellReserved: 1 + its body of water where the surface is that one's moving mesh
   // The draw's object-to-world transform this frame (frame_tables.h).
   mat4 model;
   // remixapi_MaterialOpenPbrEXT (frame_tables.h layerFields; zero without it).
@@ -148,6 +148,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 screenCameras[32]; // remixapi_CameraScreensEXT, 4 per slot: position (w: 1 set, +2 moved), right and up (half extents), forward
   uint64_t sheetMaterials; // Optional measured-sheet optics, keyed by albedo descriptor.
   uint64_t woundVertices; float subsurfaceUnits,subsurfaceThickness; // remixapi_InstanceInfoWoundCutEXT: WoundVertex per wounded vertex (vertex-wound.comp)
+  uint64_t waterField; // waves on the water nearest the camera (water_waves.glsl WaterField); 0: none
   vec4 rayPortals[32]; // remixapi_MaterialInfoPortalEXT, 4 per index: the map to the partner (3 rows), the front's normal (w: 1 open pair, +2 moved)
   uvec4 rayPortalConfig; // teleports per camera ray, exit offset (float bits, world units), reserved
   vec4 rayPortalPlanes[2]; // per index: dot(front normal, p) at its opening's plane (local x = 0)
@@ -171,6 +172,12 @@ layout(set=0,binding=3,std140) uniform Frame {
   uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
   uint64_t causticMap; // this frame's traced light of the sun (caustics.glsl CausticFrame; 0: none)
   uint causticPad0,causticPad1;
+  uint64_t flowCells, flowLight; // Flow's fire and smoke (flow_volume.glsl): every box's brick map and bricks; the volumetrics' cells that light the smoke (0: none)
+  uvec4 flowConfig; // boxes (0: none), march steps, the emission table's top temperature, metres per world unit (floats as bits)
+  vec4 flowMedium; // the first box's of flowMedia
+  vec4 flowBoxes[40]; // 5 per box: minimum (w: bricks along x, bits), maximum (w: along y), (bricks along z, the map's first word; box 0: flowLight's cell size, cells a side | levels << 16) as bits, fire power (w: unorm2x16 of contrast / 8, mean smoke / 16), fire centre (w: spread)
+  vec4 flowEmission[16]; // temperature to radiance: rgb, w temperature
+  vec4 flowMedia[8]; // each box's smoke: extinction per metre at density 1, albedo (unorm4x8 bits), its hottest gas's absorption per metre
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;
@@ -182,6 +189,8 @@ const uint viewModelInstanceMask=64u;
 const uint reflectionOnlyInstanceMask=16u;
 const uint reflectionOnlyBlendedInstanceMask=2u;
 const uint blendedInstanceMask=4u;
+// Only camera rays meet these (portal openings, the water's moving mesh).
+const uint cameraOnlyInstanceMask=128u;
 // Set when the camera's primary surface is a view model: the rays of its path
 // see view models too (they shadow themselves); every other ray passes them.
 bool viewModelPath=false;

@@ -20,12 +20,18 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include "platform/failure.h"
 #include "platform/memory_release.h"
 #include "runtime/runtime.h"
 #include "forward/bake/cache_persistence.h"
 #include "forward/probes/capture_cache.h"
 #include "upscale/xess.h"
 
+#include <string>
+#include <string_view>
+#include <iomanip>
+#include <fstream>
+#include <ctime>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -197,6 +203,7 @@ namespace remix {
     if (m_asyncActive)
       switchPresentation(false);
     m_renderThread.stop();
+    destroyPhysics();
     // Join CPU-only persistence during explicit Shutdown, before DLL unload.
 #if REMIX_HAS_FORWARD
     forward::bake::cache::persistence().stop();
@@ -239,11 +246,31 @@ namespace remix {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  void RemixNativeRuntime::noteFailure(const char *what) {
+    // Rendering ends here, and a host seldom shows what SDL logs: a line in the
+    // configuration folder too.
+    SDL_Log("OpenRemix stopped rendering: %s", what);
+    const auto path = config::Profiles::defaultDirectory() / "failure.txt";
+    if (std::ofstream file{path, std::ios::app}) {
+      const std::time_t now = std::time(nullptr);
+      file << std::put_time(std::localtime(&now), "%F %T") << "  frame " << m_presentationCount << ": " << what << '\n';
+    }
+  }
+
   remixapi_ErrorCode RemixNativeRuntime::fail(VkResult result) {
     m_failed = true;
     const bool firstLoss = result == VK_ERROR_DEVICE_LOST && !m_deviceLost;
     m_deviceLost |= result == VK_ERROR_DEVICE_LOST;
-    SDL_Log("Remix Vulkan failure: %d", static_cast<int>(result));
+    std::string what = "Vulkan " + std::to_string(int(result));
+    if (auto &from = platform::lastFailure(); from.known) {
+      const std::string_view file = from.where.file_name();
+      what += " at " + std::string(file.substr(file.find_last_of("/\\") + 1)) + ":" + std::to_string(from.where.line()) +
+              " (" + from.where.function_name() + ")";
+      if (from.limit)
+        what += ": " + std::to_string(from.count) + " of at most " + std::to_string(from.limit);
+      from = {};
+    }
+    noteFailure(what.c_str());
     if (firstLoss && m_deviceFault && m_device) {
       // The driver's account of the loss, once.
       const auto query =

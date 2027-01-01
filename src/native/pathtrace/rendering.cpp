@@ -169,6 +169,9 @@ namespace remix {
     // the persistent static set, its units' parts are kept across frames and
     // only changed units are built again (frame_tables.h).
     history.setFallback(&statics);
+    water.wanted = prepared.water;
+    blood.wanted = prepared.blood;
+    prepareBlood(command);
     // Geometry and texture uploads are recorded while the tables are built.
     gpu::GpuScope uploadTime(command, "Scene uploads (geometry, textures)");
     assembleJobs.clear(); // Only this command buffer's copies feed its jobs.
@@ -781,7 +784,7 @@ namespace remix {
           frame.domeTransform[row][col] = dome.worldToLocal[col * 4 + row];
       if (dome.texture) {
         if (textures.size() >= PathTracer::textureLimit)
-          throw VK_ERROR_TOO_MANY_OBJECTS;
+          platform::raiseLimit(textures.size(), PathTracer::textureLimit);
         // Nearest sampling showed every dome texel as a block on screen.
         auto material = resources.domeMaterial();
         frame.skyRadiance[3] = float(textures.size() + 1);
@@ -800,7 +803,7 @@ namespace remix {
         if (!cookies[i])
           continue;
         if (textures.size() >= PathTracer::textureLimit)
-          throw VK_ERROR_TOO_MANY_OBJECTS;
+          platform::raiseLimit(textures.size(), PathTracer::textureLimit);
         table[i] = uint32_t(textures.size() + 1);
         textures.push_back(resources.sampledTexture(resources.cookieMaterial(), cookies[i], command));
         if (resources.textureSrgb(cookies[i].get()))
@@ -933,6 +936,103 @@ namespace remix {
       append(frame.volumeShafts, sizeof(float) * 20 * chosen.size());
       append(frame.volumeShaftConfig, sizeof(frame.volumeShaftConfig));
     }
+    {
+      // Physics effects (scene::FlowRender): Flow's boxes of fire and smoke,
+      // their cells in this frame slot's buffer (a frame in flight keeps its own).
+      const auto &flow = resources.flowRender();
+      frame.flowConfig[0] = 0;
+      frame.flowCells = 0;
+      // (What the volumes hold on to is this slot's until its frame is done.)
+      flowVolumes = flow.volumes;
+      size_t bytes = 0;
+      for (const auto &volume : flow.volumes)
+        if (volume)
+          bytes += (volume->cells.size() + volume->bricks.size()) * sizeof(uint32_t);
+      if (bytes) {
+        const bool renewed = !flowCells || flowCells->host || flowCells->size < bytes;
+        if (renewed) {
+          if (flowCells)
+            retiredBuffers.push_back(std::move(flowCells));
+          flowCells = buffer(bytes + bytes / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                             false, true);
+        }
+        const bool copy = renewed || flowCellsVersion != flow.version;
+        frame.flowCells = flowCells->address;
+        uint32_t boxes = 0;
+        size_t first = 0; // the volume's first word in the buffer
+        for (size_t kind = 0; kind < flow.volumes.size(); ++kind) {
+          const auto &volume = flow.volumes[kind];
+          if (!volume || volume->cells.empty())
+            continue;
+          if (copy) {
+            // The maps, each box's told where its bricks are: where Flow
+            // wrote them, or after the maps.
+            flowMaps = volume->cells;
+            const uint64_t address = volume->address ? volume->address
+                                                     : flowCells->address + (first + flowMaps.size()) * sizeof(uint32_t);
+            for (const auto &box : volume->boxes)
+              std::memcpy(&flowMaps[box.offset - scene::flowMapPrefix], &address, sizeof(address));
+            const auto put = [&](const std::vector<uint32_t> &words, size_t at) {
+              if (words.empty())
+                return;
+              const size_t size = words.size() * sizeof(uint32_t);
+              const VkBufferCopy region = {
+                  .srcOffset = stage(words.data(), size), .dstOffset = at * sizeof(uint32_t), .size = size};
+              vkCmdCopyBuffer(command, staging.buffer->handle, flowCells->handle, 1, &region);
+            };
+            put(flowMaps, first);
+            put(volume->bricks, first + flowMaps.size());
+          }
+          for (size_t i = 0; i < volume->boxes.size() && boxes < scene::flowVolumeSlots; ++i) {
+            const auto &box = volume->boxes[i];
+            const auto &glow = volume->glows[i];
+            auto &slot = frame.flowBoxes[boxes];
+            auto &medium = frame.flowMedia[boxes++];
+            medium[0] = kind == 2 ? -flow.media[kind].density : flow.media[kind].density; // (below 0: marked)
+            uint32_t albedo = 0;
+            for (int c = 0; c < 3; ++c)
+              albedo |= uint32_t(std::lround(std::clamp(flow.media[kind].colour[c], 0.f, 1.f) * 255)) << (8 * c);
+            std::memcpy(&medium[1], &albedo, 4);
+            medium[2] = std::max(flow.media[kind].soot, 0.f);
+            for (int a = 0; a < 3; ++a) {
+              slot[0][a] = box.min[a], slot[1][a] = box.max[a];
+              slot[3][a] = glow.power[a], slot[4][a] = glow.centre[a];
+            }
+            slot[4][3] = glow.radius;
+            const uint32_t offset = uint32_t(first) + box.offset;
+            auto unorm = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.f, 1.f) * 65535)); };
+            const uint32_t shape = unorm(box.contrast / 8) | unorm(box.meanSmoke / 16) << 16;
+            std::memcpy(&slot[0][3], &box.dims[0], 4);
+            std::memcpy(&slot[1][3], &box.dims[1], 4);
+            std::memcpy(&slot[2][0], &box.dims[2], 4);
+            std::memcpy(&slot[2][1], &offset, 4);
+            std::memcpy(&slot[3][3], &shape, 4);
+          }
+          first += volume->cells.size() + volume->bricks.size();
+        }
+        if (copy) {
+          barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+          flowCellsVersion = flow.version;
+        }
+        frame.flowConfig[0] = boxes;
+        frame.flowConfig[1] = std::clamp(flow.marchSteps, 4u, 256u);
+        std::memcpy(&frame.flowConfig[2], &flow.temperatureMax, 4);
+        const float metersPerUnit = options.sceneScale;
+        std::memcpy(&frame.flowConfig[3], &metersPerUnit, 4);
+        std::copy_n(frame.flowMedia[0], 4, frame.flowMedium);
+        for (uint32_t i = 0; i < scene::flowEmissionEntries; ++i)
+          std::copy(flow.emission[i].begin(), flow.emission[i].end(), frame.flowEmission[i]);
+        // The volume changes every simulation step: the scene with it.
+        append(&flow.version, sizeof(flow.version));
+        append(frame.flowBoxes, sizeof(frame.flowBoxes[0]) * boxes);
+        append(frame.flowMedia, sizeof(frame.flowMedia[0]) * boxes);
+      }
+      append(frame.flowConfig, sizeof(frame.flowConfig));
+    }
+    if (configureWater(command, frame, options, resources))
+      append(&water.frames, sizeof(water.frames)); // it moves: the scene changed
+    append(&blood.changes, sizeof(blood.changes)); // blood that ran or dried
     frame.upAxis = float(std::min(options.volumetricUpAxis, 2u));
     static const auto animationStart = std::chrono::steady_clock::now();
     if (flags.usesAnimationTime && !options.accumulate) {
@@ -1440,7 +1540,16 @@ namespace remix {
     }
     configureSparse(command, frame, options, extent);
     configureSheetTiles(frame, options, extent, denoiser != nullptr);
+    // Flow's smoke takes the scene's light from the same cells as LIT sprites
+    // (flow_volume.glsl flowSceneLight).
     configureVolume(command, frame, options, resources.litOverlays());
+    frame.flowLight = 0;
+    if (frame.flowConfig[0] && volume.lightAddress) {
+      frame.flowLight = volume.lightAddress;
+      const uint32_t grid = volume.cellsPerSide | volume.levels << 16;
+      std::memcpy(&frame.flowBoxes[0][2][2], &volume.cellUnits, 4);
+      std::memcpy(&frame.flowBoxes[0][2][3], &grid, 4);
+    }
     beginRayProfile(command, frame);
     beginPathInspector(command, frame);
     frame.config[2] = uint32_t(sequence++);
@@ -1612,6 +1721,8 @@ namespace remix {
     recordPrimary(command, options.rasterPrimary);
     lap(breakdown.primaryMilliseconds);
     stageTime(4);
+    recordWater(command);
+    recordBlood(command, options, resources);
     recordRegir(command);
     recordCaustics(command);
     recordVolume(command);
@@ -2176,16 +2287,27 @@ namespace remix {
     // the plain tiles most of theirs. The composition stages read the result
     // (featureCameraFogPass); without a medium they compose none.
     const bool rasterFog = frame.volumeConfig[0] == 0 && frame.volumeConfig[1] == 1;
-    const bool media = (frame.volumeConfig[0] & 1) || rasterFog || frame.volumeShaftConfig[0];
+    const bool media = (frame.volumeConfig[0] & 1) || rasterFog || frame.volumeShaftConfig[0] || frame.flowConfig[0];
     // (It compiles with the raw or the temporal lighting passes; never a frame
     // without the media for want of it.)
     if (media && !cameraFogCompute)
       awaitLightingPipelines({{trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false}});
     const bool cameraFog = media && cameraFogCompute;
     // The scattered light at half resolution: a sample of each 2x2 block
-    // (rtx.native.pathtrace.volumetricHalfResolution).
-    const bool fogHalf = options.volumetricHalfResolution;
+    // (rtx.native.pathtrace.volumetricHalfResolution). Not while there is fire
+    // or smoke to see (but in a traced medium, whose march costs far more):
+    // unlike fog's, their detail is at the pixel, and what the upscaler gets
+    // is a fraction of the screen's already.
+    const bool fogHalf = options.volumetricHalfResolution && (!frame.flowConfig[0] || (frame.volumeConfig[0] & 1));
     const uint32_t fogFeatures = cameraFog ? featureCameraFogPass | (fogHalf ? featureCameraFogHalf : 0u) : 0u;
+    // The overlays drawn after the frame, behind its smoke (raster.frag).
+    overlay.smoke = VK_NULL_HANDLE;
+    if (cameraFog && frame.flowConfig[0]) {
+      overlay.smoke = sheetResults->handle;
+      overlay.smokeFirst = extent.width * extent.height;
+      overlay.smokeExtent[0] = fogHalf ? (extent.width + 1) / 2 : extent.width;
+      overlay.smokeExtent[1] = fogHalf ? (extent.height + 1) / 2 : extent.height;
+    }
     if (cameraFog) {
       const VkExtent2D fogExtent = fogHalf ? VkExtent2D{(extent.width + 1) / 2, (extent.height + 1) / 2} : extent;
       gpu::GpuScope scope(command, "Camera fog (volumetrics)", fogExtent);
@@ -2193,7 +2315,9 @@ namespace remix {
       bindTrace(command, cameraFogCompute, layout, defaultFeatures | fogFeatures);
       vkCmdDispatch(command, (fogExtent.width + 7) / 8, (fogExtent.height + 7) / 8, 1);
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                  (overlay.smoke ? VkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) : 0u),
+              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
     // Sheet tiles (sheet_tiles.cpp): the sheet passes launch over the tiles
     // with a sheet, the plain composition over the rest.
@@ -2534,6 +2658,24 @@ namespace remix {
     if (options.viewModel)
       resources.applyViewModel(options.viewModelScale);
     Clock::time_point prepared{};
+    // The water near the camera moves: its meshes join the frame's draws.
+    scene::WaterFrame water;
+    if (options.waterWaves && !g.software && !options.accumulate && resources.cameraValid()) {
+      const auto eye = scene::inverse(resources.view());
+      water = g.waterBodies.update(resources, eye.data() + 12, std::min(options.volumetricUpAxis, 2u),
+                                   std::max(options.sceneScale, 1e-6f), options.waterSpray > 0,
+                                   &resources.camera(REMIXAPI_CAMERA_TYPE_WORLD)[0]);
+    }
+    // Blood: its tiles join the frame's draws.
+    scene::BloodFrame blood;
+    if (options.blood && !g.software && !options.accumulate) {
+      static const auto began = std::chrono::steady_clock::now();
+      blood = g.bloodPatches.update(resources, resources.flowRender().splatters,
+                                    {options.bloodAmount, options.bloodTexel, options.bloodTiles, options.bloodFly},
+                                    std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() + 1,
+                                    std::min(options.volumetricUpAxis, 2u), std::max(options.sceneScale, 1e-6f));
+    } else if (!options.blood && g.bloodPatches.tiles())
+      g.bloodPatches.clear();
     scene::TraceFrame frame;
     if (profile) {
       resources.expandStatic();
@@ -2546,6 +2688,8 @@ namespace remix {
       frame = scene::prepareSceneFrame(resources, &g.statics, g.opacityCache, g.workers.get(), false, seconds,
                                        filterEmission, g.surfaceEmissionCache);
     }
+    frame.water = std::move(water);
+    frame.blood = std::move(blood);
     const auto classified = Clock::now();
     m_gpu->opacityCache.prune();
     const auto pruned = Clock::now();

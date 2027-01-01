@@ -3,6 +3,7 @@
 #include "ui/sky_ranges.h"
 #include "ui/widgets.h"
 #include "scene/particles.h"
+#include "scene/physics.h"
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
@@ -66,10 +67,10 @@ namespace remix::ui {
         return 5;
       if (any({"cloudShadow", "cloudVoxelShadows", "cloudVoxelGrid", "cloudSkyAmbient"}))
         return 6;
-      if (any({"cloudTemporal", "cloudHistory", "cloudSpatial", "cloudMarch", "cloudPerformance", "cloudViewSamples",
-               "cloudViewStep", "cloudSecondary", "cloudDetailLod", "cloudLightingLod", "nvdfStepScale",
-               "nubis3AdaptiveStep", "nubis3Jitter", "cloudRenderRT", "cloudWeatherJump", "cloudFullRate",
-               "cloudQuarterMarch", "cloudCrossTile", "cloudEmptyPixel", "qualityLevel"}))
+      if (any({"cloudTemporal",    "cloudHistory",       "cloudSpatial",   "cloudMarch",      "cloudPerformance",
+               "cloudViewSamples", "cloudViewStep",      "cloudSecondary", "cloudDetailLod",  "cloudLightingLod",
+               "nvdfStepScale",    "nubis3AdaptiveStep", "nubis3Jitter",   "cloudRenderRT",   "cloudWeatherJump",
+               "cloudFullRate",    "cloudQuarterMarch",  "cloudCrossTile", "cloudEmptyPixel", "qualityLevel"}))
         return 7;
       if (any({"cloud", "nvdf", "nubis3"}))
         return 3;
@@ -523,8 +524,74 @@ namespace remix::ui {
     ImGui::PopID();
   }
 
+  // FreeFlow (docs/features/physics.md): fire, smoke and steam, waves on water,
+  // blood. A switch over all of it and how fine it is, the machine's to
+  // decide. Which of a game's effects it stands in for, and their look, is for
+  // the host's own panel to say.
+  static void drawFreeFlow(config::Settings &settings) {
+    ui::Panel panel{"FreeFlow"};
+    if (!panel)
+      return;
+    ImGui::PushID("FreeFlow");
+    auto &physics = settings.physics;
+    const auto statistics = scene::physics().statistics();
+    Checkbox("Enable FreeFlow", &physics.flowEnabled);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Simulated fire, smoke, steam, water waves and blood, of the game and of mods.\n"
+                        "Off: none of it, whatever the game's own tab says.");
+    if (physics.flowEnabled && !(statistics.flags & REMIXAPI_PHYSICS_FLOW_VOLUMES_EXT))
+      ImGui::TextWrapped("Fire and smoke are still starting (minutes, the first time), or unavailable in this build or on this "
+                         "device (see the log).");
+    else if (physics.flowEnabled && !(statistics.flags & REMIXAPI_PHYSICS_TRACED_VOLUMES_EXT))
+      ImGui::TextWrapped("The raster backend shows only the explosions' light.");
+    ImGui::BeginDisabled(!physics.flowEnabled);
+    using Physics = config::PhysicsSettings;
+    int quality = int(physics.quality);
+    if (Combo("Quality", &quality, "Low\0Medium\0High\0Custom\0")) {
+      if (quality == Physics::Custom) // from what was seen until now
+        physics = config::withQuality(physics);
+      physics.quality = uint32_t(quality);
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "How fine the smoke and flames are, how often they move, and how much video memory they may take.");
+    if (physics.quality == Physics::Custom) {
+      const auto blocks = [](const char *label, uint32_t &value, int most) {
+        int count = int(value);
+        if (SliderInt(label, &count, 64, most))
+          value = uint32_t(count);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("At most, taken as needed: %.0f MB of video memory", count * .41);
+      };
+      SliderFloat("Explosion cells", &physics.cellSize, .02f, .5f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      SliderFloat("Fire cells", &physics.fire.cellSize, .01f, .1f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      SliderFloat("Steam cells", &physics.vapour.cellSize, .01f, .2f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      blocks("Explosion blocks", physics.maxBlocks, 8192);
+      blocks("Fire blocks", physics.fire.maxBlocks, 4096);
+      blocks("Steam blocks", physics.vapour.maxBlocks, 4096);
+      SliderFloat("Steps a second", &physics.stepsPerSecond, 15.f, 240.f, "%.0f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The smoke moves at most this often. Higher is smoother and costs more GPU time.");
+      int samples = int(physics.marchSteps);
+      if (SliderInt("Samples a ray", &samples, 4, 256))
+        physics.marchSteps = uint32_t(samples);
+      SliderFloat("Water cells", &settings.trace.waterWaveCell, .005f, .1f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The finest waves' cells. They reach 512 cells from the camera.");
+      int tiles = int(settings.trace.bloodTiles);
+      if (SliderInt("Blood tiles kept", &tiles, 16, 1024))
+        settings.trace.bloodTiles = uint32_t(tiles);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Each covers half a metre and takes about 2.3 MB of video memory. Past the\n"
+                          "limit the oldest blood fades out.");
+    }
+    ImGui::EndDisabled();
+    ImGui::PopID();
+  }
+
   void drawSkyTab(config::Settings &settings, const SkyStatus &status) {
     drawSky(settings, status);
     drawParticles(settings.particles);
+    drawFreeFlow(settings);
   }
 } // namespace remix::ui

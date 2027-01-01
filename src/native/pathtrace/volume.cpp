@@ -11,13 +11,18 @@ namespace remix {
   // holds every level's cells; an update pass relights a share of them each
   // frame and the transparency passes march camera rays through them.
   void PathTracer::Gpu::configureVolume(VkCommandBuffer command, Frame &frame, const TraceOptions &options,
-                                        bool litOverlays) {
+                                        bool litSprites) {
     auto &v = volume;
+    // Flow's smoke takes its light from the same cells as LIT sprites, but
+    // only from those it is in.
+    const bool flowSmoke = frame.flowConfig[0] != 0, litOverlays = litSprites || flowSmoke;
+    ++v.frames;
     overlay.volumeCells = VK_NULL_HANDLE;
     frame.volumeGrid = 0;
     std::fill_n(frame.volumeConfig, 4, 0u);
     std::fill_n(frame.volumeFrame, 4, 0u);
     v.active = false;
+    v.lightAddress = 0;
     v.glowThreads = 0;
     v.spriteThreads = 0;
     // The update pass, compiled in the background: false until it is ready.
@@ -88,6 +93,11 @@ namespace remix {
       if (!allocateIn(cellBuffer, size, valid, bytes))
         return false;
       // A buffer just allocated is empty (allocateIn clears `valid`).
+      // (Those for overlays wait for some: what they held before a pause is old.)
+      if (overlaysOnly && v.overlaysAt + 1 != v.frames)
+        valid = false;
+      if (overlaysOnly)
+        v.overlaysAt = v.frames;
       const bool reset = !valid || v.cellsPerSide != cells || v.levels != levels || v.cellUnits != cellUnits;
       v.cellsPerSide = cells;
       v.levels = levels;
@@ -95,7 +105,8 @@ namespace remix {
       target.volumeGrid = cellBuffer->address;
       // Bit 0: a medium is marched; bit 1: the cells are lit for overlays alone.
       // Bit 2: the cells take reflected light (volumetricIndirect).
-      target.volumeConfig[0] = (marched ? 1 : 2) | (options.volumetricIndirect ? 4 : 0);
+      target.volumeConfig[0] = (marched ? 1 : 2) | (options.volumetricIndirect ? 4 : 0) |
+                               (overlaysOnly && !litSprites ? 8 : 0);
       overlay.volumeCells = cellBuffer->handle;
       std::copy_n(frame.eye, 3, overlay.volumeEye);
       overlay.volumeCellUnits = cellUnits;
@@ -103,11 +114,18 @@ namespace remix {
       overlay.volumeLevels = levels;
       target.volumeConfig[1] = cells;
       target.volumeConfig[2] = levels;
-      target.volumeConfig[3] = overlaysOnly ? 16u : std::clamp(options.volumetricUpdateInterval, 1u, 64u);
+      // (The smoke's are few: often.)
+      target.volumeConfig[3] = overlaysOnly ? (litSprites ? 16u : 4u) : std::clamp(options.volumetricUpdateInterval, 1u, 64u);
       target.volumeFrame[0] = v.counter++;
       target.volumeFrame[1] = overlaysOnly ? 8u : std::clamp(options.volumetricHistory, 1u, 256u);
       target.volumeFrame[2] = std::clamp(options.volumetricSteps, 1u, 64u);
-      target.volumeFrame[3] = reset;
+      // 1: nothing they hold is kept; 2: another sun or sky (they average
+      // seconds of it, and smoke stayed as dark as before NUMOS's sun rose).
+      const trace::VolumeLight light(frame.direction, frame.radiance, frame.skyRadiance);
+      const bool relit = overlaysOnly && light.differs(v.light);
+      if (reset || relit || !overlaysOnly)
+        v.light = light;
+      target.volumeFrame[3] = reset ? 1 : relit ? 2 : 0;
       target.volumeParams[0] = cellUnits;
       target.volumeParams[1] = reachMeters / options.sceneScale;
       target.volumeParams[2] = std::max(options.volumetricScattering, 0.f);
@@ -126,6 +144,7 @@ namespace remix {
       std::copy_n(reset ? frame.eye : v.eye, 3, target.volumePrevious);
       target.volumeEye[3] = target.volumePrevious[3] = 0;
       std::copy_n(frame.eye, 3, v.eye);
+      v.lightAddress = cellBuffer->address;
       valid = true;
       return true;
     };

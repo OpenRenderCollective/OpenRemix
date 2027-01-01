@@ -10,6 +10,7 @@ api_sources = files(
   'library.cpp',
   'lifecycle.cpp',
   'particles.cpp',
+  'physics.cpp',
   'resources.cpp',
   'retained.cpp',
   'sky.cpp',

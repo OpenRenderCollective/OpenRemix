@@ -86,3 +86,12 @@ test('SCCR shell data: neighbours, welded directions and fold limits', relief_sh
 up_axis_test = executable('remix-up-axis-test', 'up_axis.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('The world\'s up axis from how the camera turns', up_axis_test)
+physics_test = executable('remix-physics-test', 'physics.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Physics effects: validation, lifetimes, budgets and emission', physics_test)
+water_bodies_test = executable('remix-water-bodies-test', 'water.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Water: found, covered and meshed', water_bodies_test)
+blood_test = executable('remix-blood-test', 'blood.cpp',
+  include_directories : test_includes, link_with : scene_library, dependencies : dependency('threads'))
+test('Blood: splashes, their tiles, and making way', blood_test)

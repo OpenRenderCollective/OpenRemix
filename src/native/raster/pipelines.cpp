@@ -44,7 +44,8 @@ namespace remix {
     // draws are plain.
     int sprites = -1;
     const auto spriteStages = [&](const scene::Draw &draw) {
-      if (!draw.spriteFlags || !draw.blend.enabled || draw.maskGroup || draw.cutGroup || draw.ui)
+      if ((!draw.spriteFlags && !smokeMode(draw, tracing && !forward)) || !draw.blend.enabled || draw.maskGroup ||
+          draw.cutGroup || draw.ui)
         return false;
       if (sprites < 0) {
         try {
@@ -177,7 +178,7 @@ namespace remix {
       return it->second;
     }
     if (pipelines.size() >= 256) {
-      throw VK_ERROR_TOO_MANY_OBJECTS;
+      platform::raiseLimit(pipelines.size(), 256);
     }
     struct Timed {
       double &total;

@@ -50,6 +50,10 @@ material's off.
 | Reflected light | `causticsMirrors` | on |
 | Lamps and flashlights | `causticsLocalLights` | on |
 
+Near the camera the rays meet the simulated waves (water-waves.md) where they
+enter the water: splashes, wakes and surf throw caustics, foam shades what is
+below it. Smoke and fire (Flow) dim the sun's rays that reach a body.
+
 The debug view **Object caustics** colours each body that takes part, and shows
 the light they throw on what is around them.
 

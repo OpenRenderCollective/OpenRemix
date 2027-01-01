@@ -1,0 +1,357 @@
+#version 460
+// Tiles of blood on the scene's surfaces (blood.cpp, scene/blood.h). A cell
+// holds how thick the blood stands and how wet it is; drops that land are
+// stamped into it, thick blood runs down and spreads, and all of it dries.
+// A run that reaches a wall's foot goes on into the tile of the floor there.
+// What it looks like is written as texels, which are copied into the textures
+// of the tile's decal: no tracing shader knows of blood.
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(buffer_reference,std430,buffer_reference_align=16) buffer Cells { uint v[]; }; // two states of side^2 cells, then of what left at each column's foot
+layout(buffer_reference,std430,buffer_reference_align=16) buffer Texels { uint v[]; };
+struct Stamp { vec2 place; float radius,stretch; vec2 way; float energy,thick; vec2 centre; uint seed,pad; }; // scene/blood.h BloodStamp
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Stamps { Stamp v[]; };
+// What a wall's columns let run off at its foot, into this tile: the column and
+// the distance off the wall of a cell c here are dot(vec3(c,1),column/off.xyz).
+struct Feed { uint64_t cells; uint state,pad; vec4 column,off; }; // state: bit 0 which holds it, bit 1 whether it steps
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Feeds { Feed v[]; };
+// What became of a tile this frame, for the CPU: whether blood moved; where it
+// wants to go on and nothing is (bits 0-3, as beside; 4: at its foot); the
+// columns that reached its foot.
+struct Report { uint moved,wants,low,high; };
+layout(buffer_reference,std430,buffer_reference_align=16) buffer Reports { Report v[]; };
+struct Job {
+  uint64_t cells,beside[4],texels,stamps,feeds,reports; // beside: left, right, above, below; 0: nothing there
+  uint first,count;
+  vec4 motion; // gravity along the tile, seconds a step, share of its wetness lost a second
+  vec4 look;   // fade, millimetres a cell, whether it runs, whether it is a canvas (its edges fade)
+  vec4 thin,deep;
+  uvec4 state; // which state holds it; the same of those beside (bits 0-3), whether they step along (4-7), and whether they made way (8-11); feeds; seed
+  vec4 grain;  // where its first cell lies on its plane, in cells; the way it ran first
+  vec4 foot;   // where the wall ends: its row at the first and the last column; the columns that end (z>w: none)
+};
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Jobs { Job v[]; };
+layout(push_constant) uniform Push { uint64_t jobs; uint index,pass,step,pad; } push;
+Job job=Jobs(push.jobs).v[push.index];
+const int side=256,rim=4,inner=side-2*rim;
+
+uint mixBits(uint v) { v=v*747796405u+2891336453u; v=((v>>((v>>28u)+4u))^v)*277803737u; return (v>>22u)^v; }
+float chance(uint v) { return float(mixBits(v)>>8u)*(1./16777216.); }
+// Noise round a circle: n values, smoothly joined. turn: 0 to 1.
+float ringNoise(uint seed,uint n,float turn) {
+  float x=fract(turn)*float(n);uint i=uint(x);float f=x-float(i);f=f*f*(3-2*f);
+  return mix(chance(seed+(i%n)*7919u),chance(seed+((i+1u)%n)*7919u),f);
+}
+float planeNoise(vec2 p,uint seed) {
+  ivec2 c=ivec2(floor(p));vec2 f=p-vec2(c);f=f*f*(3-2*f);
+  #define AT(right,below) chance(uint(c.x+(right))*1664525u+mixBits(uint(c.y+(below))+seed))
+  return mix(mix(AT(0,0),AT(1,0),f.x),mix(AT(0,1),AT(1,1),f.x),f.y);
+}
+uint now() { return job.state.x^(push.step&1u); }
+uint slot(ivec2 c,uint state) { return state*uint(side*side)+uint(c.y*side+c.x); }
+// A cell of this tile, or of the one beside it.
+vec2 cell(ivec2 c) {
+  int which=c.x<rim?0:c.x>=side-rim?1:c.y<rim?2:c.y>=side-rim?3:-1;
+  bool corner=(c.x<rim||c.x>=side-rim)&&(c.y<rim||c.y>=side-rim);
+  if(which>=0&&!corner&&job.beside[which]!=0ul) {
+    ivec2 there=c+ivec2(which==0?inner:which==1?-inner:0,which==2?inner:which==3?-inner:0);
+    uint state=(job.state.y>>which)&1u;
+    if(((job.state.y>>(which+4))&1u)!=0u)state^=push.step&1u;
+    return unpackHalf2x16(Cells(job.beside[which]).v[slot(there,state)]);
+  }
+  c=clamp(c,ivec2(0),ivec2(side-1));
+  return unpackHalf2x16(Cells(job.cells).v[slot(c,now())]);
+}
+
+// Drops land. A drop is round where it struck and drawn out ahead to a narrow
+// tail where it came in flat; a hard one throws spines from its rim.
+shared uint near[256];
+shared uint nearCount;
+void stampDrops() {
+  float mm=job.look.y;
+  vec2 low=(vec2(gl_WorkGroupID.xy*8u)-float(rim))*mm,high=low+8*mm;
+  Stamps stamps=Stamps(job.stamps);
+  // The drops that reach this group's cells.
+  if(gl_LocalInvocationIndex==0u)nearCount=0u;
+  barrier();memoryBarrierShared();
+  for(uint i=gl_LocalInvocationIndex;i<job.count;i+=64u) {
+    Stamp s=stamps.v[job.first+i];
+    float reach=max(s.radius,mm*.55)*s.stretch*(1.7+1.6*s.energy)*1.3+2*mm;
+    if(all(greaterThan(s.place+reach,low))&&all(lessThan(s.place-reach,high))) {
+      uint at=atomicAdd(nearCount,1u);
+      if(at<256u)near[at]=job.first+i;
+    }
+  }
+  barrier();memoryBarrierShared();
+  uint count=min(nearCount,256u);
+  if(count==0u)return;
+  ivec2 c=ivec2(gl_GlobalInvocationID.xy);
+  uint at=slot(c,job.state.x);
+  Cells cells=Cells(job.cells);
+  vec2 state=unpackHalf2x16(cells.v[at]);
+  // Four samples a cell, each building up its own height.
+  vec4 height=vec4(state.x);
+  bool struck=false;
+  [[dont_unroll]] for(uint i=0u;i<count;++i) {
+    Stamp s=stamps.v[near[i]];
+    float r=max(s.radius,mm*.55),thick=s.thick*min(s.radius*s.radius/(r*r),1.);
+    [[dont_unroll]] for(int k=0;k<4;++k) {
+      vec2 p=(vec2(c)-float(rim)+vec2(k&1,k>>1)*.5+.25)*mm;
+      vec2 d=p-s.place;
+      float u=dot(d,s.way),v=dot(d,vec2(-s.way.y,s.way.x));
+      float s1=min(s.stretch,1.9),drawn=max(s.stretch-1.15,0.);
+      u/=u<0?r*(.5+.5*s1):r*s1*(1+.55*min(drawn,2.2));
+      float tail=clamp(u,0.,1.);
+      v*=(1+tail*tail*min(drawn,2.)*1.1)/r;
+      float q=length(vec2(u,v));
+      if(q>2.8)continue;
+      if(r>3.6) {
+        float turn=atan(v,u)*.15915494+.5;
+        uint n=uint(clamp(7+r*1.1,8.,34.));
+        float forward=clamp(cos((turn-.5)*6.2831853)*.5+.5,0.,1.);
+        float spines=pow(max(ringNoise(s.seed,n,turn)-.5,0.),1.4);
+        q/=1+(ringNoise(s.seed+101u,5u,turn)-.5)*.35+(ringNoise(s.seed+211u,n*3u,turn)-.5)*.08+
+           s.energy*(.12+.88*forward*forward)*spines*5.2;
+      }
+      float cover=clamp((1-q)*r/(mm*.35)+.5,0.,1.);
+      if(cover<=0)continue;
+      float body=sqrt(max(1-q*q,0.)),edge=(q-.9)/.09;
+      float h=cover*thick*(.35+.65*body+(r>8?.25*exp(-edge*edge):0.));
+      height[k]=max(height[k],h)+.45*min(height[k],h);
+      struck=true;
+    }
+    if(r>6) {
+      // What is thrown on scrapes the film thin in lines out from its splash.
+      vec2 p=(vec2(c)-float(rim)+.5)*mm;
+      if(distance(p,s.place)<r*s.stretch*1.4) {
+        vec2 o=p-s.centre;float far=length(o)+1,turn=atan(o.y,o.x)*.15915494+.008*sin(far/23);
+        uint seed=floatBitsToUint(s.centre.x)*31u;
+        float streaks=ringNoise(seed,31u,turn)*.3+ringNoise(seed+5u,83u,turn)*.4+ringNoise(seed+9u,190u,turn)*.3;
+        float film=.72+(mix(.5,streaks,clamp(far/70,0.,1.))-.5)*1.5+(planeNoise(p/48,s.seed)-.5)*.9;
+        height*=mix(1.,clamp(film,.3,1.3),.6/(1+float(i)*.1));
+      }
+    }
+  }
+  if(struck)cells.v[at]=packHalf2x16(vec2(min(dot(height,vec4(.25)),2.5),.998));
+}
+
+// What passes from a cell to one beside it in a step: thick, wet blood is
+// pulled along by its weight and levels out, but wets a dry surface only once
+// it stands high enough there. A wall lets it down in a few narrow channels
+// that wander, so that it runs as separate drips; on the level it spreads into
+// a pool. Blood stays where it struck but for what is too much there; a run
+// leaves only a film behind. A cell that a run wetted says so by a wetness of
+// 1 more.
+const float wettest=.998;
+bool ran(vec2 c) { return c.y>=1; }
+float wetness(vec2 c) { return ran(c)?c.y-1:c.y; }
+// It runs as well as it did until it is nearly dry.
+float runny(vec2 c) { return min(wetness(c)*3,1.); }
+// A cell's place in the surface's grain: across and along the way it runs. The
+// same over a plane's tiles.
+vec2 grain(ivec2 c) {
+  vec2 p=vec2(c)+job.grain.xy;
+  return vec2(p.x*job.grain.w-p.y*job.grain.z,dot(p,job.grain.zw));
+}
+float closed(vec2 p) { // 0: a channel, 1: between them
+  uint seed=job.state.w;
+  float x=p.x+(planeNoise(p*vec2(.02,.022),seed+31u)-.5)*40+(planeNoise(p*vec2(.05,.07),seed+32u)-.5)*12;
+  return smoothstep(.26,.51,planeNoise(vec2(x*.12,p.y*.006),seed));
+}
+bool level_=dot(job.motion.xy,job.motion.xy)<.12;
+float rests(vec2 from,ivec2 c) {
+  uint seed=job.state.w;
+  vec2 p=grain(c);
+  if(ran(from))return level_?.045:.05+.04*planeNoise(p*vec2(.2,.04),seed+3u);
+  return level_?.15+.9*planeNoise(p*vec2(.12,.05),seed+7u):.1+.95*(.35*planeNoise(p*vec2(.12,.05),seed+7u)+.65*closed(p));
+}
+float passes(vec2 from,vec2 to,ivec2 source,ivec2 target,float seconds) {
+  if(from.x<.05||wetness(from)<=0)return 0;
+  vec2 way=vec2(target-source);
+  float over=from.x-rests(from,source);
+  if(over<=0)return 0;
+  bool run=ran(from),pool=level_&&run;
+  float down=dot(way,job.motion.xy);
+  if(to.x<.04) {
+    vec2 p=grain(target);uint seed=job.state.w;
+    float need=pool?.05+.3*(.88*planeNoise(p*.07,seed)+.12*planeNoise(p*.2,seed+1u)):
+               (run?.09:.35)+closed(p)*(down>.35?1.2:1.5);
+    if(from.x<need)return 0;
+  }
+  float pull=level_?0.:max(down,0.)*1300*from.x*over;
+  float level=pool?max(from.x-to.x-.01,0.)*90:max(from.x-to.x-(run?.25:.3),0.)*8;
+  // All four ways together never more than there is (.42 + 3 x .19, 4 x .2):
+  // a cell that gave more would make blood of nothing, and it would grow.
+  return over*runny(from)*(pool?min(level*seconds,.2):min(pull*seconds+min(level*seconds,.19),down>.35?.42:.19));
+}
+// Whether the surface has ended above this cell.
+bool past(ivec2 c) {
+  float x=float(c.x);
+  return x>=job.foot.z&&x<=job.foot.w&&float(c.y)+.5>mix(job.foot.x,job.foot.y,(x-float(rim))/float(inner-1));
+}
+uint gutter(int column,uint state) { return uint(2*side*side)+state*uint(side)+uint(column); }
+void flow() {
+  ivec2 c=ivec2(gl_GlobalInvocationID.xy);
+  uint out_=slot(c,now()^1u);
+  Cells cells=Cells(job.cells);
+  vec2 here=cell(c);
+  float seconds=job.motion.z,wet=wetness(here);
+  bool running=ran(here);
+  if(job.look.z>0&&all(greaterThanEqual(c,ivec2(rim)))&&all(lessThan(c,ivec2(side-rim)))) {
+    Reports reports=Reports(job.reports);
+    float change=0,water=wet*here.x,mass=here.x;
+    if(past(c)) {
+      cells.v[out_]=0u;
+      return;
+    }
+    bool last=past(c+ivec2(0,1));
+    // On the level it passes to cells up to four away, by turns (push.pad: a
+    // count that all tiles share): only to the next, a pool would hardly grow.
+    int stride=level_?ivec4(4,1,3,2)[push.pad&3u]:1;
+    [[dont_unroll]] for(int i=0;i<4;++i) {
+      ivec2 way=ivec2(i==0?-1:i==1?1:0,i==2?-1:i==3?1:0)*stride,next=c+way;
+      if(i==3&&last) {
+        // Off the wall, onto the floor.
+        float over=here.x-rests(here,c),leaves=over>0?over*runny(here)*min(max(job.motion.y,0.)*1300*here.x*over*seconds,.42):0;
+        cells.v[gutter(c.x,now()^1u)]=packHalf2x16(vec2(leaves,wet));
+        change-=leaves;
+        if(leaves>1e-4) {
+          atomicOr(reports.v[push.index].wants,16u);
+          atomicMin(reports.v[push.index].low,uint(c.x));atomicMax(reports.v[push.index].high,uint(c.x));
+        }
+        continue;
+      }
+      bool edge=i==0?next.x<rim:i==1?next.x>=side-rim:i==2?next.y<rim:next.y>=side-rim;
+      if(edge&&job.beside[i]==0ul) {
+        // Nothing there yet: it waits, and asks for a tile.
+        if(here.x>.07&&job.look.w==0&&passes(here,vec2(0),c,next,seconds)>1e-4)atomicOr(reports.v[push.index].wants,1u<<i);
+        continue;
+      }
+      vec2 there=cell(next);
+      if(max(here.x,there.x)<.07)continue;
+      float leaves=passes(here,there,c,next,seconds),comes=passes(there,here,next,c,seconds);
+      change+=comes-leaves;
+      water+=comes*wetness(there);mass+=comes;
+    }
+    // What runs down the walls that stand here.
+    [[dont_unroll]] for(uint i=0u;i<job.state.z;++i) {
+      Feed f=Feeds(job.feeds).v[i];
+      float off=dot(vec3(c,1),f.off.xyz);
+      if((f.state&2u)==0u||off<0||off>=3)continue;
+      int column=int(floor(dot(vec3(c,1),f.column.xyz)+.5));
+      if(column<rim||column>=side-rim)continue;
+      vec2 comes=unpackHalf2x16(Cells(f.cells).v[gutter(column,(f.state&1u)^(push.step&1u))]);
+      if(comes.x<=0)continue;
+      comes.x*=40; // (a run is thin: as it is, it would hardly show)
+      change+=comes.x;water+=comes.x*comes.y;mass+=comes.x;running=true;
+    }
+    if(change!=0) {
+      running=running||here.x<.04;
+      if(abs(change)>3e-4*seconds*60)atomicOr(reports.v[push.index].moved,1u);
+      here.x=clamp(here.x+change,0.,3.);
+      if(mass>1e-4)wet=max(wet,water/mass);
+    }
+  }
+  // Thin blood dries first.
+  wet=clamp(wet-seconds*job.motion.w/(.45+here.x),0.,wettest);
+  here.y=wet+(running?1:0);
+  cells.v[out_]=packHalf2x16(here);
+}
+
+uint pack8(vec4 v) { return packUnorm4x8(clamp(v,0.,1.)); }
+vec3 encoded(vec3 c) { return pow(max(c,vec3(0)),vec3(1/2.2)); }
+// The texels: colour and cover, two a cell, in six levels; then normal and
+// roughness, one a cell, in as many.
+const uint colourCount=349440u;
+uint levelStart(uint kind,uint level) {
+  uint n=kind==0u?512u:256u,at=kind==0u?0u:colourCount;
+  for(uint i=0u;i<level;++i)at+=(n>>i)*(n>>i);
+  return at;
+}
+// Blood has no cells to be seen: what is painted is a smooth surface through
+// them (cubic B-splines), its outline cut at a height of that surface, a texel
+// wide, and led off the cells' rows a little.
+shared vec2 around[196];
+void spline(float t,out vec4 w,out vec4 d) {
+  float s=1-t;
+  w=vec4(s*s*s,4-6*t*t+3*t*t*t,1+3*t+3*t*t-3*t*t*t,t*t*t)/6;
+  d=vec4(-s*s,3*t*t-4*t,1+2*t-3*t*t,t*t)*.5;
+}
+void look(uint kind) {
+  int cells=kind==0u?4:8,wide=cells+6;
+  ivec2 first=ivec2(gl_WorkGroupID.xy)*cells-3;
+  [[dont_unroll]] for(int i=int(gl_LocalInvocationIndex);i<wide*wide;i+=64)around[i]=cell(first+ivec2(i%wide,i/wide));
+  barrier();memoryBarrierShared();
+  if(gl_LocalInvocationIndex==0u)nearCount=0u;
+  barrier();memoryBarrierShared();
+  [[dont_unroll]] for(int i=int(gl_LocalInvocationIndex);i<wide*wide;i+=64)if(around[i].x>0)atomicOr(nearCount,1u);
+  barrier();memoryBarrierShared();
+  if(nearCount==0u) { // no blood here
+    uint n=kind==0u?512u:256u;
+    Texels(job.texels).v[levelStart(kind,0u)+gl_GlobalInvocationID.y*n+gl_GlobalInvocationID.x]=
+      kind==0u?pack8(vec4(encoded(job.thin.rgb),0)):pack8(vec4(.5,.5,1,1));
+    return;
+  }
+  vec2 p=(vec2(gl_GlobalInvocationID.xy)+.5)*(kind==0u?.5:1.);
+  vec2 q=(p+job.grain.xy)*.22;
+  p+=(vec2(planeNoise(q,job.state.w+21u),planeNoise(q,job.state.w+22u))-.5)*2-.5;
+  ivec2 c=ivec2(floor(p));
+  vec4 wx,wy,dx,dy;
+  spline(p.x-float(c.x),wx,dx);spline(p.y-float(c.y),wy,dy);
+  c-=1+first;
+  float k=0,wet=0,weights=0;vec2 slope=vec2(0);
+  [[dont_unroll]] for(int i=0;i<16;++i) {
+    ivec2 o=ivec2(i&3,i>>2);
+    vec2 a=around[(c.y+o.y)*wide+c.x+o.x];
+    float w=wx[o.x]*wy[o.y];
+    k+=a.x*w;slope+=a.x*vec2(dx[o.x]*wy[o.y],wx[o.x]*dy[o.y]);
+    w*=a.x+1e-4;wet+=wetness(a)*w;weights+=w;
+  }
+  wet=clamp(wet/weights*1.6,0.,1.);
+  Texels texels=Texels(job.texels);
+  uint n=kind==0u?512u:256u,at=levelStart(kind,0u)+gl_GlobalInvocationID.y*n+gl_GlobalInvocationID.x;
+  if(kind==0u) {
+    vec3 colour=mix(job.deep.rgb,job.thin.rgb,exp(-k*2.3))*mix(.82,1.,wet);
+    float outline=clamp((k-.012)/max(length(slope)*.5,1e-3)+.5,0.,1.);
+    float cover=outline*(1-exp(-k*22))*job.look.x;
+    if(job.look.w>0) {
+      vec2 o=min(vec2(gl_GlobalInvocationID.xy),511-vec2(gl_GlobalInvocationID.xy))*.5-float(rim);
+      cover*=smoothstep(0.,12.,min(o.x,o.y));
+    }
+    // Where the tile beside it made way, it thins out.
+    uint torn=job.state.y>>8;
+    if(torn!=0u) {
+      vec2 at_=vec2(gl_GlobalInvocationID.xy)*.5-float(rim);
+      vec4 off=vec4(at_.x,float(inner)-at_.x,at_.y,float(inner)-at_.y);
+      [[dont_unroll]] for(int i=0;i<4;++i)if(((torn>>i)&1u)!=0u)cover*=smoothstep(4.,90.,off[i]);
+    }
+    texels.v[at]=pack8(vec4(encoded(colour),cover));
+  } else {
+    // Thick, wet blood shines; a film of it and dry blood do not (1: matte,
+    // as the tracer takes paint that is no smoother). Cloth and skin soak it up.
+    float stands=smoothstep(.2,.75,k),rough=mix(1.,mix(1.,job.look.w>0?.5:.22,stands),wet);
+    vec3 normal=normalize(vec3(-slope*5/job.look.y*mix(.6,1.,wet),1));
+    texels.v[at]=pack8(vec4(normal*.5+.5,rough));
+  }
+}
+void shrink(uint kind) {
+  uint level=push.step,n=(kind==0u?512u:256u)>>level;
+  uvec2 c=gl_GlobalInvocationID.xy;
+  if(any(greaterThanEqual(c,uvec2(n))))return;
+  Texels texels=Texels(job.texels);
+  uint from=levelStart(kind,level-1u),to=levelStart(kind,level)+c.y*n+c.x;
+  vec4 sum=vec4(0);vec3 plain=vec3(0);
+  for(uint i=0u;i<4u;++i) {
+    vec4 a=unpackUnorm4x8(texels.v[from+(c.y*2u+(i>>1))*n*2u+c.x*2u+(i&1u)]);
+    plain+=a.rgb;sum+=kind==0u?vec4(a.rgb*a.a,a.a):a;
+  }
+  texels.v[to]=pack8(kind==0u?vec4(sum.a>1e-3?sum.rgb/sum.a:plain*.25,sum.a*.25):sum*.25);
+}
+void main() {
+  if(push.pass==0u)stampDrops();
+  else if(push.pass==1u)flow();
+  else if(push.pass==2u)look(push.pad);
+  else shrink(push.pad);
+}

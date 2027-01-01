@@ -21,6 +21,36 @@ All of it runs off the Present thread (`usd/mods.cpp` `parse`):
 The Present thread then creates materials and meshes for at most a few milliseconds a frame
 (`Submission::publish`), and the whole set takes effect at once.
 
+## Fire, smoke and steam
+
+A mod places emitters of the runtime's fluid effects ([physics effects](physics.md)): an `Xform`
+under a mesh or light replacement that authors `openremix:flow:kind`. Each instance of the asset that
+is drawn has its own, and they move with it. RTX Remix ignores them.
+
+```usda
+over "mesh_0123456789ABCDEF" {
+    def Xform "Fire" {
+        token openremix:flow:kind = "fire"
+        float openremix:flow:radius = 12
+        double3 xformOp:translate = (0, 0, 20)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+```
+
+| Attribute | Type | Default | |
+|---|---|---|---|
+| `openremix:flow:kind` | token | | `fire`, `smoke` or `steam`; makes the prim an emitter. |
+| `openremix:flow:radius` | float | 10 | The burning spot's, or the opening's the smoke leaves by; stage units, scaled with the prim. |
+| `openremix:flow:strength` | float | 1 | 0 to 4: how fiercely it burns, how thick the smoke is. |
+| `openremix:flow:shade` | float | smoke 0.3, steam 1 | 0 (black) to 1 (white). |
+| `openremix:flow:velocity` | float3 | 0 | How fast it leaves, stage units a second along the prim's axes (a jet). |
+| `openremix:flow:distance` | float | 40 | Metres from the camera within which it works. |
+| `openremix:flow:enabled` | bool | true | |
+
+The 12 emitters nearest the camera work at once. Scenes loaded through `remix_usd_ext.h` have them too.
+The developer panel's Mods tab turns a mod's off.
+
 ## Height maps
 
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and

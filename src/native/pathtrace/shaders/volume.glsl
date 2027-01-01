@@ -220,7 +220,7 @@ float rasterShadowLayer(accelerationStructureEXT scene,vec3 origin,vec3 directio
     if(enableDecals&&decalSurface(s))continue;
     if((s.state.w&4)==0&&rayQueryGetIntersectionFrontFaceEXT(query,false)==fromOutside)continue;
     if((s.state.w&2)!=0)continue;
-    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
+    if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false))continue;
     rayQueryConfirmIntersectionEXT(query);
   }
   return rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT?rayQueryGetIntersectionTEXT(query,true):maximum;
@@ -436,10 +436,14 @@ void volumeUpdate(uint index) {
   // A cell that was outside last frame's window holds another place's light:
   // it starts from the next level's value there, or empty.
   ivec3 previous=volumeOrigin(frame.volumePrevious.xyz,level);
-  bool entered=frame.volumeFrame.w!=0u||any(lessThan(cell,previous))||any(greaterThanEqual(cell,previous+int(n)));
+  bool entered=frame.volumeFrame.w==1u||any(lessThan(cell,previous))||any(greaterThanEqual(cell,previous+int(n)));
+  // Cells lit for sprites and smoke (volumeConfig.x bit 1) never start from the
+  // open sky's light beyond the grids: indoors that made squares of smoke glow
+  // in the dark. Those for the smoke alone (bit 3) stay empty until it comes.
+  bool overlays=(frame.volumeConfig.x&2u)!=0u,forSmoke=(frame.volumeConfig.x&8u)!=0u;
   if(entered) {
     stored=storedSky=vec4(0);
-    if(frame.volumeFrame.w==0u) {
+    if(frame.volumeFrame.w!=1u&&!forSmoke&&!(overlays&&level+1==levels)) {
       vec3 centre=(vec3(cell)+.5)*size;
       ivec3 outerOrigin=volumeOrigin(frame.volumeEye.xyz,level+1);
       vec4 outer=level+1<levels?volumeFetch(level+1,centre,outerOrigin):vec4(volumeFar().rgb,volumeFar().w>0?1.:0.);
@@ -450,13 +454,51 @@ void volumeUpdate(uint index) {
     }
   }
   bool due=(hash(index)+frame.volumeFrame.x)%max(frame.volumeConfig.w,1u)==0u;
+  // The sun or the sky is another: what the cells hold counts for one sample.
+  if(frame.volumeFrame.w==2u){stored.w=min(stored.w,1);storedSky.w=min(storedSky.w,1);}
+  // Whether the smoke is about here: in the cell, or in one beside it, which
+  // its samples interpolate.
+  bool within=false;
+  if(overlays&&(due||stored.w<=1)) {
+    vec3 low=(vec3(cell)-1)*size,high=(vec3(cell)+2)*size;
+    for(uint b=0u;b<min(frame.flowConfig.x,8u)&&!within;++b)
+      within=all(lessThan(low,frame.flowBoxes[b*5u+1u].xyz))&&all(greaterThan(high,frame.flowBoxes[b*5u].xyz));
+  }
+  // (New smoke does not wait its turn.)
+  due=due||(within&&stored.w<=1);
   if(!due) {
-    if(entered){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
+    if(entered||frame.volumeFrame.w==2u){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
+    return;
+  }
+  if(forSmoke&&!within) {
+    // (Nor do they keep their light once it has gone: the next smoke here, and
+    // what its walls reflect, had that of another hour.)
+    cells.data[index]=cells.data[skyFirst+index]=vec4(0);
     return;
   }
   uint state=hash(index^hash(frame.volumeFrame.x^0x766f6c75u));
-  vec3 p=(vec3(cell)+vec3(lightRandom(state),lightRandom(state),lightRandom(state)))*size;
-  vec3 light=vec3(0),sky=vec3(0);
+  // (A new one of the smoke's shows at once: it starts with several samples.)
+  uint takes=within&&stored.w<=1?8u:1u;
+  vec3 p=vec3(0),light=vec3(0),sky=vec3(0);
+  uint taken=0u;
+  for(uint take=0u;take<takes;++take) {
+  // Smoke's light is taken where it is, and a sprite's on the side of its
+  // cell's middle: a cell that a wall runs through would else bring in the
+  // light behind that wall, and its neighbours take it on.
+  bool there=false;
+  for(uint i=0u;i<(within?6u:0u)&&!there;++i) {
+    p=(vec3(cell)+vec3(lightRandom(state),lightRandom(state),lightRandom(state)))*size;
+    there=flowAt(p);
+  }
+  if(!there&&!forSmoke) {
+    p=(vec3(cell)+vec3(lightRandom(state),lightRandom(state),lightRandom(state)))*size;
+    vec3 middle=(vec3(cell)+.5)*size;
+    // (From the middle: the world's walls stop a ray from inside only. A cell
+    // whose middle is outside may take light from in here, which harms nothing.)
+    there=!overlays||dot(localVisibility(middle,p),vec3(1))>1.5;
+  }
+  if(!there)continue;
+  ++taken;
   // The sun: lightRadiance is its irradiance over pi (see direct()).
   if(any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
     vec3 centre=-frame.lightDirection.xyz,direction=centre;
@@ -492,15 +534,43 @@ void volumeUpdate(uint index) {
     coneSpread=-1;
     if(hit.t<1e30&&!hit.blended) {
       vec3 normal=dot(hit.ng,direction)>0?-hit.ng:hit.ng;
-      light+=clamp(hit.color.rgb,0,1)*volumeLookup(hit.p+normal*(.5*size));
+      vec4 held=vec4(0);
+      if(overlays) {
+        // What the cells there hold, of this size or the next.
+        vec3 before=hit.p+normal*(.5*size);
+        for(uint l=level;l<min(level+2u,levels)&&held.w<=0;++l)held=volumeFetch(l,before,volumeOrigin(frame.volumeEye.xyz,l));
+      }
+      if(held.w>0)
+        light+=clamp(hit.color.rgb,0,1)*held.rgb/held.w;
+      else if(overlays) {
+        // (A sprite's cells: dark till those are lit, in some frames.)
+        if(within) {
+        // These cells may hold nothing at the wall, and past them the open
+        // sky's light, which every wall of a dark room then gave back. The sun
+        // and the lamps at the wall itself, by a ray each, and the sky as here.
+        vec3 at=hit.p+normal*(.02*size),toSun=-frame.lightDirection.xyz;
+        float cosine=dot(normal,toSun);
+        vec3 onWall=storedSky.rgb+2*volumeLocal(at,size,state);
+        if(cosine>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0))))
+          onWall+=frame.lightRadiance.rgb*frame.lightRadiance.w*frame.volumeLightScales.x*cosine*cloudShadow(at)*shadow(at,toSun);
+        light+=clamp(hit.color.rgb,0,1)*onWall;
+        }
+      } else
+        light+=clamp(hit.color.rgb,0,1)*volumeLookup(hit.p+normal*(.5*size));
     }
   }
+  }
+  if(taken==0u) {
+    if(entered){cells.data[index]=stored;cells.data[skyFirst+index]=storedSky;}
+    return;
+  }
+  light/=float(taken);sky/=float(taken);
   if(any(isnan(light))||any(isinf(light)))light=vec3(0);
   if(any(isnan(sky))||any(isinf(sky)))sky=vec3(0);
   float history=float(max(frame.volumeFrame.y,1u));
-  float count=min(stored.w+1,history),skyCount=min(storedSky.w+1,history*16);
-  vec3 direct=mix(max(stored.rgb-storedSky.rgb,vec3(0)),light,1/count);
-  storedSky=vec4(mix(storedSky.rgb,sky,1/skyCount),skyCount);
+  float count=min(stored.w+float(taken),history),skyCount=min(storedSky.w+float(taken),history*16);
+  vec3 direct=mix(max(stored.rgb-storedSky.rgb,vec3(0)),light,min(float(taken)/count,1));
+  storedSky=vec4(mix(storedSky.rgb,sky,min(float(taken)/skyCount,1)),skyCount);
   // Even so a cell the sky seldom reaches glowed for seconds after a sample
   // that found it, alone among dark ones. Neighbouring cells see nearly the
   // same sky: each update the cell's share is averaged with that of one
@@ -511,9 +581,13 @@ void volumeUpdate(uint index) {
     ivec3 step=ivec3(0);step[side>>1]=(side&1u)!=0u?1:-1;
     ivec3 neighbour=cell+step;
     if(all(greaterThanEqual(neighbour,origin))&&all(lessThan(neighbour,origin+int(n)))) {
-      vec4 other=cells.data[skyFirst+volumeIndex(level,neighbour)];
-      if(other.w>0&&dot(localVisibility(p,(vec3(neighbour)+.5)*size),vec3(1))>1.5)
+      uint beside=volumeIndex(level,neighbour);
+      vec4 other=cells.data[skyFirst+beside];
+      if(other.w>0&&dot(localVisibility(p,(vec3(neighbour)+.5)*size),vec3(1))>1.5) {
         storedSky.rgb=mix(storedSky.rgb,other.rgb,.5);
+        // Smoke shows its cells' differences as squares: it shares the rest too.
+        if(within)direct=mix(direct,max(cells.data[beside].rgb-other.rgb,vec3(0)),.35);
+      }
     }
   }
   cells.data[skyFirst+index]=storedSky;

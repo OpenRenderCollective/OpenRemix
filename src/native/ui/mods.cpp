@@ -201,6 +201,8 @@ namespace remix::ui {
         changed |= part("Meshes", &parts.meshes, mod.meshes,
                         "Replacement geometry. Off: the game's mesh draws instead (attached lights can stay).");
         changed |= part("Attached lights", &parts.lights, mod.lights, "Lights authored under mesh replacements");
+        changed |= part("Fire, smoke and steam", &parts.effects, mod.emitters,
+                        "Emitters authored under replacements (openremix:flow)");
         changed |= part("Light overrides", &parts.lightOverrides, mod.lightOverrides,
                         "Replacements and removals of the game's own lights");
         changed |= part("Materials", &parts.materials, mod.materials, "Material (texture) replacements");

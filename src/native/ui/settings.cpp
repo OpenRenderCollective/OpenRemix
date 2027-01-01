@@ -24,6 +24,16 @@
 #include <utility>
 
 namespace remix {
+  namespace {
+    // Under Lighting > Local lights, and at hand in the plugin's (the game's) tab.
+    void drawPlayerShadowsOption(config::Settings &settings) {
+      ui::Checkbox("Player model shadows", &settings.trace.playerModelShadows);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The player's own body, which the camera does not see, casts shadows\n"
+                          "(in games that submit it).");
+    }
+  } // namespace
+
   // The panel's settings tabs (ui::drawPanel's DrawSettingsTab), in both builds.
   void RemixNativeRuntime::drawSettingsTab(int tab, config::Settings &settings) {
     switch (ui::Tab(tab)) {
@@ -59,6 +69,8 @@ namespace remix {
       if (m_hostPasses.asked())
         if (ui::Panel panel{"Shaders", ImGuiTreeNodeFlags_DefaultOpen})
           drawHostPassesOption(settings);
+      if (ui::Panel panel{"Player", ImGuiTreeNodeFlags_DefaultOpen})
+        drawPlayerShadowsOption(settings);
       break;
     default:
       break;
@@ -924,10 +936,7 @@ namespace remix {
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Sphere lights fall off as a game's point lights do, 1 / (d^2 + r^2): the same far\n"
                           "away, but no flat, hard-edged disc where a light's sphere sinks into a wall.");
-      ui::Checkbox("Player model shadows", &options.playerModelShadows);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("The player's own body, which the camera does not see, casts shadows\n"
-                          "(in games that submit it).");
+      drawPlayerShadowsOption(settings);
       if (options.localRange > 0 && options.localRange < .01f)
         options.localRange = .01f;
       ImGui::BeginDisabled(rrActive);

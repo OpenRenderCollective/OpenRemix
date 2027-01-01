@@ -34,6 +34,7 @@ namespace remix::usd {
     bool enabled = true;
     bool meshes = true;         // replacement geometry
     bool lights = true;         // lights authored under mesh replacements
+    bool effects = true;        // fire, smoke and steam (openremix:flow)
     bool lightOverrides = true; // game light replacements
     bool materials = true;
     bool keepOriginal = false; // draw the game's mesh beside its replacement
@@ -42,6 +43,7 @@ namespace remix::usd {
   struct ModInfo {
     std::string name; // mod directory relative to the mods directory
     size_t meshes = 0, lights = 0, lightOverrides = 0, materials = 0;
+    size_t emitters = 0;        // of fire, smoke and steam
     size_t missingTextures = 0; // left out of their materials (not found or not decodable)
     std::string path;           // its mod.usda (.usdc, .usd)
     // What the intensity of the lights the mod authors is multiplied by: its

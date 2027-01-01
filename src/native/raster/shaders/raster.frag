@@ -27,7 +27,35 @@ layout(set=2,binding=0) uniform SpriteLighting {
   vec4 eye;
   uvec4 config; // w: display bits (1: HDR10)
   vec4 display; // exposure, peak nits, paper white nits
+  uvec4 smoke;  // the camera fog pass's grid (0: no smoke), its first sample
+  vec4 smokeScale; // its samples a target pixel
 } lighting;
+// pathtrace.comp CameraFogTransport; its last word is packSmoke's.
+layout(std430,set=2,binding=2) readonly buffer SmokeSamples { uvec4 data[]; } smokeSamples;
+// What the traced fire and smoke in front of this fragment leave of it. The
+// frame is finished when overlays are drawn: they would stand in front of any
+// smoke. Smoke lies about its mean depth, two deviations to either side; the
+// samples (as many as the frame was traced with, noisy) weighted by a
+// quadratic B-spline.
+float smokeKept() {
+  if (lighting.smoke.x == 0u) return 1.0;
+  float depth = 1.0 / gl_FragCoord.w;
+  vec2 q = gl_FragCoord.xy * lighting.smokeScale.xy;
+  ivec2 base = ivec2(floor(q));
+  vec2 f = q - vec2(base);
+  vec2 weights[3] = {0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f};
+  float hidden = 0.0;
+  for (int i = 0; i < 9; ++i) {
+    ivec2 at = clamp(base + ivec2(i % 3, i / 3) - 1, ivec2(0), ivec2(lighting.smoke.xy) - 1);
+    uint s = smokeSamples.data[lighting.smoke.z + uint(at.y) * lighting.smoke.x + uint(at.x)].w;
+    if (s == 0u) continue;
+    vec2 where = exp2(vec2((s >> 8) & 4095u, s >> 20) * (32.0 / 4095.0) - 8.0);
+    float spread = max(2.0 * where.y, 0.01 * where.x);
+    hidden += weights[i % 3].x * weights[i / 3].y * float(s & 255u) / 255.0 *
+              smoothstep(where.x - spread, where.x + spread, depth);
+  }
+  return clamp(1.0 - hidden, 0.0, 1.0);
+}
 #include "../../pathtrace/shaders/display.glsl"
 #endif
 #ifdef INFECTED
@@ -175,6 +203,14 @@ void main() {
   // LINEAR_ADD: into a float target of linear light (raster/linear_add.cpp),
   // each layer limited as the UNORM target limits it.
   if ((draw.state.w & 0x8000u) != 0) result = clamp(result, 0.0, 1.0);
+  // Behind smoke (RasterRenderer::smokeMode): of what is blended, as blended.
+  uint behind = (draw.state.w >> 16) & 3u;
+  if (behind != 0u) {
+    float kept = smokeKept();
+    if (behind == 1u) result.a *= kept;
+    else if (behind == 2u) result *= kept;
+    else result.rgb = mix(vec3(1.0 / max(draw.factor.w, 1.0)), result.rgb, kept); // (dst x src x k)
+  }
 #endif
 #endif
 }
