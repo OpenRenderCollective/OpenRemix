@@ -335,8 +335,9 @@ namespace remix {
     // per orcaTile x orcaTile pixels); other pixels read their first bounce
     // from it. No history: indirect light follows lighting changes at once.
     // Sparse rendering (after dxvk-remix's rtx.sparseRendering): each frame
-    // lights only a blue-noise selection of the pixels, at 1 / rate times
-    // their radiance, and DLSS Ray Reconstruction rebuilds the rest; guides,
+    // traces the bounce light of a blue-noise selection of the pixels only, at
+    // 1 / rate times its radiance, and DLSS Ray Reconstruction rebuilds the
+    // rest; without the wavefront kernels all their lighting. Guides,
     // emission, sky and transparent layers stay dense. Needs DLSS Ray
     // Reconstruction; off with ReSTIR, a separate local-lighting pass,
     // accumulation and debug views.

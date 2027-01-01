@@ -282,7 +282,7 @@ namespace remix {
         if (rrActive) {
           ui::Checkbox("Sparse rendering", &options.sparseRendering);
           if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Lights only a blue-noise selection of the pixels each frame and lets %s\n"
+            ImGui::SetTooltip("Traces bounce light for only a part of the pixels each frame and lets %s\n"
                               "rebuild the rest. Faster at high render resolutions; turns itself off where the\n"
                               "render resolution is too low for it to pay.",
                               choices.denoiser);

@@ -1,6 +1,8 @@
+#include "pathtrace/shaders/blue_noise_data.h"
 #include "pathtrace/sparse_policy.h"
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 namespace {
   void require(bool value, const char *message) {
@@ -10,6 +12,42 @@ namespace {
     }
   }
   bool near(float a, float b) { return std::abs(a - b) < 5e-3f; }
+
+  // pathtrace.comp sparseSelected with the blue-noise tables: whether `levels`
+  // of 256 light the pixel in this frame.
+  bool selected(uint32_t x, uint32_t y, uint32_t frame, uint32_t levels) {
+    const uint32_t *noise = remix::trace::blueNoiseSamples + 16392;
+    const uint32_t cycle = frame >> 5;
+    x += 53 + ((cycle * 3242174889u) >> 25);
+    y += 91 + ((cycle * 2447445414u) >> 25);
+    const uint32_t tile = noise[(x & 127) + 128 * (y & 127)];
+    return ((noise[16384 + ((frame & 31) ^ ((tile >> 16) & 31))] & 255) ^ (tile & 255)) < levels;
+  }
+  // The lit pixels count 256 / levels times their radiance, so the image keeps
+  // its brightness only if levels / 256 of them are lit: over a cycle in the
+  // whole tile, and at each pixel in the long run.
+  void requireUnbiased(uint32_t levels) {
+    constexpr uint32_t cycles = 64, tile = 128 * 128;
+    const double share = levels / 256.;
+    std::vector<uint32_t> lit(tile);
+    for (uint32_t cycle = 0; cycle < cycles; ++cycle) {
+      uint32_t total = 0;
+      for (uint32_t frame = cycle * 32; frame < (cycle + 1) * 32; ++frame)
+        for (uint32_t i = 0; i < tile; ++i)
+          if (selected(i & 127, i >> 7, frame, levels)) {
+            ++lit[i];
+            ++total;
+          }
+      require(std::abs(total / (32. * tile) / share - 1) < 1e-3, "The lit share is the one the radiance is scaled by");
+    }
+    double squares = 0;
+    for (const uint32_t count : lit) {
+      const double error = count / (32. * cycles) / share - 1;
+      squares += error * error;
+    }
+    // (With a pattern that stays in place: 1.8% at 145 levels, 6.8% at 39.)
+    require(std::sqrt(squares / tile) < .01, "No pixel stays lit more or less often than the rate");
+  }
 } // namespace
 
 int main() {
@@ -58,5 +96,7 @@ int main() {
           "Fixed rate");
   // The shader's threshold: levels of 256, never none.
   require(sparseLevels(.25f) == 64 && sparseLevels(1) == 256 && sparseLevels(0) == 1, "Threshold levels");
+  for (const uint32_t levels : {16u, 39u, 91u, 145u, 192u})
+    requireUnbiased(levels);
   return 0;
 }

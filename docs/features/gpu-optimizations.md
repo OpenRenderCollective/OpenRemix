@@ -220,7 +220,8 @@ G-buffer surfaces takes 123 registers where the start kernel took 236 to
 The consumer holds neither the surface fallbacks (`cameraHit`, the material
 record) nor the light sampler: 168 registers where the opaque pass takes the
 255 maximum (8 to 12 warps an SM on NVIDIA). Same image within noise. Until
-both launches have compiled, and with sparse rendering, the single launch
+both launches have compiled, and with sparse rendering without the wavefront
+kernels, the single launch
 runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
 noise.

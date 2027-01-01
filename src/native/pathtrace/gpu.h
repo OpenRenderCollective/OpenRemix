@@ -59,6 +59,9 @@ namespace remix::trace::detail {
     // The composition stages multiply the opaque surfaces by the host's paint (PathTracer::SurfacePaint,
     // pathtrace.comp surfacePaint).
     featureSurfacePaint = 32768,
+    // The indirect pass over a list of pixels: the fast path's fallback, or the wavefront start and finish kernels over
+    // sparse rendering's selection (pathtrace.comp indirectListLaunch).
+    featureIndirectList = 65536,
   };
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.
@@ -529,6 +532,7 @@ namespace remix {
       VkPipeline wavefront[wavefrontKernels] = {};
       std::unique_ptr<Buffer> paths;
       bool wavefrontActive = false, wavefrontFailed = false;
+      bool wavefrontRan = false; // the last frame ran the kernels (all had compiled)
       // Lean bounce-1 SHARC fast-path kernel + compacted fallback pixel list
       // (16-byte VkDispatchIndirectCommand+count header + 4 bytes/pixel).
       VkPipeline fastPipeline = VK_NULL_HANDLE;
@@ -538,9 +542,13 @@ namespace remix {
     void configureIndirect(Frame &frame, const TraceOptions &options, bool querySharc);
     void configureWavefront(Frame &frame, const TraceOptions &options);
     void configureIndirectFast(Frame &frame, const TraceOptions &options, bool querySharc);
-    // Whether the separate indirect pass is built for these options.
+    // Whether the separate indirect pass is built for these options. With
+    // sparse rendering only as wavefront kernels, which start paths at the
+    // selected pixels alone; else the selected pixels trace theirs inline.
     bool indirectPlanned(const TraceOptions &options) const {
-      return indirectPass.mode != 0 && !indirectPass.failed && options.bounces != 0 && !options.sparseRendering;
+      const bool wavefront = options.wavefrontIndirect && options.samples == 1 && !indirectPass.wavefrontFailed;
+      return indirectPass.mode != 0 && !indirectPass.failed && options.bounces != 0 &&
+             (!options.sparseRendering || wavefront);
     }
     void configureProfile(const TraceOptions &options);
     void destroyIndirect();
@@ -1005,7 +1013,7 @@ namespace remix {
       VkPipeline compact = VK_NULL_HANDLE, arguments = VK_NULL_HANDLE;
       std::unique_ptr<Buffer> list, count;
       bool active = false, pipelineFailed = false;
-      // Launched sparse this frame (both opaque variants had compiled).
+      // Launched sparse this frame (its shaders had compiled).
       bool launched = false;
       float rate = 1;         // selected share of the pixels this frame
       float launchedRate = 1; // the share last launched with (1: dense)

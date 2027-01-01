@@ -138,8 +138,10 @@ layout(constant_id=19) const bool displacementCapable=true;
 // its image is the texture table's last (Gpu::record).
 #define surfacePaint ((features.bits&32768u)!=0u)
 // Compacted fallback launch of INDIRECT_PASS (over the pixels INDIRECT_FAST_PASS
-// could not finish on bounce 0 via SHARC); bit 17 tells INDIRECT_FAST_PASS that
-// the scene has no blended geometry (sky misses need no shadow query).
+// could not finish on bounce 0 via SHARC); the wavefront start and finish
+// kernels: over sparse rendering's selected pixels (sparseListed). Bit 17 tells
+// INDIRECT_FAST_PASS that the scene has no blended geometry (sky misses need no
+// shadow query).
 #define indirectListLaunch ((features.bits&65536u)!=0u)
 #define indirectNoBlended ((features.bits&131072u)!=0u)
 // rtx.native.pathtrace.shadowEarlyOut: boolean visibility layers stop at the
@@ -164,11 +166,12 @@ layout(constant_id=4) const bool enableSplitLighting=true;
 #else
 layout(constant_id=4) const bool enableSplitLighting=false;
 #endif
-// Sparse rendering (rtx.native.pathtrace.sparseRendering): how the opaque
-// lighting pass is launched. 0: over the screen, every pixel lit. 1: over
-// the list of this frame's selected pixels, lit and scaled by the inverse
-// sampling rate. 2: over the screen, for the pixels that were not selected:
-// guides, emission and sky only.
+// Sparse rendering (rtx.native.pathtrace.sparseRendering) without the
+// wavefront kernels (with them the paths alone are sparse, and this pass is
+// as ever): how the opaque lighting pass is launched. 0: over the screen,
+// every pixel lit. 1: over the list of this frame's selected pixels, lit and
+// scaled by the inverse sampling rate. 2: over the screen, for the pixels
+// that were not selected: guides, emission and sky only.
 layout(constant_id=13) const uint sparseLaunch=0u;
 // Split primary (rtx.native.pathtrace.splitPrimary): the opaque lighting
 // pass as two launches over the screen, keeping the primary surface's
@@ -2026,13 +2029,28 @@ layout(buffer_reference,std430,buffer_reference_align=4) buffer SparseList { uin
 layout(buffer_reference,std430,buffer_reference_align=4) buffer SparseCount { uint data[]; };
 // Whether this frame lights the pixel: frame.sparseConfig.y of 256 threshold
 // levels pass. The blue-noise sequence spreads the selected pixels evenly
-// over the screen and, per pixel, over 32 frames. The offset keeps the
-// selection independent of the light samples drawn from the same tables.
+// over the screen and, per pixel, over 32 frames. In 32 frames a pixel is lit
+// a whole number of times, so a little more or less often than the rate it is
+// scaled by; the pattern moves every 32 frames (the R2 sequence, in 1/128) or
+// that error would stay at the same pixels. The offset keeps the selection
+// apart from the light samples drawn from the same tables.
 bool sparseSelected(ivec2 pixel) {
   uint level;
-  if(frame.blueNoise!=0)level=uint(blueNoiseSample(pixel+ivec2(53,91),frame.config.z,16392u,31u).x*256.0);
+  if(frame.blueNoise!=0) {
+    uvec2 moved=((frame.config.z>>5)*uvec2(3242174889u,2447445414u))>>25;
+    level=uint(blueNoiseSample(pixel+ivec2(53,91)+ivec2(moved),frame.config.z,16392u,31u).x*256.0);
+  }
   else level=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x73707273u))>>24;
   return level<frame.sparseConfig.y;
+}
+// A launch over the selected pixels: this invocation's; false past the last.
+bool sparseListed(out ivec2 pixel) {
+  uint index=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;
+  pixel=ivec2(0);
+  if(index>=SparseCount(frame.sparseCount).data[1])return false;
+  uint listed=SparseList(frame.sparseList).pixels[index];
+  pixel=ivec2(listed&0xffffu,listed>>16);shadingPixel=pixel;
+  return true;
 }
 // Sheet tiles (frame.sheetTiles; 0: the sheet passes launch over the screen).
 // The classification pass (SHEET_TILES_PASS) sorts the screen's 8x8 tiles by
@@ -3223,6 +3241,10 @@ vec3 unpackSheet(SheetTransport t,out vec3 specular,out float distance) {
 // REBLUR's indirect inputs of a pixel without samples: sky, blended primaries
 // and, with the specular path distance kept, DLSS-RR frames.
 void clearIndirect(ivec2 pixel,float specularHit) {
+#if WAVEFRONT_PASS==1 || WAVEFRONT_PASS==4
+  // Sparse rendering comes with DLSS-RR, which reads none of these.
+  if(indirectListLaunch)return;
+#endif
   imageStore(sh0,pixel,vec4(0));imageStore(sh1,pixel,vec4(0));
   imageStore(pbrSpecularInput,pixel,vec4(0,0,0,specularHit));
   if(temporal.flags.y!=0)imageStore(pbrSpecularSh1,pixel,vec4(0));
@@ -3380,6 +3402,19 @@ void wavefrontStore(uint plane,uint index,uvec4 value) {
   WavefrontPlanes(frame.wavefrontPaths).v[plane*frame.wavefrontStride+index]=value;
 }
 uvec4 wavefrontPack(vec3 v,uint w) { return uvec4(floatBitsToUint(v),w); }
+// A path's records are its pixel's, by row; with sparse rendering
+// (indirectListLaunch, pushed to every kernel of the round) its place in the
+// list of selected pixels. By pixel, a group that starts every second pixel's
+// path left holes all over the 32 byte sectors it wrote, nine planes of them:
+// the start kernel took 1.05 ms for 57% of the pixels, 0.5 ms for all.
+uint wavefrontPathIndex=0u;
+void wavefrontPathPixel(uint index) {
+  wavefrontPathIndex=index;
+  if(indirectListLaunch) {
+    uint listed=SparseList(frame.sparseList).pixels[index];
+    shadingPixel=ivec2(listed&0xffffu,listed>>16);
+  } else shadingPixel=ivec2(index%frame.target.x,index/frame.target.x);
+}
 uint packHalves(float a,float b) { return packHalf2x16(clamp(vec2(a,b),vec2(-65504),vec2(65504))); }
 // Plane 0's w: 1 going, 2 dead at the primary, 4 short path, 8 a view model
 // path, 16 the pixel has a path, 32 a leaving normal; the bounce << 6, the
@@ -3499,7 +3534,8 @@ bool wavefrontStart(Hit primary,ivec2 pixel,uint index,vec3 diffuseFactor,vec3 s
   sky=false;
   if(!sheetRound&&!(primary.t<1e30&&!primary.blended)) {
     wavefrontStore(0u,index,uvec4(0));
-    IndirectResults(frame.indirectResults).pixels[index]=packIndirect(vec3(0),0,rng);
+    // (Sparse rendering: cleared before the round, and the index is the list's.)
+    if(!indirectListLaunch)IndirectResults(frame.indirectResults).pixels[index]=packIndirect(vec3(0),0,rng);
     clearIndirect(pixel,0);
     return false;
   }
@@ -3634,7 +3670,7 @@ void wavefrontShadow() {
   uvec4 a=items.v[id],b=items.v[frame.wavefrontStride+id];
   uint index=a.w&0x7fffffffu;
   viewModelPath=(a.w>>31)!=0u;
-  shadingPixel=ivec2(index%frame.target.x,index/frame.target.x);
+  wavefrontPathPixel(index);
   vec3 origin=uintBitsToFloat(a.xyz),skyDirection=decodeGeometricNormal(unpackSnorm2x16(b.x));
   vec2 b1=unpackHalf2x16(b.y),b2=unpackHalf2x16(b.z),b3=unpackHalf2x16(b.w);
   vec3 sun=vec3(b1,b2.x),sky=vec3(b2.y,b3),light=vec3(0);
@@ -3693,7 +3729,7 @@ vec3 unpackCoatTangent(uint bits) {
 #if defined(WAVEFRONT_DEFER_SHADOWS) && WAVEFRONT_PASS==3
 void wavefrontLocalVertex(Hit hit) {
   WavefrontLocals records=wavefrontLocals();
-  const uint index=uint(shadingPixel.x)+uint(shadingPixel.y)*frame.target.x,stride=frame.wavefrontStride;
+  const uint index=wavefrontPathIndex,stride=frame.wavefrontStride;
   // (Bits 8 up: the sheet's index, or with bit 3 an OpenPBR surface's hit.layers, whose tangent (bit 4: it has
   // one), coat normal and coat take the depth's place and whose other fields plane 7.)
   uint flags=(hit.pbr?1u:0u)|(emissiveSpecularFromPaths?2u:0u)|(hit.blended?4u:0u)|
@@ -3721,14 +3757,14 @@ void wavefrontLocalVertex(Hit hit) {
 }
 void wavefrontLocalMotion(Hit hit,vec3 throughput,float motion,vec3 lighting,vec3 sunSky,float like) {
   WavefrontLocals records=wavefrontLocals();
-  const uint index=uint(shadingPixel.x)+uint(shadingPixel.y)*frame.target.x,stride=frame.wavefrontStride;
+  const uint index=wavefrontPathIndex,stride=frame.wavefrontStride;
   records.v[5u*stride+index]=wavefrontPack(throughput,packHalves(motion,like));
   records.v[6u*stride+index]=wavefrontPack(sunSky,~0u);
 }
 // The direction sampled after the vertex: its motion.
 void wavefrontLocalSampled(float sampledMotion) {
   uint bits=floatBitsToUint(sampledMotion);
-  wavefrontLocals().v[6u*frame.wavefrontStride+uint(shadingPixel.x)+uint(shadingPixel.y)*frame.target.x].w=
+  wavefrontLocals().v[6u*frame.wavefrontStride+wavefrontPathIndex].w=
       bits==~0u?0x7fc00000u:bits;
 }
 #endif
@@ -3749,7 +3785,7 @@ void wavefrontLocalKernel() {
   uvec4 a=items.v[id];
   uint index=a.w&0x7fffffffu;
   viewModelPath=(a.w>>31)!=0u;
-  shadingPixel=ivec2(index%frame.target.x,index/frame.target.x);
+  wavefrontPathPixel(index);
   vec3 origin=uintBitsToFloat(a.xyz);
   WavefrontLocals records=wavefrontLocals();
   uvec4 r0=records.v[index],r1=records.v[stride+index],r2=records.v[2u*stride+index],r3=records.v[3u*stride+index],
@@ -3817,7 +3853,7 @@ void wavefrontSky() {
   uint id=(gl_WorkGroupID.y*q.header[73]+gl_WorkGroupID.x)*64u+gl_LocalInvocationIndex;
   if(id>=q.header[74])return;
   uint index=q.list[frame.wavefrontStride+id];
-  shadingPixel=ivec2(index%frame.target.x,index/frame.target.x);
+  wavefrontPathPixel(index);
   uvec4 a=wavefrontLoad(0u,index);
   viewModelPath=(a.w&8u)!=0u;
   bool training=(a.w&(1u<<28))!=0u;
@@ -3867,7 +3903,7 @@ bool wavefrontQueued(out uint id,out uint index) {
   index=0u;
   if(id>=q.header[2])return false;
   index=q.list[(q.header[3]&1u)*frame.wavefrontStride+id];
-  shadingPixel=ivec2(index%frame.target.x,index/frame.target.x);
+  wavefrontPathPixel(index&0x7fffffffu); // (bit 31: a painted path)
   return true;
 }
 uint wavefrontNextList() { return (wavefrontQueue().header[3]&1u)^1u; }
@@ -3880,7 +3916,7 @@ bool wavefrontPainted(out uint id,out uint index) {
   if(k>=q.header[76])return false;
   id=q.list[2u*frame.wavefrontStride+k];
   index=q.list[(q.header[3]&1u)*frame.wavefrontStride+id]&0x7fffffffu;
-  shadingPixel=ivec2(index%frame.target.x,index/frame.target.x);
+  wavefrontPathPixel(index);
   return true;
 }
 // secondaryHit's first query: closest()'s receiver, which leaves out paint,
@@ -4047,7 +4083,7 @@ void wavefrontPeel(uint id,uint index) {
 // (closest()'s compositing).
 Hit wavefrontPeeled(Hit hit) {
   WavefrontPeels records=wavefrontPeels();
-  const uint index=uint(shadingPixel.x)+uint(shadingPixel.y)*frame.target.x,stride=frame.wavefrontStride;
+  const uint index=wavefrontPathIndex,stride=frame.wavefrontStride;
   uvec4 a=records.v[index];
   if(a.x==0u)return hit;
   uvec4 b=records.v[stride+index],c=records.v[2u*stride+index];
@@ -6764,6 +6800,9 @@ void main() {
 #if WAVEFRONT_PASS==1 || WAVEFRONT_PASS==4
   // The sheet round: over the tiles with a sheet, as the sheet lighting pass.
   if(sheetRound&&frame.sheetTiles!=0){pixel=sheetTilePixel(gl_WorkGroupID.x);shadingPixel=pixel;}
+  // Sparse rendering: the frame's round over the selected pixels alone. The
+  // others start no path; their results stay as cleared before the round.
+  if(indirectListLaunch&&!sparseListed(pixel))return;
 #endif
 #if WAVEFRONT_PASS==0
   if(indirectListLaunch) {
@@ -6775,11 +6814,21 @@ void main() {
   } else
 #endif
   if(any(greaterThanEqual(pixel,ivec2(frame.target.xy))))return;
+#if WAVEFRONT_PASS==1 || WAVEFRONT_PASS==4
+  // The path's records (wavefrontPathPixel).
+  const uint index=indirectListLaunch?gl_WorkGroupID.x*64u+gl_LocalInvocationIndex:uint(pixel.x)+uint(pixel.y)*frame.target.x;
+#else
   const uint index=uint(pixel.x)+uint(pixel.y)*frame.target.x;
+#endif
 #if WAVEFRONT_PASS==4
   IndirectResult finished;
-  if(wavefrontFinish(pixel,index,finished))
-    IndirectResults(frame.indirectResults).pixels[index]=packIndirect(finished.radiance,finished.distance,finished.state);
+  if(wavefrontFinish(pixel,index,finished)) {
+    // A selected pixel's path stands for those of the pixels around it that
+    // got none: it counts once per pixel it represents.
+    if(indirectListLaunch)finished.radiance*=256.0/float(frame.sparseConfig.y);
+    IndirectResults(frame.indirectResults).pixels[uint(pixel.x)+uint(pixel.y)*frame.target.x]=
+        packIndirect(finished.radiance,finished.distance,finished.state);
+  }
   return;
 #endif
   rng=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z));
@@ -7052,10 +7101,7 @@ void main() {
   pixel=min(pixel,ivec2(frame.target.xy)-1);
 #else
   if(sparseLaunch==1u) {
-    uint index=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;
-    if(index>=SparseCount(frame.sparseCount).data[1])return;
-    uint listed=SparseList(frame.sparseList).pixels[index];
-    pixel=ivec2(listed&0xffffu,listed>>16);shadingPixel=pixel;
+    if(!sparseListed(pixel))return;
   } else if(primaryListLaunch) {
     uint index=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex,header=primaryListBase();
     if(index>=PrimaryLocals(frame.primaryLocal).data[header].w)return;
@@ -7169,7 +7215,8 @@ void main() {
     if(separateIndirect) {
       IndirectTransport result=IndirectResults(frame.indirectResults).pixels[uint(pixel.x)+uint(pixel.y)*frame.target.x];
       vec2 rg=unpackHalf2x16(result.rg),bd=unpackHalf2x16(result.bd);
-      indirect=vec3(rg,bd.x);rng=result.state;
+      indirect=vec3(rg,bd.x);
+      if(result.state!=0u)rng=result.state; // (0: a pixel sparse rendering gave no path)
 #ifdef TEMPORAL
       specularDistance=bd.y;
 #endif
