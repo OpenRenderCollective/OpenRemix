@@ -164,6 +164,11 @@ namespace remix {
       float volumeEye[3] = {};
       float volumeCellUnits = 0;
       uint32_t volumeCellsPerSide = 0, volumeLevels = 0;
+      // The camera fog pass's results (pathtrace.comp CameraFogTransport),
+      // while there is fire or smoke in the frame (null: none): the first
+      // one's index, and the grid they are of.
+      VkBuffer smoke = VK_NULL_HANDLE;
+      uint32_t smokeFirst = 0, smokeExtent[2] = {};
     };
     OverlayLighting overlayLighting() const;
     upscale::Statistics upscalingStatistics() const;

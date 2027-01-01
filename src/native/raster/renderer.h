@@ -16,6 +16,9 @@ namespace remix {
     uint32_t cellsPerSide = 0, levels = 0;
     uint32_t hdr10 = 0; // displayColor bits: 1 HDR10, 8 prism in BT.709
     float exposure = 1, peakNits = 0, paperWhiteNits = 0;
+    // What fire and smoke hide of the overlays (PathTracer::OverlayLighting::smoke).
+    VkBuffer smoke = VK_NULL_HANDLE;
+    uint32_t smokeFirst = 0, smokeExtent[2] = {};
   };
   class RasterRenderer : public NativeResources {
   public:
@@ -172,6 +175,7 @@ namespace remix {
     // draws hold any, and what lights them (before record(); a frame that
     // sets none draws them as given).
     bool litOverlays() const;
+    uint32_t smokeMode(const scene::Draw &draw, bool tracing) const;
     void setSpriteLighting(const SpriteLighting &lighting);
     void captureSceneDepth(VkCommandBuffer command);
     // Particles (particles/renderer.h) sample the same copy: after prepare(),

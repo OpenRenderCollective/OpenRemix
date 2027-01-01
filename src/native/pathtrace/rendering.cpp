@@ -2287,6 +2287,14 @@ namespace remix {
     // is a fraction of the screen's already.
     const bool fogHalf = options.volumetricHalfResolution && (!frame.flowConfig[0] || (frame.volumeConfig[0] & 1));
     const uint32_t fogFeatures = cameraFog ? featureCameraFogPass | (fogHalf ? featureCameraFogHalf : 0u) : 0u;
+    // The overlays drawn after the frame, behind its smoke (raster.frag).
+    overlay.smoke = VK_NULL_HANDLE;
+    if (cameraFog && frame.flowConfig[0]) {
+      overlay.smoke = sheetResults->handle;
+      overlay.smokeFirst = extent.width * extent.height;
+      overlay.smokeExtent[0] = fogHalf ? (extent.width + 1) / 2 : extent.width;
+      overlay.smokeExtent[1] = fogHalf ? (extent.height + 1) / 2 : extent.height;
+    }
     if (cameraFog) {
       const VkExtent2D fogExtent = fogHalf ? VkExtent2D{(extent.width + 1) / 2, (extent.height + 1) / 2} : extent;
       gpu::GpuScope scope(command, "Camera fog (volumetrics)", fogExtent);
@@ -2294,7 +2302,9 @@ namespace remix {
       bindTrace(command, cameraFogCompute, layout, defaultFeatures | fogFeatures);
       vkCmdDispatch(command, (fogExtent.width + 7) / 8, (fogExtent.height + 7) / 8, 1);
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                  (overlay.smoke ? VkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) : 0u),
+              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
     // Sheet tiles (sheet_tiles.cpp): the sheet passes launch over the tiles
     // with a sheet, the plain composition over the rest.

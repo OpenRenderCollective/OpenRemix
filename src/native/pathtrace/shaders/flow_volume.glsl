@@ -90,8 +90,13 @@ bool flowSceneLight(vec3 p,float sunVisible,out vec3 sky,out vec3 lamps) {
   }
   return false;
 }
+// What the last march took from what lies behind the smoke, for overlays drawn
+// after the traced frame: the sums of each step's share, by 1, its distance
+// and its distance squared.
+vec3 flowTaken=vec3(0);
 void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,inout vec3 light,inout float transmittance) {
   uint boxes=min(frame.flowConfig.x,8u);
+  flowTaken=vec3(0);
   if(boxes==0u||frame.flowCells==0)return;
   float metersPerUnit=uintBitsToFloat(frame.flowConfig.w);
   vec3 toSun=normalize(-frame.lightDirection.xyz);
@@ -227,7 +232,9 @@ void flowMarch(vec3 origin,vec3 direction,float far,ivec2 noise,float jitter,ino
       float hidden=soot*(a.y+b2.y)*step_;
       if(hidden>1e-3)emitted*=(1-exp(-hidden))/hidden;
       light+=transmittance*(emitted+tint*segment*scattered*12.566371);
-      transmittance*=(1-segment)*exp(-hidden);
+      float kept=(1-segment)*exp(-hidden);
+      flowTaken+=transmittance*(1-kept)*vec3(1,t,t*t);
+      transmittance*=kept;
       if(transmittance<1e-3)break;
     }
   }

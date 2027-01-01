@@ -1801,6 +1801,9 @@ namespace remix {
           sprites.cellUnits = lighting.volumeCellUnits;
           sprites.cellsPerSide = lighting.volumeCellsPerSide;
           sprites.levels = lighting.volumeLevels;
+          sprites.smoke = lighting.smoke;
+          sprites.smokeFirst = lighting.smokeFirst;
+          std::copy_n(lighting.smokeExtent, 2, sprites.smokeExtent);
           const auto display = displayOutput();
           sprites.hdr10 = (display.hdr10 ? 1u : 0u) | (display.prismBt709 ? 8u : 0u);
           sprites.peakNits = display.peakNits;

@@ -6091,7 +6091,19 @@ void cameraFog(ivec2 pixel,vec3 origin,vec3 direction,float far,out vec3 light,o
 // upscaler's history gathers them all).
 #define cameraFogPass ((features.bits&2048u)!=0u)
 #define cameraFogHalf ((features.bits&4096u)!=0u)
-struct CameraFogTransport { uint rg,bt; float far; uint pad; };
+// `smoke`: what the fire and smoke hide of an overlay drawn over the finished
+// frame (raster.frag smokeKept): how much of what is behind them all (8
+// bits), and where, their mean depth in clip w and its deviation (12 bits
+// each, logarithms).
+struct CameraFogTransport { uint rg,bt; float far; uint smoke; };
+uint packSmoke(vec3 taken,vec3 direction) {
+  if(taken.x<.002)return 0u;
+  // Clip w is linear along the ray, and zero at the eye.
+  float perUnit=abs(dot(vec3(frame.camera[0][3],frame.camera[1][3],frame.camera[2][3]),direction));
+  float mean=taken.y/taken.x,deviation=sqrt(max(taken.z/taken.x-mean*mean,0));
+  uvec2 depth=uvec2(clamp((log2(max(vec2(mean,deviation)*perUnit,1e-3))+8)*(4095./32.),vec2(0),vec2(4095))+.5);
+  return uint(clamp(taken.x,0,1)*255+.5)|depth.x<<8|depth.y<<20;
+}
 layout(buffer_reference, std430, buffer_reference_align=16) buffer CameraFogResults {
   CameraFogTransport pixels[];
 };
@@ -7111,7 +7123,9 @@ void main() {
     }
   }
   vec3 light;float transmittance;
+  flowTaken=vec3(0);
   cameraFogScatter(pixel,origin,direction,reach,light,transmittance);
+  uint smoke=packSmoke(flowTaken,direction);
   float away=length(mirrored);
   if(away>0&&transmittance>1e-3) {
     vec3 behind=vec3(0);float through=1;
@@ -7120,7 +7134,7 @@ void main() {
   }
   light=min(light,vec3(65504));
   cameraFogResults().pixels[uint(pixel.x)+uint(pixel.y)*uint(size.x)]=
-      CameraFogTransport(packHalf2x16(light.rg),packHalf2x16(vec2(light.b,transmittance)),far,0u);
+      CameraFogTransport(packHalf2x16(light.rg),packHalf2x16(vec2(light.b,transmittance)),far,smoke);
   return;
 #else
 #ifdef TRANSPARENCY_PASS
