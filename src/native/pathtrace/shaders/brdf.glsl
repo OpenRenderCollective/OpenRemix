@@ -19,10 +19,14 @@ vec3 surfaceFresnel(Hit hit,vec3 f0,float cosine) {
 vec3 filmF0(Hit hit,vec3 f0) {
   return hit.film.x>0?mix(f0,filmFresnel(max(dot(hit.n,hit.wo),1e-3),hit.film.y,hit.film.z,f0),hit.film.x):f0;
 }
-float ggxD(float nh,float alpha) {
-  float a2=alpha*alpha,den=(1-nh*nh)+a2*nh*nh;
+// sin2: 1-nh*nh, as the squared length of cross(n,h): near a mirror's peak the
+// difference is less than a float's rounding (a sample's weight was off by
+// 16% rms at roughness 0, noise in chrome).
+float ggxD(float nh,float sin2,float alpha) {
+  float a2=alpha*alpha,den=sin2+a2*nh*nh;
   return a2/(eonPi*den*den);
 }
+float ggxD(float nh,float alpha) { return ggxD(nh,1-nh*nh,alpha); }
 float ggxG1(float nv,float alpha) {
   return 2*nv/(nv+sqrt(alpha*alpha+(1-alpha*alpha)*nv*nv));
 }
@@ -120,10 +124,14 @@ mat3 coatBasis(Hit hit) {
   t=normalize(t);
   return mat3(t,cross(hit.coatN,t),hit.coatN);
 }
+// Set around materialLobes() for a sampled direction that points below the
+// triangle and whose ray is mirrored to above it (aboveSurface): the lobes as
+// they drew it, without the horizon and triangle tests.
+bool drawnBelow=false;
 void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   diffuse=specular=vec3(0);
   float ni=dot(hit.n,wi),no=dot(hit.n,hit.wo);
-  if(ni<=0||no<=0||dot(hit.horizon,wi)<=0)return;
+  if(ni<=0||no<=0||(!drawnBelow&&dot(hit.horizon,wi)<=0))return;
   if(!hit.pbr){diffuse=hit.color.rgb/eonPi;return;}
   bool stack=hit.layers!=0u&&hit.sheetIndex==0u;
   diffuse=eonBrdfCosines(hit.color.rgb,stack?hit.shape.x:hit.rm.x,ni,no,dot(wi,hit.wo));
@@ -132,14 +140,14 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
   vec3 f=hit.sheetIndex!=0u?sheetOptics(hit,vh).reflection:surfaceFresnel(hit,f0,vh);
   if(stack&&hit.film.x<=0)f=openFresnel(f0,hit.specularColor,hit.rm.y,vh);
   float alpha=max(.001,hit.rm.x*hit.rm.x);
-  if(dot(hit.ng,wi)>0) {
-    float nh=max(0,dot(hit.n,h));
+  if(drawnBelow||dot(hit.ng,wi)>0) {
+    float nh=max(0,dot(hit.n,h));vec3 across=cross(hit.n,h);
     vec2 alphas=baseAlphas(hit);
     float lobe;
     if(alphas.x!=alphas.y) {
       mat3 toTangent=transpose(hitBasis(hit));
       lobe=ggxD(toTangent*h,alphas)*ggxG2(toTangent*wi,toTangent*hit.wo,alphas);
-    } else lobe=ggxD(nh,alpha)*ggxG2(ni,no,alpha);
+    } else lobe=ggxD(nh,dot(across,across),alpha)*ggxG2(ni,no,alpha);
     specular=f*ggxMultiScatter(f0,hit.rm.x,no)*(lobe/(4*ni*no));
     // (Also over a thin wall with a thickness, a measured sheet.)
     if(hit.layers!=0u&&hit.coat.x>0) {
@@ -266,7 +274,7 @@ vec3 sampleGgx(vec3 wo,float alpha,vec2 u) { return sampleGgx(wo,vec2(alpha),u);
 // The density sampleGgx draws wi with about wo.
 float ggxPdf(vec3 wo,vec3 wi,vec2 alpha) {
   vec3 h=normalize(wi+wo);
-  return alpha.x!=alpha.y?ggxD(h,alpha)*ggxG1(wo,alpha)/(4*wo.z):ggxD(max(0,h.z),alpha.x)*ggxG1(wo.z,alpha.x)/(4*wo.z);
+  return alpha.x!=alpha.y?ggxD(h,alpha)*ggxG1(wo,alpha)/(4*wo.z):ggxD(max(0,h.z),dot(h.xy,h.xy),alpha.x)*ggxG1(wo.z,alpha.x)/(4*wo.z);
 }
 // The PDF of the last direction materialSample or lobeSample drew (0: none),
 // which widens a path's ray cone.
@@ -275,9 +283,24 @@ float samplePdf=0;
 // a low-poly mesh) that points below the triangle, mirrored across its plane:
 // dropping it left creases black in indirect light (a character's nostrils,
 // collar and eye sockets), up to half the samples where the normals bend.
+// The sample keeps the weight of the direction that was drawn: the lobe where
+// the mirrored one points, over the density of the drawn one, gave a rare
+// direction of a narrow reflection its peak (weights in the thousands, and up
+// to 1.7 times the reflection).
 vec3 aboveSurface(vec3 direction,vec3 ng) {
   float below=dot(direction,ng);
   return below<0?direction-2*below*ng:direction;
+}
+// The lobes along a drawn direction, as the surface's ray takes it (false: a
+// ray that is not traced).
+bool drawnLobes(Hit hit,vec3 drawn,out vec3 direction,out vec3 diffuse,out vec3 specular) {
+  direction=aboveSurface(drawn,hit.ng);
+  diffuse=specular=vec3(0);
+  if(dot(direction,hit.ng)<=0||dot(direction,hit.horizon)<=0)return false;
+  drawnBelow=dot(drawn,hit.ng)<0;
+  materialLobes(hit,drawn,diffuse,specular);
+  drawnBelow=false;
+  return true;
 }
 vec3 materialSample(Hit hit,out vec3 direction,out vec3 specularWeight) {
   specularWeight=vec3(0);samplePdf=0;
@@ -292,19 +315,18 @@ vec3 materialSample(Hit hit,out vec3 direction,out vec3 specularWeight) {
   float p=specularProbability(hit),choice=random();
   vec2 u=directionRandom();
   float coat=coatShare(hit);
-  vec2 alpha=baseAlphas(hit),coatAlpha=coatAlphas(hit);
+  vec2 alpha=baseAlphas(hit),coatAlpha=vec2(0);
   // (The coat's lobe is drawn and weighed in its own frame.)
-  mat3 coatFrame=coatBasis(hit);
-  vec3 coatWo=transpose(coatFrame)*hit.wo;
+  mat3 coatFrame=mat3(1);vec3 coatWo=vec3(0);
+  if(coat>0){coatAlpha=coatAlphas(hit);coatFrame=coatBasis(hit);coatWo=transpose(coatFrame)*hit.wo;}
   vec3 wi=choice<p*coat?transpose(basis)*(coatFrame*sampleGgx(coatWo,coatAlpha,u)):
           choice<p?sampleGgx(wo,alpha,u):eonSample(wo,hit.rm.x,u.x,u.y).xyz;
-  direction=aboveSurface(basis*wi,hit.ng);
-  if(wi.z<=0||dot(direction,hit.ng)<=0)return vec3(0);
+  vec3 diffuse,specular;
+  if(!drawnLobes(hit,basis*wi,direction,diffuse,specular)||wi.z<=0)return vec3(0);
   float specPdf=ggxPdf(wo,wi,alpha);
   if(coat>0)specPdf=mix(specPdf,ggxPdf(coatWo,transpose(coatFrame)*(basis*wi),coatAlpha),coat);
   float pdf=p*specPdf+(1-p)*eonPdf(wo,wi,hit.rm.x);
   samplePdf=pdf;
-  vec3 diffuse,specular;materialLobes(hit,direction,diffuse,specular);
   float scale=wi.z/max(pdf,1e-20);
   specularWeight=specular*scale;
   return (diffuse+specular)*scale;
@@ -324,14 +346,13 @@ vec3 lobeSample(Hit hit,bool diffuseLobe,out vec3 direction) {
   if(wo.z<=0){direction=hit.n;return vec3(0);}
   vec2 u=directionRandom();
   float coat=diffuseLobe?0:coatShare(hit);
-  vec2 alpha=baseAlphas(hit),coatAlpha=coatAlphas(hit);
-  mat3 coatFrame=coatBasis(hit);
-  vec3 coatWo=transpose(coatFrame)*hit.wo;
+  vec2 alpha=baseAlphas(hit),coatAlpha=vec2(0);
+  mat3 coatFrame=mat3(1);vec3 coatWo=vec3(0);
+  if(coat>0){coatAlpha=coatAlphas(hit);coatFrame=coatBasis(hit);coatWo=transpose(coatFrame)*hit.wo;}
   vec3 wi=diffuseLobe?eonSample(wo,hit.rm.x,u.x,u.y).xyz:
           coat>0&&random()<coat?transpose(basis)*(coatFrame*sampleGgx(coatWo,coatAlpha,u)):sampleGgx(wo,alpha,u);
-  direction=aboveSurface(basis*wi,hit.ng);
-  if(wi.z<=0||dot(direction,hit.ng)<=0)return vec3(0);
-  vec3 diffuse,specular;materialLobes(hit,direction,diffuse,specular);
+  vec3 diffuse,specular;
+  if(!drawnLobes(hit,basis*wi,direction,diffuse,specular)||wi.z<=0)return vec3(0);
   if(diffuseLobe){samplePdf=eonPdf(wo,wi,hit.rm.x);return diffuse*(wi.z/max(samplePdf,1e-20));}
   float pdf=ggxPdf(wo,wi,alpha);
   if(coat>0)pdf=mix(pdf,ggxPdf(coatWo,transpose(coatFrame)*(basis*wi),coatAlpha),coat);
