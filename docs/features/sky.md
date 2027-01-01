@@ -52,6 +52,7 @@ NUMOS's own names, saved in the profile and settable with
 | `rtx.native.sky.enabled` | 0 | The NUMOS sky. |
 | `rtx.native.sky.gameSky` | hide | `hide`, `under`, `over` (above). |
 | `rtx.native.sky.radianceScale` | 1 | Scales the sky's light in the scene. |
+| `rtx.native.sky.fullSunlight` | 1 | The sun and the moons light surfaces with their whole irradiance; NUMOS hands them over as irradiance / pi. With 0 that number is taken as the irradiance, which leaves them pi times (1.65 stops) too weak beside the sky. Fog and other media are lit the same either way. |
 | `rtx.native.sky.ignoreGameControl` | 0 | Keep the profile's time and weather when the game sets them (API below). |
 | `rtx.native.pathtrace.volumetricUpAxis` | 3 | The world's up axis: 1 Y, 2 Z, 3 Auto (from the camera). A wrong axis turns the sky on its side. |
 | `rtx.atmosphere.hazeWorldScale` | 1 | The haze's world relative to the game's. Below 1 hazes small worlds (0.2 makes a block of 1 m count as 5 m of air). |

@@ -443,6 +443,10 @@ namespace remix::ui {
                 ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Scale from NUMOS's physical radiance to the renderer's lighting units.");
+      Checkbox("Full sunlight", &sky.fullSunlight);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The sun and the moons light surfaces with their whole irradiance.\n"
+                          "Off: about a third of it, so the sky outweighs them and the scene turns blue.");
       SliderFloat("Raster exposure", &sky.rasterExposure, .01f, 100.f, "%.3g", ImGuiSliderFlags_Logarithmic);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Exposure of the sky without the path tracer, which has no tonemapper.");

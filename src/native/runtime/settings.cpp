@@ -724,6 +724,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.sky.enabled", FIELD(sky.enabled), 0, 1));
         result.push_back(choices("rtx.native.sky.gameSky", FIELD(sky.gameSky), {"hide", "under", "over"}));
         result.push_back(scalar("rtx.native.sky.radianceScale", FIELD(sky.radianceScale), 1e-6, 1e6));
+        result.push_back(scalar("rtx.native.sky.fullSunlight", FIELD(sky.fullSunlight), 0, 1));
         result.push_back(scalar("rtx.native.sky.rasterExposure", FIELD(sky.rasterExposure), .01, 100));
         result.push_back(scalar("rtx.native.sky.ignoreGameControl", FIELD(sky.ignoreGameControl), 0, 1));
         result.push_back(scalar("rtx.native.xr.enable", FIELD(xr.enable), 0, 1));
