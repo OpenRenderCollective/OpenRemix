@@ -1224,19 +1224,22 @@ namespace remix {
           numosSky->selectFrame(frameIndex);
         }
         numosSky->setSettings(skySettings, skyControl);
-        sky::FrameDescription description{.view = resources.view(),
-                                          .projection = resources.projection(),
-                                          .previousView = temporalFrame.previousView,
-                                          .previousProjection =
-                                              history.reset() ? resources.projection() : previousProjection,
-                                          .jitter = {temporalFrame.jitter[0], temporalFrame.jitter[1]},
-                                          .renderWidth = extent.width,
-                                          .renderHeight = extent.height,
-                                          .outputWidth = displayExtent.width,
-                                          .outputHeight = displayExtent.height,
-                                          .metersPerUnit = options.sceneScale,
-                                          .upAxis = options.volumetricUpAxis,
-                                          .cameraCut = history.reset() || !skyReady};
+        sky::FrameDescription description{
+            .view = resources.view(),
+            .projection = resources.projection(),
+            .previousView = temporalFrame.previousView,
+            .previousProjection = history.reset() ? resources.projection() : previousProjection,
+            .jitter = {temporalFrame.jitter[0], temporalFrame.jitter[1]},
+            .renderWidth = extent.width,
+            .renderHeight = extent.height,
+            .outputWidth = displayExtent.width,
+            .outputHeight = displayExtent.height,
+            .metersPerUnit = options.sceneScale,
+            .upAxis = options.volumetricUpAxis,
+            .cameraCut = history.reset() || !skyReady,
+            .lamps = options.localLights ? std::span<const scene::SphereLight>(sphereInput)
+                                         : std::span<const scene::SphereLight>(),
+            .radianceScale = skySettings.radianceScale};
         // The combined TLAS, or the static one (the world) without it.
         if (const auto &accel = tlas[topCombined ? 2 : 0].accel)
           description.scene = accel->handle;
