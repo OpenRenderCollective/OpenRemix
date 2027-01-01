@@ -619,7 +619,9 @@ namespace remix::denoise {
       gpu::GpuScope scope(command, g.frame.flags[2] ? "TAA" : "TAA pass (history only, TAA off)", g.extent);
       g.pass(command, 3);
     }
-    {
+    // Last frame's depth, normal and lighting, which the confidence pass and TAA
+    // read. Turning either on restarts the history, so nothing older is read.
+    if (g.frame.flags[1] || g.frame.flags[2]) {
       gpu::GpuScope scope(command, "Denoiser history copy", g.extent);
       g.pass(command, 4);
     }

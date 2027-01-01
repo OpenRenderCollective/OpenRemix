@@ -625,7 +625,9 @@ namespace remix::metal::denoise {
       g.pass(encoder, 6, 0);
       g.pass(encoder, 6, 1);
     }
-    g.pass(encoder, 4);
+    // Read by the confidence pass and TAA alone (denoise/renderer.cpp).
+    if (g.frame.flags[1] || g.frame.flags[2])
+      g.pass(encoder, 4);
     [encoder endEncoding];
     g.submittedFrame = true;
   }
