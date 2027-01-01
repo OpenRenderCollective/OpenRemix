@@ -166,6 +166,29 @@ int main() try {
   inputs[0].causticKinds = InstanceInput::causticReflects | InstanceInput::causticOnce;
   share(inputs, true, true, window);
   require(kinds() == 1u << 15, "Metal is traced as glass");
+  // A body of moderate size has the same rays wherever the camera stands and looks.
+  inputs = {body(1, 4), body(2, 6, 2)};
+  details.clear();
+  const auto world = [&](const trace::CausticWindow &from) {
+    std::set<std::array<double, 4>> found;
+    for (const auto &c : casters)
+      if (c.range[0] == 10)
+        found.insert({std::round((c.area[0] + from.center[0]) * 4096), std::round((c.area[1] + from.center[1]) * 4096),
+                      double(c.rays[1]), double(c.rays[3])});
+    return found;
+  };
+  share(inputs, true, true, window);
+  const auto still = world(window);
+  const float ahead[16] = {0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0},
+              behind[16] = {0, 0, 0, -1, 1, 0, 0, 0, 0, 1};
+  for (const float *look : {ahead, behind})
+    for (int step = -3; step <= 3; ++step) {
+      const float stands[3] = {float(step), .5f * float(step), 1};
+      trace::CausticWindow there(down, stands, 1);
+      there.view(look);
+      share(inputs, true, true, there);
+      require(world(there) == still, "A body's rays change with the camera");
+    }
   inputs = {body(1, 500)};
   require(share(inputs, false, true, window) == 0 && casters.empty(), "A body outside the window has rays");
 
@@ -263,9 +286,9 @@ int main() try {
     shifted[15] = -moved[0]; // w = x - the eye's
     shifted[12] = -moved[1];
     there.view(shifted);
-    const float was = details.begin()->second;
+    const float was = details.begin()->second.detail;
     share(inputs, false, false, there);
-    fastest = std::max(fastest, std::abs(std::log2(details.begin()->second / was)));
+    fastest = std::max(fastest, std::abs(std::log2(details.begin()->second.detail / was)));
     covered(there);
     const auto now = places(there);
     for (const auto &place : now)

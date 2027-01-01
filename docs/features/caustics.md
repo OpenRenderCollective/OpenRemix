@@ -55,34 +55,42 @@ the light they throw on what is around them.
 
 1. **Rays** (`caustics_policy.h` causticCasters, `caustic_trace.glsl`
    causticTrace). Each body gets grids of rays across the sun's light, its part of
-   the frame's rays by the square root of the view it takes up. What it bends,
+   the frame's rays by its size and, past some 15 m, its distance. What it bends,
    what it reflects where a ray first meets it, and what it reflects after that
    have grids of their own; where light can part into colours there is one for
-   each colour, all from the same places, so white light stays white. The rays
+   each colour, all from the same places, so white light stays white. Wide water
+   spends its rays on its ripples instead: its colours go together. The rays
    refract by Snell's law, lose what Fresnel's reflection and the glass's colour
    take, and go on through whatever else they meet. A roughness past what widens
    a patch (below) turns them by the GGX lobe. Where a ray could go either way,
    which it takes is spread evenly over those beside it, the same every frame.
 
    The rays start at whole multiples of a power of two across the light: they
-   belong to the world, so their light holds still while the camera moves. The
-   spacing due at a place grows with its distance from the camera, and up to
-   sixfold where the light lands out of view. The two powers of two around it are
-   both traced, each weighted by how near it is, so nothing jumps from one to the
-   next. How fine a body's rays are follows its due number of rays by at most two
-   hundredths a frame.
+   belong to the world, so their light holds still while the camera moves. A body
+   up to 8 m in radius has one spacing, the same wherever the camera is and looks,
+   until its number of rays is far from what is due; then it is led to the next.
+   Wider ones, all the water there is as one, have too few rays to be dense
+   throughout: the spacing grows with the distance from the camera, and up to
+   sixfold where the light lands out of view. There the two powers of two around
+   what is due are both traced, each weighted by how near it is, so nothing jumps
+   from one to the next.
 2. **Footprints.** Each ray carries how its point and direction differ from its
    neighbours' in the grid (ray differentials), through every surface, bumps
    included. Where it lands that is the patch it lights: rays side by side cover
    a surface without gaps where the light spreads, and make it sharp where it is
-   focused. The sun's own size, the width of a colour's band and a gloss widen the
-   patch as well, rather than turn each ray by chance.
+   focused. Bumps are read at the corners of each ray's cell, which it shares
+   with the rays beside it, so that their patches join even where the bumps are
+   finer than the rays; what a patch cannot follow of them softens it. The sun's
+   own size, the width of a colour's band and a gloss widen the patch as well,
+   rather than turn each ray by chance.
 3. **Receivers** (causticReceive). The place and direction of what each pixel
    shows, behind the glass in front of it.
 4. **Light** (causticSplat, causticMerge). Each landing is projected into the view
    and added to the pixels under its patch that show that surface. A wide patch
    goes into one of seven smaller pictures, each half the size of the one before,
-   which are blended back smoothly: nothing is left to chance, which would show as static.
+   which are blended back smoothly, and is softened by a texel of it, or thin
+   lines would flicker as the camera moves. Nothing is left to chance, which would
+   show as static.
    A mirror's pixels, and those that show something through water or glass, do not
    lie where the straight line of sight leads. For them the same light is added
    to squares of the surfaces themselves, three to six pixels wide, in a hash

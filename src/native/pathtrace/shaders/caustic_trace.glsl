@@ -20,7 +20,8 @@ struct CausticBeam { vec3 o,d; mat3 p,q; vec3 light; float blur; };
 vec3 causticBend(vec3 d,vec3 n,float eta) { return eta==0?reflect(d,n):refract(d,n,eta); }
 // The surface where the beam meets it: its shading normal toward the ray and how
 // that changes between the rays, the face's, the map coordinates.
-struct CausticSurface { vec3 p,n,face; mat3 bend; vec2 uv; };
+// twist: how far the normals at the corners are off an even change, which is all a patch can follow.
+struct CausticSurface { vec3 p,n,face; mat3 bend; vec2 uv; float twist; };
 CausticSurface causticMeet(Surface s,Intersection x,inout CausticBeam b) {
   CausticSurface m;
   uint tri=x.primitive*3;
@@ -44,13 +45,15 @@ CausticSurface causticMeet(Surface s,Intersection x,inout CausticBeam b) {
   for(int i=0;i<3;++i)along[i]=vec2(dot(cross(b.p[i],e2),wide),dot(cross(e1,b.p[i]),wide))/area2;
   bool mapped=s.pbrTextures.z!=0;
   if(mapped){uvGradX=ub*along[0].x+uc*along[0].y;uvGradY=ub*along[1].x+uc*along[1].y;}
-  // Smooth normals between the corners, bumps by the map: a step toward each
-  // ray beside it, a short one where that is far.
-  vec3 normals[4];float steps[3];
-  for(int i=0;i<4;++i) {
-    if(i==3&&dot(b.p[2],b.p[2])==0){normals[3]=normals[0];steps[2]=1;break;}
-    vec2 at=x.bary;
-    if(i>0){steps[i-1]=min(1.,.5/max(max(abs(along[i-1].x),abs(along[i-1].y)),1e-6));at+=along[i-1]*steps[i-1];}
+  // Smooth normals between the corners, bumps by the map: at the four corners of
+  // the ray's cell, which it shares with the rays beside it. So their patches
+  // join wherever the bumps are finer than the rays, rather than each stand
+  // alone and twinkle. (A lesser cell where that is far.)
+  vec3 normals[5];vec2 steps[3];
+  for(int i=0;i<3;++i)steps[i]=along[i]*min(1.,.5/max(max(abs(along[i].x),abs(along[i].y)),1e-6));
+  const bool banded=dot(b.p[2],b.p[2])>0;
+  for(int i=0;i<(banded?5:4);++i) {
+    vec2 at=x.bary+(i==4?steps[2]:(float(i&1)-.5)*steps[0]+(float(i>>1)-.5)*steps[1]);
     vec3 n=na*(1-at.x-at.y)+nb*at.x+nc*at.y;
     n=dot(n,n)>1e-12?normalize(n):m.face;
     if(dot(n,m.face)<0)n=-n;
@@ -58,7 +61,15 @@ CausticSurface causticMeet(Surface s,Intersection x,inout CausticBeam b) {
     normals[i]=n;
   }
   uvGradX=uvGradY=vec2(0);
-  for(int i=0;i<3;++i)m.bend[i]=(normals[i+1]-normals[0])/steps[i];
+  vec3 middle=normals[0]+normals[1]+normals[2]+normals[3];
+  middle=dot(middle,middle)>1e-12?normalize(middle):m.face;
+  vec3 scale;
+  for(int i=0;i<3;++i)scale[i]=1/clamp(.5/max(max(abs(along[i].x),abs(along[i].y)),1e-6),1e-6,1.);
+  m.bend[0]=.5*scale.x*(normals[1]+normals[3]-normals[0]-normals[2]);
+  m.bend[1]=.5*scale.y*(normals[2]+normals[3]-normals[0]-normals[1]);
+  m.bend[2]=banded?scale.z*(normals[4]-middle):vec3(0);
+  m.twist=.25*max(scale.x,scale.y)*length(normals[0]-normals[1]-normals[2]+normals[3]);
+  normals[0]=middle;
   // (Seen from behind, as at the rim of a coarse ball, it takes the nearest it may.)
   m.n=dot(normals[0],b.d)<-1e-3?normals[0]:normalize(normals[0]-(dot(normals[0],b.d)+2e-3)*b.d);
   return m;
@@ -66,6 +77,8 @@ CausticSurface causticMeet(Surface s,Intersection x,inout CausticBeam b) {
 // Turns the beam at the surface. eta: 0 where it is reflected; low, high: at the ends of its colour's band.
 void causticTurn(CausticSurface m,vec3 n,float eta,float low,float high,inout CausticBeam b) {
   vec3 d=normalize(causticBend(b.d,n,eta));
+  // What the patch cannot follow widens it: it is sharp only where the bumps are wider than the rays.
+  b.blur+=min(2*(eta==0?2:abs(1-eta))*m.twist,.3);
   for(int i=0;i<3;++i) {
     float h=min(1.,.1/max(max(length(b.q[i]),length(m.bend[i])),1e-9));
     vec3 beside=causticBend(normalize(b.d+h*b.q[i]),normalize(n+h*m.bend[i]),eta);
@@ -116,11 +129,11 @@ float causticIndex(Surface s) {
 // setting's for one without (1: an index of 1.5 spread over an eighth).
 float causticSpread(Surface s,float ior,float setting) { return max(unpackHalf2x16(s.layers3.z).y,setting*(ior-1)*.25); }
 // Notes where the beam lands.
-void causticLand(CausticLandings landings,uint index,CausticSurface m,CausticBeam b,float traveled) {
+void causticLand(CausticLandings landings,uint index,CausticSurface m,CausticBeam b,float traveled,bool later) {
   mat3 basis=shadingBasis(m.face);
   // The ellipse the grid's cells there overlap by half with, never less than a
   // pixel, and as wide as a rough surface on the way makes it.
-  float pixel=causticPixelSize(m.p),least=.8*pixel+traveled;
+  float pixel=causticPixelSize(m.p),least=.5*pixel+traveled;
   vec3 spread=vec3(least*least,least*least,0);
   // (A patch is no wider than a metre and a half, or than what is but a small
   // part of the view. The light past it is left out: drawn together it would
@@ -132,6 +145,9 @@ void causticLand(CausticLandings landings,uint index,CausticSurface m,CausticBea
     a*=held;b.light*=held;
     spread+=vec3(a*a,a.x*a.y);
   }
+  // What is reflected inside a body has few rays: a long thin patch of one shows
+  // as a streak of a single colour.
+  if(later)spread.xy+=.12*(spread.x+spread.y);
   CausticLanding l;
   l.place=uvec4(floatBitsToUint(m.p),packOctahedral(m.face));
   l.light=vec4(b.light,spread.x);
@@ -155,9 +171,12 @@ float causticHidden(CausticFrame c,vec3 p,bool mirrored) {
   return clamp(least/(3*c.window.x),0.,1.);
 }
 // log2 of the rays' spacing due where they meet a body at p (5: causticNear).
-float causticSpacing(CausticFrame c,vec3 p,float detail,bool mirrored) {
+float causticSpacing(CausticFrame c,vec3 p,float detail,float radius,bool mirrored) {
+  // (A body of moderate size has the same rays wherever the camera is: causticWide.)
+  float wide=clamp((radius/c.window.x-8)/5,0.,1.);
   float away=length(vec2(distance(p,frame.eye.xyz),5*c.window.x));
-  return max(log2(detail*away)+2.5*causticHidden(c,p,mirrored),log2(.0015*c.window.x));
+  away=mix(10*c.window.x,away,wide);
+  return max(log2(detail*away)+(wide>0?2.5*wide*causticHidden(c,p,mirrored):0),log2(.0015*c.window.x));
 }
 void causticTrace(uint index) {
   CausticFrame c=CausticFrame(frame.causticMap);
@@ -214,7 +233,7 @@ void causticTrace(uint index) {
         started=true;
         // Of the two spacings around the one due here each has its share: no
         // step shows where one gives way to the next.
-        float share=1-abs(causticSpacing(c,m.p,uintBitsToFloat(source.range.w),mirrors)-uintBitsToFloat(source.rays.z));
+        float share=1-abs(causticSpacing(c,m.p,uintBitsToFloat(source.range.w),radius,mirrors)-uintBitsToFloat(source.rays.z));
         if(share<=0)return;
         b.light*=share*causticWindow(m.p)*cloudShadow(m.p);
         // Nothing in shadow, nor behind another body that bends the sun: its own rays come through here.
@@ -242,7 +261,8 @@ void causticTrace(uint index) {
         // The colours have a grid each; one that stands for all is bent as green.
         vec3 only;
         if(colour>2u)colour=1u;
-        float low=dispersedIndex(ior,spread,colour,0,only),high=dispersedIndex(ior,spread,colour,1,only);
+        const bool whole=(source.rays.w&3u)==3u; // (as wide as all its colours)
+        float low=dispersedIndex(ior,spread,whole?0u:colour,0,only),high=dispersedIndex(ior,spread,whole?2u:colour,1,only);
         ior=dispersedIndex(ior,spread,colour,.5,only);
         if((source.rays.w&3u)!=3u)b.light*=vec3(equal(uvec3(0u,1u,2u),uvec3(colour)));
         etaLow=inside?low:1/low;etaHigh=inside?high:1/high;
@@ -286,12 +306,13 @@ void causticTrace(uint index) {
       causticTurn(m,n,0.,1.,1.,b);
       if(dot(b.d,m.face)<=0||all(lessThanEqual(b.light,vec3(0))))return;
       b.o=inside?m.p:offsetRay(m.p,m.face);
+      if(mirrors&&!first&&!mirrored&&!total)b.blur+=.02;
       turned=true;mirrored=mirrored||!total;
       continue;
     }
     if(!through) {
       // (What a smooth metal does not reflect it is not lit with either.)
-      if(turned&&(mirrored||!mirrors))causticLand(landings,index,m,b,traveled);
+      if(turned&&(mirrored||!mirrors))causticLand(landings,index,m,b,traveled,mirrors&&!first);
       return; // else the sun's own light, or what the body's other rays bring
     }
     if(chance>0){b.light/=1-chance;float wider=1/sqrt(1-chance);b.p*=wider;b.q*=wider;}
@@ -386,50 +407,53 @@ void causticSplat(uint index) {
   vec3 a=causticPixel(place+basis[0]*h*.25),b=causticPixel(place+basis[1]*h*.25);
   if(a.z<=1e-4||b.z<=1e-4)return;
   mat2 slope=mat2(a.xy-at.xy,b.xy-at.xy)/(h*.25);
-  mat2 screen=slope*m*transpose(slope);
-  vec2 reach=min(sqrt(max(vec2(screen[0][0],screen[1][1]),vec2(0))),vec2(4096));
-  // A wide one goes into a smaller picture, every pixel under it still: a
-  // random few of the full one's would show as static (causticMerge).
-  float widest=max(reach.x,reach.y);
-  if(widest!=widest)return;
-  uint level=widest<6?0u:min(uint(ceil(log2(widest/6))),causticLevels-1u),side=causticLevelSide(level);
-  at.xy=(at.xy+.5)/float(side)-.5;reach/=float(side);slope/=float(side);
+  float turns=slope[0][0]*slope[1][1]-slope[0][1]*slope[1][0];
+  if(!(abs(turns)>1e-20))return; // edge on
+  // Every picture it goes into sees it as through a texel: widened by one, or a
+  // thin one falls between their middles and flickers as the camera moves. The
+  // first in which it covers few enough texels takes it.
+  mat2 back=inverse(slope),texelSpread=1.44*back*transpose(back),seenAs=m;
+  uint level=0u;float side=1,determinant2=0;
+  for(;;++level) {
+    side=float(causticLevelSide(level));
+    seenAs=m+side*side*texelSpread;
+    determinant2=max(determinant(seenAs),1e-30);
+    if(3.14159265*sqrt(determinant2)*abs(turns)<=.8*float(c.counts.w)*side*side||level==causticLevels-1u)break;
+  }
+  slope/=side;at.xy=(at.xy+.5)/side-.5;
+  mat2 screen=slope*seenAs*transpose(slope);
   ivec2 whole=ivec2(causticLevelSize(level));
-  ivec2 from=max(ivec2(ceil(at.xy-reach)),ivec2(0)),to=min(ivec2(floor(at.xy+reach)),whole-1);
-  if(any(lessThan(to,from)))return; // between the pixels' centres
-  ivec2 size=to-from+1;
-  uint count=uint(size.x*size.y);
+  float tall=sqrt(max(screen[1][1],0.));
+  if(!(tall<8192))return;
+  int low=max(int(ceil(at.y-tall)),0),high=min(int(floor(at.y+tall)),whole.y-1);
+  if(high<low)return;
   if(level>0u)atomicOr(CausticCells(c.cells).data[causticCellCount].z,1u<<level);
-  float thick=.15*h+2*causticPixelSize(place);
-  vec3 most=l.light.rgb*(2/3.14159265/sqrt(determinant1))*causticLightUnit;
-  mat2 across=mat2(m[1][1],-m[0][1],-m[1][0],m[0][0])/determinant1;
-  // (Of a long thin one aslant, places spread over it: a spiral.)
-  const bool wide=count>c.counts.w;
-  float covered=3.14159265*sqrt(determinant1)*abs(slope[0][0]*slope[1][1]-slope[0][1]*slope[1][0]);
-  uint visits=wide?uint(clamp(1.5*covered,8.,float(c.counts.w))):count;
-  float lengthwise=sqrt(m[0][0]),skew=m[0][1]/max(lengthwise,1e-20),turn=0;
-  mat2 root=mat2(lengthwise,skew,0,sqrt(max(m[1][1]-skew*skew,0.)));
+  float thick=.15*sqrt(max(seenAs[0][0],seenAs[1][1]))+2*causticPixelSize(place);
+  vec3 most=l.light.rgb*(2/3.14159265/sqrt(determinant2))*causticLightUnit;
+  mat2 across=mat2(seenAs[1][1],-seenAs[0][1],-seenAs[1][0],seenAs[0][0])/determinant2;
+  float lean=screen[0][1]/max(screen[1][1],1e-20),broad=sqrt(max(screen[0][0]-lean*screen[0][1],0.));
   rng=hash(index^hash(frame.config.z^0x73706c61u));
-  if(wide){turn=6.28318530718*random();most*=covered/float(visits);}
-  for(uint i=0u;i<visits;++i) {
-    ivec2 texel=from+ivec2(i%uint(size.x),i/uint(size.x));
-    if(wide) {
-      float r=sqrt((float(i)+random())/float(visits)),angle=turn+float(i)*2.39996323;
-      texel=ivec2(round(at.xy+slope*(root*(r*vec2(cos(angle),sin(angle))))));
-      if(any(lessThan(texel,ivec2(0)))||any(greaterThanEqual(texel,whole)))continue;
+  uint left=2u*c.counts.w;
+  for(int y=low;y<=high;++y) {
+    // The ellipse's own part of the row.
+    float up=(float(y)-at.y)/tall,half1=broad*sqrt(max(1-up*up,0.)),mid=at.x+lean*(float(y)-at.y);
+    int from=max(int(ceil(mid-half1)),0),to=min(int(floor(mid+half1)),whole.x-1);
+    for(int x=from;x<=to;++x) {
+      if(left--==0u)return;
+      uvec2 texel=uvec2(x,y);
+      uvec4 seen=causticReceiver(c,level,texel);
+      if(seen.x==~0u||(seen.w&1u)!=0u)continue;
+      vec3 off=uintBitsToFloat(seen.xyz)-place;
+      if(abs(dot(off,n))>thick||dot(unpackOctahedral(seen.w),n)<.6)continue;
+      vec2 q=vec2(dot(off,basis[0]),dot(off,basis[1]));
+      float within=1-dot(q,across*q);
+      if(within<=0)continue;
+      uvec3 add=uvec3(min(most*within,vec3(1e8))+random());
+      uint to3=causticTexel(level,texel)*3u;
+      if(add.r!=0u)atomicAdd(CausticLight(c.light).data[to3],add.r);
+      if(add.g!=0u)atomicAdd(CausticLight(c.light).data[to3+1u],add.g);
+      if(add.b!=0u)atomicAdd(CausticLight(c.light).data[to3+2u],add.b);
     }
-    uvec4 seen=causticReceiver(c,level,uvec2(texel));
-    if(seen.x==~0u||(seen.w&1u)!=0u)continue;
-    vec3 off=uintBitsToFloat(seen.xyz)-place;
-    if(abs(dot(off,n))>thick||dot(unpackOctahedral(seen.w),n)<.6)continue;
-    vec2 q=vec2(dot(off,basis[0]),dot(off,basis[1]));
-    float within=1-dot(q,across*q);
-    if(within<=0)continue;
-    uvec3 add=uvec3(min(most*within,vec3(1e8))+random());
-    uint to3=causticTexel(level,uvec2(texel))*3u;
-    if(add.r!=0u)atomicAdd(CausticLight(c.light).data[to3],add.r);
-    if(add.g!=0u)atomicAdd(CausticLight(c.light).data[to3+1u],add.g);
-    if(add.b!=0u)atomicAdd(CausticLight(c.light).data[to3+2u],add.b);
   }
 }
 #endif

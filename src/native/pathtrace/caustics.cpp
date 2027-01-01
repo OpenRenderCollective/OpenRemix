@@ -16,7 +16,7 @@ namespace remix {
     };
     static_assert(sizeof(Header) == 192);
     constexpr VkDeviceSize landingBytes = 48;
-    constexpr uint32_t splatVisits = 192;
+    constexpr uint32_t splatVisits = 128;
     constexpr VkDeviceSize cellBytes = (VkDeviceSize(16) << 20) + 16; // caustics.glsl causticCellCount, and one
   } // namespace
 

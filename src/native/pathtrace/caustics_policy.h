@@ -100,10 +100,19 @@ namespace remix::trace {
   // Within so many metres of the eye the rays are as dense everywhere: light
   // through water lands well past where it entered, and is seen there.
   constexpr float causticNear = 5;
+  // How far a body's rays go by the camera: a wide one's (water) wholly, as it
+  // has too few to be dense throughout. One up to 8 m in radius has the same rays
+  // wherever the camera is and looks: its light would change with them.
+  inline float causticWide(float metres) { return std::clamp((metres - 8) / 5, 0.f, 1.f); }
 
   // How fine each grid's rays are (causticSpacing), kept from frame to frame and
   // led slowly to what is due.
-  using CausticDetails = std::unordered_map<uint64_t, float>;
+  struct CausticDetail {
+    float detail = 0;
+    float level = 0; // the one spacing (log2) a body of moderate size has, or is led to
+    bool operator==(const CausticDetail &) const = default;
+  };
+  using CausticDetails = std::unordered_map<uint64_t, CausticDetail>;
 
   // How far the light that passes p lands out of view, 0 to 1 (caustics.glsl
   // causticHidden): the least on its way of up to 32 m, by halves, as how far
@@ -176,13 +185,14 @@ namespace remix::trace {
       }
       if (!within)
         continue;
-      // How large it looks: a wide one at most as what is close by of it.
+      // (By its size, not by how large it looks, which changes at every step.)
       const float distance = std::max(std::hypot(body.center[0] - window.eye[0], body.center[1] - window.eye[1],
                                                  body.center[2] - window.eye[2]) -
                                           body.radius,
                                       0.f) +
                              window.metre;
-      const float view = std::sqrt(std::min(across / (distance * distance), 9.f));
+      const float away = distance / (15 * window.metre), wide = causticWide(body.radius / window.metre);
+      const float view = std::pow(std::min(across / (window.metre * window.metre), 25.f), .25f) / (1 + away * away);
       const uint8_t kinds = body.input->causticKinds;
       const auto add = [&](uint32_t kind, float share) {
         grid.kind = kind;
@@ -190,23 +200,26 @@ namespace remix::trace {
         const float out = std::clamp(causticHidden(window, body.center, (kind & causticMirrored) != 0) -
                                          body.radius / (3 * window.metre),
                                      0.f, 1.f);
-        grid.weight = view * share * (1 - .7f * out);
+        grid.weight = view * share * (1 - .95f * out * wide);
         total += grid.weight;
         grids.push_back(grid);
       };
       const bool bends = kinds & InstanceInput::causticBends;
+      // (Water needs every ray for its ripples, finer than glass is cut: its
+      // colours, which hardly part, go together. What it reflects is mostly sky's.)
+      const bool apart = parted && bends && wide <= 0;
       if (bends) {
-        for (uint32_t colour = parted ? 0 : 3; colour < (parted ? 3u : 4u); ++colour)
-          add(colour, parted ? .45f : 1.f);
+        for (uint32_t colour = apart ? 0 : 3; colour < (apart ? 3u : 4u); ++colour)
+          add(colour, apart ? .45f : 1.f);
       }
       if (reflected && (kinds & InstanceInput::causticReflects)) {
-        add(3 | causticMirrored | causticFirst, bends ? .3f : 1.f);
+        add(3 | causticMirrored | causticFirst, bends ? .3f - .2f * wide : 1.f);
         if (!(kinds & InstanceInput::causticOnce) || bends)
-          for (uint32_t colour = parted && bends ? 0 : 3; colour < (parted && bends ? 3u : 4u); ++colour)
-            add(colour | causticMirrored | causticLater, parted && bends ? .12f : .25f);
+          for (uint32_t colour = apart ? 0 : 3; colour < (apart ? 3u : 4u); ++colour)
+            add(colour | causticMirrored | causticLater, apart ? .12f : .25f - .2f * wide);
       }
     }
-    // The tiles of a grid at that detail, appended; returns their rays.
+    // The tiles of a grid at that detail, appended; returns how many rays count.
     const auto place = [&](const Grid &grid, uint64_t key, float detail, bool keep) {
       const auto &body = *grid.body;
       const bool mirrored = (grid.kind & causticMirrored) != 0;
@@ -215,22 +228,25 @@ namespace remix::trace {
       for (size_t c = 0; c < 3; ++c)
         eye[0] += double(window.eye[c]) * window.u[c], eye[1] += double(window.eye[c]) * window.v[c];
       // The least and the most spacing due around p, as powers of two.
+      const float wide = causticWide(body.radius / window.metre);
+      const auto reach = [&](float d) { // as causticSpacing
+        return 10 * window.metre + wide * (std::hypot(d, causticNear * window.metre) - 10 * window.metre);
+      };
       const auto due = [&](const std::array<float, 3> &p, float radius) {
         const float distance = std::hypot(p[0] - window.eye[0], p[1] - window.eye[1], p[2] - window.eye[2]);
         const float hidden = causticHidden(window, p, mirrored), slack = radius / (3 * window.metre);
         const auto level = [&](float d, float h) {
-          return std::max(
-              std::log2(detail * std::hypot(d, causticNear * window.metre)) + 2.5f * std::clamp(h, 0.f, 1.f), finest);
+          return std::max(std::log2(detail * reach(d)) + 2.5f * wide * std::clamp(h, 0.f, 1.f), finest);
         };
         return std::array<float, 2>{level(std::max(distance - radius, 0.f), hidden - slack),
                                     level(distance + radius, hidden + slack)};
       };
       const auto all = due(body.center, body.radius);
-      uint32_t rays = 0;
+      float rays = 0; // each by about its share, so that this has no steps
       for (int level = int(std::floor(all[0])); level <= int(std::ceil(all[1])); ++level) {
         const double spacing = std::exp2(double(level));
         // Not past where twice this spacing is due, however well it is seen.
-        const double beyond = 2 * spacing / detail;
+        const double beyond = 2 * spacing / (detail * std::max(wide, 1e-3f));
         double low[2], high[2], size = 0;
         bool some = true;
         for (int k = 0; k < 2; ++k) {
@@ -281,14 +297,13 @@ namespace remix::trace {
             // (By its distance alone first: what is out of view only adds to it, 2.5 at most.)
             const float slack = .71f * float(tile) + .5f * (to - from);
             const float away = std::hypot(p[0] - window.eye[0], p[1] - window.eye[1], p[2] - window.eye[2]);
-            const float least = detail * std::hypot(std::max(away - slack, 0.f), causticNear * window.metre),
-                        most = detail * std::hypot(away + slack, causticNear * window.metre);
+            const float least = detail * reach(std::max(away - slack, 0.f)), most = detail * reach(away + slack);
             if (least >= 2 * spacing || std::max(most * 5.66f, .0015f * window.metre) <= .5 * spacing)
               continue;
             const auto here = due(p, slack);
-            if (here[1] <= float(level - 1) || here[0] >= float(level + 1))
+            if (here[1] <= float(level) - .999f || here[0] >= float(level) + .999f)
               continue;
-            rays += side * side;
+            rays += float(side * side) * std::clamp(1 - std::abs(.5f * (here[0] + here[1]) - float(level)), .1f, 1.f);
             if (!keep || casters.size() >= causticCasterLimit)
               continue;
             CausticCaster c;
@@ -312,13 +327,50 @@ namespace remix::trace {
       return rays;
     };
     CausticDetails used;
+    // The wide bodies of a kind are one in this: a lake comes in many pieces, and
+    // where two meet their light is to be as sharp on both sides.
+    for (uint32_t kind = 0; kind < 32; ++kind) {
+      float part = 0;
+      for (const auto &grid : grids)
+        if (grid.kind == kind && causticWide(grid.body->radius / window.metre) > 0)
+          part += .24f * .75f * float(budget) * grid.weight / total; // (so many of a lake's rays count: two
+                                                                     // spacings, and tiles partly out of reach)
+      if (!(part > 0))
+        continue;
+      part = std::max(part, 64.f);
+      const auto all = [&](float detail, bool keep) {
+        float rays = 0;
+        for (const auto &grid : grids)
+          if (grid.kind == kind && causticWide(grid.body->radius / window.metre) > 0)
+            rays += place(grid, grid.body->input->id << 8 | kind, detail, keep);
+        return std::max(rays, 1.f);
+      };
+      const uint64_t key = ~uint64_t(kind);
+      const auto held = details.find(key);
+      CausticDetail now = held == details.end() ? CausticDetail{.01f} : held->second;
+      float rays = all(now.detail, false);
+      for (int i = 0; i < 16 && (held == details.end() || rays > 4 * part); ++i) {
+        if (rays < 1.05f * part && rays > .95f * part)
+          break;
+        now.detail = std::clamp(now.detail * std::clamp(std::sqrt(rays / part), .3f, 3.f), 2e-4f, 4.f);
+        rays = all(now.detail, false);
+      }
+      all(now.detail, true);
+      // Toward what is due by a hundredth or two a frame.
+      const float ratio = std::sqrt(rays / part);
+      if (std::abs(ratio - 1) > .06f)
+        now.detail = std::clamp(now.detail * std::clamp(ratio, .985f, 1.02f), 2e-4f, 4.f);
+      used.try_emplace(key, now);
+    }
     uint64_t last = 0;
     size_t start = 0; // the last grid's first tile
     for (const auto &grid : grids) {
+      if (causticWide(grid.body->radius / window.metre) > 0)
+        continue;
       const auto &in = *grid.body->input;
       // (The colours of a kind share theirs, and so their places.)
       const uint64_t key = (in.id * 0x9e3779b97f4a7c15ull ^ in.sub) << 5 | (grid.kind & 28);
-      if (&grid != grids.data() && key == last) {
+      if (start < casters.size() && key == last) {
         const size_t end = casters.size();
         for (size_t i = start; i < end && casters.size() < causticCasterLimit; ++i) {
           casters.push_back(casters[i]);
@@ -331,23 +383,30 @@ namespace remix::trace {
       start = casters.size();
       const float due = std::max(.75f * float(budget) * grid.weight / total, 64.f);
       const auto held = details.find(key);
-      float detail;
-      if (held == details.end()) {
-        detail = .01f;
-        for (int i = 0; i < 12; ++i) {
-          const float rays = float(std::max(place(grid, key, detail, false), 1u));
-          if (rays < 1.2f * due && (rays > .8f * due || detail <= 2e-4f))
-            break;
-          detail = std::clamp(detail * std::clamp(std::sqrt(rays / due), .3f, 3.f), 2e-4f, 4.f);
-        }
-      } else
-        detail = held->second;
-      const float rays = float(std::max(place(grid, key, detail, true), 1u));
-      // Toward what is due by a hundredth or two a frame, unless far too many.
-      const float ratio = std::sqrt(rays / due);
-      const float step = std::abs(ratio - 1) < .06f ? 1 : ratio > 1.5f ? ratio : std::clamp(ratio, .985f, 1.02f);
-      const auto [entry, fresh] = used.try_emplace(key, std::clamp(detail * step, 2e-4f, 4.f));
-      (void)entry, (void)fresh;
+      CausticDetail now = held == details.end() ? CausticDetail{} : held->second;
+      const float finest = .0015f * window.metre;
+      // One spacing, and the same until it is far from what is due: nothing of
+      // its light changes meanwhile. Then it is led to the next.
+      const float ten = 10 * window.metre; // (causticSpacing's)
+      const auto at = [&](float level) { return std::exp2(level) / ten; };
+      const float least = std::ceil(std::log2(finest));
+      const bool fresh = !(now.detail > 0);
+      if (fresh)
+        now.level = std::max(
+            std::round(.5f * std::log2(float((grid.high[0] - grid.low[0]) * (grid.high[1] - grid.low[1])) / due)),
+            least);
+      for (int i = 0; i < 4; ++i) {
+        const float off = .5f * std::log2(std::max(place(grid, key, at(now.level), false), 1.f) / due);
+        const float next = std::max(now.level + std::round(off), least);
+        if ((off > -.7f && off < .7f) || next == now.level)
+          break;
+        now.level = next;
+      }
+      const float level = fresh ? now.level : std::log2(now.detail * ten);
+      now.detail =
+          at(std::abs(level - now.level) > 1.5f ? now.level : level + std::clamp(now.level - level, -.03f, .03f));
+      place(grid, key, now.detail, true);
+      used.try_emplace(key, now);
     }
     details = std::move(used);
     uint32_t first = 0;
