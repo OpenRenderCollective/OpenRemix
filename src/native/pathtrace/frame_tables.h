@@ -660,7 +660,8 @@ namespace remix::trace {
       VertexTable &previousVertices, &pendingVertices;
       WorkerPool &workers;
       uint64_t serial = 0; // numbers this prepared frame
-      bool pbrReuse = false, digest = false;
+      bool pbrReuse = false; // reuseSignature() is wanted: pbrLocalReuse may be active
+      bool digest = false;
       size_t textureLimit = 4096;
       uint64_t *materialTicks = nullptr, *temporalTicks = nullptr;
       // Texture motion in the motion vectors (Ray Reconstruction, which keeps
@@ -682,8 +683,7 @@ namespace remix::trace {
       std::vector<uint32_t> first; // by unit slot: its first surface, or ~0u
       size_t instances = 0;
       Flags flags;
-      uint64_t geometryDigest = seed, reuseSignature = seed;
-      bool reuse = false; // reuseSignature covers the prefix
+      uint64_t geometryDigest = seed;
     };
     // The frame's other instances (all of them without the static set).
     struct Tail {
@@ -698,6 +698,7 @@ namespace remix::trace {
       // ((re)built units, or a new layout of the prefix).
       uint64_t staticReused = 0, staticRebuilt = 0, staticUnits = 0, rebuiltUnits = 0;
       uint64_t dynamicSurfaces = 0, temporalSurfaces = 0, relayouts = 0;
+      uint64_t reuseSurfaces = 0; // hashed for the signature of pbrLocalReuse
       double staticMilliseconds = 0;
     };
     static constexpr uint64_t seed = 1469598103934665603ull;
@@ -736,6 +737,7 @@ namespace remix::trace {
         for (const uint32_t slot : m_readdress)
           readdress(slot);
         m_readdress.clear();
+        updateReuse(in.pbrReuse);
         updateTemporal(in);
         if (!m_current || m_layoutDirty)
           layout(env, in);
@@ -855,6 +857,8 @@ namespace remix::trace {
       m_rescan = true;
       m_temporalSteady = false;
       m_temporalPending.clear();
+      m_unitsReuse = 0;
+      m_reuseKnown = false;
     }
 
     const Prefix *prefix() const { return m_current.get(); }
@@ -963,6 +967,8 @@ namespace remix::trace {
       std::vector<std::shared_ptr<scene::Material>> materials; // distinct, in first-use order
       Flags flags;
       uint64_t contentDigest = 0;
+      uint64_t reuse = 0;                                  // its part of the signature of pbrLocalReuse
+      bool reused = false;                                 // reuse is worked out, and part of m_unitsReuse
       std::shared_ptr<const scene::StaticUnitState> state; // recorded for its history
       // Temporal fields are the steady ones: the committed frame traced this
       // very state, so they change only with the unit or the history.
@@ -1523,6 +1529,8 @@ namespace remix::trace {
             m_geometryUnits.erase(found);
         }
       }
+      if (unit.reused)
+        m_unitsReuse -= unit.reuse;
       unit = {};
     }
 
@@ -1593,6 +1601,8 @@ namespace remix::trace {
         m_statistics.staticRebuilt += unit.surfaces.size();
         ++m_statistics.rebuiltUnits;
       }
+      if (in.pbrReuse)
+        addReuse(slot);
       unit.state = state;
       m_statics->record(source.id, source.index, in.serial, std::move(state));
       if (unit.traced)
@@ -1720,8 +1730,6 @@ namespace remix::trace {
       p.first.assign(m_units.size(), ~0u);
       p.flags = {};
       p.geometryDigest = seed;
-      p.reuseSignature = seed;
-      p.reuse = in.pbrReuse;
       // Serial: offsets, and material slots numbered by first use.
       m_placements.clear();
       m_placementSlots.clear();
@@ -1804,19 +1812,34 @@ namespace remix::trace {
           std::memcpy(p.instanceBytes.data() + i * sceneInstanceBytes, unit.scene, sceneInstanceBytes);
         }
       });
-      if (in.pbrReuse)
-        p.reuseSignature = unitsReuse(seed);
       m_current = std::move(next);
       ++m_prefixVersion;
       ++m_statistics.relayouts;
     }
 
-    // pbrLocalReuse's signature over the static units, in trace order.
-    uint64_t unitsReuse(uint64_t hash) const {
-      for (const uint32_t slot : m_statics->order())
-        if (m_units[slot].traced)
-          for (const auto &surface : m_statics->units()[slot].surfaces)
-            hash = reuseHash(surface, *m_units[slot].view, hash);
+    // pbrLocalReuse's signature is a sum over the instances (their hashes hold
+    // their ids), so that a changed unit costs its own part only. Units built
+    // while nobody asked for it are caught up with once.
+    void addReuse(uint32_t slot) {
+      auto &unit = m_units[slot];
+      if (!unit.traced || unit.reused)
+        return;
+      const auto &surfaces = m_statics->units()[slot].surfaces;
+      unit.reuse = reuseHash(Span{surfaces.data(), surfaces.size()}, *unit.view);
+      unit.reused = true;
+      m_unitsReuse += unit.reuse;
+      m_statistics.reuseSurfaces += surfaces.size();
+    }
+    void updateReuse(bool wanted) {
+      if (wanted && !m_reuseKnown)
+        for (const uint32_t slot : m_statics->order())
+          addReuse(slot);
+      m_reuseKnown = wanted;
+    }
+    static uint64_t reuseHash(Span instance, const View &view) {
+      uint64_t hash = seed;
+      for (const auto &surface : instance)
+        hash = reuseHash(surface, view, hash);
       return hash;
     }
     static uint64_t reuseHash(const scene::TraceFrame::Surface &preparedSurface, const View &view, uint64_t hash) {
@@ -1971,15 +1994,16 @@ namespace remix::trace {
       const uint64_t stageStart = ticks();
       m_reuseSignature = seed;
       if (in.pbrReuse && p)
-        m_reuseSignature = p->reuse ? p->reuseSignature : unitsReuse(seed);
+        m_reuseSignature += m_unitsReuse;
       for (size_t index = 0; index < count; ++index) {
         auto instance = prepared.instances[index];
         const auto &draw = instance[0].draw;
         const uint64_t temporalId = prepared.persistentIds.count(draw.instanceId) ? draw.instanceId : 0;
         const auto &view = *m_tailViews[index];
-        if (in.pbrReuse)
-          for (const auto &preparedSurface : instance)
-            m_reuseSignature = reuseHash(preparedSurface, view, m_reuseSignature);
+        if (in.pbrReuse) {
+          m_reuseSignature += reuseHash(instance, view);
+          m_statistics.reuseSurfaces += instance.size();
+        }
         if (!temporalId)
           continue;
         for (const auto &preparedSurface : instance)
@@ -2008,6 +2032,8 @@ namespace remix::trace {
     std::vector<Placement> m_placements;
     std::vector<const MaterialSlots *> m_placementSlots;
     uint64_t m_generation = 0, m_prefixVersion = 0;
+    uint64_t m_unitsReuse = 0; // the units' parts of the reuse signature
+    bool m_reuseKnown = false; // every unit's is in it
     bool m_layoutDirty = true, m_rescan = true, m_temporalSteady = false;
     Tail m_tail;
     size_t m_tailInstances = 0;

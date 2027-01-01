@@ -645,6 +645,9 @@ namespace remix {
       bool active = false, valid = false, pending = false, failed = false;
       const char *diagnostics = std::getenv("REMIX_PBR_REUSE_DIAGNOSTICS");
     } pbrReuse;
+    // Whether this frame may use it, as far as is known before its lights are:
+    // the frame tables work its signature out only then.
+    bool pbrReuseWanted(const TraceOptions &options) const;
     void configurePbrReuse(VkCommandBuffer command, Frame &frame, const TraceOptions &options, uint64_t signature,
                            bool stable);
     void completePbrReuse();

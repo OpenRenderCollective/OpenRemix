@@ -144,6 +144,7 @@ namespace {
   // One tracer: its temporal history, opacity cache and frame tables.
   struct Pipeline {
     bool persistent = false;
+    bool reuse = true, digest = true; // the digest is for tests, off in a game
     scene::StaticScene statics;
     scene::OpacityCache opacity;
     scene::SurfaceEmissionCache emission;
@@ -186,7 +187,7 @@ namespace {
       pending.clear();
       history.setFallback(&statics);
       const trace::FrameTables<FakeEnv>::Inputs in{frame,   &statics, history, previous, pending,
-                                                   workers, ++serial, true,    true,     4096};
+                                                   workers, ++serial, reuse,   digest,   4096};
       tables.build(env, in);
       validation = tables.validate(env, in);
       signature = {};
@@ -1229,7 +1230,46 @@ void callerIdentities() {
   require(unitFrames == 10 && reused > 0, "Caller-identity static set did not reuse surfaces");
 }
 
+// The signature of the local light reuse: what it costs, and that catching up
+// with what changed while it was not wanted gives the one it would have been.
+void reuseSignature() {
+  NativeResources r;
+  camera(r);
+  const auto mesh = quad(r, 2, material(r, 1, 1, 0, 0));
+  for (int i = 0; i < 40; ++i)
+    r.createRetained(placed(mesh, float(i)));
+  r.setPersistentStatic(true);
+  Pipeline p;
+  p.persistent = true;
+  const auto frame = [&] {
+    r.drawRetained(nullptr);
+    p.prepare(r);
+    p.commit();
+    r.finishFrame();
+  };
+  frame();
+  frame();
+  require(p.tables.statistics().reuseSurfaces == 0, "An unchanged frame costs nothing");
+  r.createRetained(placed(mesh, 50));
+  frame();
+  require(p.tables.statistics().reuseSurfaces == 1, "The signature costs what changed");
+  const uint64_t signature = p.tables.reuseSignature();
+  p.reuse = false;
+  frame();
+  require(p.tables.statistics().reuseSurfaces == 0, "An unwanted signature is not worked out");
+  const uint64_t extra = r.createRetained(placed(mesh, 51));
+  frame();
+  p.reuse = true;
+  frame();
+  require(p.tables.statistics().reuseSurfaces == 1 && p.tables.reuseSignature() != signature, "One to catch up with");
+  r.destroyRetained(&extra, 1);
+  frame();
+  require(p.tables.statistics().reuseSurfaces == 0 && p.tables.reuseSignature() == signature,
+          "The same scene has the same signature");
+}
+
 int main() {
+  reuseSignature();
   callerIdentities();
   shellTables();
   normalAnimation();

@@ -177,7 +177,7 @@ namespace remix {
     const trace::FrameTables<TableViews>::Inputs tableInputs{prepared,        &statics,
                                                              history,         previousVertices,
                                                              pendingVertices, *workers,
-                                                             ++prepareSerial, options.pbrLocalReuse,
+                                                             ++prepareSerial, pbrReuseWanted(options),
                                                              digestEnabled,   PathTracer::textureLimit,
                                                              &materialTicks,  &temporalTicks,
                                                              rrActive()};
