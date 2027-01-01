@@ -1,3 +1,6 @@
+//!variant raster_composite.comp
+//!> NUMOS_HAZE_V3=0
+//!end-variants
 // NUMOS over the raster renderer's frame, which is display-referred and
 // cannot be written here: per pixel, what the target is multiplied by (the
 // air's and clouds' transmittance) and what is then added (the sky, the

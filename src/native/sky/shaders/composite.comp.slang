@@ -1,3 +1,6 @@
+//!variant composite.comp
+//!> NUMOS_HAZE_V3=0
+//!end-variants
 // NUMOS over the path tracer's composed frame (render resolution, before the
 // upscaler), in place: the sky with its sun and moon disks where the camera
 // ray left the scene, then the screen clouds and the air in front of every

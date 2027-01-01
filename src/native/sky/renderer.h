@@ -22,6 +22,9 @@ namespace remix::sky {
     // shadows and the ground probes: NUMOS traces its opaque world bit
     // (trace::skyOccluderInstanceMask). Null: unshadowed haze.
     AccelerationStructure scene{};
+    // The raster renderer's frame (recordRasterPostDepth, recordRasterComposite)
+    // instead of the path tracer's: which composite is compiled.
+    bool raster = false;
   };
 
   // The distant light NUMOS puts in the scene (its sun, a moon or a lightning

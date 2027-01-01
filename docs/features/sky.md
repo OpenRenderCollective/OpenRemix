@@ -58,6 +58,8 @@ NUMOS's own names, saved in the profile and settable with
 | `rtx.atmosphere.timeOfDayHours` | 12 | The time of day; `timeCycleEnable` runs it, a day in `dayLengthMinutes`. |
 | `rtx.atmosphere.nightGainStops` | 0 | Brightens the night (moonlight, starlight, airglow) for a display. |
 | `rtx.atmosphere.starGainStops`, `moonlightGainStops`, `moonDiscGainStops` | 0 | The night's balance on top of the night gain: the stars and Milky Way, the moons' light, and the drawn moon discs alone. |
+| `rtx.atmosphere.cloudCirrusEnable`, `cloudAltocumulusEnable` | 0 | The thin high cloud sheets: cirrus streaks and broken altocumulus. |
+| `rtx.atmosphere.cloudRandomStart` | 1 | The clouds start at a random place each session. 0: the same clouds every time, for comparing pictures. |
 | `rtx.atmosphere.qualityLevel` | 0 | NUMOS's GPU cost level on top of the quality settings: 0 high, 1 medium, 2 low. A setting of the machine: seeds neither carry nor change it. |
 | `rtx.atmosphere.aerialPerspectiveDebugView` | 0 | Shows one measurement of the haze per pixel (sun or sky visibility, brightness, transmittance) with a scale strip; 0 is off. |
 
@@ -91,5 +93,7 @@ builds, bakes the environment and the cloud shadow box (`shaders/*.slang`,
 OpenRemix's adapters), dispatches the screen clouds after the scene's depth
 and composites before the upscaler. The shaders are Slang, compiled at build
 time with a pinned slangc (`scripts/shaders/toolchain.py --slang`) and checked
-against NUMOS's pass table; their SPIR-V translates to MSL with the pinned
+against NUMOS's pass table. Only the passes the settings can run are compiled
+(`passes.h`); a feature turned on later joins once its passes are compiled, and
+the sky draws without it until then. Their SPIR-V translates to MSL with the pinned
 SPIRV-Cross. The Sky tab's GPU time needs **GPU pass timers** (Diagnostics).

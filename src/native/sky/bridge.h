@@ -37,6 +37,8 @@ namespace remix::sky {
     // pipeline service to compile those it has not; true once all exist.
     // Render thread.
     bool preparePipelines(const std::function<bool(uint32_t pass)> &needed, uint32_t &ready, uint32_t &total);
+    // Whether the pass's pipeline exists (preparePipelines() asks for it).
+    bool compiled(uint32_t pass) const { return pass < m_passes.size() && m_passes[pass].pipeline; }
     // Brackets the IGpu calls of a frame recorded into `command`; end() makes
     // the outputs visible to the host's compute and fragment shaders.
     void begin(VkCommandBuffer command);

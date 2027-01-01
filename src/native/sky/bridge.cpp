@@ -632,7 +632,8 @@ namespace remix::sky {
       handle = createSampler({});
       break;
     case numos::BindingKind::ConstantBuffer:
-      handle = createBuffer({.usage = numos::BufferUsage::Constant, .size = 256});
+      // At least any constant block a pass declares, and within every device's maxUniformBufferRange.
+      handle = createBuffer({.usage = numos::BufferUsage::Constant, .size = 16384});
       break;
     case numos::BindingKind::StructuredBuffer:
     case numos::BindingKind::RWStructuredBuffer:

@@ -4,6 +4,7 @@
 #else
 #include "sky/bridge.h"
 #endif
+#include "sky/passes.h"
 #include "upscale/camera.h"
 #include <numos/renderer.h>
 #include <numos/settings.h>
@@ -109,8 +110,9 @@ namespace remix::sky {
     config::SkyControl control;
     bool game = true, timeOverride = false;
     // The profile's settings with the game's time; the game's sun and moon go
-    // over them for the world's up axis (lightsZUp).
-    numos::Settings values;
+    // over them for the world's up axis (lightsZUp) in `wanted`. NUMOS gets
+    // what of it is compiled (drawableSettings).
+    numos::Settings values, wanted;
     bool lightsOverride = false, lightsZUp = true;
     uint64_t lightsGeneration = 0;
 
@@ -128,7 +130,9 @@ namespace remix::sky {
         moon.phase = control.moonPhase;
         skyAngles(control.moonDirection, zUp, applied.flipUpAxis, moon.elevation, moon.rotation);
       }
-      numos.setSettings(applied);
+      // The composites draw the legacy haze.
+      applied.hazeMode = 0;
+      wanted = applied;
       lightsZUp = zUp;
     }
     uint64_t timeGeneration = 0, weatherGeneration = 0, lightningGeneration = 0;
@@ -269,61 +273,42 @@ namespace remix::sky {
       m_status = "The sky needs a Y-up or Z-up world (Lighting: volumetric up axis).";
       return false;
     }
-    uint32_t ready = 0, total = 0;
-    // Of the screen cloud pass's variants, only those the settings select:
-    // the reference tracer alone, or the march with the sun shadows of the
-    // performance preset, which NUMOS's low quality level (2) also turns on.
-    // The march rate picks among the rest per frame.
-    const auto &settings = m->numos.settings();
-    const bool reference = settings.cloudProfilingMode == 9;
-    const bool fast = settings.cloudPerformancePreset == 1 || settings.qualityLevel >= 2;
-    const auto cloudNeeded = [&](numos::PassId id) {
-      using enum numos::PassId;
-      switch (id) {
-      case cloud_render_reference:
-        return reference;
-      case cloud_render:
-      case cloud_render_march:
-      case cloud_render_fallback:
-        return !reference && !fast;
-      case cloud_render_fast:
-      case cloud_render_march_fast:
-      case cloud_render_fallback_fast:
-        return !reference && fast;
-      // Full-precision samples: the split quarter march's schedules 2 and 3.
-      case cloud_render_march_full:
-        return !reference && !fast && settings.cloudQuarterMarchSchedule >= 2;
-      case cloud_render_march_full_fast:
-        return !reference && fast && settings.cloudQuarterMarchSchedule >= 2;
-      case cloud_render_rebuild_full:
-        return !reference && settings.cloudQuarterMarchSchedule >= 2;
-      case cloud_render_rebuild:
-        return !reference;
-      default:
-        return true;
-      }
-    };
-    const auto needed = [&](uint32_t pass) {
-      const auto id = numos::PassId(pass);
-      if (pass < numos::passCount() && !m->rayQuery) {
-        // Without ray queries the scene-traced passes never run (no TLAS).
-        const auto &info = numos::passInfo(pass);
-        for (uint32_t i = 0; i < info.bindingCount; ++i)
-          if (info.bindings[i].kind == numos::BindingKind::AccelerationStructure)
-            return false;
-      }
-      return pass >= numos::passCount() || cloudNeeded(id);
-    };
-    if (!m->bridge.preparePipelines(needed, ready, total)) {
-      m_status = "Compiling sky shaders (" + std::to_string(ready) + " of " + std::to_string(total) + ")";
-      return false;
-    }
-    m_status.clear();
     const bool zUp = frame.upAxis == 2;
     if (m->lightsOverride && zUp != m->lightsZUp) {
       m->zUp = zUp;
       m->applySettings();
     }
+    // Only what the settings can dispatch is compiled: NUMOS's passes, and the
+    // composite of the backend that draws.
+    const auto runs = [&](uint32_t pass) { return m->rayQuery || !tracesScene(pass); };
+    const auto needed = [&](uint32_t pass) {
+      if (pass < numos::passCount())
+        return runs(pass) && passNeeded(numos::PassId(pass), m->wanted);
+      switch (Stage(pass - numos::passCount())) {
+      case Stage::composite:
+        return !frame.raster;
+      case Stage::raster_composite:
+      case Stage::raster_depth:
+        return frame.raster;
+      default:
+        return true;
+      }
+    };
+    uint32_t ready = 0, total = 0;
+    m->bridge.preparePipelines(needed, ready, total);
+    bool drawable = true;
+    for (uint32_t stage = 0; stage < uint32_t(Stage::Count); ++stage) {
+      const uint32_t pass = numos::passCount() + stage;
+      drawable &= !needed(pass) || m->bridge.compiled(pass);
+    }
+    numos::Settings drawn;
+    if (!drawable || !drawableSettings(
+                         m->wanted, [&](uint32_t pass) { return !runs(pass) || m->bridge.compiled(pass); }, drawn)) {
+      m_status = "Compiling sky shaders (" + std::to_string(ready) + " of " + std::to_string(total) + ")";
+      return false;
+    }
+    m->numos.setSettings(drawn);
+    m_status.clear();
     const auto now = std::chrono::steady_clock::now();
     const float delta = m->frameIndex ? std::chrono::duration<float>(now - m->last).count() : 0.f;
     m->last = now;
