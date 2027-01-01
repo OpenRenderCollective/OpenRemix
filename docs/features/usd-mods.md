@@ -21,6 +21,12 @@ All of it runs off the Present thread (`usd/mods.cpp` `parse`):
 The Present thread then creates materials and meshes for at most a few milliseconds a frame
 (`Submission::publish`), and the whole set takes effect at once.
 
+## Painted point colours
+
+A mesh's `displayColor` is linear. It is encoded for display once as it is packed, because the
+renderers read a vertex colour as display encoded. A mesh with painted colours has its texture
+multiplied by them, unless its file sets a `textureColorArg2Source` other than none.
+
 ## Height maps
 
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and

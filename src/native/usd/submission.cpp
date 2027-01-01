@@ -159,6 +159,13 @@ namespace remix::usd {
         mesh.transform.matrix[r][c] = float(composed.transform[c * 4 + r]);
     mesh.doubleSided = composed.doubleSided;
     mesh.alphaState = std::move(composed.alphaState);
+    // Colours painted on the points tint the texture unless the file names an
+    // argument of its own: RTX Remix takes the replaced draw's, which multiplies
+    // by them (a plant of one plain white texture is all in its points).
+    if (std::any_of(composed.surfaces.begin(), composed.surfaces.end(),
+                    [](const ComposedSurface &surface) { return !surface.colors.empty(); }) &&
+        mesh.alphaState.value("textureColorArg2Source", 0u) == 0u)
+      mesh.alphaState["textureColorArg2Source"] = 2u;
     // The surfaces of each category flags, as Submission::mesh groups them.
     std::map<uint32_t, std::vector<size_t>> groups;
     for (size_t i = 0; i < composed.surfaces.size(); ++i)
