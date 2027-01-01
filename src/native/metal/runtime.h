@@ -10,6 +10,7 @@
 #include "metal/statistics.h"
 #include "ui/status.h"
 #include "platform/gpu_timings.h"
+#include "platform/perf_stats.h"
 #include "platform/render_thread.h"
 #include "platform/window.h"
 #include "runtime/profiles.h"
@@ -154,15 +155,9 @@ namespace remix {
       double query = 0, create = 0, allocate = 0, bind = 0, view = 0, stage = 0, slowest = 0;
     };
     TextureCosts takeTextureCosts() { return {}; }
-    // runtime.h WaitedFrame's fields. Presentation is synchronous on Metal
-    // (no render thread, no low latency sleep): nothing is waited for.
-    struct WaitedFrame {
-      double render = 0, present = 0, record = 0, fence = 0, acquire = 0, submit = 0, queuePresent = 0, release = 0;
-      double scene = 0, setup = 0, queueLock = 0;
-      double raster = 0, surfaces = 0, material = 0, traceAccel = 0, table = 0, passes = 0, composite = 0;
-      double geometry = 0, upload = 0, allocation = 0;
-      uint64_t bufferAllocations = 0, memoryAllocations = 0;
-    };
+    // Presentation is synchronous on Metal (no render thread, no low latency
+    // sleep) and does not fill this in.
+    using WaitedFrame = perf::RenderedFrame;
     WaitedFrame waitedFrame() const { return {}; }
     double asyncCallerWait() const { return 0; }
     double latencySleepMilliseconds() const { return 0; }

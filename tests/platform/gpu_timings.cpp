@@ -46,6 +46,18 @@ int main() {
   for (const auto &pass : t.passes)
     self += pass.selfMilliseconds;
   require(near(self + t.untimedMilliseconds, t.frameMilliseconds), "Own times and untimed add up to the frame");
+  // Its gaps: 1 before "Trace", 1 between the two, 2 after "Denoise" (stamps
+  // 101..118), and the frame's own 1 before the tracer, 0 before the UI, 1 after it.
+  const auto gap = [&](uint32_t parent, uint32_t after, uint32_t before) {
+    for (const auto &g : t.gaps)
+      if (g.parent == parent && g.after == after && g.before == before)
+        return g.milliseconds;
+    return -1.0;
+  };
+  require(t.gaps.size() == 6, "One gap at each boundary");
+  require(near(gap(0, noPass, 1), 1) && near(gap(0, 1, 2), 1) && near(gap(0, 2, noPass), 2), "Gaps inside a pass");
+  require(near(gap(noPass, noPass, 0), 1) && near(gap(noPass, 0, 3), 0) && near(gap(noPass, 3, noPass), 1),
+          "Gaps of the frame");
   const auto order = byCost(t);
   require(order.size() == 4 && order[0] == 1 && order[1] == 0 && order[2] == 2 && order[3] == 3, "Order by own time");
   require(std::strcmp(t.passes[1].name, "Trace") == 0 && t.passes[1].width == 1920, "Name and size kept");

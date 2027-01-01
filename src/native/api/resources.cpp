@@ -82,6 +82,7 @@ namespace remix::api {
     }
     return resourceCall([&](auto &raster) {
 #if REMIX_HAS_USD
+      remix::perf::Zone matching("matching with mods");
       // Recorded before mods replace it: captures keep the game's own hashes.
       remix::usd::captureInstance(*info);
       const auto *replacement = static_cast<const remixapi_InstanceInfoReplacementHashEXT *>(
@@ -101,6 +102,7 @@ namespace remix::api {
       if (!halo && remix::usd::modInstance(raster, *info, replacement ? replacement->meshHash : 0,
                                            alternates ? alternates->keys : nullptr, alternates ? alternates->count : 0))
         return;
+      matching.close();
 #endif
       raster.drawInstance(*info);
     });
@@ -127,9 +129,11 @@ namespace remix::api {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     return resourceCall([&](auto &resources) {
 #if REMIX_HAS_USD
+      remix::perf::Zone matching("matching with mods");
       remix::usd::captureLight(handle);
       if (remix::usd::modLight(resources, handle))
         return;
+      matching.close();
 #endif
       resources.drawLight(handle);
     });
@@ -154,6 +158,8 @@ namespace remix::api {
     if (info->hash && g_runtime.raster().keepCompressedTextures() && scene::isBlockCompressed(info->format) &&
         !(mips && mips->generate && info->mipLevels <= 1) &&
         !scene::extension(info->pNext, REMIXAPI_STRUCT_TYPE_TEXTURE_DYNAMIC_EXT)) {
+      // (Outside the call's own time: another part of the game's frame.)
+      perf::Zone copying("CreateTexture, copying blocks before the call");
       try {
         prepared = scene::compressTexture(*info);
       } catch (remixapi_ErrorCode code) {
@@ -210,7 +216,10 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_UpdateMeshVerticesEXT(remixap
                                                                          const remixapi_MeshVerticesEXT *surfaces) {
   if (!mesh || !surfaceCount || !surfaces)
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-  return resourceCall([&](auto &resources) { resources.updateMeshVertices(mesh, surfaceCount, surfaces); });
+  return resourceCall([&](auto &resources) {
+    remix::perf::count("meshes given new vertices");
+    resources.updateMeshVertices(mesh, surfaceCount, surfaces);
+  });
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_UpdateTextureEXT(remixapi_TextureHandle handle, uint32_t x,

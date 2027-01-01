@@ -721,6 +721,8 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.frameGenerationFrames", FIELD(frameGenerationFrames), 1, 3));
         result.push_back(scalar("rtx.native.lowLatency", FIELD(lowLatency), 0, 1));
         result.push_back(scalar("rtx.native.gpuPassTimers", FIELD(gpuPassTimers), 0, 1));
+        result.push_back(scalar("rtx.native.gpuPassTimerParts", FIELD(gpuPassTimerParts), 0, 1));
+        result.push_back(scalar("rtx.profile.detailedLogging", FIELD(detailedLogging), 0, 1));
         result.push_back(scalar("rtx.native.sky.enabled", FIELD(sky.enabled), 0, 1));
         result.push_back(choices("rtx.native.sky.gameSky", FIELD(sky.gameSky), {"hide", "under", "over"}));
         result.push_back(scalar("rtx.native.sky.radianceScale", FIELD(sky.radianceScale), 1e-6, 1e6));
@@ -819,6 +821,28 @@ namespace remix::config {
       return false;
     }
     return true;
+  }
+
+  std::string read(const Settings &settings, std::string_view key) {
+    for (const auto &entry : registry())
+      if (entry.key == key)
+        return entry.read(settings);
+    return {};
+  }
+
+  std::string changedSettings(const Settings &settings) {
+    std::string text;
+    const auto add = [&](const std::string &key, const std::string &value) {
+      const bool path = value.find_first_of("/\\:") != value.npos || value.size() > 80;
+      text += (text.empty() ? "" : ", ") + key + "=" + (path ? "(set, not shown)" : value);
+    };
+    const Settings defaults;
+    for (const auto &entry : registry())
+      if (auto value = entry.read(settings); value != entry.read(defaults))
+        add(entry.key, value);
+    for (const auto &[key, value] : settings.sky.atmosphere)
+      add(key, value);
+    return text;
   }
 
   std::string serialize(const Settings &settings, const UnknownSettings &unknown) {

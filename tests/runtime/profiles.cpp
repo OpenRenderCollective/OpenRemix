@@ -125,6 +125,20 @@ int main(int argc, char **argv) {
   require(config::parse(config::serialize(changed), parsed, unknown, warnings, error), error.c_str());
   require(changed == parsed, "Complete nondefault snapshot did not round-trip");
   require(config::serialize(changed).find("sharcReset") == std::string::npos, "One-shot action was serialized");
+  {
+    // The performance log's settings line.
+    config::Settings logged;
+    require(config::changedSettings(logged).empty(), "Defaults are not listed");
+    logged.detailedLogging = true;
+    logged.sky.atmosphere["rtx.atmosphere.file"] = "C:\\Users\\someone\\sky";
+    const auto text = config::changedSettings(logged);
+    require(text.find("rtx.profile.detailedLogging=1") != std::string::npos, "A changed setting is listed");
+    require(text.find("someone") == std::string::npos && text.find("(set, not shown)") != std::string::npos,
+            "A path was written into the settings line");
+    require(config::read(logged, "rtx.native.pathtrace.dlssQuality") == "performance" &&
+                config::read(logged, "no.such.key").empty(),
+            "A setting's value by its key");
+  }
   require(config::parse("profile.version = 1\nrtx.native.pathtrace.samples = 5\nfuture.setting = alpha = beta\n",
                     parsed, unknown, warnings, error),
       "Partial profile rejected");

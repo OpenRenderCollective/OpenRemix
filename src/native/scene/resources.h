@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/perf_zones.h"
 #include "scene/id_set.h"
 #include "scene/bake_scene.h"
 #include "scene/reflection_volumes.h"

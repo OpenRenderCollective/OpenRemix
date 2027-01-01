@@ -1,4 +1,5 @@
 #include "runtime/preparation.h"
+#include "platform/watch.h"
 #include <algorithm>
 #include <stdexcept>
 
@@ -21,7 +22,7 @@ namespace remix::pipeline {
   PreparationQueue::~PreparationQueue() { stop(); }
   bool PreparationQueue::onWorker() const { return current == this; }
   PreparationQueue::Ticket PreparationQueue::request(const std::string &key, std::function<void()> work, Kind kind) {
-    std::lock_guard lock(mutex);
+    watch::UniqueLock lock(mutex, watch::Lock::Compile);
     if (auto it = jobs.find(key); it != jobs.end())
       return it->second;
     auto job = std::make_shared<Job>();
@@ -44,7 +45,7 @@ namespace remix::pipeline {
   void PreparationQueue::promote(const Ticket &job) {
     if (!job)
       return;
-    std::lock_guard lock(mutex);
+    watch::UniqueLock lock(mutex, watch::Lock::Compile);
     if (job->kind != Kind::Background || job->state != State::Queued)
       return;
     const auto found = std::find(background.begin(), background.end(), job);
@@ -59,7 +60,7 @@ namespace remix::pipeline {
       return;
     std::function<void()> discarded;
     {
-      std::lock_guard lock(mutex);
+      watch::UniqueLock lock(mutex, watch::Lock::Compile);
       job->cancelRequested = true;
       if (job->state == State::Queued) {
         discarded = std::move(job->work);
@@ -71,7 +72,7 @@ namespace remix::pipeline {
   void PreparationQueue::stop() {
     std::vector<std::function<void()>> discarded;
     {
-      std::lock_guard lock(mutex);
+      watch::UniqueLock lock(mutex, watch::Lock::Compile);
       stopping = true;
       for (auto &job : active)
         job->cancelRequested = true;
@@ -101,15 +102,15 @@ namespace remix::pipeline {
     execute(job);
     {
       // Claimed by another worker: its completion (or stop) publishes a state.
-      std::unique_lock lock(mutex);
-      finished.wait(lock, [&] { return job->ready(); });
+      watch::UniqueLock lock(mutex, watch::Lock::Compile);
+      lock.wait(finished, "a compile on another worker", [&] { return job->ready(); });
     }
     job->check();
   }
   void PreparationQueue::checkCancelled() {
     if (!onWorker())
       return;
-    std::lock_guard lock(mutex);
+    watch::UniqueLock lock(mutex, watch::Lock::Compile);
     for (const auto *job : running)
       if (job->cancelRequested)
         throw std::runtime_error("Preparation superseded or stopped");
@@ -117,7 +118,7 @@ namespace remix::pipeline {
   void PreparationQueue::execute(const Ticket &job) {
     std::function<void()> work;
     {
-      std::lock_guard lock(mutex);
+      watch::UniqueLock lock(mutex, watch::Lock::Compile);
       if (job->state != State::Queued)
         return;
       job->state = State::Running;
@@ -127,6 +128,7 @@ namespace remix::pipeline {
     }
     const bool foreground = job->kind != Kind::Background;
     running.push_back(job.get());
+    watch::step(foreground ? "compiling or preparing" : "compiling ahead");
     try {
       work();
       // Release captures before publishing completion (including device objects).
@@ -138,8 +140,9 @@ namespace remix::pipeline {
       job->state = State::Failed;
     }
     running.pop_back();
+    watch::step("finished a job");
     {
-      std::lock_guard lock(mutex);
+      watch::UniqueLock lock(mutex, watch::Lock::Compile);
       active.erase(std::find(active.begin(), active.end(), job));
       foregroundActive -= foreground;
       finished.notify_all();
@@ -149,10 +152,11 @@ namespace remix::pipeline {
   }
   void PreparationQueue::run(bool primary) {
     current = this;
+    const watch::Enter here(primary ? "compile worker, the first" : "compile worker");
     for (;;) {
       Ticket job;
       {
-        std::unique_lock lock(mutex);
+        watch::UniqueLock lock(mutex, watch::Lock::Compile);
         // Jobs claimed inline or cancelled stay listed until a worker passes them.
         // A Serial job starts once every job requested before it has finished,
         // as with a single worker: helpers may still run earlier Parallel jobs.
@@ -178,7 +182,8 @@ namespace remix::pipeline {
                                   pending.begin(), pending.end(),
                                   [](const Ticket &queued) { return queued->state == State::Queued; }));
         };
-        wake.wait(lock, [&] { return stopping || next() != pending.end() || takeBackground(); });
+        lock.wait(wake, "something to compile",
+                  [&] { return stopping || next() != pending.end() || takeBackground(); });
         if (stopping)
           break;
         if (const auto found = next(); found != pending.end()) {

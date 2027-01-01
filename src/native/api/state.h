@@ -22,6 +22,9 @@
 
 #pragma once
 #include "api/exports.h"
+#include "platform/perf_calls.h"
+#include "platform/perf_zones.h"
+#include "platform/watch.h"
 #if REMIX_METAL
 #include "metal/runtime.h"
 #else
@@ -35,7 +38,7 @@ namespace remix::api {
   void releaseUsdSubmissions();
   void publishUsdReloads();
   extern remix::RemixNativeRuntime g_runtime;
-  extern std::recursive_mutex g_apiMutex;
+  extern watch::Mutex<std::recursive_mutex> g_apiMutex;
   extern uint32_t g_frameExitStages;
   extern PFN_remixapi_BridgeCallback g_beginSceneCallback;
   extern PFN_remixapi_BridgeCallback g_endSceneCallback;
@@ -43,16 +46,10 @@ namespace remix::api {
   extern std::unordered_map<std::string, std::string> g_gameValues;
 
   // The host's time inside resource calls since the last Present, for the
-  // frame pacing figures: all of it, and the longest single call.
-  inline std::atomic<uint64_t> g_apiCallNanoseconds{0}, g_apiLongestNanoseconds{0};
+  // frame pacing figures: all of it, and the longest single call. Only of the
+  // thread that calls Present; other threads' calls run beside its frame.
+  inline std::atomic<uint64_t> g_apiCallNanoseconds{0}, g_apiLongestNanoseconds{0}, g_apiElsewhereNanoseconds{0};
   inline std::atomic<const char *> g_apiLongestName{""};
-  // The same time by call, since the last timings dump. A slot belongs to the
-  // first name stored in it (a call site's __builtin_FUNCTION, one pointer).
-  struct ApiCallTotal {
-    std::atomic<const char *> name{nullptr};
-    std::atomic<uint64_t> nanoseconds{0}, calls{0};
-  };
-  inline ApiCallTotal g_apiCallTotals[128];
   // DrawSceneInstancesEXT's parts since the last timings dump: offering the
   // instances to the mods, and the replay (under the API mutex).
   inline uint64_t g_sceneDrawNanoseconds[2] = {};
@@ -60,21 +57,18 @@ namespace remix::api {
   template <typename F> remixapi_ErrorCode resourceCall(F &&call, const char *name = __builtin_FUNCTION()) {
     struct Timed {
       const char *name;
-      std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+      uint64_t begin = ticks();
+      perf::Zone zone{name, begin};
       ~Timed() {
-        const uint64_t elapsed = uint64_t(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count());
-        g_apiCallNanoseconds.fetch_add(elapsed, std::memory_order_relaxed);
-        for (auto &total : g_apiCallTotals) {
-          const char *owner = total.name.load(std::memory_order_relaxed);
-          if (!owner && total.name.compare_exchange_strong(owner, name, std::memory_order_relaxed))
-            owner = name;
-          if (owner == name) {
-            total.nanoseconds.fetch_add(elapsed, std::memory_order_relaxed);
-            total.calls.fetch_add(1, std::memory_order_relaxed);
-            break;
-          }
+        const uint64_t end = ticks();
+        zone.close(end);
+        const uint64_t elapsed = uint64_t(tickMilliseconds(end - begin) * 1e6);
+        perf::addCall(name, elapsed);
+        if (!perf::zoneRecorder) {
+          g_apiElsewhereNanoseconds.fetch_add(elapsed, std::memory_order_relaxed);
+          return;
         }
+        g_apiCallNanoseconds.fetch_add(elapsed, std::memory_order_relaxed);
         if (elapsed > g_apiLongestNanoseconds.load(std::memory_order_relaxed)) {
           g_apiLongestNanoseconds.store(elapsed, std::memory_order_relaxed);
           g_apiLongestName.store(name, std::memory_order_relaxed);

@@ -672,8 +672,21 @@ namespace remix {
         ImGui::SetTooltip("Timestamps around every GPU pass of the frame (rtx.native.gpuPassTimers).\n"
                           "Off records no extra queries. Results are read after the frame's fence,\n"
                           "without waiting, so they describe the frame completed two frames ago.");
+#if !REMIX_METAL
+      ui::Checkbox("Time the gaps between passes too", &settings.gpuPassTimerParts);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Barriers, clears and copies between the passes get rows of their own, by the part\n"
+                          "of the frame they are in. Up to 160 more pairs of timestamps a frame, so compare\n"
+                          "whole-frame times with this off. rtx.native.gpuPassTimerParts");
+#endif
       drawGpuPassTimings(settings.gpuPassTimers);
     }
+#if !REMIX_METAL
+    ui::Checkbox("Detailed performance log", &settings.detailedLogging);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Adds the lines for measuring to performance.log in the profile folder\n"
+                        "(rtx.profile.detailedLogging). The lines for reports are always written.");
+#endif
     if (ui::Panel panel{"Latency", ImGuiTreeNodeFlags_DefaultOpen})
       drawLatency(uiLatency());
     if (ui::Panel panel{"Present CPU breakdown"}) {

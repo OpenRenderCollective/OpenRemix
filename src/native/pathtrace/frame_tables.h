@@ -27,6 +27,7 @@
 #include "pathtrace/sharc_policy.h"
 #include "pathtrace/material_optics.h"
 #include "pathtrace/tlas_policy.h"
+#include "platform/perf_zones.h"
 #include "platform/timing.h"
 #include "platform/workers.h"
 #include "scene/static_scene.h"
@@ -710,6 +711,7 @@ namespace remix::trace {
       std::vector<Span> spans;
       std::vector<uint32_t> dirty;
       const auto staticStart = std::chrono::steady_clock::now();
+      perf::Zone part("which static ones changed");
       if (m_statics) {
         syncUnits(in, dirty);
         for (const uint32_t slot : dirty)
@@ -728,17 +730,24 @@ namespace remix::trace {
       m_statistics.staticMilliseconds +=
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - staticStart).count();
       // One lookup for both: new static views convert with the frame's.
+      part.next("meshes");
       env.resolveViews(spans, m_views);
       if (m_statics) {
         const auto start = std::chrono::steady_clock::now();
+        part.next("writing the changed static surfaces");
         for (size_t i = 0; i < unitSpans; ++i)
           buildUnit(env, in, dirty[i], *m_views[i]);
         for (const uint32_t slot : m_readdress)
           readdress(slot);
         m_readdress.clear();
+        part.next("static surfaces' last positions");
         updateTemporal(in);
-        if (!m_current || m_layoutDirty)
+        if (!m_current || m_layoutDirty) {
+          part.next("laying out the whole static list again");
           layout(env, in);
+          perf::count("whole static list laid out again");
+          perf::count("static surfaces copied by that", m_current->surfaces.size());
+        }
         m_layoutDirty = false;
         m_statistics.staticUnits = m_current->instances;
         m_statistics.staticReused =
@@ -747,9 +756,13 @@ namespace remix::trace {
         m_statistics.staticMilliseconds +=
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
       }
+      part.next("writing the moving surfaces (all, every frame)");
       m_tailViews.assign(m_views.begin() + unitSpans, m_views.end());
       buildTail(env, in);
       m_statistics.dynamicSurfaces = m_tail.surfaces.size();
+      perf::count("surfaces in all", surfaceCount());
+      perf::count("static surfaces written", m_statistics.staticRebuilt);
+      perf::count("moving surfaces written", m_statistics.dynamicSurfaces);
     }
 
     // Validation: lays the static prefix out from scratch through the rebuild
@@ -1490,6 +1503,7 @@ namespace remix::trace {
         forget(removed.slot);
         statics.record(removed.id, removed.index, in.serial, nullptr);
         m_layoutDirty = true;
+        perf::count("static instances removed");
       }
       for (const uint32_t slot : statics.rebuilt())
         if (units[slot].live)
@@ -1627,6 +1641,7 @@ namespace remix::trace {
       const auto address = unit.view->geometry->accel->address;
       if (unit.input.geometry != address) {
         unit.input.geometry = address;
+        perf::count("static instances whose structure was compacted");
         m_layoutDirty = true;
       }
       const auto &source = units[slot];
@@ -1727,6 +1742,7 @@ namespace remix::trace {
       m_placementSlots.clear();
       size_t surfaces = 0, primary = 0, bytes = 0;
       const uint64_t materialStart = ticks();
+      perf::Zone part("numbering materials");
       for (const uint32_t slot : statics.order()) {
         const auto &unit = m_units[slot];
         if (!unit.traced)
@@ -1750,6 +1766,7 @@ namespace remix::trace {
       }
       if (in.materialTicks)
         *in.materialTicks += ticks() - materialStart;
+      part.next("copying every surface");
       p.instances = m_placements.size();
       p.surfaces.resize(surfaces);
       p.primary.resize(primary);
@@ -1804,6 +1821,7 @@ namespace remix::trace {
           std::memcpy(p.instanceBytes.data() + i * sceneInstanceBytes, unit.scene, sceneInstanceBytes);
         }
       });
+      part.next("light reuse signature of every surface");
       if (in.pbrReuse)
         p.reuseSignature = unitsReuse(seed);
       m_current = std::move(next);
@@ -1854,6 +1872,7 @@ namespace remix::trace {
       size_t preparedSurfaces = 0;
       for (size_t index = 0; index < count; ++index)
         preparedSurfaces += prepared.instances[index].size();
+      perf::Zone part("numbering materials");
       m_surfaceSlots.resize(preparedSurfaces);
       m_woundSlots.resize(count);
       const uint64_t materialStart = ticks();
@@ -1901,6 +1920,7 @@ namespace remix::trace {
       }
       if (in.materialTicks)
         *in.materialTicks += ticks() - materialStart;
+      part.next("writing surfaces");
       // Serial, draw order: every instance's ranges.
       const size_t surfaceBase = p ? p->surfaces.size() : 0, primaryBase = p ? p->primary.size() : 0;
       m_layouts.resize(count);
@@ -1966,6 +1986,7 @@ namespace remix::trace {
                m_woundSlots[index], layout.woundVertex);
         }
       });
+      part.next("keeping positions for the next frame");
       // Serial: previous-vertex and history staging. Consumes the prepared
       // draws: each surface moves into the temporal history.
       const uint64_t stageStart = ticks();

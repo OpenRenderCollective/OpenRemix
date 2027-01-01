@@ -746,7 +746,7 @@ namespace remix::sky {
 
   void Bridge::beginZone(const char *name) {
     if (m_command)
-      m_zones.push_back(std::make_unique<gpu::GpuScope>(m_command, name));
+      m_zones.push_back(std::make_unique<gpu::GpuScope>(m_command, name, 0, 0, "a sky pass"));
   }
 
   void Bridge::endZone() {

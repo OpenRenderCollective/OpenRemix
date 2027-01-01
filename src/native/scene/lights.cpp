@@ -156,6 +156,7 @@ namespace remix {
   }
 
   void NativeResources::createLight(const remixapi_LightInfo &info, remixapi_LightHandle &handle) {
+    perf::count("lights created by the game");
     if (!info.hash)
       throw invalid;
     auto ext = [&](remixapi_StructType type) { return extension(info.pNext, type); };

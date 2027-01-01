@@ -21,6 +21,8 @@
  */
 
 #include "platform/frame_commands.h"
+#include "platform/perf_parts.h"
+#include "platform/perf_threads.h"
 #include "platform/timing.h"
 #include "runtime/frame_snapshot.h"
 #include "runtime/runtime.h"
@@ -74,6 +76,31 @@ namespace remix {
           tracer->returnScene(*frame);
       }
     };
+    // Rendering a frame, from here to the end of the scope.
+    struct RenderTime {
+      int64_t &began, &ended;
+      RenderTime(int64_t &began, int64_t &ended) : began(began), ended(ended) { began = perf::now(); }
+      ~RenderTime() { ended = perf::now(); }
+    };
+    // What the render thread did in a frame, by part, and its processor time.
+    struct RenderRecord {
+      std::shared_ptr<const perf::ZoneTimes> &zones;
+      double &processor;
+      double before;
+      RenderRecord(std::shared_ptr<const perf::ZoneTimes> &zones, double &processor)
+          : zones(zones), processor(processor) {
+        perf::recordZones();
+        perf::mainThreads[perf::RenderingThread].store(watch::threadId(), std::memory_order_relaxed);
+        before = perf::threadMilliseconds();
+      }
+      ~RenderRecord() {
+        zones = perf::takeZones();
+        const double after = perf::threadMilliseconds();
+        processor = before >= 0 && after >= 0 ? after - before : -1;
+      }
+    };
+    // A trace frame's release: from ReleaseStart's destruction to ReleaseEnd's.
+    using ReleaseZone = std::optional<perf::Zone>;
     struct CompletePerformance {
       remixapi_FramePerformanceEXT &out;
       remixapi_FrameBreakdownEXT &breakdown;
@@ -331,9 +358,14 @@ namespace remix {
     if (!busy) {
       if (!thread.joinable())
         thread = std::thread([this] {
+          const watch::Enter here("the low latency sleeper");
           std::unique_lock lock(mutex);
           for (;;) {
-            wake.wait(lock, [&] { return stop || job; });
+            {
+              const watch::Wait wait("a frame to hold back");
+              wake.wait(lock, [&] { return stop || job; });
+            }
+            watch::step("the driver's low latency sleep");
             if (stop)
               return;
             auto current = std::move(job);
@@ -351,11 +383,13 @@ namespace remix {
       busy = true;
       wake.notify_one();
     }
+    const watch::Wait wait("the driver's low latency sleep");
     done.wait_for(lock, std::chrono::duration<double, std::milli>(milliseconds), [&] { return !busy; });
   }
 
   void RemixNativeRuntime::LatencySleeper::idle() {
     std::unique_lock lock(mutex);
+    const watch::Wait wait("the low latency sleeper");
     done.wait(lock, [&] { return !busy; });
   }
 
@@ -371,19 +405,68 @@ namespace remix {
     stop = false;
   }
 
-  // A frame's fence that does not signal within its bounded wait: where the
-  // GPU is in it, once a stall (rtx.native.gpuPassTimers).
+  // What a frame waits for besides the card's own work: how long the card has
+  // had it, and whether its screen image is there. A frame that has not begun
+  // with its image there waits for other work on the card; without it, for the
+  // display (the compositor).
+  std::string RemixNativeRuntime::cardWait(const FrameSync &frame) const {
+    std::string text;
+    if (frame.submittedAt)
+      text = "; given to the card " + std::to_string((perf::now() - frame.submittedAt) / 1'000'000) + " ms ago";
+    if (frame.imageAsked)
+      text += vkGetFenceStatus(m_device, frame.imageReady) == VK_NOT_READY
+                  ? "; its screen image is not there yet, the display still holds it"
+                  : "; its screen image is there";
+    return text;
+  }
+
+  // Where the card is in the frames it has not finished, into both logs, and
+  // on the disk before the program may end.
+  void RemixNativeRuntime::logCardPosition(const char *why) {
+    for (uint32_t i = 0; i < m_frameCount; ++i) {
+      const uint32_t slot = (m_frameIndex + i) % m_frameCount;
+      const auto state = vkGetFenceStatus(m_device, m_frames[slot].fence);
+      auto where = m_gpuTimers.stalled(slot);
+      if (where.empty())
+        where = "no pass is known (rtx.profile.detailedLogging = 1 records them)";
+      const std::string text = std::string(why) + ": frame slot " + std::to_string(slot) + ", " +
+                               (state == VK_SUCCESS     ? "finished"
+                                : state == VK_NOT_READY ? "not finished"
+                                                        : "lost") +
+                               ": " + where + cardWait(m_frames[slot]);
+      SDL_Log("OpenRemix GPU stall: %s", text.c_str());
+      if (state != VK_SUCCESS)
+        perf::log().push(perf::Note{"[GpuStall] " + text, false, true});
+    }
+    perf::log().flush();
+  }
+
+  // A frame's fence that does not signal within its bounded wait: once a stall.
   void RemixNativeRuntime::logStall() {
     if (m_stalled)
       return;
     m_stalled = true;
-    for (uint32_t i = 0; i < m_frameCount; ++i) {
-      const auto &frame = m_frames[(m_frameIndex + i) % m_frameCount];
-      const auto where = m_gpuTimers.stalled((m_frameIndex + i) % m_frameCount);
-      SDL_Log("OpenRemix GPU stall: frame slot %u, fence %s: %s", (m_frameIndex + i) % m_frameCount,
-              vkGetFenceStatus(m_device, frame.fence) == VK_SUCCESS ? "signaled" : "pending",
-              where.empty() ? "no pass timers" : where.c_str());
-    }
+    logCardPosition("the card does not finish a frame within a second");
+  }
+
+  // The frame waited for is finished: after a stall, how long it took.
+  void RemixNativeRuntime::stallOver() {
+    if (!std::exchange(m_stalled, false))
+      return;
+    const auto &frame = m_frames[m_frameIndex];
+    if (frame.submittedAt)
+      perf::log().push(perf::Note{"[GpuStall] over: the card finished the frame " +
+                                      std::to_string((perf::now() - frame.submittedAt) / 1'000'000) +
+                                      " ms after it was given to it",
+                                  false, true});
+  }
+
+  // No screen image for a second. A hidden window is no stall, a frame that the
+  // card still has is: this wait comes before the one for that frame's fence.
+  void RemixNativeRuntime::logAcquireTimeout() {
+    for (uint32_t i = 0; i < m_frameCount; ++i)
+      if (vkGetFenceStatus(m_device, m_frames[i].fence) == VK_NOT_READY)
+        return logStall();
   }
 
   void RemixNativeRuntime::latencySleep() {
@@ -472,35 +555,17 @@ namespace remix {
       if (latencyWanted() != latencyActive())
         applyLatencyMode();
       m_latencyRenderFrame = m_latencyFrame;
-      return presentFrame(info);
+      const auto status = presentFrame(info);
+      m_waitedFrame = completedFrame();
+      m_waitedFrame.render = m_waitedFrame.present;
+      return status;
     }
     // At most one frame in flight on the CPU side: the render thread finishes
     // the previous one before this Present touches anything it owns.
     const auto start = std::chrono::steady_clock::now();
     const double waited = waitRenderThread();
-    m_waitedFrame = {m_asyncRender.renderMilliseconds,
-                     m_framePerformance.presentMilliseconds,
-                     m_framePerformance.recordMilliseconds,
-                     m_framePerformance.fenceMilliseconds,
-                     m_framePerformance.acquireMilliseconds,
-                     m_framePerformance.submitMilliseconds,
-                     m_framePerformance.queuePresentMilliseconds,
-                     m_frameBreakdown.presentReleaseMilliseconds,
-                     m_framePerformance.sceneMilliseconds,
-                     m_frameBreakdown.presentSetupMilliseconds,
-                     m_queueLockMilliseconds,
-                     m_frameBreakdown.rasterPrepareMilliseconds,
-                     m_frameBreakdown.traceSurfacesMilliseconds,
-                     m_frameBreakdown.materialMilliseconds,
-                     m_frameBreakdown.traceAccelerationMilliseconds,
-                     m_frameBreakdown.tableMilliseconds,
-                     m_frameBreakdown.passesMilliseconds,
-                     m_frameBreakdown.compositeMilliseconds,
-                     m_framePerformance.geometryMilliseconds,
-                     m_framePerformance.uploadMilliseconds,
-                     m_framePerformance.allocationMilliseconds,
-                     m_framePerformance.bufferAllocations,
-                     m_framePerformance.memoryAllocations};
+    m_waitedFrame = completedFrame();
+    m_waitedFrame.render = m_asyncRender.renderMilliseconds;
     if (latencyWanted() != latencyActive())
       applyLatencyMode();
     m_latencyRenderFrame = m_latencyFrame;
@@ -516,7 +581,46 @@ namespace remix {
     return presentAsync(info, start, waited);
   }
 
+  RemixNativeRuntime::WaitedFrame RemixNativeRuntime::completedFrame() {
+    const auto sparse = trace::g_sparseState;
+    m_litShare = !m_pathTracer || m_loading || m_backend != config::Backend::PathTrace ? -1
+                 : sparse.launched                                                     ? double(sparse.rate)
+                                                                                       : 1;
+    const auto &p = m_framePerformance;
+    const auto &b = m_frameBreakdown;
+    return {.present = p.presentMilliseconds,
+            .record = p.recordMilliseconds,
+            .fence = p.fenceMilliseconds,
+            .acquire = p.acquireMilliseconds,
+            .submit = p.submitMilliseconds,
+            .queuePresent = p.queuePresentMilliseconds,
+            .release = b.presentReleaseMilliseconds,
+            .scene = p.sceneMilliseconds,
+            .setup = b.presentSetupMilliseconds,
+            .queueLock = m_queueLockMilliseconds,
+            .raster = b.rasterPrepareMilliseconds,
+            .surfaces = b.traceSurfacesMilliseconds,
+            .material = b.materialMilliseconds,
+            .traceAccel = b.traceAccelerationMilliseconds,
+            .table = b.tableMilliseconds,
+            .passes = b.passesMilliseconds,
+            .composite = b.compositeMilliseconds,
+            .geometry = p.geometryMilliseconds,
+            .upload = p.uploadMilliseconds,
+            .allocation = p.allocationMilliseconds,
+            .bufferAllocations = p.bufferAllocations,
+            .memoryAllocations = p.memoryAllocations,
+            .card = m_frameStamps.takeFinished(),
+            .frame = m_renderSpan.frame,
+            .began = m_renderSpan.began,
+            .ended = m_renderSpan.ended,
+            .thread = m_renderSpan.thread,
+            .processor = m_renderSpan.processor,
+            .zones = std::move(m_renderSpan.zones)};
+  }
+
   double RemixNativeRuntime::waitRenderThread() {
+    watch::step("taking back the render thread's frame");
     if (!m_renderThread.started())
       return 0;
     const double waited = m_renderThread.wait();
@@ -591,6 +695,8 @@ namespace remix {
           frame.finishFrame();
       }
     } unsent{m_raster, frame};
+    const perf::Stage setup(perf::partName(perf::Part::Setup));
+    perf::Stage part("window and settings");
     Stopwatch setupTime{m_asyncCaller.setupMilliseconds};
     if (!m_window.isVulkanSurfaceCurrent()) {
       m_recreateSurface = true;
@@ -621,8 +727,10 @@ namespace remix {
       m_raster.applyFreeCamera(m_freeCamera);
       // The frame snapshot: from here on API calls change the next frame.
       setupTime.stop();
+      part.next("copying the scene for the render thread");
       measured(m_asyncCaller.captureMilliseconds, [&] { m_raster.publishFrame(frame); });
       unsent.published = true;
+      part.next("particles and settings");
       publishParticles();
       setupTime.start();
       // As the synchronous path, reading the published frame.
@@ -645,6 +753,7 @@ namespace remix {
       if (m_pathTracer)
         m_pathTracer->setSky(m_profiles.current().sky, m_skyControl, m_skyUnavailable);
       frame.setSkyTarget(m_pathTracer ? m_pathTracer->skyPass() : VK_NULL_HANDLE);
+      part.next("which pipelines are ready");
       m_rasterPreparing =
           !frame.preparePipelines(m_backend == config::Backend::PathTrace, m_backend == config::Backend::ForwardPlus,
                                   forwardDrawOwner(m_forward.get()));
@@ -652,16 +761,19 @@ namespace remix {
       if (m_loading && m_postProcessing)
         m_postProcessing->freeze();
       prepareFrameGeneration();
+      part.next("developer UI");
       // The developer UI reads and edits settings and statistics, and SDL
       // input capture belongs to this thread: build its frame here. The
       // render thread only records the finished draw data (and ImGui's
       // current context is per thread).
       measured(m_asyncCaller.uiMilliseconds, [&] { drawUi(VK_NULL_HANDLE); });
+      part.next("statistics for the game");
       publishState();
       setupTime.stop();
       queueLock.unlock();
       m_handoff = {.callerMilliseconds = m_asyncCaller.setupMilliseconds + m_asyncCaller.captureMilliseconds,
                    .memoryStatistics = m_profiles.current().vramStatistics};
+      part.next("handing the frame to the render thread");
       m_renderThread.submit([this] { renderFrame(); });
       // From here the render thread owns the published frame.
       unsent.handedOff = true;
@@ -679,8 +791,13 @@ namespace remix {
   // render-owned state (runtime.h); failures are recorded (m_failed) for the
   // next Present, since this frame's Present has already returned.
   void RemixNativeRuntime::renderFrame() {
+    watch::step("scene preparation");
     m_asyncRender.renderMilliseconds = 0;
     m_queueLockMilliseconds = 0;
+    const RenderRecord record{m_renderSpan.zones, m_renderSpan.processor}; // ends after everything below
+    RenderTime renderSpan{m_renderSpan.began, m_renderSpan.ended};
+    m_renderSpan.frame = m_latencyRenderFrame;
+    m_renderSpan.thread = perf::threadNumber();
     ScopedMilliseconds renderTime{m_asyncRender.renderMilliseconds};
     auto &frame = *m_frameScene;
     // GetVramStats' raster figures walk every cached texture and mesh: taken
@@ -690,6 +807,7 @@ namespace remix {
       RasterRenderer::MemoryStatistics &out;
       bool enabled;
       ~Memory() {
+        const perf::Zone zone("memory statistics");
         if (enabled)
           out = frame.memoryStatistics();
       }
@@ -710,6 +828,7 @@ namespace remix {
       RasterRenderer &raster;
       double &release;
       ~EndFrame() {
+        const perf::Zone zone("letting go of the frame's draws");
         measured(release, [&] { raster.finishFrame(); });
       }
     } endFrame{frame, m_frameBreakdown.presentReleaseMilliseconds};
@@ -721,6 +840,7 @@ namespace remix {
       struct ReleaseEnd {
         Clock::time_point &start;
         double &release;
+        ReleaseZone zone{};
         ~ReleaseEnd() {
           if (start != Clock::time_point{})
             release += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -731,8 +851,12 @@ namespace remix {
       std::optional<scene::TraceFrame> traceScene;
       struct ReleaseStart {
         Clock::time_point &start;
-        ~ReleaseStart() { start = Clock::now(); }
-      } releaseStartStamp{releaseStart};
+        ReleaseZone &zone;
+        ~ReleaseStart() {
+          start = Clock::now();
+          zone.emplace("letting go of the frame's scene");
+        }
+      } releaseStartStamp{releaseStart, releaseEnd.zone};
       setupTime.stop();
       if (m_pathTracer && m_targetBackend && !m_loading)
         traceScene = measured(p.sceneMilliseconds, [&] { return m_pathTracer->prepareScene(frame, m_traceOptions); });
@@ -740,6 +864,7 @@ namespace remix {
       if (traceScene)
         lightingReturn.frame = &*traceScene;
       VkResult result = measured(p.fenceMilliseconds, [&] {
+        const watch::Wait wait("the card to finish an earlier frame (1 s at most)");
         return vkWaitForFences(m_device, 1, &m_frames[m_frameIndex].fence, VK_TRUE, 1000000000);
       });
       if (result == VK_TIMEOUT) {
@@ -750,8 +875,10 @@ namespace remix {
         fail(result);
         return;
       }
-      m_stalled = false;
+      stallOver();
+      watch::cardFrames.finish(m_frameIndex);
       setupTime.start();
+      perf::Zone slots("taking the frame's slot");
       m_frames[m_frameIndex].snapshot.reset();
       frame.selectFrame(m_frameIndex);
       if (m_forward)
@@ -764,11 +891,15 @@ namespace remix {
         m_pathTracer->selectFrame(m_frameIndex);
       uint32_t imageIndex = 0;
       m_screenshot.complete(m_device, true);
+      slots.close();
       setupTime.stop();
-      result = measured(p.acquireMilliseconds,
-                        [&] { return acquireImage(m_frames[m_frameIndex].imageAvailable, 1000000000, imageIndex); });
-      if (result == VK_TIMEOUT || result == VK_NOT_READY)
+      result = measured(p.acquireMilliseconds, [&] {
+        return acquireImage(m_frames[m_frameIndex].imageAvailable, 1000000000, imageIndex, &m_frames[m_frameIndex]);
+      });
+      if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+        logAcquireTimeout();
         return;
+      }
       if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
         // The next Present recreates the swapchain (render thread idle).
         m_rebuild = true;
@@ -817,8 +948,14 @@ namespace remix {
           .signalSemaphoreCount = 1 + generated.count,
           .pSignalSemaphores = signals,
       };
-      result = measured(p.submitMilliseconds,
-                        [&] { return vkQueueSubmit(m_queue, 1, &submit, m_frames[m_frameIndex].fence); });
+      result = measured(p.submitMilliseconds, [&] {
+        watch::step("submitting to the driver");
+        return vkQueueSubmit(m_queue, 1, &submit, m_frames[m_frameIndex].fence);
+      });
+      if (result == VK_SUCCESS) {
+        m_frames[m_frameIndex].submittedAt = perf::now();
+        watch::cardFrames.submit(m_frameIndex);
+      }
       if (result != VK_SUCCESS) {
         fail(result);
         return;
@@ -827,7 +964,10 @@ namespace remix {
       queueLock.unlock();
       m_screenshot.submitted(m_frames[m_frameIndex].fence);
       if (m_pathTracer && !m_loading)
-        measured(m_frameBreakdown.presentReleaseMilliseconds, [&] { m_pathTracer->submitted(); });
+        measured(m_frameBreakdown.presentReleaseMilliseconds, [&] {
+          const perf::Zone zone("keeping the frame as the last one");
+          m_pathTracer->submitted();
+        });
       result = measured(p.queuePresentMilliseconds, [&] { return presentImages(imageIndex, generated); });
       m_frameIndex = (m_frameIndex + 1) % m_frameCount;
       if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
@@ -860,6 +1000,10 @@ namespace remix {
     if (!isInitialized()) {
       return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
     }
+    RenderTime renderSpan{m_renderSpan.began, m_renderSpan.ended};
+    m_renderSpan.frame = m_latencyRenderFrame;
+    m_renderSpan.thread = perf::threadNumber();
+    m_renderSpan.processor = -1; // (its thread is the caller's, timed there)
     auto &p = m_framePerformance;
     m_previousPerformance = p;
     m_previousBreakdown = m_frameBreakdown;
@@ -895,6 +1039,7 @@ namespace remix {
       RasterRenderer &raster;
       double &release;
       ~EndFrame() {
+        const perf::Zone zone("letting go of the frame's draws");
         measured(release, [&] { raster.finishFrame(); });
       }
     } endFrame{m_raster, m_frameBreakdown.presentReleaseMilliseconds};
@@ -908,6 +1053,7 @@ namespace remix {
     if (!m_headless && !m_window.isVulkanSurfaceCurrent()) {
       m_recreateSurface = true;
     }
+    perf::Stage part(perf::partName(perf::Part::Setup));
     applySettings();
     if (state.minimized || !state.drawableWidth || !state.drawableHeight) {
       return REMIXAPI_ERROR_CODE_SUCCESS;
@@ -973,6 +1119,7 @@ namespace remix {
       struct ReleaseEnd {
         Clock::time_point &start;
         double &release;
+        ReleaseZone zone{};
         ~ReleaseEnd() {
           if (start != Clock::time_point{})
             release += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -983,10 +1130,15 @@ namespace remix {
       std::optional<scene::TraceFrame> traceScene;
       struct ReleaseStart {
         Clock::time_point &start;
-        ~ReleaseStart() { start = Clock::now(); }
-      } releaseStartStamp{releaseStart};
+        ReleaseZone &zone;
+        ~ReleaseStart() {
+          start = Clock::now();
+          zone.emplace("letting go of the frame's scene");
+        }
+      } releaseStartStamp{releaseStart, releaseEnd.zone};
       setupTime.stop();
       queueLock.unlock();
+      part.close();
       if (m_pathTracer && m_targetBackend && !m_loading)
         traceScene =
             measured(p.sceneMilliseconds, [&] { return m_pathTracer->prepareScene(m_raster, m_traceOptions); });
@@ -995,6 +1147,7 @@ namespace remix {
         lightingReturn.frame = &*traceScene;
       // Bounded waits keep unavailable surfaces and a stalled GPU from blocking the caller indefinitely.
       VkResult result = measured(p.fenceMilliseconds, [&] {
+        const watch::Wait wait("the card to finish an earlier frame (1 s at most)");
         return vkWaitForFences(m_device, 1, &m_frames[m_frameIndex].fence, VK_TRUE, 1000000000);
       });
       if (result == VK_TIMEOUT) {
@@ -1004,8 +1157,10 @@ namespace remix {
       if (result != VK_SUCCESS) {
         return fail(result);
       }
-      m_stalled = false;
+      stallOver();
+      watch::cardFrames.finish(m_frameIndex);
       setupTime.start();
+      perf::Zone slots("taking the frame's slot");
       m_frames[m_frameIndex].snapshot.reset();
       m_raster.selectFrame(m_frameIndex);
       if (m_forward)
@@ -1020,13 +1175,15 @@ namespace remix {
       // Preserve next-presentation capture completion. Event polling stays
       // nonblocking; only a pending screenshot needs the preceding frame.
       m_screenshot.complete(m_device, true);
+      slots.close();
       setupTime.stop();
       result = measured(p.acquireMilliseconds, [&] {
         if (m_headless)
           return VK_SUCCESS;
-        return acquireImage(m_frames[m_frameIndex].imageAvailable, 1000000000, imageIndex);
+        return acquireImage(m_frames[m_frameIndex].imageAvailable, 1000000000, imageIndex, &m_frames[m_frameIndex]);
       });
       if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+        logAcquireTimeout();
         return REMIXAPI_ERROR_CODE_SUCCESS;
       }
       if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
@@ -1075,8 +1232,14 @@ namespace remix {
           .signalSemaphoreCount = 1 + generated.count,
           .pSignalSemaphores = signals,
       };
-      result = measured(p.submitMilliseconds,
-                        [&] { return vkQueueSubmit(m_queue, 1, &submit, m_frames[m_frameIndex].fence); });
+      result = measured(p.submitMilliseconds, [&] {
+        watch::step("submitting to the driver");
+        return vkQueueSubmit(m_queue, 1, &submit, m_frames[m_frameIndex].fence);
+      });
+      if (result == VK_SUCCESS) {
+        m_frames[m_frameIndex].submittedAt = perf::now();
+        watch::cardFrames.submit(m_frameIndex);
+      }
       if (result != VK_SUCCESS) {
         return fail(result);
       }
@@ -1084,7 +1247,10 @@ namespace remix {
       queueLock.unlock();
       m_screenshot.submitted(m_frames[m_frameIndex].fence);
       if (m_pathTracer && !m_loading)
-        measured(m_frameBreakdown.presentReleaseMilliseconds, [&] { m_pathTracer->submitted(); });
+        measured(m_frameBreakdown.presentReleaseMilliseconds, [&] {
+          const perf::Zone zone("keeping the frame as the last one");
+          m_pathTracer->submitted();
+        });
       if (m_headless) {
         // Do not acknowledge until ready is actually signaled. A worker crash
         // after the response cannot leave Godot waiting for an unsubmitted frame.
@@ -1093,6 +1259,7 @@ namespace remix {
           return fail(result);
         m_sharedPresented = true;
         presented();
+        logPicture(m_loading ? perf::Picture::Repeated : perf::Picture::Rendered);
         m_frameIndex = (m_frameIndex + 1) % m_frameCount;
         return REMIXAPI_ERROR_CODE_SUCCESS;
       }
@@ -1141,6 +1308,9 @@ namespace remix {
       }
       const VkFenceCreateInfo unsignalled = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
       result = vkCreateFence(m_device, &unsignalled, nullptr, &frame.presented);
+      if (result != VK_SUCCESS)
+        return fail(result);
+      result = vkCreateFence(m_device, &unsignalled, nullptr, &frame.imageReady);
       if (result != VK_SUCCESS)
         return fail(result);
       result = vkCreateFence(m_device, &fence, nullptr, &frame.fence);
@@ -1309,6 +1479,7 @@ namespace remix {
       images[i] = m_swapchainImages[generated.index[i]];
     const auto inputs =
         m_pathTracer && !m_loading ? m_pathTracer->frameGeneration() : PathTracer::FrameGenerationInputs{};
+    m_generatedCopied = false;
     if (inputs.valid) {
       try {
         m_frameGeneration->record(command, real, images, generated.count, inputs);
@@ -1318,22 +1489,38 @@ namespace remix {
         m_frameGenerationFailed = true;
         m_frameGenerationStatus = e.what();
         m_duplicatedFrames += generated.count;
+        m_generatedCopied = true;
       }
       return;
     }
     // Nothing to interpolate with (a debug view, the upscaler just went away).
     m_frameGeneration->duplicate(command, real, images, generated.count);
+    m_generatedCopied = true;
     m_duplicatedFrames += generated.count;
   }
 
-  VkResult RemixNativeRuntime::acquireImage(VkSemaphore semaphore, uint64_t timeoutNanoseconds, uint32_t &imageIndex) {
+  VkResult RemixNativeRuntime::acquireImage(VkSemaphore semaphore, uint64_t timeoutNanoseconds, uint32_t &imageIndex,
+                                            FrameSync *frame) {
+    watch::step("asking for a screen image");
+    // The frame's own image also signals a fence, which only [GpuStall] reads.
+    // Never waited for: while the last image's is still to come, this one goes without.
+    VkFence ready = VK_NULL_HANDLE;
+    if (frame) {
+      if (frame->imageAsked && vkGetFenceStatus(m_device, frame->imageReady) == VK_SUCCESS &&
+          vkResetFences(m_device, 1, &frame->imageReady) == VK_SUCCESS)
+        frame->imageAsked = false;
+      if (!frame->imageAsked)
+        ready = frame->imageReady;
+    }
     // Polled: an acquire that waited inside the driver would hold the
     // swapchain against the presenter, whose presents are what frees images.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeoutNanoseconds);
     for (;;) {
       {
         std::lock_guard lock(m_queueMutex);
-        const VkResult result = vkAcquireNextImageKHR(m_device, m_swapchain, 0, semaphore, VK_NULL_HANDLE, &imageIndex);
+        const VkResult result = vkAcquireNextImageKHR(m_device, m_swapchain, 0, semaphore, ready, &imageIndex);
+        if (ready && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
+          frame->imageAsked = true;
         if (result != VK_NOT_READY && result != VK_TIMEOUT)
           return result;
       }
@@ -1348,7 +1535,12 @@ namespace remix {
     // The rendered image's present carries its frame's marker number (Reflex
     // matches the two); generated images carry none. Numbers only ever rise.
     const uint64_t frame = m_lowLatencyActive && m_presentIdSupported ? m_latencyRenderFrame : 0;
-    auto presentOne = [this, realIndex, frame](uint32_t index, const void *next = nullptr) {
+    // Taken here: a presenter thread shows the pictures while the next frame is set up.
+    const auto realKind = m_loading ? perf::Picture::Repeated : perf::Picture::Rendered;
+    const auto otherKind = m_generatedCopied ? perf::Picture::Copied : perf::Picture::Generated;
+    const uint64_t rendered = m_latencyRenderFrame;
+    auto presentOne = [this, realIndex, frame, realKind, otherKind, rendered](uint32_t index,
+                                                                              const void *next = nullptr) {
       std::lock_guard lock(m_queueMutex);
       VkPresentIdKHR id = {
           .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .pNext = next, .swapchainCount = 1, .pPresentIds = &frame};
@@ -1365,7 +1557,12 @@ namespace remix {
           .pSwapchains = &m_swapchain,
           .pImageIndices = &index,
       };
-      return vkQueuePresentKHR(m_queue, &present);
+      watch::step("present in the driver");
+      const VkResult result =
+          perf::timed(perf::Cause::Present, 0, [&] { return vkQueuePresentKHR(m_queue, &present); });
+      if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
+        perf::log().push(perf::Picture{index == realIndex ? realKind : otherKind, rendered, perf::now()});
+      return result;
     };
     // The pace of rendered frames, for spreading a frame's images over it.
     const auto now = Clock::now();
@@ -1520,6 +1717,8 @@ namespace remix {
   remixapi_ErrorCode RemixNativeRuntime::recordFrame(uint32_t imageIndex, scene::TraceFrame *traceScene,
                                                      const GeneratedImages &generated) {
     auto buffer = m_commandBuffers[m_frameIndex];
+    const perf::Stage stage(perf::partName(perf::Part::Record));
+    perf::Zone part("reading back timers, beginning the commands");
     VkResult result = vkResetCommandBuffer(buffer, 0);
     if (result != VK_SUCCESS) {
       return fail(result);
@@ -1534,11 +1733,16 @@ namespace remix {
     }
     // GPU pass timers: this slot's previous frame has completed (its fence);
     // its timestamps are read without waiting before the slot is reused.
-    m_gpuTimers.beginFrame(buffer, m_frameIndex, m_gpuTimersEnabled, ++m_recordedFrames,
+    // The performance log's detailed level times half of the frames.
+    const bool detailed = perf::log().detailed();
+    const bool timed = m_gpuTimersEnabled || (detailed && perf::passesTimed(++m_performanceFrames));
+    m_gpuTimers.beginFrame(buffer, m_frameIndex, timed, m_latencyRenderFrame,
                            m_pathTracer && !m_loading ? m_pathTracer->renderExtent() : m_swapchainExtent,
-                           m_swapchainExtent);
+                           m_swapchainExtent, detailed, m_gpuTimerParts);
+    if (const auto *finished = m_gpuTimers.finished(); finished)
+      perf::log().push(perf::Passes{std::make_unique<gpu::FrameTimings>(*finished)});
     // Latency statistics: the GPU's start and end of the frame.
-    m_frameStamps.begin(buffer, m_frameIndex, m_latencyRenderFrame, m_latencyRecorder);
+    m_frameStamps.begin(buffer, m_frameIndex, m_latencyRenderFrame, m_latencyRecorder, timed);
     struct AbandonTimers {
       gpu::GpuTimers &timers;
       latency::FrameStamps &stamps;
@@ -1559,6 +1763,7 @@ namespace remix {
     auto &breakdown = m_frameBreakdown;
     // The API's scene, or the published frame (asynchronous presentation).
     auto &raster = renderer();
+    part.next("path tracer's targets and pipelines");
     if (m_pathTracer && !m_loading)
       measured(breakdown.traceBeginMilliseconds, [&] {
         m_pathTracer->beginFrame(m_traceOptions, raster);
@@ -1566,6 +1771,7 @@ namespace remix {
         std::lock_guard lock(m_queueMutex);
         m_pathTracer->finishReconstruction(m_queue);
       });
+    part.close();
     raster.setSkyTarget(m_pathTracer ? m_pathTracer->skyPass() : VK_NULL_HANDLE);
     if (!m_loading) {
       gpu::GpuScope scope(buffer, "Raster uploads and skinning");
@@ -1610,6 +1816,7 @@ namespace remix {
       gpu::GpuScope scope(buffer, "Forward+ lighting and shadows", m_swapchainExtent);
       m_forward->prepare(buffer, raster);
     }
+    part.next("last frame's picture, particles, developer UI");
     VkClearValue clear[2] = {};
     std::copy(std::begin(m_clearColor), std::end(m_clearColor), clear[0].color.float32);
     clear[1].depthStencil.depth = 1;
@@ -1684,6 +1891,7 @@ namespace remix {
     const bool rasterSky =
         !m_loading && sceneEnabled && !m_pathTracer && !m_forward && recordRasterSky(buffer, raster);
     const bool rasterSkyHides = rasterSky && m_profiles.current().sky.gameSky == config::SkySettings::GameSky::Hide;
+    part.close();
     {
       // Includes the swapchain pass's clear and, when the GPU runs ahead of
       // presentation, its wait for the acquired image.

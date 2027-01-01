@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/watch.h"
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -44,13 +45,16 @@ namespace remix {
       if (!m_thread.joinable())
         m_thread = std::thread([this] { run(); });
       {
-        std::lock_guard lock(m_mutex);
+        watch::UniqueLock lock(m_mutex, watch::Lock::Handoff);
         m_job = std::move(job);
+        watch::renderJob.since = ticks();
+        watch::renderJob.waiting = watch::renderJob.busy = true;
 #if defined(REMIX_RENDER_THREAD_MXCSR)
         m_csr = _mm_getcsr();
 #endif
         m_busy = true;
         ++m_submitted;
+        ++watch::renderJob.submitted;
       }
       m_wake.notify_one();
       return waited;
@@ -59,11 +63,11 @@ namespace remix {
     // Blocks until no job runs. Returns the milliseconds spent waiting (zero
     // when idle).
     double wait() {
-      std::unique_lock lock(m_mutex);
+      watch::UniqueLock lock(m_mutex, watch::Lock::Handoff);
       if (!m_busy)
         return 0;
       const auto start = std::chrono::steady_clock::now();
-      m_done.wait(lock, [this] { return !m_busy; });
+      lock.wait(m_done, "the render thread to finish its frame", [this] { return !m_busy; });
       return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
 
@@ -99,22 +103,28 @@ namespace remix {
         m_stop = true;
       }
       m_wake.notify_one();
-      m_thread.join();
+      {
+        watch::Wait wait("the render thread to end");
+        m_thread.join();
+      }
       std::lock_guard lock(m_mutex);
       m_stop = false;
     }
 
   private:
     void run() {
+      const watch::Enter here("the render thread");
       for (;;) {
         std::function<void()> job;
         {
-          std::unique_lock lock(m_mutex);
-          m_wake.wait(lock, [this] { return m_stop || m_job; });
+          watch::UniqueLock lock(m_mutex, watch::Lock::Handoff);
+          lock.wait(m_wake, "a frame to render", [this] { return m_stop || m_job; });
           if (!m_job)
             return; // Stopping while idle.
           job = std::move(m_job);
           m_job = nullptr;
+          watch::renderJob.waiting = false;
+          watch::step("began a frame");
 #if defined(REMIX_RENDER_THREAD_MXCSR)
           _mm_setcsr(m_csr);
 #endif
@@ -128,11 +138,14 @@ namespace remix {
         // The job's captures are released before it counts as finished.
         job = nullptr;
         {
-          std::lock_guard lock(m_mutex);
+          watch::UniqueLock lock(m_mutex, watch::Lock::Handoff);
           if (error && !m_error)
             m_error = error;
           m_busy = false;
           ++m_completed;
+          ++watch::renderJob.completed;
+          watch::renderJob.busy = false;
+          watch::step("finished its frame");
         }
         m_done.notify_all();
       }

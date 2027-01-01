@@ -8,6 +8,7 @@ namespace remix {
   using namespace scene;
 
   void NativeResources::publishFrame(NativeResources &frame) {
+    perf::Zone part("draws and cameras");
     frame.m_bakeScene = m_bakeScene;
     frame.m_reflectionVolumes = m_reflectionVolumes;
     frame.m_materialReflections = m_materialReflections;
@@ -51,6 +52,7 @@ namespace remix {
     frame.m_cookieTextures = m_cookieTextures;
     frame.m_dome = m_dome;
     frame.m_visibilityPartition = m_visibilityPartition; // shared, immutable
+    part.next("lights");
     // Lights resolve now, as the tracer would have at this Present: a light
     // destroyed afterwards still lights this frame, one created does not.
     frame.m_frameLights = m_frameLights;
@@ -62,6 +64,7 @@ namespace remix {
       frame.m_default = m_default;
     if (m_white)
       frame.m_white = m_white;
+    part.next("texture paths");
     // Weak path cache: pruned by raster preparation when frames render here.
     for (auto it = m_paths.begin(); it != m_paths.end();)
       it = it->second.expired() ? m_paths.erase(it) : std::next(it);
@@ -70,6 +73,7 @@ namespace remix {
     // changed handles and read their entries; the replica takes them instead,
     // so it holds exactly the members this table has, and lists the handles
     // for its own consumer.
+    part.next("the static list's changed members");
     frame.m_staticEnabled = m_staticEnabled;
     std::vector<uint64_t> changes;
     takeStaticChanges(changes);
@@ -96,6 +100,7 @@ namespace remix {
     }
     for (const uint64_t handle : changes)
       frame.logReplica(handle);
+    part.next("finishing the game's draw lists");
     // This frame's placements, as replica slots (cached in the entry: a
     // placement costs no lookup while the slot holds the same handle).
     frame.m_staticPlacement.clear();

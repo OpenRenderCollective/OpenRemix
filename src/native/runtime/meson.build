@@ -11,6 +11,7 @@ runtime_sources = files(
   'hdr_output.cpp',
   'host_passes.cpp',
   'particles.cpp',
+  'performance.cpp',
   'presentation.cpp',
   'raster_sky.cpp',
   'runtime.cpp',

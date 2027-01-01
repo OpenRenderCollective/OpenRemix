@@ -1,6 +1,8 @@
 #pragma once
 #include "platform/frame_latency.h"
 #include "platform/gpu_frames.h"
+#include "platform/perf_stats.h"
+#include <utility>
 #include <vector>
 #include <vulkan/vulkan.h>
 
@@ -10,6 +12,8 @@
 // begins and at the bottom as it ends, converted with a calibration pair from
 // VK_KHR_calibrated_timestamps (or EXT), renewed every second. Results are read
 // after the slot's fence (begin), without waiting, like the GPU pass timers.
+// The card's working and idle time (perf::CardClock) comes from the same two
+// stamps and needs no calibration.
 namespace remix::latency {
   class FrameStamps {
   public:
@@ -42,16 +46,24 @@ namespace remix::latency {
       }
       m_recording = nullptr;
       m_calibrated = false;
+      m_card.reset();
+      m_finished = {};
       m_device = VK_NULL_HANDLE;
       m_calibrate = nullptr;
     }
-    bool supported() const { return m_device && m_calibrate && m_validBits; }
+    // Whether frames get host times; the card's own times need only the stamps.
+    bool supported() const { return measures() && m_calibrate; }
+    bool measures() const { return m_device && m_validBits; }
+    // The frame begin() last found finished, handed out once; not measured
+    // when there was none.
+    perf::CardFrame takeFinished() { return std::exchange(m_finished, {}); }
 
     // Recording thread, after the slot's fence and vkBeginCommandBuffer: hands
     // the slot's previous frame to the recorder, then stamps this one's start.
-    void begin(VkCommandBuffer command, uint32_t slot, uint64_t frame, Recorder &recorder) {
+    void begin(VkCommandBuffer command, uint32_t slot, uint64_t frame, Recorder &recorder, bool passesTimed) {
       m_recording = nullptr;
-      if (slot >= gpuFrameCount || !supported())
+      m_finished = {};
+      if (slot >= gpuFrameCount || !measures())
         return;
       auto &s = m_slots[slot];
       harvest(s, recorder);
@@ -66,6 +78,7 @@ namespace remix::latency {
       vkCmdResetQueryPool(command, s.pool, 0, 2);
       vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.pool, 0);
       s.frame = frame;
+      s.passesTimed = passesTimed;
       m_recording = &s;
       m_command = command;
     }
@@ -84,7 +97,7 @@ namespace remix::latency {
     struct Slot {
       VkQueryPool pool = VK_NULL_HANDLE;
       uint64_t frame = 0;
-      bool pending = false;
+      bool pending = false, passesTimed = false;
     };
     void harvest(Slot &s, Recorder &recorder) {
       if (!s.pending || !s.pool)
@@ -93,7 +106,12 @@ namespace remix::latency {
       uint64_t values[4] = {}; // value and availability per query; no WAIT: the fence has signaled
       if (vkGetQueryPoolResults(m_device, s.pool, 0, 2, sizeof(values), values, 2 * sizeof(uint64_t),
                                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != VK_SUCCESS ||
-          !values[1] || !values[3] || !calibrate())
+          !values[1] || !values[3])
+        return;
+      m_finished = m_card.add(values[0], values[2], m_validBits, m_period);
+      m_finished.frame = s.frame;
+      m_finished.passesTimed = s.passesTimed;
+      if (!m_calibrate || !calibrate())
         return;
       recorder.mark(s.frame, GpuStart,
                     gpuToHost(values[0], m_calibrationTick, m_calibrationHost, m_validBits, m_period));
@@ -125,6 +143,8 @@ namespace remix::latency {
     PFN_vkGetCalibratedTimestampsKHR m_calibrate = nullptr;
     uint32_t m_validBits = 0;
     double m_period = 0;
+    perf::CardClock m_card;
+    perf::CardFrame m_finished;
     Slot m_slots[gpuFrameCount];
     Slot *m_recording = nullptr;
     VkCommandBuffer m_command = VK_NULL_HANDLE;

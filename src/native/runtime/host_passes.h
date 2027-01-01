@@ -219,6 +219,7 @@ namespace remix {
     VkDeviceSize stage(Slot &slot, const void *data, VkDeviceSize bytes, VkDeviceSize alignment);
     void reserve(Slot &slot, VkDeviceSize bytes);
     uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags flags) const;
+    VkDeviceMemory allocate(const VkMemoryRequirements &requirements, VkMemoryPropertyFlags flags) const;
     void barrier(VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags source,
                  VkAccessFlags destination, VkPipelineStageFlags sourceStage, VkPipelineStageFlags destinationStage);
     void blit(VkCommandBuffer command, VkImage source, VkExtent2D sourceExtent, const int32_t sourceRect[4],

@@ -29,8 +29,10 @@
 #include "platform/frame_latency.h"
 #include "platform/frame_stamps.h"
 #include "platform/gpu_timers.h"
+#include "platform/perf_log.h"
 #include "platform/present_queue.h"
 #include "platform/render_thread.h"
+#include "platform/watch.h"
 #include "platform/window.h"
 #include "raster/renderer.h"
 #include "runtime/frame_generation.h"
@@ -176,6 +178,12 @@ namespace remix {
     RasterRenderer &raster() { return m_raster; }
     // Whether this process is near its share of video memory (USD mods).
     bool videoMemoryShort();
+    // What the driver says this process uses and may use of the card's memory,
+    // as videoMemoryShort last asked; nothing while not known.
+    struct VideoMemory {
+      uint64_t used = 0, allowed = 0;
+    };
+    std::optional<VideoMemory> videoMemory() const { return m_videoMemory; }
     HostPasses &hostPasses() { return m_hostPasses; }
     RemixSdlWindow &window() { return m_window; }
     remixapi_FeatureAvailability getFeatureAvailability() const;
@@ -208,18 +216,13 @@ namespace remix {
     RasterRenderer::TextureCosts takeTextureCosts() { return renderer().takeTextureCosts(); }
     // How long the Present just made waited for the render thread, and the
     // frame it waited for: the render thread's whole time on it and its parts.
+    // With synchronous presentation, the frame that Present rendered itself.
     double asyncCallerWait() const { return m_asyncCaller.waitMilliseconds; }
-    struct WaitedFrame {
-      double render = 0, present = 0, record = 0, fence = 0, acquire = 0, submit = 0, queuePresent = 0, release = 0;
-      double scene = 0, setup = 0, queueLock = 0;
-      // Of record: the raster renderer's preparation, the tracer's surfaces
-      // (materials within), acceleration structures, tables and passes, and
-      // within those its geometry, uploads and allocations.
-      double raster = 0, surfaces = 0, material = 0, traceAccel = 0, table = 0, passes = 0, composite = 0;
-      double geometry = 0, upload = 0, allocation = 0;
-      uint64_t bufferAllocations = 0, memoryAllocations = 0;
-    };
+    using WaitedFrame = perf::RenderedFrame;
     WaitedFrame waitedFrame() const { return m_waitedFrame; }
+    // The performance log (runtime/performance.cpp).
+    void startPerformanceLog();
+    void logPerformance(const perf::HostFrame &host);
     // How long the last Present's low latency sleep held the host.
     double latencySleepMilliseconds() const { return m_latencySleepMilliseconds; }
     // Frame latency statistics (timings.txt; the Latency panel uses uiLatency).
@@ -419,7 +422,10 @@ namespace remix {
     // presenter (before the swapchain or the device goes); takeDeferredResult
     // acts on what its presents returned.
     void takeDeferredResult();
-    VkResult acquireImage(VkSemaphore semaphore, uint64_t timeoutNanoseconds, uint32_t &imageIndex);
+    // `frame`: whose own image it is (cardWait tells of it).
+    struct FrameSync;
+    VkResult acquireImage(VkSemaphore semaphore, uint64_t timeoutNanoseconds, uint32_t &imageIndex,
+                          FrameSync *frame = nullptr);
     // NVIDIA Reflex (VK_NV_low_latency2, "rtx.native.lowLatency"). The driver
     // is told where each frame's phases begin and end (latencyMarker) and, once
     // per frame after Present, holds the host back until rendering it will not
@@ -631,6 +637,7 @@ namespace remix {
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.
     uint32_t m_memoryShortFrames = 0;
     bool m_memoryShort = false;
+    std::optional<VideoMemory> m_videoMemory;
     remixapi_DenoisingCapabilitiesEXT m_denoiseCapabilities{.structSize = sizeof(remixapi_DenoisingCapabilitiesEXT)};
     std::string m_traceUnavailable;
     // Why the NUMOS sky cannot run on the device, or empty.
@@ -693,6 +700,7 @@ namespace remix {
     uint64_t m_frameGenerationGeneration = 0;
     std::string m_frameGenerationStatus;
     uint64_t m_generatedFrames = 0, m_duplicatedFrames = 0;
+    bool m_generatedCopied = false; // this frame's: copies of the rendered one
     // Rendered frames presented with fewer generated frames than asked for (no
     // free swapchain image in time), and the swapchain's present mode: what a
     // report of "no generated frames" needs first.
@@ -789,7 +797,27 @@ namespace remix {
       void shutdown(); // idle, and the thread joined
       ~LatencySleeper() { shutdown(); }
     } m_latencySleeper;
+    WaitedFrame completedFrame();       // the frame rendered last, while no thread renders
     WaitedFrame m_waitedFrame;          // caller-owned: taken while the render thread is idle
+    // The performance log's: which frame was rendered when (render-owned), the
+    // rest the caller's. m_litShare: Work::lit of the frame completed last.
+    struct RenderSpan {
+      uint64_t frame = 0;
+      int64_t began = 0, ended = 0;
+      uint32_t thread = 0;
+      double processor = -1;                        // processor time it took, milliseconds; below 0: not known
+      std::shared_ptr<const perf::ZoneTimes> zones; // on the render thread only
+    } m_renderSpan;
+    double m_litShare = -1;
+    uint64_t m_performanceCalls = 0;
+    uint64_t m_performanceFrames = 0; // render-owned: recorded at the detailed level
+    perf::Work m_performanceWork;
+    std::string m_loggedSettings, m_loggedInactive;
+    perf::Work frameWork() const;
+    std::string inactiveSettings() const;
+    void logPicture(perf::Picture::Kind kind) const {
+      perf::log().push(perf::Picture{kind, m_latencyRenderFrame, perf::now()});
+    }
     double m_queueLockMilliseconds = 0; // render-owned: the frame's wait for the queue mutex
     // The frame the host simulates (caller's thread) and the one being
     // rendered (copied at Present, read by the render thread).
@@ -801,7 +829,7 @@ namespace remix {
     // frame's first image was shown (presenter thread only).
     PresentQueue m_presenter;
     std::chrono::steady_clock::time_point m_paceClock{};
-    std::recursive_mutex m_queueMutex;
+    watch::Mutex<std::recursive_mutex> m_queueMutex{watch::Lock::Queue};
     std::atomic<int> m_deferredResult{VK_SUCCESS};
     std::chrono::steady_clock::time_point m_lastRenderedPresent{};
     double m_renderedInterval = 0; // smoothed milliseconds between rendered frames
@@ -889,6 +917,11 @@ namespace remix {
       VkSemaphore generatedAvailable[FrameGeneration::maxGenerated] = {}; // frame generation's images
       VkFence presented = VK_NULL_HANDLE; // signalled when the frame's GPU work is done (the presenter waits for it)
       VkFence fence = VK_NULL_HANDLE;
+      // For [GpuStall] only: signalled when the screen image is really there
+      // (imageAsked: one is on its way or was there), and when the frame was submitted.
+      VkFence imageReady = VK_NULL_HANDLE;
+      bool imageAsked = false;
+      int64_t submittedAt = 0;
       std::shared_ptr<FrameSnapshot> snapshot;
     } m_frames[gpuFrameCount];
     uint32_t m_frameIndex = 0, m_frameCount = gpuFrameCount;
@@ -896,14 +929,17 @@ namespace remix {
     // setup (applySettings) for the render thread.
     gpu::GpuTimers m_gpuTimers;
     void logStall();
+    void logAcquireTimeout();
+    void logCardPosition(const char *why);
+    std::string cardWait(const FrameSync &frame) const;
+    void stallOver();
     bool m_stalled = false; // the frame fence timed out, reported
     // Frame latency statistics (Diagnostics' Latency panel, timings.txt): host
     // times at the low latency markers' points (latencyMarker, latencySleep)
     // and the GPU's start and end of each frame (m_frameStamps, recordFrame).
     latency::Recorder m_latencyRecorder;
     latency::FrameStamps m_frameStamps;
-    bool m_gpuTimersEnabled = false;
-    uint64_t m_recordedFrames = 0;
+    bool m_gpuTimersEnabled = false, m_gpuTimerParts = false;
     // Presentation may still consume a semaphore after the submission fence
     // signals.
     std::vector<VkSemaphore> m_renderFinished;

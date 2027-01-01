@@ -505,7 +505,10 @@ namespace remix {
       sharc.clear = false;
       ++sharc.stats.resets;
     }
-    vkCmdFillBuffer(command, sharc.counters->handle, 0, VK_WHOLE_SIZE, 0);
+    {
+      gpu::GpuPart part(command, "Fill");
+      vkCmdFillBuffer(command, sharc.counters->handle, 0, VK_WHOLE_SIZE, 0);
+    }
     barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     // WAW/RAW dependency also covers frames that did not clear the cache.
