@@ -79,9 +79,10 @@ Profile:
   its radius over RTXCR's scaling of the colour and anisotropy, as in Remix.
 - A probe ray from above that point, along the surface's normal, collects every
   crossing of a surface with a profile and keeps one at random. Light is gathered
-  there; its diffuse part is weighted per channel by the profile over the density
-  it was drawn with (so red, with the largest radius, bleeds furthest), and the
-  reflection keeps the original point's shading normal.
+  there; its diffuse part is weighted per channel by the profile, at the distance
+  between the two points, over the density it was drawn with (so red, with the
+  largest radius, bleeds furthest, and a thick part glows less than a thin one),
+  and the reflection keeps the original point's shading normal.
 - A crossing behind the nearest is the far side of a thin object: light reaching
   that side glows through (ears, candles), and the reflection is dropped for that
   sample. A single-sided plane has no far side.
