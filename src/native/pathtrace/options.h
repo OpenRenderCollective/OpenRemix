@@ -456,6 +456,9 @@ namespace remix {
     // volumetricRadianceScale: the sun, lights (sphere, rect, disk, cylinder),
     // emissive surfaces, the sky.
     float volumetricSunScale = 1, volumetricLightScale = 1, volumetricEmissiveScale = 1, volumetricSkyScale = 1;
+    // Off, a sun the host sends (or the light override) scatters pi times
+    // what its light on surfaces amounts to; the NUMOS sun never does.
+    bool volumetricHostSunIrradiance = false;
     // The cells also take the light the surfaces around them reflect: one
     // more ray a sample, to a surface whose own light is read from the cells
     // (every bounce, over the frames). 0: the sun, the sky and the local

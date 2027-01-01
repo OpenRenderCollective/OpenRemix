@@ -465,6 +465,7 @@ namespace remix::config {
         TRACE(volumetricUpAxis, 0, 3);
         TRACE(volumetricScattering, 0, 100);
         TRACE(volumetricSunScale, 0, 16);
+        TRACE(volumetricHostSunIrradiance, 0, 1);
         TRACE(volumetricLightScale, 0, 16);
         TRACE(volumetricEmissiveScale, 0, 16);
         TRACE(volumetricSkyScale, 0, 16);

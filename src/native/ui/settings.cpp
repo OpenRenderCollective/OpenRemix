@@ -1389,6 +1389,10 @@ namespace remix {
           ImGui::TextWrapped("Volumetrics: off (%s)", volume.reason);
         if (ui::Panel sources{"Scattered light by source"}) {
           ui::SliderFloat("Sun", &options.volumetricSunScale, 0.f, 4.f, "%.2f");
+          ui::Checkbox("The game's sun as strong in fog as on surfaces", &options.volumetricHostSunIrradiance);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A sun the game sends lights fog about three times too strongly beside the ground it\n"
+                              "lights. On: the same light in both. The NUMOS sky's sun is right either way.");
           ui::SliderFloat("Lights", &options.volumetricLightScale, 0.f, 4.f, "%.2f");
           if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Sphere, rect, disk and cylinder lights (map lights, lamps, the flashlight).\n"

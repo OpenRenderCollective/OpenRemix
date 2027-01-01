@@ -889,7 +889,10 @@ namespace remix::metal {
     // previous frame; its work for this one is recorded once the camera's
     // jitter is known.
     skyApplied = false;
-    float mediumSun = 1; // the light in volumetric media, of frame.radiance
+    // The light in volumetric media, of frame.radiance. They take it as an
+    // irradiance over pi (volume.glsl), surfaces as the irradiance.
+    const float hostMediumSun = options.volumetricHostSunIrradiance ? 1 / 3.14159265359f : 1.f;
+    float mediumSun = hostMediumSun;
 #if REMIX_HAS_NUMOS
     // A sky failure must not take the frame with it: the sky stays off until
     // its settings change.
@@ -930,7 +933,7 @@ namespace remix::metal {
           light.direction[i] = options.lightDirection[i] / norm;
       for (int i = 0; i < 3; ++i)
         light.radiance[i] = options.lightColor[i] * options.lightIntensity;
-      mediumSun = 1;
+      mediumSun = hostMediumSun;
     }
     const float diameter = options.sunAngularDiameter >= 0 ? options.sunAngularDiameter : light.angularDiameterDegrees;
     frame.sun[0] = std::tan(diameter * (3.14159265359f / 360.f));

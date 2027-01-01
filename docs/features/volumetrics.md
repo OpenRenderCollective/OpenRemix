@@ -105,6 +105,15 @@ the raster fog in front of it. Its scattering is the traced medium's
 `volumetricSkyScale` and each light's own volumetric radiance scale apply.
 Lights past both tiers do not glow.
 
+## The sun's strength
+
+The medium takes the sun as an irradiance over pi, surfaces as an irradiance. A
+distant light of the host (and the light override) is the same number in both, so
+the medium scatters pi times what it should beside the lit ground.
+`rtx.native.pathtrace.volumetricHostSunIrradiance` (0) divides it there; a host
+that tuned its sun's volumetric radiance scale by eye gets dimmer fog and shafts.
+The NUMOS sky's sun is right either way.
+
 ## How it runs
 
 `pathtrace/volume.cpp`, `shaders/volume.glsl`.
