@@ -178,11 +178,11 @@ namespace remix {
     dynamicTextureUploads += source.dynamic;
     textureCounters.uploads.fetch_add(1, std::memory_order_relaxed);
     textureCounters.uploadBytes.fetch_add(uint64_t(width) * height * texel, std::memory_order_relaxed);
-    uploads.push_back(buffer(size_t(width) * height * texel, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, [&](uint8_t *mapped) {
+    const auto &staged = stage(size_t(width) * height * texel, [&](uint8_t *mapped) {
       for (uint32_t y = 0; y < height; ++y)
         std::memcpy(mapped + size_t(y) * width * texel, texels + (size_t(y0 + y) * p.width + x0) * texel,
                     size_t(width) * texel);
-    }));
+    });
     // Earlier frames on this queue may still sample the image: wait for
     // their reads, keep the untouched texels (no UNDEFINED transition).
     VkImageMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -196,11 +196,11 @@ namespace remix {
                                     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &barrier);
-    const VkBufferImageCopy copy = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+    const VkBufferImageCopy copy = {.bufferOffset = staged.offset,
+                                    .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                     .imageOffset = {int32_t(x0), int32_t(y0), 0},
                                     .imageExtent = {width, height, 1}};
-    vkCmdCopyBufferToImage(command, uploads.back()->buffer, value.data->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                           &copy);
+    vkCmdCopyBufferToImage(command, staged.buffer, value.data->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -231,14 +231,14 @@ namespace remix {
     dynamicTextureUploads += source.dynamic;
     textureCounters.uploads.fetch_add(1, std::memory_order_relaxed);
     textureCounters.uploadBytes.fetch_add(total, std::memory_order_relaxed);
-    uploads.push_back(buffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, [&](uint8_t *mapped) {
+    const auto &staged = stage(total, [&](uint8_t *mapped) {
       for (uint32_t level = 0; level < levels; ++level) {
         const auto &r = regions[level];
         const size_t row = size_t(r.x1 - r.x0) * 4;
         for (uint32_t y = r.y0; y < r.y1; ++y, mapped += row)
           std::memcpy(mapped, p.mips[level].data() + (size_t(y) * r.width + r.x0) * 4, row);
       }
-    }));
+    });
     VkImageMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                                     .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
                                     .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -251,7 +251,7 @@ namespace remix {
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &barrier);
     std::vector<VkBufferImageCopy> copies;
-    VkDeviceSize offset = 0;
+    VkDeviceSize offset = staged.offset;
     for (uint32_t level = 0; level < levels; ++level) {
       const auto &r = regions[level];
       copies.push_back({.bufferOffset = offset,
@@ -260,7 +260,7 @@ namespace remix {
                         .imageExtent = {r.x1 - r.x0, r.y1 - r.y0, 1}});
       offset += VkDeviceSize(r.x1 - r.x0) * (r.y1 - r.y0) * 4;
     }
-    vkCmdCopyBufferToImage(command, uploads.back()->buffer, value.data->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    vkCmdCopyBufferToImage(command, staged.buffer, value.data->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            uint32_t(copies.size()), copies.data());
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -371,21 +371,23 @@ namespace remix {
       height = std::max(1u, height / 2);
     }
     const auto stageBegin = std::chrono::steady_clock::now();
-    uploads.push_back(buffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, [&](uint8_t *mapped) {
+    const auto &staged = stage(total, [&](uint8_t *mapped) {
       for (uint32_t i = 0; i < levels; ++i) {
         const auto [bytes, size] = level(i);
         if (size)
           std::memcpy(mapped + copies[i].bufferOffset, bytes, size);
       }
-    }));
+    });
     textureCosts.stage +=
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stageBegin).count();
-    copyLevels(command, value.data->image, levels, copies);
+    copyLevels(command, staged, value.data->image, levels, copies);
     return value;
   }
 
-  void RasterRenderer::Gpu::copyLevels(VkCommandBuffer command, VkImage image, uint32_t levels,
-                                       const std::vector<VkBufferImageCopy> &copies) {
+  void RasterRenderer::Gpu::copyLevels(VkCommandBuffer command, const Buffer &staged, VkImage image, uint32_t levels,
+                                       std::vector<VkBufferImageCopy> &copies) {
+    for (auto &copy : copies)
+      copy.bufferOffset += staged.offset;
     VkImageMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                                     .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
                                     .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -396,8 +398,7 @@ namespace remix {
                                     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1}};
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &barrier);
-    vkCmdCopyBufferToImage(command, uploads.back()->buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels,
-                           copies.data());
+    vkCmdCopyBufferToImage(command, staged.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, copies.data());
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -495,8 +496,9 @@ namespace remix {
                         .imageExtent = {w, h, 1}});
       offset += levelBytes(i);
     }
-    uploads.push_back(buffer(c.upload.data() + first, c.upload.size() - first, VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
-    copyLevels(command, value.data->image, c.levels - skip, copies);
+    const size_t bytes = c.upload.size() - first;
+    const auto &staged = stage(bytes, [&](uint8_t *mapped) { std::memcpy(mapped, c.upload.data() + first, bytes); });
+    copyLevels(command, staged, value.data->image, c.levels - skip, copies);
     // The staging buffer and then the image are now the only copies.
     release();
     return textures.emplace(source.get(), std::move(value)).first->second;
