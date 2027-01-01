@@ -7,6 +7,9 @@ test('Software acceleration structures against direct intersection', software_bv
 sparse_policy_test = executable('remix-sparse-policy-test', 'sparse_policy.cpp',
   include_directories : test_includes)
 test('Sparse rendering sampling rate', sparse_policy_test)
+lean_policy_test = executable('remix-lean-policy-test', 'lean_policy.cpp',
+  include_directories : test_includes)
+test('Lighting variants for what a scene lacks', lean_policy_test)
 volume_policy_test = executable('remix-volume-policy-test', 'volume_policy.cpp',
   include_directories : test_includes)
 test('Volumetric medium from fog and settings', volume_policy_test)

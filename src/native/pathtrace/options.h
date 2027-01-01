@@ -286,6 +286,15 @@ namespace remix {
     // SIGMA, split local lighting, ReSTIR) compile on idle compiler workers,
     // so switching those settings finds them ready (Gpu::prewarmTemporalConfigurations).
     bool precompileConfigurations = true;
+    // When the lighting stages get variants without the code for what the
+    // scene has none of (paint, displacement, subsurface scattering): 0
+    // never, 1 once, when the scene has not changed in that for 600 frames, 2
+    // for every scene (LeanPolicy). The same image; a set of them is minutes
+    // of compiling.
+    uint32_t leanVariants = 1;
+    // Compiles nobody waits for that may run at once while frames are traced
+    // (0: half the compiler's threads).
+    uint32_t backgroundCompiles = 2;
     // View models (REMIXAPI_CAMERA_TYPE_VIEW_MODEL instances): path-traced in
     // the world camera's view instead of rasterized with their own camera
     // (NativeResources::applyViewModel). The camera sees them in front of

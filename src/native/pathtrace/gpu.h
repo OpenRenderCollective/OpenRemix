@@ -3,6 +3,7 @@
 #include <future>
 #include "pathtrace/buffer_cache.h"
 #include "pathtrace/frame_tables.h"
+#include "pathtrace/lean_policy.h"
 #include "pathtrace/renderer.h"
 #include "pathtrace/shader_code.h"
 #include "pathtrace/software_bvh.h"
@@ -487,6 +488,7 @@ namespace remix {
       std::unique_ptr<Buffer> results;
       VkPipeline pipeline = VK_NULL_HANDLE;
       bool active = false, failed = false;
+      bool missingSaid = false; // the log says that the pass is still compiling
       // 2: the indirect bounces trace in their own pass (the default: the
       // opaque pass and it each carry one copy of the light sampler, and
       // compile in half the time of the combined kernel). 1: only for combined
@@ -516,6 +518,7 @@ namespace remix {
       // Last, the paint peel queue's kernel (wavefrontPeelQueue), whose
       // records (wavefrontPeelPlanes of 16 bytes a pixel) follow those. (The
       // shadow rays' region is at least three planes: the records' places.)
+      // The four shade kernels (2, 6, 8, 9) are not here but in `shades`.
       static constexpr size_t wavefrontKernels = 13;
       static constexpr uint32_t wavefrontLocalPlanes = 8, wavefrontPeelPlanes = 3;
       static VkDeviceSize wavefrontBytes(VkDeviceSize pixels, bool shadows, uint32_t skyRays, bool locals, bool peels) {
@@ -527,6 +530,19 @@ namespace remix {
                (shadows ? pixels * 16 : 0);
       }
       VkPipeline wavefront[wavefrontKernels] = {};
+      // The shade kernels of one choice of queues (shadow 1, local lights 2,
+      // paint peel 4: Frame::wavefrontFlags), compiled for it from the start:
+      // the paths with paint in front of their receiver, and the rest. A
+      // change of the queues compiles the new choice's beside the old, which
+      // runs (`queues`) until they are ready.
+      struct Shades {
+        VkPipeline painted = VK_NULL_HANDLE, plain = VK_NULL_HANDLE;
+      } shades[8];
+      uint32_t queues = 0;
+      static uint32_t queueChoice(const TraceOptions &o) {
+        return (o.wavefrontShadowQueue ? 1u : 0u) | (o.wavefrontShadowQueue && o.wavefrontLocalQueue ? 2u : 0u) |
+               (o.wavefrontPeelQueue ? 4u : 0u);
+      }
       std::unique_ptr<Buffer> paths;
       bool wavefrontActive = false, wavefrontFailed = false;
       // Lean bounce-1 SHARC fast-path kernel + compacted fallback pixel list
@@ -536,11 +552,17 @@ namespace remix {
       bool fastActive = false, fastFailed = false;
     } indirectPass;
     void configureIndirect(Frame &frame, const TraceOptions &options, bool querySharc);
-    void configureWavefront(Frame &frame, const TraceOptions &options);
+    void configureWavefront(Frame &frame, const TraceOptions &options, bool wanted);
     void configureIndirectFast(Frame &frame, const TraceOptions &options, bool querySharc);
     // Whether the separate indirect pass is built for these options.
     bool indirectPlanned(const TraceOptions &options) const {
       return indirectPass.mode != 0 && !indirectPass.failed && options.bounces != 0 && !options.sparseRendering;
+    }
+    // Whether that pass runs as wavefront kernels: the single kernel, one of
+    // the largest stages, is then not compiled at all.
+    bool wavefrontPlanned(const TraceOptions &options) const {
+      return indirectPlanned(options) && options.wavefrontIndirect && options.samples == 1 &&
+             !indirectPass.wavefrontFailed;
     }
     void configureProfile(const TraceOptions &options);
     void destroyIndirect();
@@ -566,6 +588,7 @@ namespace remix {
       bool supportsSplitPrimary = false; // stage uses primaryRole=1/2 when splitPrimary is enabled
       bool baseEarlyOut = false;         // the source's shadowEarlyOut specialization
       bool baseSeparateIndirect = false; // the source consumes the separate indirect pass
+      uint32_t baseQueues = 0;           // variantLocalQueue | variantPeelQueue the source is compiled with
       bool baseNoSubsurface = false;     // the source's subsurfaceCapable=false specialization
       bool baseNoDisplacement = false;   // the source's displacementCapable=false specialization
       bool variants = true;              // selected through selectLightingPipeline: variants prewarmed
@@ -601,6 +624,7 @@ namespace remix {
     TraceOptions lightingOptions{};
     bool prewarmPending = false;               // a variant setting changed: prewarm after the frame's requests
     std::vector<VkPipeline> prewarmQueue;      // sources whose variants are still to be prewarmed
+    bool backgroundLimited = false;            // frames are traced: fewer compiles ahead at a time
     bool prewarmConfigurationsPending = false; // defer cross-configuration prewarm until after first frame
     // On a SHARC-capable device the cache-querying stages are the only
     // lighting family (lightingStage): the query is gated per frame, the
@@ -653,7 +677,9 @@ namespace remix {
     bool localFirstHitActive = false;
     bool decalMaterialsActive = false;
     bool subsurfaceActive = false; // a subsurface material in the frame, subsurface scattering on
-    uint32_t leanLighting = 0;     // variantNoPaint | variantNoSubsurface | variantNoDisplacement for the frame's scene
+    // variantNoPaint | variantNoSubsurface | variantNoDisplacement: what the lighting stages compile out.
+    uint32_t leanLighting = 0;
+    trace::LeanPolicy leanPolicy;
     bool shadowEarlyOutActive = false; // rtx.native.pathtrace.shadowEarlyOut
     bool localIlluminationActive = false;
     bool localResamplingActive = false;
@@ -664,10 +690,11 @@ namespace remix {
     // selected pixels, 2 the others); null until that variant has compiled.
     // primaryRole: the split primary's producer (1) or consumer (2), also
     // null until compiled.
-    // queues: a wavefront shade kernel's queue variant (bit 0 the local light
-    // queue, bit 1 the paint peel queue), null until compiled.
+    // `general`: the source as it is compiled will do where it has all the
+    // scene needs; its lean variant is not asked for (a launch over few
+    // pixels, or one that only stands in for others still compiling).
     VkPipeline selectLightingPipeline(VkPipeline pipeline, bool combinedDirect = false, bool separateIndirect = false,
-                                      uint32_t sparse = 0, uint32_t primaryRole = 0, uint32_t queues = 0);
+                                      uint32_t sparse = 0, uint32_t primaryRole = 0, bool general = false);
     void forgetLightingPipeline(VkPipeline pipeline);
     VkShaderModule shaders[3] = {};
     VkQueryPool compaction = VK_NULL_HANDLE, timestamps = VK_NULL_HANDLE;
@@ -1477,6 +1504,7 @@ namespace remix {
       bool background = false;           // compiled off the awaited batch; requested again when needed
       bool supportsSplit = false;        // stage uses enableSplitLighting (opaque / splitDirect)
       bool supportsSplitPrimary = false; // stage uses primaryRole=1/2 when splitPrimary is enabled
+      uint32_t queues = 0;               // variantLocalQueue | variantPeelQueue: a wavefront shade kernel's
     };
     // Decompresses and compiles the requests whose pipeline does not exist yet
     // as one batch, concurrently on the compiler workers, and registers each as a lighting
@@ -1499,7 +1527,7 @@ namespace remix {
     std::vector<LightingRequest> temporalRequests(bool split, bool sigma, bool local, bool restirPasses, bool reblur,
                                                   bool separateIndirect, const TemporalTargets &targets) const;
     // The wavefront indirect kernels' requests (configureWavefront).
-    std::vector<LightingRequest> wavefrontRequests();
+    std::vector<LightingRequest> wavefrontRequests(uint32_t queues);
     // Queues the other configurations' temporal pipelines for idle compiler
     // workers (rtx.native.pathtrace.precompileConfigurations).
     void prewarmTemporalConfigurations(bool separateIndirect);

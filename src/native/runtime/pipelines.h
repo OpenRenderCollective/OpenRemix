@@ -57,6 +57,8 @@ namespace remix::pipeline {
   // Background compiles run only on otherwise idle workers, until requested.
   VKAPI_ATTR void VKAPI_CALL prefetchComputePipelines(VkDevice, uint32_t, const VkComputePipelineCreateInfo *,
                                                       bool background = false);
+  // At most `count` background compiles at once (0: half the workers).
+  void limitBackground(VkDevice, unsigned count);
   VKAPI_ATTR VkResult VKAPI_CALL createGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t,
                                                          const VkGraphicsPipelineCreateInfo *,
                                                          const VkAllocationCallbacks *, VkPipeline *);

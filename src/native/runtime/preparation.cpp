@@ -12,7 +12,8 @@ namespace remix::pipeline {
     if (value != State::Complete)
       throw std::runtime_error("Preparation cancelled or incomplete");
   }
-  PreparationQueue::PreparationQueue(unsigned count) : backgroundLimit(std::max(1u, count / 2)) {
+  PreparationQueue::PreparationQueue(unsigned count)
+      : backgroundMost(std::max(1u, count / 2)), backgroundLimit(backgroundMost) {
     workers.reserve(std::max(count, 1u));
     workers.emplace_back([this] { run(true); });
     for (unsigned i = 1; i < count; ++i)
@@ -53,6 +54,11 @@ namespace remix::pipeline {
     job->kind = Kind::Parallel;
     pending.push_back(job);
     wake.notify_one();
+  }
+  void PreparationQueue::limitBackground(unsigned count) {
+    std::lock_guard lock(mutex);
+    backgroundLimit = count ? std::min(count, backgroundMost) : backgroundMost;
+    wake.notify_all();
   }
   void PreparationQueue::cancel(const Ticket &job) {
     if (!job)

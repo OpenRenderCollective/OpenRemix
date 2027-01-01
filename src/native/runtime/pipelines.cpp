@@ -992,6 +992,7 @@ namespace remix::pipeline {
     for (uint32_t n = 0; n < count; ++n)
       enqueueCompute(g, infos[n], background ? PreparationQueue::Kind::Background : PreparationQueue::Kind::Parallel);
   }
+  void limitBackground(VkDevice d, unsigned count) { service(d).queue.limitBackground(count); }
   VKAPI_ATTR VkResult VKAPI_CALL createGraphicsPipelines(VkDevice d, VkPipelineCache, uint32_t count,
                                                          const VkGraphicsPipelineCreateInfo *infos,
                                                          const VkAllocationCallbacks *a, VkPipeline *out) {

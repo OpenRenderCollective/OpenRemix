@@ -196,6 +196,32 @@ int main(int argc, char **argv) {
       require(!early, "a serial job started before an earlier job had finished");
     }
     {
+      // Compiles ahead of need: at most as many at once as asked for, and a
+      // wanted one does not wait for them.
+      PreparationQueue queue(8);
+      queue.limitBackground(1);
+      std::promise<void> release;
+      auto gate = release.get_future().share();
+      std::atomic<int> running{0}, most{0};
+      std::vector<PreparationQueue::Ticket> ahead;
+      for (int i = 0; i < 4; ++i)
+        ahead.push_back(queue.request(
+            "ahead-" + std::to_string(i),
+            [&] {
+              const int now = ++running;
+              for (int seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {
+              }
+              gate.wait();
+              --running;
+            },
+            PreparationQueue::Kind::Background));
+      await(queue.request("wanted", [] {}, PreparationQueue::Kind::Parallel));
+      release.set_value();
+      for (const auto &ticket : ahead)
+        await(ticket);
+      require(most == 1, "more background jobs at once than the limit");
+    }
+    {
       // Additional workers run Parallel jobs concurrently. A Serial job still
       // starts after every earlier job, and a worker awaits a job another
       // worker runs rather than failing it.

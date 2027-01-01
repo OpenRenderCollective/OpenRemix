@@ -144,7 +144,9 @@ the shadow queue, whichever is more (268 by default: 133 MiB at 960x540,
 random numbers, so a path continues as the single kernel's would; images
 match within noise. The kernels compile with the temporal lighting passes, or
 in the background when the option is turned on later; until all have, the
-single kernel runs. GPU timings name them `Trace indirect (wavefront ...)`.
+single kernel runs. Where the kernels run the single one is not compiled, and
+of the shade kernels only those the chosen queues launch, with those queues
+from the start (`IndirectPass::queueChoice`). GPU timings name them `Trace indirect (wavefront ...)`.
 On `ep2_outland_06a`'s forest (Garry's Mod, RTX 5080, 960x540 render, paint)
 the indirect pass took 3.30 ms as one kernel and 2.18 ms as wavefront
 kernels with the shadow queue (frame 8.28 to 7.33 ms).
@@ -160,8 +162,9 @@ kernels compile without the light sampler: the unpainted one takes 168
 registers instead of 229 to 235 in scenes without subsurface materials (230
 with them; the painted one's peak is the paint peel), the local kernel 96.
 Same image within noise. On `cp_brew` (as below) the unpainted shade kernel
-took 0.48 ms instead of 0.51 and the local kernel 0.06 ms. Until the queue's
-variants have compiled the shade kernels sample themselves.
+took 0.48 ms instead of 0.51 and the local kernel 0.06 ms. When a
+queue is turned on or off later, the kernels of the earlier choice run until
+the new ones have compiled.
 
 `rtx.native.pathtrace.wavefrontPeelQueue` (0/1, default 1) gives the painted
 shade kernel's paint peel a kernel of its own, run over the painted list
@@ -220,15 +223,33 @@ G-buffer surfaces takes 123 registers where the start kernel took 236 to
 The consumer holds neither the surface fallbacks (`cameraHit`, the material
 record) nor the light sampler: 168 registers where the opaque pass takes the
 255 maximum (8 to 12 warps an SM on NVIDIA). Same image within noise. Until
-both launches have compiled, and with sparse rendering, the single launch
-runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
-1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
-noise.
+both launches have compiled, and with sparse rendering, the single launch runs.
+Where both exist that one is taken as the settings compile it, without a variant
+for the scene (below). On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the
+two take 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged
+within run noise.
 
-When a scene brings or loses paint, subsurface scattering or displacement, the
-lighting kernels' other variants are asked for ahead of need over several
-frames (about 2 ms a frame), not in the frame of the change. What a frame needs
-itself is still asked for at once.
+The lighting stages can be compiled without paint, displacement or subsurface
+scattering for a scene that has none (`leanLighting`). Such a set is minutes of
+compiling on one core a stage, and gives the same image: it only saves
+registers. `rtx.native.pathtrace.leanVariants` says when:
+
+- 0: never. The stages stay as the settings compile them.
+- 1 (default): once, when no new one of the three has shown for 600 frames
+  (`pathtrace/lean_policy.h`), so that a scene which streams its height maps in
+  does not get a set that is wrong seconds later. One that shows afterwards
+  goes back to the complete stages, which are there already. Missing only
+  subsurface scattering is no reason for a set: the AMD compiler's figures are
+  the same without it.
+- 2: for every scene, asked for again with each change.
+
+A stage whose variant is not ready runs complete. Those not yet used are asked
+for over several frames (about 2 ms a frame).
+
+What nobody waits for compiles at most `rtx.native.pathtrace.backgroundCompiles`
+at a time once frames are traced (default 2; 0: half the compiler's threads).
+Stages of other settings (`precompileConfigurations`) come last, after the
+scene's own.
 
 ## Tests
 

@@ -104,6 +104,8 @@ to local testing evidence. Historical report paths describe the recorded revisio
   - Keep Wave 1 startup/activation free of optional or prewarmed pipelines, coalesce pipeline
     cache saves, and run cache I/O / prewarms on `Background` workers so foreground compiles are
     never starved.
+  - Do not request a variant that a later request replaces (a scene still streaming in, a queue whose
+    kernels are still to come), nor a fallback stage whose replacement is already compiled.
 - **Shader register pressure & traversal hot paths:**
   - Large path-tracer stages (`sharcIndirectTemporal`, `sharcPsr`) sit near the 255-register cap;
     avoid duplicating `closest()`, `direct()`, or `materialSample()` call sites in megakernel

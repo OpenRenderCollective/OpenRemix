@@ -20,6 +20,13 @@ namespace remix {
         pipeline::destroyPipeline(device, kernel, nullptr);
       kernel = VK_NULL_HANDLE;
     }
+    for (auto &shades : indirectPass.shades)
+      for (auto *kernel : {&shades.painted, &shades.plain}) {
+        forgetLightingPipeline(*kernel);
+        if (*kernel)
+          pipeline::destroyPipeline(device, *kernel, nullptr);
+        *kernel = VK_NULL_HANDLE;
+      }
     indirectPass.paths.reset();
     indirectPass.wavefrontActive = indirectPass.wavefrontFailed = false;
     forgetLightingPipeline(indirectPass.fastPipeline);
@@ -60,6 +67,13 @@ namespace remix {
     // Consumer base pipelines exist once the transport does.
     if (!planned && !indirectPass.results)
       return;
+    // As wavefront kernels the pass needs no single kernel. When the option is
+    // turned off in a running renderer, the kernels run on until that one has
+    // compiled: without either the frame would have no bounce light.
+    const auto &shades = indirectPass.shades[indirectPass.queues];
+    const bool kernelsReady = denoiser && options.samples == 1 && !indirectPass.wavefrontFailed && shades.painted &&
+                              shades.plain && indirectPass.wavefront[0];
+    bool wavefront = denoiser && wavefrontPlanned(options);
     try {
       // The transport exists whenever a consumer base pipeline may run, with
       // or without its producer (rendering.cpp clears it then): also after
@@ -78,61 +92,112 @@ namespace remix {
         return;
       // Normally part of the lighting batch (beginFrame, createRawPipelines);
       // here for a configuration that gained the pass later.
-      if (!indirectPass.pipeline)
-        createLightingPipelines({{lightingStage(denoiser ? trace::Stage::indirectTemporal : trace::Stage::indirect),
-                                  denoiser ? temporalLayout : layout, &indirectPass.pipeline, true}});
+      if (!indirectPass.pipeline && !wavefront)
+        try {
+          createLightingPipelines({{lightingStage(denoiser ? trace::Stage::indirectTemporal : trace::Stage::indirect),
+                                    denoiser ? temporalLayout : layout, &indirectPass.pipeline, true}});
+        } catch (VkResult error) {
+          if (error != VK_NOT_READY || !kernelsReady)
+            throw;
+          wavefront = true;
+        }
       indirectPass.active = true;
     } catch (VkResult error) {
       if (error == VK_ERROR_DEVICE_LOST)
         throw;
-      if (error == VK_NOT_READY)
-        return; // compiling: inline tracing meanwhile
+      if (error == VK_NOT_READY) {
+        // Compiling, with nothing to stand in: the opaque pass's inline
+        // variant once that has compiled, no bounce light before.
+        if (!indirectPass.missingSaid)
+          std::fprintf(stderr, "Separate indirect pass still compiling; the picture has no bounce light until it or "
+                               "inline tracing is ready\n");
+        indirectPass.missingSaid = true;
+        return;
+      }
       indirectPass.failed = true;
       std::fprintf(stderr, "Separate indirect pass unavailable (%d); using inline tracing\n", int(error));
       return;
     }
-    configureWavefront(frame, options);
+    configureWavefront(frame, options, wavefront);
+    // (Without the single kernel to fall back to: only while the kernels'
+    // batch, awaited with the lighting passes, was made for other options.)
+    if (!indirectPass.wavefrontActive && !indirectPass.pipeline) {
+      indirectPass.active = false;
+      if (!indirectPass.missingSaid)
+        std::fprintf(stderr, "Separate indirect pass still compiling; the picture has no bounce light until it or "
+                             "inline tracing is ready\n");
+      indirectPass.missingSaid = true;
+    }
     configureIndirectFast(frame, options, querySharc);
   }
 
   // Its kernels, selected like the pass (selectLightingPipeline).
-  std::vector<PathTracer::Gpu::LightingRequest> PathTracer::Gpu::wavefrontRequests() {
+  // Only those the choice of queues (IndirectPass::queueChoice) launches: the
+  // shade kernels that leave their shadow rays to a queue or those that do
+  // not, never both, and each compiled with the queues it takes from.
+  std::vector<PathTracer::Gpu::LightingRequest> PathTracer::Gpu::wavefrontRequests(uint32_t queues) {
     using trace::Stage;
-    const Stage stages[] = {Stage::wavefrontStartTemporal,      Stage::wavefrontTraceTemporal,
-                            Stage::wavefrontShadeTemporal,      Stage::wavefrontFinishTemporal,
-                            Stage::wavefrontTailTemporal,       Stage::wavefrontShadowTemporal,
-                            Stage::wavefrontShadeDeferTemporal, Stage::wavefrontSkyTemporal,
-                            Stage::wavefrontShadePlainTemporal, Stage::wavefrontShadeDeferPlainTemporal};
+    const bool shadows = queues & 1u, locals = queues & 2u, peels = queues & 4u;
     std::vector<LightingRequest> requests;
-    for (size_t i = 0; i < std::size(stages); ++i)
-      requests.push_back({lightingStage(stages[i]), temporalLayout, &indirectPass.wavefront[i], true});
+    const auto kernel = [&](Stage stage, VkPipeline &out, uint32_t variant = 0, bool start = false) {
+      requests.push_back({.stage = lightingStage(stage),
+                          .layout = temporalLayout,
+                          .out = &out,
+                          .supportsSplitPrimary = start,
+                          .queues = variant});
+    };
+    auto &kernels = indirectPass.wavefront;
+    kernel(Stage::wavefrontStartTemporal, kernels[0], 0, true);
+    kernel(Stage::wavefrontTraceTemporal, kernels[1]);
+    kernel(Stage::wavefrontFinishTemporal, kernels[3]);
+    kernel(Stage::wavefrontTailTemporal, kernels[4]);
+    if (shadows)
+      kernel(Stage::wavefrontShadowTemporal, kernels[5]);
+    kernel(Stage::wavefrontSkyTemporal, kernels[7]);
+    auto &shades = indirectPass.shades[queues];
+    const uint32_t local = locals ? uint32_t(variantLocalQueue) : 0u;
+    kernel(shadows ? Stage::wavefrontShadeDeferTemporal : Stage::wavefrontShadeTemporal, shades.painted,
+           local | (peels ? uint32_t(variantPeelQueue) : 0u));
+    kernel(shadows ? Stage::wavefrontShadeDeferPlainTemporal : Stage::wavefrontShadePlainTemporal, shades.plain, local);
     // The bounces' dispatch arguments: one invocation, no lighting.
-    requests.push_back({Stage::wavefrontArgs, temporalLayout, &indirectPass.wavefront[10], false, false, false, false});
+    requests.push_back({Stage::wavefrontArgs, temporalLayout, &kernels[10], false, false, false, false});
     // The local light queue's kernel (no cache query: one stage).
-    requests.push_back({Stage::wavefrontLightsTemporal, temporalLayout, &indirectPass.wavefront[11], true});
+    if (locals)
+      kernel(Stage::wavefrontLightsTemporal, kernels[11]);
     // The paint peel queue's kernel.
-    requests.push_back({Stage::wavefrontPeelTemporal, temporalLayout, &indirectPass.wavefront[12], true});
+    if (peels)
+      kernel(Stage::wavefrontPeelTemporal, kernels[12]);
     return requests;
   }
 
   // The wavefront form of the separate pass (TraceOptions::wavefrontIndirect):
-  // its kernels compile in the background on first use, and the single
-  // kernel runs until all have.
-  void PathTracer::Gpu::configureWavefront(Frame &frame, const TraceOptions &options) {
+  // its kernels compile with the lighting passes, or in the background when
+  // it is turned on later; the single kernel, if there is one, or the kernels
+  // of the queues chosen before run until all have.
+  void PathTracer::Gpu::configureWavefront(Frame &frame, const TraceOptions &options, bool wanted) {
     auto &pass = indirectPass;
-    if (!options.wavefrontIndirect || !denoiser || options.samples != 1 || pass.wavefrontFailed) {
+    if (!wanted) {
       if (!options.wavefrontIndirect && pass.paths)
         retiredBuffers.push_back(std::move(pass.paths));
       return;
     }
     try {
-      createLightingPipelines(wavefrontRequests());
+      const uint32_t choice = pass.queueChoice(options);
+      try {
+        createLightingPipelines(wavefrontRequests(choice));
+        pass.queues = choice;
+      } catch (VkResult error) {
+        const auto &shades = pass.shades[pass.queues];
+        if (error != VK_NOT_READY || pass.queues == choice || !shades.painted || !shades.plain)
+          throw;
+        // The queues were changed: those before run on.
+      }
+      const bool shadows = pass.queues & 1u, locals = pass.queues & 2u, peels = pass.queues & 4u;
       const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
       // Sized to the extent and the shadow queue: a smaller need (the queue
       // turned off) gives the memory back (buffers are whole 4 KiB pages).
       const VkDeviceSize bytes =
-          pass.wavefrontBytes(pixels, options.wavefrontShadowQueue, std::clamp(options.skySamples, 1u, 16u),
-                              options.wavefrontLocalQueue, options.wavefrontPeelQueue);
+          pass.wavefrontBytes(pixels, shadows, std::clamp(options.skySamples, 1u, 16u), locals, peels);
       if (!pass.paths || pass.paths->size < bytes || pass.paths->size >= bytes + 4096) {
         auto next = buffer(bytes,
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
@@ -146,16 +211,14 @@ namespace remix {
       frame.wavefrontStride = uint32_t(pixels);
       // Bit 1: the local light queue's vertex records are allocated; bit 2:
       // the paint peel queue's.
-      frame.wavefrontFlags = (options.wavefrontShadowQueue ? 1u : 0u) |
-                             (options.wavefrontShadowQueue && options.wavefrontLocalQueue ? 2u : 0u) |
-                             (options.wavefrontPeelQueue ? 4u : 0u);
+      frame.wavefrontFlags = pass.queues;
       pass.wavefrontActive = true;
     } catch (VkResult error) {
       if (error == VK_ERROR_DEVICE_LOST)
         throw;
       if (error == VK_NOT_READY)
         return; // compiling: the single kernel meanwhile
-      pass.wavefrontFailed = true;
+      pass.wavefrontFailed = true; // (the next frame asks for the single kernel)
       std::fprintf(stderr, "Wavefront indirect pass unavailable (%d); using the single kernel\n", int(error));
     }
   }
@@ -385,7 +448,7 @@ namespace remix {
         }
         // The wavefront kernels compile with the pass they replace.
         if (separateIndirect && options.wavefrontIndirect && options.samples == 1)
-          for (const auto &request : wavefrontRequests())
+          for (const auto &request : wavefrontRequests(indirectPass.queueChoice(options)))
             requests.push_back(request);
         awaitLightingPipelines(requests);
         prewarmConfigurationsPending = lightingOptions.precompileConfigurations;
@@ -745,8 +808,9 @@ namespace remix {
            true, out == t.splitDirect, out != t.psr && out != t.frontGuides, separateIndirect && out == t.opaque,
            out == t.transparency, out == t.opaque || out == t.splitDirect, out == t.opaque || out == t.sheet});
     };
-    // The separate indirect pass and its consumer compile together.
-    if (separateIndirect && !*t.indirect)
+    // The separate indirect pass and its consumer compile together. (Its
+    // single kernel: not where the wavefront kernels are the pass.)
+    if (separateIndirect && !*t.indirect && !wavefrontPlanned(lightingOptions))
       make(trace::Stage::indirectTemporal, t.indirect);
     if (split && sigma)
       make(trace::Stage::splitLocalSigmaTemporal, t.opaque);
