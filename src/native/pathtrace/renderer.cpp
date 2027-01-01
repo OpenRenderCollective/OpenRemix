@@ -210,6 +210,10 @@ namespace remix {
     forgetLightingPipeline(sheetCompute);
     if (sheetCompute)
       pipeline::destroyPipeline(device, sheetCompute, nullptr);
+    forgetLightingPipeline(sceneAgainstRasterCompute);
+    if (sceneAgainstRasterCompute)
+      pipeline::destroyPipeline(device, sceneAgainstRasterCompute, nullptr);
+    sceneAgainstRasterCompute = VK_NULL_HANDLE;
     forgetLightingPipeline(cameraFogCompute);
     if (cameraFogCompute)
       pipeline::destroyPipeline(device, cameraFogCompute, nullptr);

@@ -1146,8 +1146,10 @@ namespace remix {
     // portal records in psrMirror are this frame's); bit 2: optical glass and
     // water replace their pixels deterministically (primary transmission +
     // secondary reflection/fog).
-    viewEffectsValid = denoiser && psrCompute && options.rasterPrimary;
-    temporalFrame.translucency[2] = denoiser && psrCompute && options.rasterPrimary
+    // (The view of the traced scene against the raster needs the G-buffer as it was drawn.)
+    const bool replaces = denoiser && psrCompute && options.rasterPrimary && debugView != sceneAgainstRasterView;
+    viewEffectsValid = replaces;
+    temporalFrame.translucency[2] = replaces
                                         ? (options.primarySurfaceReplacement ? 1u : 0u) | 2u |
                                               (options.translucentPsr && !options.accumulate ? 4u : 0u)
                                         : 0u;
@@ -1698,7 +1700,7 @@ namespace remix {
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 1, 1, &inputs, 0, nullptr);
     }
     // Also with mirrors off: it resolves painted raster pixels once (replaceMirror).
-    if (denoiser && psrCompute && options.rasterPrimary) {
+    if (replaces) {
       if (psrShadeActive) {
         barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
@@ -2434,6 +2436,19 @@ namespace remix {
       frameGeneration.valid = frameGeneration.images.valid && !debugView;
     }
     captureLinear(command);
+    if (debugView == sceneAgainstRasterView) {
+      if (!sceneAgainstRasterCompute)
+        awaitLightingPipelines(
+            {{trace::Stage::sceneAgainstRaster, layout, &sceneAgainstRasterCompute, false, false, false, false}});
+      if (sceneAgainstRasterCompute) {
+        gpu::GpuScope scope(command, "Debug view: traced scene against raster", extent);
+        barrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+        bindTrace(command, sceneAgainstRasterCompute, layout, defaultFeatures);
+        vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+      }
+    }
     finishPbrReuse(command);
     finishRayProfile(command);
     finishPathInspector(command);
