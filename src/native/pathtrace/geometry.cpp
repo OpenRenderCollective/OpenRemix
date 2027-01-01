@@ -671,10 +671,11 @@ namespace remix {
     result->input = buffer(trianglesOffset + triangleBytes + 256,
                            VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     const VkDeviceSize base = align(result->input->address, 256) - result->input->address;
-    const VkBufferCopy copies[] = {{.srcOffset = stage(bytes, byteCount), .dstOffset = base, .size = byteCount},
-                                   {.srcOffset = stage(triangles, size_t(triangleBytes)),
-                                    .dstOffset = base + trianglesOffset,
-                                    .size = triangleBytes}};
+    // (In one piece: a second one may go into another staging buffer.)
+    const VkDeviceSize staged = stage({{bytes, byteCount}, {triangles, size_t(triangleBytes)}});
+    const VkBufferCopy copies[] = {
+        {.srcOffset = staged, .dstOffset = base, .size = byteCount},
+        {.srcOffset = staged + byteCount, .dstOffset = base + trianglesOffset, .size = triangleBytes}};
     vkCmdCopyBuffer(command, staging.buffer->handle, result->input->handle, 2, copies);
     result->data = result->input->address + base;
     result->triangles = result->data + trianglesOffset;

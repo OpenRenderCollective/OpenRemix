@@ -272,7 +272,10 @@ namespace remix {
     write(*out, data, size);
   }
 
-  VkDeviceSize PathTracer::Gpu::stage(const void *data, size_t size) {
+  VkDeviceSize PathTracer::Gpu::stage(const std::vector<std::pair<const void *, size_t>> &parts) {
+    size_t size = 0;
+    for (const auto &part : parts)
+      size += part.second;
     VkDeviceSize offset = align(staging.used, 16);
     if (!staging.buffer || offset + size > staging.buffer->size) {
       // Copies recorded from the full buffer keep it until this slot's fence.
@@ -288,7 +291,11 @@ namespace remix {
     auto &target = *staging.buffer;
     if (!target.mapped)
       check(vkMapMemory(device, target.memory, 0, VK_WHOLE_SIZE, 0, &target.mapped));
-    std::memcpy(static_cast<char *>(target.mapped) + offset, data, size);
+    auto *to = static_cast<char *>(target.mapped) + offset;
+    for (const auto &[data, bytes] : parts) {
+      std::memcpy(to, data, bytes);
+      to += bytes;
+    }
     const VkDeviceSize atom = std::max<VkDeviceSize>(1, properties.limits.nonCoherentAtomSize);
     const VkDeviceSize begin = offset / atom * atom, end = align(offset + size, atom);
     VkMappedMemoryRange flush = {.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
