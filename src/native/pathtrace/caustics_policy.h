@@ -139,6 +139,68 @@ namespace remix::trace {
     return least / (3 * window.metre);
   }
 
+  // A body's box as three slabs, each a unit axis and half its width.
+  struct CausticSlabs {
+    std::array<std::array<float, 3>, 3> axis{};
+    float half[3] = {}, at[3] = {};
+    int count = 0;
+    explicit CausticSlabs(const CausticBody &body) {
+      for (int k = 0; k < 3; ++k) {
+        const auto &h = body.half[k], &a = body.half[(k + 1) % 3], &b = body.half[(k + 2) % 3];
+        const float length = std::hypot(h[0], h[1], h[2]);
+        std::array<float, 3> n{h[0], h[1], h[2]};
+        if (!(length > 1e-4f * body.radius)) // (a flat body: across its other sides)
+          for (size_t i = 0; i < 3; ++i)
+            n[i] = a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3];
+        const float scale = std::hypot(n[0], n[1], n[2]);
+        if (!(scale > 0))
+          continue;
+        for (float &x : n)
+          x /= scale;
+        axis[size_t(count)] = n;
+        half[count] = length;
+        at[count++] = n[0] * body.center[0] + n[1] * body.center[1] + n[2] * body.center[2];
+      }
+    }
+    // Cuts from..to down to where p + t d is within the box made so much wider; false: nowhere.
+    bool cut(const float p[3], const float d[3], float wider, float level, float &from, float &to) const {
+      for (int k = 0; k < count; ++k) {
+        const auto &n = axis[size_t(k)];
+        const float offset = p[0] * n[0] + p[1] * n[1] + p[2] * n[2] - at[k];
+        const float speed = d[0] * n[0] + d[1] * n[1] + d[2] * n[2], wide = half[k] + wider;
+        if (std::abs(speed) < level) {
+          if (std::abs(offset) > wide)
+            return false;
+          continue;
+        }
+        const float enter = (-wide - offset) / speed, leave = (wide - offset) / speed;
+        from = std::max(from, std::min(enter, leave));
+        to = std::min(to, std::max(enter, leave));
+      }
+      return from <= to;
+    }
+  };
+  // The tiles of that size over low..high for which visit(x, y, size, whether it
+  // is one of them) holds. It is asked about the larger squares around them
+  // first, and where it says no, about nothing within: most of a fine grid is
+  // never looked at, and a body that no ray meets costs next to nothing.
+  template <class Visit> void causticTiles(const double low[2], const double high[2], double tile, const Visit &visit) {
+    int depth = 0;
+    double size = tile;
+    for (const double all = std::max(high[0] - low[0], high[1] - low[1]); size < all && depth < 40; size *= 2)
+      ++depth;
+    const auto walk = [&](const auto &self, int64_t x, int64_t y, double side, int left) -> void {
+      if (double(x) * side >= high[0] || double(y) * side >= high[1] || double(x + 1) * side <= low[0] ||
+          double(y + 1) * side <= low[1] || !visit(x, y, side, left == 0) || !left)
+        return;
+      for (int k = 0; k < 4; ++k)
+        self(self, x * 2 + (k & 1), y * 2 + (k >> 1), side * .5, left - 1);
+    };
+    for (int64_t y = int64_t(std::floor(low[1] / size)); double(y) * size < high[1]; ++y)
+      for (int64_t x = int64_t(std::floor(low[0] / size)); double(x) * size < high[0]; ++x)
+        walk(walk, x, y, size, depth);
+  }
+
   // Every body within the window gets its rays: in grids of their own those it
   // bends (one for each colour where they part) and those it reflects, where
   // they first meet it and after, which are fewer, as that light is faint off
@@ -221,9 +283,11 @@ namespace remix::trace {
             add(colour | causticMirrored | causticLater, apart ? .12f : .25f - .2f * wide);
       }
     }
-    // The tiles of a grid at that detail, appended; returns how many rays count.
-    const auto place = [&](const Grid &grid, uint64_t key, float detail, bool keep) {
+    // The tiles of a grid at that detail, appended; returns how many rays count,
+    // or some number above most.
+    const auto place = [&](const Grid &grid, uint64_t key, float detail, bool keep, float most = 1e30f) {
       const auto &body = *grid.body;
+      const CausticSlabs slabs(body);
       const bool mirrored = (grid.kind & causticMirrored) != 0;
       const float finest = std::log2(.0015f * window.metre), along = dot(body.center, window.sun);
       double eye[2] = {};
@@ -261,70 +325,51 @@ namespace remix::trace {
           continue;
         const uint32_t side = uint32_t(std::clamp(std::exp2(std::ceil(std::log2(size / spacing))), 8., 16.));
         const double tile = spacing * side;
-        for (int64_t y = int64_t(std::floor(low[1] / tile)); double(y) * tile < high[1]; ++y)
-          for (int64_t x = int64_t(std::floor(low[0] / tile)); double(x) * tile < high[0]; ++x) {
-            // Where the sun's ray through its middle passes the body's box.
-            const double q[2] = {(double(x) + .5) * tile, (double(y) + .5) * tile};
-            std::array<float, 3> p{};
-            for (size_t k = 0; k < 3; ++k)
-              p[k] = float(q[0] * window.u[k] + q[1] * window.v[k] + double(along) * window.sun[k]);
-            float from = -body.radius, to = body.radius;
-            bool meets = true;
-            for (int k = 0; k < 3; ++k) {
-              const auto &half = body.half[k], &a = body.half[(k + 1) % 3], &b = body.half[(k + 2) % 3];
-              const float length = std::hypot(half[0], half[1], half[2]);
-              float axis[3] = {half[0], half[1], half[2]};
-              if (!(length > 1e-4f * body.radius)) // (a flat body: across its other sides)
-                for (int i = 0; i < 3; ++i)
-                  axis[i] = a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3];
-              const float scale = std::hypot(axis[0], axis[1], axis[2]);
-              if (!(scale > 0))
-                continue;
-              for (float &x : axis)
-                x /= scale;
-              const float offset = dot(p, axis) - dot(body.center, axis), speed = dot(window.sun, axis);
-              const float wide = length + .71f * float(tile);
-              if (std::abs(speed) < 1e-4f) {
-                meets &= std::abs(offset) <= wide;
-                continue;
-              }
-              const float enter = (-wide - offset) / speed, leave = (wide - offset) / speed;
-              from = std::max(from, std::min(enter, leave));
-              to = std::min(to, std::max(enter, leave));
-            }
-            if (!meets || from > to)
-              continue;
-            for (size_t k = 0; k < 3; ++k)
-              p[k] += .5f * (from + to) * window.sun[k];
-            // (By its distance alone first: what is out of view only adds to it, 2.5 at most.)
-            const float slack = .71f * float(tile) + .5f * (to - from);
-            const float away = std::hypot(p[0] - window.eye[0], p[1] - window.eye[1], p[2] - window.eye[2]);
-            const float least = detail * reach(std::max(away - slack, 0.f)), most = detail * reach(away + slack);
-            if (least >= 2 * spacing || std::max(most * 5.66f, .0015f * window.metre) <= .5 * spacing)
-              continue;
-            const auto here = due(p, slack);
-            if (here[1] <= float(level) - .999f || here[0] >= float(level) + .999f)
-              continue;
-            rays += float(side * side) * std::clamp(1 - std::abs(.5f * (here[0] + here[1]) - float(level)), .1f, 1.f);
-            if (!keep || casters.size() >= causticCasterLimit)
-              continue;
-            CausticCaster c;
-            std::copy(body.center.begin(), body.center.end(), c.center);
-            c.center[3] = body.radius;
-            c.area[0] = float(double(x) * tile - window.center[0]);
-            c.area[1] = float(double(y) * tile - window.center[1]);
-            c.area[2] = c.area[3] = float(tile);
-            c.rays[1] = side;
-            const float power = float(level);
-            std::memcpy(&c.rays[2], &power, 4);
-            c.rays[3] = grid.kind;
-            c.range[0] = body.input->customIndex;
-            c.range[1] = body.input->causticSurfaces;
-            c.range[2] = uint32_t(x) * 0x9e3779b1u ^ uint32_t(y) * 0x85ebca77u ^ uint32_t(level) * 0xc2b2ae3du ^
-                         uint32_t(key >> 8);
-            std::memcpy(&c.range[3], &detail, 4);
-            casters.push_back(c);
-          }
+        causticTiles(low, high, tile, [&](int64_t x, int64_t y, double tile, bool one) {
+          if (rays > most || (keep && casters.size() >= causticCasterLimit))
+            return false;
+          // Where the sun's ray through its middle passes the body's box.
+          const double q[2] = {(double(x) + .5) * tile, (double(y) + .5) * tile};
+          std::array<float, 3> p{};
+          for (size_t k = 0; k < 3; ++k)
+            p[k] = float(q[0] * window.u[k] + q[1] * window.v[k] + double(along) * window.sun[k]);
+          float from = -body.radius, to = body.radius;
+          if (!slabs.cut(p.data(), window.sun.data(), .71f * float(tile), 1e-4f, from, to))
+            return false;
+          for (size_t k = 0; k < 3; ++k)
+            p[k] += .5f * (from + to) * window.sun[k];
+          // (By its distance alone first: what is out of view only adds to it, 2.5 at most.)
+          const float slack = .71f * float(tile) + .5f * (to - from);
+          const float away = std::hypot(p[0] - window.eye[0], p[1] - window.eye[1], p[2] - window.eye[2]);
+          const float least = detail * reach(std::max(away - slack, 0.f)), coarsest = detail * reach(away + slack);
+          if (least >= 2 * spacing || std::max(coarsest * 5.66f, .0015f * window.metre) <= .5 * spacing)
+            return false;
+          if (!one)
+            return true;
+          const auto here = due(p, slack);
+          if (here[1] <= float(level) - .999f || here[0] >= float(level) + .999f)
+            return false;
+          rays += float(side * side) * std::clamp(1 - std::abs(.5f * (here[0] + here[1]) - float(level)), .1f, 1.f);
+          if (!keep)
+            return true;
+          CausticCaster c;
+          std::copy(body.center.begin(), body.center.end(), c.center);
+          c.center[3] = body.radius;
+          c.area[0] = float(double(x) * tile - window.center[0]);
+          c.area[1] = float(double(y) * tile - window.center[1]);
+          c.area[2] = c.area[3] = float(tile);
+          c.rays[1] = side;
+          const float power = float(level);
+          std::memcpy(&c.rays[2], &power, 4);
+          c.rays[3] = grid.kind;
+          c.range[0] = body.input->customIndex;
+          c.range[1] = body.input->causticSurfaces;
+          c.range[2] = uint32_t(x) * 0x9e3779b1u ^ uint32_t(y) * 0x85ebca77u ^ uint32_t(level) * 0xc2b2ae3du ^
+                       uint32_t(key >> 8);
+          std::memcpy(&c.range[3], &detail, 4);
+          casters.push_back(c);
+          return true;
+        });
       }
       return rays;
     };
@@ -344,7 +389,7 @@ namespace remix::trace {
         float rays = 0;
         for (const auto &grid : grids)
           if (grid.kind == kind && causticWide(grid.body->radius / window.metre) > 0)
-            rays += place(grid, grid.body->input->id << 8 | kind, detail, keep);
+            rays += place(grid, grid.body->input->id << 8 | kind, detail, keep, keep ? 1e30f : 16 * part);
         return std::max(rays, 1.f);
       };
       const uint64_t key = ~uint64_t(kind);
@@ -352,15 +397,15 @@ namespace remix::trace {
       CausticDetail now = held == details.end() ? CausticDetail{.01f} : held->second;
       float rays = all(now.detail, false);
       for (int i = 0; i < 16 && (held == details.end() || rays > 4 * part); ++i) {
-        if (rays < 1.05f * part && rays > .95f * part)
-          break;
+        if (rays <= 1 || (rays < 1.05f * part && rays > .95f * part))
+          break; // (none: nothing to go by)
         now.detail = std::clamp(now.detail * std::clamp(std::sqrt(rays / part), .3f, 3.f), 2e-4f, 4.f);
         rays = all(now.detail, false);
       }
       all(now.detail, true);
       // Toward what is due by a hundredth or two a frame.
       const float ratio = std::sqrt(rays / part);
-      if (std::abs(ratio - 1) > .06f)
+      if (rays > 1 && std::abs(ratio - 1) > .06f)
         now.detail = std::clamp(now.detail * std::clamp(ratio, .985f, 1.02f), 2e-4f, 4.f);
       used.try_emplace(key, now);
     }
@@ -398,7 +443,10 @@ namespace remix::trace {
             std::round(.5f * std::log2(float((grid.high[0] - grid.low[0]) * (grid.high[1] - grid.low[1])) / due)),
             least);
       for (int i = 0; i < 4; ++i) {
-        const float off = .5f * std::log2(std::max(place(grid, key, at(now.level), false), 1.f) / due);
+        const float rays = place(grid, key, at(now.level), false, 16 * due);
+        if (!(rays > 0))
+          break; // (no ray meets it, and finer ones would not)
+        const float off = .5f * std::log2(rays / due);
         const float next = std::max(now.level + std::round(off), least);
         if ((off > -.7f && off < .7f) || next == now.level)
           break;
@@ -580,8 +628,9 @@ namespace remix::trace {
               add(colour | causticMirrored | causticLater, colours ? .12f : .25f - .2f * wide);
         }
       }
-    const auto place = [&](const Pair &pair, int level, uint64_t key, float share, bool keep) {
+    const auto place = [&](const Pair &pair, int level, uint64_t key, float share, bool keep, float most = 1e30f) {
       const auto &body = *pair.body;
+      const CausticSlabs slabs(body);
       const auto &lamp = lamps[pair.lamp];
       const auto &light = emitters[lamp.emitter];
       const double spacing = std::exp2(double(level));
@@ -622,62 +671,43 @@ namespace remix::trace {
         // (A power of two a side and at most the face's half, so that no tile lies across its edge.)
         const uint32_t side = uint32_t(std::clamp(std::exp2(std::ceil(std::log2(size / spacing))), 8., 16.));
         const double tile = spacing * side;
-        for (int64_t y = int64_t(std::floor(low[1] / tile)); double(y) * tile < high[1]; ++y)
-          for (int64_t x = int64_t(std::floor(low[0] / tile)); double(x) * tile < high[0]; ++x) {
-            const double q[2] = {(double(x) + .5) * tile, (double(y) + .5) * tile};
-            std::array<float, 3> d{};
-            for (size_t c = 0; c < 3; ++c)
-              d[c] = float(f.out[c] + q[0] * f.u[c] + q[1] * f.v[c]);
-            const float length = std::sqrt(dot(d, d)), half = .7072f * float(tile);
-            if (outer < 3.1f && std::acos(std::clamp(dot(d, light.directionCone) / length, -1.f, 1.f)) > outer + half)
-              continue;
-            // Whether the tile's middle ray passes the body's box, as far wider as the tile is there.
-            float from = 0, to = 1e30f;
-            bool meets = true;
-            const float farthest = pair.body->radius + apart(lamp.position, body.center.data());
-            for (int k = 0; k < 3; ++k) {
-              const auto &h = body.half[k], &a = body.half[(k + 1) % 3], &b = body.half[(k + 2) % 3];
-              const float across = std::hypot(h[0], h[1], h[2]);
-              std::array<float, 3> axis{h[0], h[1], h[2]};
-              if (!(across > 1e-4f * body.radius))
-                for (size_t c = 0; c < 3; ++c)
-                  axis[c] = a[(c + 1) % 3] * b[(c + 2) % 3] - a[(c + 2) % 3] * b[(c + 1) % 3];
-              const float scale = std::sqrt(dot(axis, axis));
-              if (!(scale > 0))
-                continue;
-              for (float &c : axis)
-                c /= scale;
-              // (t times d is the place; the tile is t * half wide there.)
-              const float offset = dot(lamp.position, axis) - dot(body.center, axis), speed = dot(d, axis);
-              const float wide = across + half * farthest;
-              if (std::abs(speed) < 1e-5f) {
-                meets &= std::abs(offset) <= wide;
-                continue;
-              }
-              const float enter = (-wide - offset) / speed, leave = (wide - offset) / speed;
-              from = std::max(from, std::min(enter, leave));
-              to = std::min(to, std::max(enter, leave));
-            }
-            if (!meets || from > to)
-              continue;
-            rays += float(side * side);
-            if (!keep || casters.size() >= causticCasterLimit)
-              continue;
-            CausticCaster c;
-            std::copy(body.center.begin(), body.center.end(), c.center);
-            c.center[3] = body.radius;
-            c.area[0] = float(double(x) * tile);
-            c.area[1] = float(double(y) * tile);
-            c.area[2] = float(tile);
-            c.area[3] = share; // (of the two spacings' while it is led from one to the next)
-            c.rays[1] = side;
-            c.rays[3] = pair.kind | causticOfLamp | pair.lamp << 8 | face << 24;
-            c.range[0] = body.input->customIndex;
-            c.range[1] = body.input->causticSurfaces;
-            c.range[2] = uint32_t(x) * 0x9e3779b1u ^ uint32_t(y) * 0x85ebca77u ^ uint32_t(level) * 0xc2b2ae3du ^
-                         uint32_t(key >> 8) ^ face * 0x27d4eb2fu;
-            casters.push_back(c);
-          }
+        const float farthest = body.radius + apart(lamp.position, body.center.data());
+        causticTiles(low, high, tile, [&](int64_t x, int64_t y, double tile, bool one) {
+          if (rays > most || (keep && casters.size() >= causticCasterLimit))
+            return false;
+          const double q[2] = {(double(x) + .5) * tile, (double(y) + .5) * tile};
+          std::array<float, 3> d{};
+          for (size_t c = 0; c < 3; ++c)
+            d[c] = float(f.out[c] + q[0] * f.u[c] + q[1] * f.v[c]);
+          const float length = std::sqrt(dot(d, d)), half = .7072f * float(tile);
+          if (outer < 3.1f && std::acos(std::clamp(dot(d, light.directionCone) / length, -1.f, 1.f)) > outer + half)
+            return false;
+          // Whether the tile's middle ray passes the body's box, as far wider as the
+          // tile is there: t times d is the place, and the tile t * half wide.
+          float from = 0, to = 1e30f;
+          if (!slabs.cut(lamp.position, d.data(), half * farthest, 1e-5f, from, to))
+            return false;
+          if (!one)
+            return true;
+          rays += float(side * side);
+          if (!keep)
+            return true;
+          CausticCaster c;
+          std::copy(body.center.begin(), body.center.end(), c.center);
+          c.center[3] = body.radius;
+          c.area[0] = float(double(x) * tile);
+          c.area[1] = float(double(y) * tile);
+          c.area[2] = float(tile);
+          c.area[3] = share; // (of the two spacings' while it is led from one to the next)
+          c.rays[1] = side;
+          c.rays[3] = pair.kind | causticOfLamp | pair.lamp << 8 | face << 24;
+          c.range[0] = body.input->customIndex;
+          c.range[1] = body.input->causticSurfaces;
+          c.range[2] = uint32_t(x) * 0x9e3779b1u ^ uint32_t(y) * 0x85ebca77u ^ uint32_t(level) * 0xc2b2ae3du ^
+                       uint32_t(key >> 8) ^ face * 0x27d4eb2fu;
+          casters.push_back(c);
+          return true;
+        });
       }
       return rays;
     };
@@ -702,7 +732,10 @@ namespace remix::trace {
         if (fresh)
           now.level = std::clamp(std::round(std::log2(2 * pair.size / std::sqrt(due))), least, most);
         for (int i = 0; i < 4; ++i) {
-          const float off = .5f * std::log2(std::max(place(pair, int(now.level), key, 1, false), 1.f) / due);
+          const float rays = place(pair, int(now.level), key, 1, false, 16 * due);
+          if (!(rays > 0))
+            break; // (past the edge of its cone: finer rays would not meet it either)
+          const float off = .5f * std::log2(rays / due);
           const float next = std::clamp(now.level + std::round(off), least, most);
           if ((off > -.7f && off < .7f) || next == now.level)
             break;

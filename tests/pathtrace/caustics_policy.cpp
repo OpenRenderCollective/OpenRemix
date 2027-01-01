@@ -2,6 +2,7 @@
 #include "pathtrace/caustics_policy.h"
 #include "scene/caustic_body.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -353,6 +354,52 @@ int main() try {
           require(from <= to ? std::abs(shares - 1) < .01f : shares < 1.01f, "A lamp's rays leave a hole, or overlap");
         }
       }
+    }
+    // Only the squares around the tiles that count are looked at, and every one of those is found.
+    {
+      const double low[2] = {-1, -.7}, high[2] = {.9, 1}, tile = 1. / 512;
+      const auto within = [](int64_t x, int64_t y, double size) {
+        return std::hypot((double(x) + .5) * size - .3, (double(y) + .5) * size - .2) < .05 + .7072 * size;
+      };
+      std::set<std::pair<int64_t, int64_t>> found, due;
+      size_t asked = 0;
+      trace::causticTiles(low, high, tile, [&](int64_t x, int64_t y, double size, bool one) {
+        ++asked;
+        const bool in = within(x, y, size);
+        if (in && one)
+          require(found.emplace(x, y).second, "A tile is found twice");
+        return in;
+      });
+      for (int64_t y = int64_t(std::floor(low[1] / tile)); double(y) * tile < high[1]; ++y)
+        for (int64_t x = int64_t(std::floor(low[0] / tile)); double(x) * tile < high[0]; ++x)
+          if (within(x, y, tile))
+            due.emplace(x, y);
+      require(found == due && !due.empty(), "The search for tiles misses some");
+      require(asked < 3 * due.size(), "The search for tiles looks at too many");
+    }
+    // A spotlight whose cone passes just beside glass costs next to nothing: it
+    // once led to ever finer grids of which no tile met it, 100 ms a frame.
+    {
+      std::vector<scene::LightEmitter> spots(8, bulb);
+      for (size_t i = 0; i < spots.size(); ++i) {
+        const float at[3] = {.3f * float(i) - 1, 0, 3}, away[3] = {0, std::sin(.95f), -std::cos(.95f)};
+        std::copy_n(at, 3, spots[i].positionRadius);
+        std::copy_n(away, 3, spots[i].directionCone);
+        spots[i].directionCone[3] = std::cos(.3f);
+      }
+      trace::causticLamps(spots, bodies, eye, 1, 1, 0, lamps, unit);
+      require(!lamps.empty(), "No spotlight is near the glass");
+      double best = 1e30;
+      for (int run = 0; run < 5; ++run) {
+        casters.clear();
+        kept.clear();
+        const auto begun = std::chrono::steady_clock::now();
+        trace::causticLampCasters(bodies, lamps, spots, eye, 1, trace::causticRays(2), true, true, casters, kept);
+        best =
+            std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count());
+      }
+      std::printf("spotlights beside glass: %.2f ms\n", best);
+      require(best < 20, "Lamps that pass glass by take the processor's time");
     }
     // More lamps than there is room for: none comes or goes at once as they grow brighter and dimmer.
     emitters.assign(24, bulb);
