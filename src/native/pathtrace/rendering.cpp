@@ -834,6 +834,8 @@ namespace remix {
         frame.cloudShadowConfig[1] = sky::Renderer::cloudShadowSlices;
         textures.push_back(cloudShadow);
       }
+      if (numosSky->sun().active && !options.overrideLight)
+        sky::packFogShadow(numosSky->sunFogShadow(), frame.cloudShadowConfig);
     }
 #endif
     // The sun and sky effects drawn over the frame are lit by.
@@ -853,7 +855,16 @@ namespace remix {
                               ? textures[frame.cloudShadowConfig[0] - 1]
                               : VkDescriptorImageInfo{};
     std::copy_n(&frame.cloudShadow[0][0], 12, &overlay.cloudShadowTransform[0][0]);
-    overlay.cloudShadowSlices = frame.cloudShadowConfig[1];
+    overlay.cloudShadowSlices = frame.cloudShadowConfig[1] & 0xffffu;
+#if REMIX_HAS_NUMOS
+    // Effects take the fog's shadow at the camera, not each at its own place.
+    if (options.sky && numosActive && !options.overrideLight) {
+      const float left =
+          std::exp(-numosSky->sunFogShadow().opticalDepth(frame.eye[std::min(options.volumetricUpAxis, 2u)]));
+      for (float &radiance : overlay.sunRadiance)
+        radiance *= left;
+    }
+#endif
     overlay.upAxis = std::min(options.volumetricUpAxis, 2u);
     // Role CUT (remixapi_InstanceInfoMaskEXT): the coverage of the groups
     // whose instances the camera does not see, drawn by the raster renderer
@@ -1236,7 +1247,15 @@ namespace remix {
                                           .outputHeight = displayExtent.height,
                                           .metersPerUnit = options.sceneScale,
                                           .upAxis = options.volumetricUpAxis,
-                                          .cameraCut = history.reset() || !skyReady};
+                                          .cameraCut = history.reset() || !skyReady,
+                                          .submerged = resources.cameraMedium()[3] > 0,
+                                          .radianceScale = skySettings.radianceScale};
+        // The volumetrics' medium (the game's fog or their own) goes into the
+        // v3 haze, which then takes their place (configureVolume below).
+        if (const auto medium = trace::volumeMedium(options, trace::gameFog()); medium.active) {
+          description.fogExtinction = medium.extinction;
+          std::copy_n(medium.albedo, 3, description.fogColor);
+        }
         // The combined TLAS, or the static one (the world) without it.
         if (const auto &accel = tlas[topCombined ? 2 : 0].accel)
           description.scene = accel->handle;
@@ -1438,7 +1457,16 @@ namespace remix {
     }
     configureSparse(command, frame, options, extent);
     configureSheetTiles(frame, options, extent, denoiser != nullptr);
-    configureVolume(command, frame, options, resources.litOverlays());
+#if REMIX_HAS_NUMOS
+    if (options.volumetrics && skyActive && numosSky->hazeFillsAir()) {
+      auto clear = options;
+      clear.volumetrics = false;
+      configureVolume(command, frame, clear, resources.litOverlays());
+      trace::g_volumeState.requested = true;
+      trace::g_volumeState.reason = "the sky's haze draws the fog";
+    } else
+#endif
+      configureVolume(command, frame, options, resources.litOverlays());
     beginRayProfile(command, frame);
     beginPathInspector(command, frame);
     frame.config[2] = uint32_t(sequence++);

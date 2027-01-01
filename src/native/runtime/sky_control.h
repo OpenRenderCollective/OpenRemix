@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace remix::config {
   // A magnifier lens in front of the camera (remixapi_SkyLensEXT), in render
@@ -15,6 +16,15 @@ namespace remix::config {
     float eyepieceRadius = 0, apertureAspect = 0, magnification = 1;
   };
   inline constexpr uint32_t skyLensCount = 4;
+
+  // A local fog volume (remixapi_SkyFogVolumeEXT), in render space.
+  struct SkyFogVolume {
+    bool ellipsoid = false;
+    uint32_t blend = 0; // 0 add, 1 subtract, 2 replace
+    float center[3] = {}, halfAxes[3][3] = {};
+    float softness = 0, visibilityMeters = 0, subtractShare = 0, anisotropy = 0;
+    float albedo[3] = {}, emission[3] = {}, ambient[3] = {};
+  };
 
   // What the game sets on the sky through remix_sky_ext.h: runtime state,
   // never saved, applied over the profile's sky settings unless the profile
@@ -59,6 +69,12 @@ namespace remix::config {
     // The magnifier lenses, by slot. They are the game's geometry rather than
     // the sky's look, so they apply even while the profile ignores game control.
     SkyLens lenses[skyLensCount];
+
+    // Where the camera is (remixapi_SkyPlaceEXT) and the scene's fog volumes,
+    // lowest priority first; as the lenses, whatever the profile ignores.
+    bool interior = false, sealed = false;
+    uint64_t worldGeneration = 0; // counts the changes of the world
+    std::vector<SkyFogVolume> fogVolumes;
   };
 
   // What the sky did last frame, for remix_sky_ext.h and the Sky tab.

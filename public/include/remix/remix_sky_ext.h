@@ -84,6 +84,50 @@ typedef struct remixapi_SkyLensEXT {
   float up[3];              // a rectangular eyepiece's height direction, not parallel to the axis; unused for a circle
 } remixapi_SkyLensEXT;
 
+// Where the camera is, for the haze (rtx.atmosphere.hazeMode 1): a room has
+// air of its own instead of the open air's height fog. Say only what the game
+// knows. structSize is sizeof(remixapi_SkyPlaceEXT); version is 1.
+// The camera is inside a room or a cell without a sky of its own.
+#define REMIXAPI_SKY_PLACE_INTERIOR_EXT 0x1u
+// With INTERIOR: no daylight gets in anywhere (no window, open door or hole).
+// The room's air then takes no sun or sky light at all. Leave it out when
+// unsure: it darkens the air of a room that has windows.
+#define REMIXAPI_SKY_PLACE_SEALED_EXT 0x2u
+// Once, on the call for a new world or a loaded save: the same coordinates may
+// be another place now, so what was measured of the ground is dropped.
+#define REMIXAPI_SKY_PLACE_WORLD_CHANGED_EXT 0x4u
+typedef struct remixapi_SkyPlaceEXT {
+  uint32_t structSize;
+  uint32_t version;
+  uint32_t flags; // REMIXAPI_SKY_PLACE_*_EXT
+} remixapi_SkyPlaceEXT;
+
+// A place with fog of its own, for the haze (rtx.atmosphere.hazeMode 1): a
+// box or an ellipsoid with soft edges. Positions are world space, as the
+// camera's; radiances are in the renderer's units, as the lights'.
+// structSize is sizeof(remixapi_SkyFogVolumeEXT); version is 1.
+#define REMIXAPI_SKY_FOG_VOLUME_COUNT_EXT 256u
+#define REMIXAPI_SKY_FOG_VOLUME_BOX_EXT 0u
+#define REMIXAPI_SKY_FOG_VOLUME_ELLIPSOID_EXT 1u
+#define REMIXAPI_SKY_FOG_VOLUME_ADD_EXT 0u      // adds its fog to the fog around it
+#define REMIXAPI_SKY_FOG_VOLUME_SUBTRACT_EXT 1u // takes subtractShare of the fog inside it away
+#define REMIXAPI_SKY_FOG_VOLUME_REPLACE_EXT 2u  // its fog in place of the fog inside it
+typedef struct remixapi_SkyFogVolumeEXT {
+  uint32_t structSize;
+  uint32_t version;
+  uint32_t shape; // REMIXAPI_SKY_FOG_VOLUME_BOX_EXT or _ELLIPSOID_EXT
+  uint32_t blend; // REMIXAPI_SKY_FOG_VOLUME_ADD_EXT, _SUBTRACT_EXT or _REPLACE_EXT
+  float center[3];
+  float halfAxes[3][3];   // half its extent along each of its three axes, which must not lie in one plane
+  float softness;         // the edge's fade, a share of the half size, 0 to 1
+  float visibilityMeters; // the distance at which its fog leaves 2 % of the contrast; above 0 (ADD, REPLACE)
+  float subtractShare;    // 0 to 1 (SUBTRACT)
+  float albedo[3];        // the share of the light its fog scatters, linear, 0 to 1
+  float anisotropy;       // -0.95 to 0.95: backward to forward scattering
+  float emission[3];      // radiance it gives off per meter (glowing gas); 0 for fog
+  float ambient[3];       // radiance from all sides that its fog scatters besides the scene's light; 0 for none
+} remixapi_SkyFogVolumeEXT;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -119,6 +163,16 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetSkyStateEXT(remixapi_SkySt
 // it was set: set it again each frame it moves. Not part of the sky's look,
 // so rtx.native.sky.ignoreGameControl does not affect it.
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyLensEXT(uint32_t slot, const remixapi_SkyLensEXT *lens);
+// Where the camera is, until the next call; null is the open air. A fact
+// about the scene, as the lenses: ignoreGameControl does not affect it.
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyPlaceEXT(const remixapi_SkyPlaceEXT *place);
+// The scene's fog volumes, in place of those of the last call; they stay until
+// the next one. count is at most REMIXAPI_SKY_FOG_VOLUME_COUNT_EXT; 0 removes
+// them all. Lowest priority first: the 64 nearest in view are drawn, and where
+// many overlap the last ones are kept. One wrong volume refuses the call.
+// ignoreGameControl does not affect them.
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSkyFogVolumesEXT(const remixapi_SkyFogVolumeEXT *volumes,
+                                                                       uint32_t count);
 #ifdef __cplusplus
 }
 #endif
@@ -134,3 +188,6 @@ typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_ClearSkyWeatherEXT)(float 
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_TriggerSkyLightningEXT)(const float *position);
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetSkyStateEXT)(remixapi_SkyStateEXT *state);
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SetSkyLensEXT)(uint32_t slot, const remixapi_SkyLensEXT *lens);
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SetSkyPlaceEXT)(const remixapi_SkyPlaceEXT *place);
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SetSkyFogVolumesEXT)(const remixapi_SkyFogVolumeEXT *volumes,
+                                                                           uint32_t count);

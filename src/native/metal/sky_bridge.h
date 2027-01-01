@@ -36,6 +36,10 @@ namespace remix::sky {
     void selectFrame(uint32_t slot);
     // Starts compiling the pipelines of the passes `needed` selects; true once all exist.
     bool preparePipelines(const std::function<bool(uint32_t pass)> &needed, uint32_t &ready, uint32_t &total);
+    // Whether the pass's pipeline exists (preparePipelines() asks for it).
+    bool compiled(uint32_t pass) const { return pass < m_passes.size() && m_passes[pass].pipeline; }
+    // (Argument buffers hold any pass's bindings.)
+    bool fits(uint32_t) const { return true; }
     // Brackets the IGpu calls of a frame recorded into `command`.
     void begin(id<MTLCommandBuffer> command);
     void end();

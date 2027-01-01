@@ -433,9 +433,9 @@ namespace remix::sky {
     case numos::BindingKind::ConstantBuffer:
     case numos::BindingKind::StructuredBuffer:
     case numos::BindingKind::RWStructuredBuffer: {
-      handle = createBuffer({.usage = numos::BufferUsage::Structured, .size = 256});
+      handle = createBuffer({.usage = numos::BufferUsage::Structured, .size = 16384});
       id<MTLBlitCommandEncoder> blit = blitEncoder(command(), @"NUMOS placeholder");
-      [blit fillBuffer:get(handle).handle range:NSMakeRange(0, 256) value:0];
+      [blit fillBuffer:get(handle).handle range:NSMakeRange(0, 16384) value:0];
       [blit endEncoding];
       break;
     }

@@ -1,3 +1,12 @@
+//!variant composite.comp
+//!> NUMOS_HAZE_V3=0
+//!variant composite_v3.comp
+//!> NUMOS_HAZE_V3=1
+//!variant composite_v3_tables.comp
+//!> NUMOS_HAZE_V3=1 HAZE_TABLES=1
+//!variant composite_v3_cloud_fog.comp
+//!> NUMOS_HAZE_V3=1 HAZE_TABLES=1 ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT=1
+//!end-variants
 // NUMOS over the path tracer's composed frame (render resolution, before the
 // upscaler), in place: the sky with its sun and moon disks where the camera
 // ray left the scene, then the screen clouds and the air in front of every
@@ -20,6 +29,16 @@
 #define NIGHT_SKY_AVAILABLE
 // ATMOSPHERE_TRANSMITTANCE_LUT_AVAILABLE stays undefined, which leaves out the
 // planet's ground on purpose: game terrain or nothing covers the lower half.
+#ifdef HAZE_TABLES
+// Tables NUMOS fills while their settings are on; its arguments keep the
+// readers off the stand-ins, and the sky fog's off one this small.
+[[vk::binding(39)]] Texture2D<float4> AtmosphereFogLightTable;
+#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE
+[[vk::binding(40)]] Texture3D<float> AtmosphereHazeRollNoise;
+#define ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE
+[[vk::binding(41)]] Texture2D<float4> AtmosphereHazeSkyFogLut;
+#define ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE
+#endif
 
 #include "numos/host/numos_host.slangh"
 
@@ -43,6 +62,17 @@
 [[vk::binding(21)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> color;
 // The deepest surface of each haze froxel column, for the near field's depth-aware upsample.
 [[vk::binding(27)]] Texture2D<float> apTileDepth;
+#if NUMOS_HAZE_V3
+[[vk::binding(32)]] Texture2D<float4> hazeReference;
+[[vk::binding(33)]] Texture3D<float4> hazeFarSun;
+[[vk::binding(34)]] Texture2DArray<float4> hazeShapingAtlas;
+[[vk::binding(35)]] SamplerState hazeShapingSampler;
+[[vk::binding(36)]] ConstantBuffer<HazeFogVolumeList> hazeVolumes;
+[[vk::binding(37)]] StructuredBuffer<uint2> hazeVolumeMask;
+// The open sky's fog per direction (environment.comp.slang), for the pixels
+// of a screen whose camera sees the sky.
+[[vk::binding(38)]] Texture2D<float4> environmentFog;
+#endif
 // With flags bit 0: what the frame laid over its sky. sheetTransmittance is
 // the transmittance of everything in front of the background (sheets, fog,
 // a medium around the camera), background the sky the frame composed behind
@@ -55,7 +85,9 @@
 
 // gameSky: 0 hidden (NUMOS's sky replaces the miss), 1 under (the game's sky
 // stays behind the clouds and air), 2 over (sky pixels are left alone).
-// flags: bit 0, sheetTransmittance and background are bound.
+// flags: bit 0, sheetTransmittance and background are bound; bit 1,
+// screenPosition is; bit 2, the camera is inside water or another medium,
+// which the v3 haze does not fill.
 struct CompositePush
 {
   uint width;
@@ -140,6 +172,16 @@ void main(uint2 pixel : SV_DispatchThreadID)
                                                   cloudDomeDirToUv(directionYUp), 0.0f);
       radiance = radiance * cloud.a + cloud.rgb;
     }
+#if NUMOS_HAZE_V3
+    if (screenMiss)
+    {
+      // In the map's frame, Y up (environment.comp.slang).
+      const vec3 d = normalize(push.zUp != 0u ? vec3(skyDirection.x, skyDirection.z, -skyDirection.y) : skyDirection);
+      const vec2 fogUv = vec2(atan2(d.z, d.x) / (2.0f * kPi) + 0.5f, acos(clamp(d.y, -1.0f, 1.0f)) / kPi);
+      const vec4 fog = environmentFog.SampleLevel(apSampler, fogUv, 0.0f);
+      radiance = radiance * fog.a + fog.rgb;
+    }
+#endif
   }
   vec3 alphaBlend = vec3(0.0f), foreground = vec3(0.0f);
   vec4 cloudOverPixel;
@@ -153,10 +195,27 @@ void main(uint2 pixel : SV_DispatchThreadID)
                              pixel, miss, viewDistance, 0.0f, vec3(1.0f), radiance, alphaBlend,
                              /*alphaBlendSurfaceValid=*/false, 0.0f, foreground, 0.0f, /*performedPSR=*/false,
                              cloudOverPixel);
+  }
+#if NUMOS_HAZE_V3
+  // In front of a screen that shows its camera's sky, the air up to the
+  // screen where its depth is known.
+  if (!(screenMiss && miss))
+  {
+    vec3 inScatter, transmittance, nearInScatter;
+    numosApplyHaze(camera, args, /*hostSkyOverride=*/(push.flags & 4u) != 0u, apNearScatter, hazeReference,
+                   args.apHazeMode == kHazeModeReference, apFarScatter, apFarTransmittance, hazeFarSun, apFroxelAux,
+                   apSampler, apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeVolumes,
+                   hazeVolumeMask, apTileDepth, pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel,
+                   radiance, inScatter, transmittance, nearInScatter);
+  }
+#else
+  if (!screenMiss)
+  {
     numosApplyAerialPerspective(camera, args, /*hostSkyOverride=*/false, apNearScatter, apTileDepth, apFarScatter,
                                 apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler, pixel, miss,
                                 viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
   }
+#endif
   if (layered)
   {
     radiance = front + through * max(radiance, vec3(0.0f));

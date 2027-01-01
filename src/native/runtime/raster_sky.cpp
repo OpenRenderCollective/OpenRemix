@@ -39,7 +39,8 @@ namespace remix {
                                               .outputHeight = m_swapchainExtent.height,
                                               .metersPerUnit = settings.trace.sceneScale,
                                               .upAxis = m_rasterUpAxis.resolve(settings.trace.volumetricUpAxis),
-                                              .cameraCut = !m_rasterSkyReady};
+                                              .cameraCut = !m_rasterSkyReady,
+                                              .raster = true};
       gpu::GpuScope scope(buffer, "NUMOS sky");
       m_rasterSkyActive = m_rasterSky->record(buffer, description);
       m_rasterSkyReady |= m_rasterSkyActive;

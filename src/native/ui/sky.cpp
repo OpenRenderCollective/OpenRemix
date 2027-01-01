@@ -10,6 +10,7 @@
 #include <cstring>
 #include <imgui.h>
 #include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -32,12 +33,9 @@ namespace remix::ui {
 
     // Groups, in display order: a setting goes to the first group whose key
     // prefixes match.
-    const char *const groups[] = {"World and units",    "Sun and time",
-                                  "Atmosphere",         "Clouds",
-                                  "Cloud layer 2",      "Cirrus",
-                                  "Cloud shadows",      "Cloud quality",
-                                  "Lightning",          "Aerial perspective",
-                                  "Night sky and moon", "Moons",
+    const char *const groups[] = {"World and units",  "Sun and time", "Atmosphere",         "Clouds",
+                                  "Cloud layer 2",    "Cirrus",       "Cloud shadows",      "Cloud quality",
+                                  "Lightning",        "Haze and fog", "Night sky and moon", "Moons",
                                   "Caching and debug"};
     int groupOf(std::string_view key) {
       const auto any = [&](std::initializer_list<std::string_view> prefixes) {
@@ -56,7 +54,7 @@ namespace remix::ui {
         return 12;
       if (any({"lightning"}))
         return 8;
-      if (any({"aerialPerspective", "fog"}))
+      if (any({"aerialPerspective", "fog", "haze"}))
         return 9;
       if (any({"night", "star", "realMoon", "moonlight", "moonDisc"}))
         return 10;
@@ -80,15 +78,6 @@ namespace remix::ui {
 
     bool isColour(std::string_view key) {
       return key.find("Color") != key.npos || key.find("Tint") != key.npos || key.find("Albedo") != key.npos;
-    }
-
-    // The NUMOS settings the profile describes: defaults overlaid with its
-    // explicit values.
-    numos::Settings effective(const config::SkySettings &sky) {
-      numos::Settings result;
-      for (const auto &[key, value] : sky.atmosphere)
-        numos::setSetting(result, key, value);
-      return result;
     }
 
     // Writes one edited value back to the profile.
@@ -270,10 +259,15 @@ namespace remix::ui {
       if (field(label.c_str(), [&](const char *id) { return settingWidget(values, info, id); }))
         store(sky, values, info);
       if (ImGui::IsItemHovered() && info.description) {
+        std::string notes;
         if (const char *note = settingNote(info))
-          ImGui::SetItemTooltip("%s\n\n%s\n\n%s", info.key.c_str(), info.description, note);
-        else
-          ImGui::SetItemTooltip("%s\n\n%s", info.key.c_str(), info.description);
+          notes = std::string("\n\n") + note;
+        if (values.hazeMode == 1)
+          for (const auto &entry : config::hazeDefaults)
+            if (entry.key == info.key)
+              notes +=
+                  "\n\nThe improved haze starts with " + std::string(entry.value) + " here, and Reset goes back to it.";
+        ImGui::SetItemTooltip("%s\n\n%s%s", info.key.c_str(), info.description, notes.c_str());
       }
       if (set) {
         ImGui::SameLine();
@@ -288,25 +282,75 @@ namespace remix::ui {
         settingRow(sky, values, *info);
     }
 
-    int qualityOf(const numos::Settings &values) {
-      for (int i = 0; i < int(std::size(config::skyQualities)); ++i)
-        if (std::all_of(config::skyQualities[i].values.begin(), config::skyQualities[i].values.end(), [&](auto &v) {
-              const auto *info = numos::findSetting(v.key);
-              return info && numos::formatSetting(values, *info) == v.value;
-            }))
-          return i;
-      return int(std::size(config::skyQualities));
+    // One box for a set of settings: ticked while all have their values.
+    void groupBox(config::SkySettings &sky, const numos::Settings &values, const char *label, const char *tooltip,
+                  std::span<const config::SkyDefault> group) {
+      bool on = config::skyGroupOn(values, group);
+      if (Checkbox(label, &on))
+        config::switchSkyGroup(sky.atmosphere, group, on);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tooltip);
+    }
+
+    void drawHaze(config::SkySettings &sky, numos::Settings &values) {
+      int mode = values.hazeMode;
+      if (Combo("Haze", &mode, "Standard\0Improved\0Improved, slow reference picture\0")) {
+        config::setHazeMode(sky.atmosphere, mode);
+        values = config::skyValues(sky.atmosphere);
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Improved: fog glows around lamps and the sun, dims sunlight, and shows in the light\n"
+                          "of the sky; the game's rooms and fog places have air of their own.\n"
+                          "Reference: the same haze worked out slowly while the camera holds still, for comparing.\n"
+                          "Standard is drawn while the improved haze's shaders compile.");
+      for (const auto key :
+           {"fogVisibilityMeters", "fogBaseHeightMeters", "fogHeightFalloffMeters", "fogTint", "fogAnisotropy",
+            "aerosolDensity", "hazeWorldScale", "aerialPerspectiveSceneShadow", "aerialPerspectiveLocalLights"})
+        drawSetting(sky, values, key);
+      if (mode == 0)
+        return;
+      ImGui::SeparatorText("Rooms");
+      for (const auto key : {"hazeInteriorFogVisibilityMeters", "hazeInteriorAmbient"})
+        drawSetting(sky, values, key);
+      ImGui::SeparatorText("Rolling fog");
+      for (const auto key : {"hazeRollTurbulence", "hazeRollPatchiness", "hazeRollFeatureMeters", "hazeRollWindSpeed",
+                             "hazeRollWindDirection"})
+        drawSetting(sky, values, key);
+      ImGui::SeparatorText("Look");
+      for (const auto key : {"hazeFogOctaves", "hazeFogDiffusion", "hazeSunPhasePerPixel", "hazeNearFadeMeters"})
+        drawSetting(sky, values, key);
+      ImGui::SeparatorText("Speed");
+      if (mode == 2) {
+        ImGui::TextWrapped(
+            "The reference picture uses none of the improved haze's speed settings unless you set them.");
+        return;
+      }
+      groupBox(sky, values, "Faster, looks the same",
+               "On unless you turn it off. The fog's light and its rolling pattern come from small tables.\n"
+               "The haze changes by about half a percent at most; rolling fog has other wisps of the same kind.",
+               config::hazeTables);
+      groupBox(sky, values, "Faster, shadows a little less exact",
+               "On unless you turn it off. Shadows and sky light in the haze are measured more coarsely and over\n"
+               "several frames. Shafts of light follow moving things a few frames late, and thin poles or branches\n"
+               "far away may cast none in the haze.",
+               config::hazeCoarseShadows);
+      groupBox(sky, values, "More shortcuts",
+               "Off unless you turn it on: these were not tested together with the two above.\n"
+               "More tables, rooms without fog are skipped, and the light in the haze is renewed every second\n"
+               "frame, which makes wisps and the edges of shafts a little softer in motion.",
+               config::hazeMoreShortcuts);
+      ImGui::TextDisabled("Each of these settings is also under All NUMOS settings, Haze and fog.");
     }
 
     void drawQuality(config::SkySettings &sky, const numos::Settings &values) {
-      int quality = qualityOf(values);
+      int quality = config::skyQualityOf(values);
       if (Combo("Quality", &quality, "Low\0Medium\0High\0Ultra\0Custom (configuration)\0") &&
           quality < int(std::size(config::skyQualities)))
-        for (const auto &v : config::skyQualities[quality].values)
-          sky.atmosphere[std::string(v.key)] = std::string(v.value);
+        config::applySkyQuality(sky.atmosphere, quality);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Cloud march rate and steps, the cloud shadow shortcut and the near haze's grid.\n"
-                          "High is NUMOS's defaults; Custom means the profile sets other values.\n"
+                          "High is the defaults; Custom means the profile sets other values.\n"
+                          "With the improved haze, High and Ultra keep the grid that haze starts with.\n"
                           "NUMOS's own quality level (Cloud quality, below) scales the cost on top of these.");
     }
 
@@ -353,18 +397,7 @@ namespace remix::ui {
         numos::SeedContents contents;
         std::string error;
         if (numos::decodeSeed(seed, contents, &error)) {
-          // A seed replaces the configuration: every setting not in it is a
-          // default. The machine's settings (the quality level) are not part
-          // of a seed and stay as they are.
-          std::erase_if(sky.atmosphere, [](const auto &entry) {
-            const auto *info = numos::findSetting(entry.first);
-            return !info || !(info->flags & numos::NUMOS_SETTING_NO_SEED);
-          });
-          static const numos::Settings defaults;
-          for (const auto &info : numos::settingInfos())
-            if (!numos::isDeprecated(info) && !(info.flags & numos::NUMOS_SETTING_NO_SEED) &&
-                numos::formatSetting(contents.settings, info) != numos::formatSetting(defaults, info))
-              store(sky, contents.settings, info);
+          config::replaceSkyValues(sky.atmosphere, contents.settings);
           message = contents.unknownEntries ? std::to_string(contents.unknownEntries) +
                                                   " entries of the seed are unknown to this NUMOS and were skipped."
                                             : "Applied.";
@@ -437,7 +470,7 @@ namespace remix::ui {
         settings.trace.volumetricUpAxis = axes[upAxis];
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The game world's up axis. A wrong one turns the sky on its side.");
-      auto values = effective(sky);
+      auto values = config::skyValues(sky.atmosphere);
       drawQuality(sky, values);
       DragFloat("Radiance scale", &sky.radianceScale, sky.radianceScale * .01f, 1e-6f, 1e6f, "%.4g",
                 ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
@@ -452,7 +485,7 @@ namespace remix::ui {
     }
     if (!sky.enabled)
       return;
-    auto values = effective(sky);
+    auto values = config::skyValues(sky.atmosphere);
     if (ui::Panel panel{"Sun and time", ImGuiTreeNodeFlags_DefaultOpen}) {
       for (const auto key : {"timeCycleEnable", "timeOfDayHours", "dayLengthMinutes", "dayOfYear", "latitudeDegrees",
                              "northOffsetDegrees", "sunElevation", "sunRotation", "sunIntensity", "sunSize"})
@@ -460,6 +493,8 @@ namespace remix::ui {
     }
     if (ui::Panel panel{"Weather", ImGuiTreeNodeFlags_DefaultOpen})
       drawWeather(sky, values);
+    if (ui::Panel panel{"Haze and fog"})
+      drawHaze(sky, values);
     if (ui::Panel panel{"All NUMOS settings"})
       drawAllSettings(sky, values);
     if (ui::Panel panel{"Seeds"})

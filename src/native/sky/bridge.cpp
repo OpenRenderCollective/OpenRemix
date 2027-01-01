@@ -621,6 +621,51 @@ namespace remix::sky {
     }
   }
 
+  bool Bridge::fits(uint32_t pass) const {
+    if (pass >= m_passes.size())
+      return false;
+    const auto &info = m_passes[pass].info;
+    const auto &limits = m_properties.limits;
+    for (int axis = 0; axis < 3; ++axis)
+      if (info.localSize[axis] > limits.maxComputeWorkGroupSize[axis])
+        return false;
+    if (uint64_t(info.localSize[0]) * info.localSize[1] * info.localSize[2] > limits.maxComputeWorkGroupInvocations ||
+        info.pushConstantSize > limits.maxPushConstantsSize)
+      return false;
+    uint32_t constants = 0, buffers = 0, sampled = 0, stored = 0, samplers = 0;
+    for (uint32_t i = 0; i < info.bindingCount; ++i)
+      switch (info.bindings[i].kind) {
+      case numos::BindingKind::ConstantBuffer:
+        ++constants;
+        break;
+      case numos::BindingKind::StructuredBuffer:
+      case numos::BindingKind::RWStructuredBuffer:
+        ++buffers;
+        break;
+      case numos::BindingKind::SampledTexture:
+        ++sampled;
+        break;
+      case numos::BindingKind::StorageTexture:
+        ++stored;
+        break;
+      case numos::BindingKind::Sampler:
+        ++samplers;
+        break;
+      case numos::BindingKind::CombinedTextureSampler:
+        ++sampled;
+        ++samplers;
+        break;
+      case numos::BindingKind::AccelerationStructure:
+        break; // one, with ray queries only
+      }
+    // One set and one stage: the set's limits are never the smaller ones.
+    return constants <= limits.maxPerStageDescriptorUniformBuffers &&
+           buffers <= limits.maxPerStageDescriptorStorageBuffers &&
+           sampled <= limits.maxPerStageDescriptorSampledImages &&
+           stored <= limits.maxPerStageDescriptorStorageImages && samplers <= limits.maxPerStageDescriptorSamplers &&
+           info.bindingCount <= limits.maxPerStageResources;
+  }
+
   numos::GpuHandle Bridge::placeholder(const numos::PassBindingInfo &binding) {
     // Key: kind, dimension and storage format.
     const uint32_t key = uint32_t(binding.kind) | uint32_t(binding.dim) << 8 | binding.spirvImageFormat << 16;
@@ -632,7 +677,8 @@ namespace remix::sky {
       handle = createSampler({});
       break;
     case numos::BindingKind::ConstantBuffer:
-      handle = createBuffer({.usage = numos::BufferUsage::Constant, .size = 256});
+      // At least any constant block a pass declares, and within every device's maxUniformBufferRange.
+      handle = createBuffer({.usage = numos::BufferUsage::Constant, .size = 16384});
       break;
     case numos::BindingKind::StructuredBuffer:
     case numos::BindingKind::RWStructuredBuffer:

@@ -37,7 +37,8 @@ namespace remix {
                                               .outputHeight = m_gpu->height,
                                               .metersPerUnit = settings.trace.sceneScale,
                                               .upAxis = s.upAxis.resolve(settings.trace.volumetricUpAxis),
-                                              .cameraCut = !s.ready};
+                                              .cameraCut = !s.ready,
+                                              .raster = true};
       s.active = s.renderer->record(command, description);
       s.ready |= s.active;
       s.view = view;
