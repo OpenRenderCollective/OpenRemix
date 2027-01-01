@@ -560,6 +560,9 @@ namespace remix {
     // remixapi_InstanceInfoCameraCullingEXT: honour the instances' flags.
     // Camera rays only; lighting is the same either way.
     bool cameraBackFaceCulling = true, cameraVisibilityCulling = true;
+    // What the back of a one-sided surface stops (docs/features/one-sided-surfaces.md):
+    // 0 nothing, 1 rays towards lights, 2 every ray but the camera's line of sight.
+    uint32_t solidBackFaces = 0;
     // Meters per world unit. Scales meter-based defaults: denoiser hit
     // distances and guiding cells (Source engine inches: 0.0254).
     float sceneScale = 1;

@@ -325,7 +325,15 @@ float dispersedIndex(float ior,float spread,uint colour,out vec3 only) {
   // (Cauchy's curve through the d, F and C lines, at 610, 550 and 465 nm.)
   return max(ior+spread*vec3(-.109,.215,.905)[colour],1.0001);
 }
-// Every query rejects back faces of one-sided surfaces ((state.w&4)==0 below).
+// Rays by what they do at the back of a one-sided surface ((state.w&4)==0,
+// the queries' own test). The camera's line of sight always passes it, as the
+// game's rasterizer does. With rtx.native.pathtrace.solidBackFaces it stops
+// the rays towards lights (target.z bit 7) and every other ray (bit 8).
+const uint rayWorld=0u,raySight=1u,rayShadow=2u;
+uint rayKind=rayWorld; // of nearest() and closest()
+bool passesBacks(uint kind) {
+  return kind==raySight||(frame.target.z&(kind==rayShadow?128u:256u))==0u;
+}
 // With hardware face culling (target.z bit 2) one-sided instances enable
 // facing culling in the TLAS and this flag culls exactly those back faces in
 // traversal (same front-face definition), so their surfaces can be opaque.
@@ -333,8 +341,8 @@ float dispersedIndex(float ior,float spread,uint colour,out vec3 only) {
 // bit 3 makes every query treat all geometry as opaque (no candidate reaches
 // the shader: traversal alone), bit 4 accepts every candidate without its
 // alpha test (the candidate round trips without their texture work).
-uint traceFlags() {
-  return ((frame.target.z&4u)!=0?gl_RayFlagsCullBackFacingTrianglesEXT:gl_RayFlagsNoneEXT)|
+uint traceFlags(uint kind) {
+  return ((frame.target.z&4u)!=0&&passesBacks(kind)?gl_RayFlagsCullBackFacingTrianglesEXT:gl_RayFlagsNoneEXT)|
          ((frame.target.z&8u)!=0?gl_RayFlagsOpaqueEXT:gl_RayFlagsNoneEXT);
 }
 // rtx.native.pathtrace.shadowMicromap2State: sun, sky and local light
@@ -351,7 +359,7 @@ uint shadowFlags() {
 #else
   const uint bit=64u;
 #endif
-  return traceFlags()|((frame.target.z&bit)!=0u?0x400u:0u);
+  return traceFlags(rayShadow)|((frame.target.z&bit)!=0u?0x400u:0u);
 }
 // Instance mask for closestGeometry: camera and transparency rays see every
 // instance but view models, which cameraHit looks for on its own first
@@ -522,7 +530,7 @@ void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, ino
   bool every=(cameraCut!=0u||cameraRay||backdropQuery)&&!again&&(frame.target.z&8u)==0u;
   float confirmedT=-1;
   for(;;) {
-  rayQueryInitializeEXT(query, scene, traceFlags()|(every?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsNoneEXT), traceMask, origin, cameraRay?minimum:max(minimum,contactGap(x.t)), direction, x.t);
+  rayQueryInitializeEXT(query, scene, traceFlags(rayKind)|(every?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsNoneEXT), traceMask, origin, cameraRay?minimum:max(minimum,contactGap(x.t)), direction, x.t);
   while (rayQueryProceedEXT(query)) {
     if (rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
     profileRay(1);
@@ -540,7 +548,7 @@ void queryScene(accelerationStructureEXT scene, vec3 origin, vec3 direction, ino
     if(cameraCut!=0u&&cutSurface(s.state.w,cameraCut))continue;
     if(cameraRay&&cameraCulled(s.state.w,rayQueryGetIntersectionFrontFaceEXT(query,false),origin,direction,rayQueryGetIntersectionTEXT(query,false)))continue;
     s.indices=s.traceIndices;
-    if ((s.state.w&4)==0 && !rayQueryGetIntersectionFrontFaceEXT(query,false)) {profileRay(4);continue;}
+    if ((s.state.w&4)==0 && !rayQueryGetIntersectionFrontFaceEXT(query,false) && passesBacks(rayKind)) {profileRay(4);continue;}
     if(originPaint>0) {
       uint base=rayQueryGetIntersectionPrimitiveIndexEXT(query,false)*3;
       vec3 a=s.vertices.v[s.indices.i[base]].position.xyz;
@@ -698,6 +706,10 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
   // Reconstruct on the triangle, then transform; see Ray Tracing Gems chapter 6.
   hit.p=model*vec4(a + bary.x*(b-a) + bary.y*(c-a),1);
   hit.n=normalize(cross(model*vec4(b-a,0),model*vec4(c-a,0)));
+  // The back of a one-sided surface (solidBackFaces): shaded as that side of
+  // the material, but it gives no light. (The front is where the corners
+  // turn clockwise: their cross product points away from the ray.)
+  const bool darkBack=(frame.target.z&256u)!=0u&&(s.state.w&4)==0&&dot(hit.n,direction)<0;
   if (dot(hit.n,direction)>0) hit.n=-hit.n;
   {
     vec2 ua=s.vertices.v[s.indices.i[tri]].uv.xy;
@@ -714,6 +726,7 @@ void surfaceHit(Intersection x,vec3 direction,inout Hit hit,bool motion) {
     hit.color=albedo(s,tri/3,bary,motion||pathEmission,hit.emission,hit.self);
     hit.reliefUv=vec2(0);hit.relief=uvec2(0);
   }
+  if(darkBack)hit.emission=hit.self=vec3(0);
   hit.lift=0;
   hit.identity=motion&&frame.splitLocal.w==3?debugTriangle(s.debugIdentity,originalTriangle(s,tri/3)):0;
   {
@@ -1190,7 +1203,7 @@ Hit closest(vec3 origin,vec3 direction) { return closest(origin,direction,1e30,t
 // backdrop alone (a third pass), and what it finds, or the sky, is the hit.
 // (One closest() in a loop: it is inlined wherever cameraHit is.)
 Hit cameraHit(vec3 origin,vec3 direction) {
-  cameraCut=pixelCut;cameraRay=frame.cameraCull.x!=0u&&!screenSheets;passOriginPaint=false;reliefRay=true;
+  cameraCut=pixelCut;cameraRay=frame.cameraCull.x!=0u&&!screenSheets;passOriginPaint=false;reliefRay=true;rayKind=raySight;
   Hit hit;backdropPortal=1e30;
   for(uint pass=(frame.pathConfig.w&0x100u)!=0u&&!screenSheets?0u:1u;pass<3u;++pass) {
     if(pass==2u) {
@@ -1202,7 +1215,7 @@ Hit cameraHit(vec3 origin,vec3 direction) {
     if(pass==0u&&hit.t<1e30){viewModelPath=true;break;}
   }
   backdropQuery=false;
-  traceMask=cameraMask;cameraCut=0u;cameraRay=false;passOriginPaint=true;reliefRay=false;return hit;
+  traceMask=cameraMask;cameraCut=0u;cameraRay=false;passOriginPaint=true;reliefRay=false;rayKind=rayWorld;return hit;
 }
 // How far from a layer met at hit.t lies what is at its distance: a few
 // float steps of its position (a raster layer's distance, from its G-buffer
@@ -1984,9 +1997,9 @@ vec3 diffuseDirection(vec3 n) {
 // show the sun elsewhere; its own material blocks.
 bool sunThroughPortal(inout vec3 origin,vec3 direction) {
 #if defined(TEMPORAL) || defined(VOLUME_UPDATE_PASS)
-  uint saved=traceMask;traceMask=shadowMask();
+  uint saved=traceMask;traceMask=shadowMask();rayKind=rayShadow;
   Intersection x=nearest(origin,direction,1e30,0);
-  traceMask=saved;
+  traceMask=saved;rayKind=rayWorld;
   if(x.surface==~0u)return false;
   uint code=(surfaces[x.surface].state.w>>22)&15u;
   if(code==0u||dot(normalize(portalVector(code-1u,direction)),direction)<.9999)return false;
@@ -4421,7 +4434,10 @@ void psrShadeReflection(uint id) {
         float ndotl=max(0.,dot(gh.n,sunDir));
         vec3 lit=environmentRadiance(gh.n);
         if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
-          if(nearest(offsetRay(gh.p,gh.ng),sunDir,1e30,0).surface==~0u)
+          rayKind=rayShadow;
+          const bool sunlit=nearest(offsetRay(gh.p,gh.ng),sunDir,1e30,0).surface==~0u;
+          rayKind=rayWorld;
+          if(sunlit)
             lit+=cloudShadow(gh.p)*ndotl*frame.lightRadiance.rgb/3.14159265;
         }
         rad+=gWeight*materialFactor(gh)*lit;
@@ -4483,7 +4499,7 @@ bool teleport(uint surface,vec3 p,inout vec3 origin,inout vec3 direction,inout u
 uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
   // A view model's screen (a tool's display): view models first, as cameraHit.
   kind-=32;if(kind>=16)kind-=16;
-  traceMask=kind>=8?viewModelInstanceMask:cameraMask;
+  traceMask=kind>=8?viewModelInstanceMask:cameraMask;rayKind=raySight;
   Intersection x=nearest(origin,direction,1e30,0);
   // Glass or water over a portal's opening (a pool's surface) is passed: up to
   // four blended, transmissive or tinted surfaces that are neither a screen nor
@@ -4494,7 +4510,7 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
     if((w&0x3c07000u)!=0u||(w&(2u|8u|32u))==0u)break;
     x=nearest(origin,direction,1e30,x.t+max(1e-4,x.t*1e-5));
   }
-  traceMask=cameraMask;
+  traceMask=cameraMask;rayKind=rayWorld;
   if(x.surface==~0u)return uvec4(0);
   Surface s=surfaces[x.surface];
   s.indices=s.traceIndices;
@@ -4560,7 +4576,7 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
   traceMask=cameraMask|reflectionOnlyInstanceMask|reflectionOnlyBlendedInstanceMask;
   Hit hit;uint layers=0u;
   for(uint step=0u;step<17u;++step) {
-    passOriginPaint=false;hit=closest(eye,seen);passOriginPaint=true;
+    passOriginPaint=false;rayKind=raySight;hit=closest(eye,seen);rayKind=rayWorld;passOriginPaint=true;
     if(hit.t==1e30)break;
     if(hit.blended) {
       if(slot==0xffu||++layers>8u)break;
@@ -4643,7 +4659,10 @@ vec3 psrSecondaryOpaque(Hit hit,bool smoothSharc) {
   float ndotl=max(0.,dot(hit.n,sunDir));
   vec3 lit=environmentRadiance(hit.n);
   if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
-    if(nearest(offsetRay(hit.p,hit.ng),sunDir,1e30,0).surface==~0u)
+    rayKind=rayShadow;
+    const bool sunlit=nearest(offsetRay(hit.p,hit.ng),sunDir,1e30,0).surface==~0u;
+    rayKind=rayWorld;
+    if(sunlit)
       lit+=cloudShadow(hit.p)*ndotl*frame.lightRadiance.rgb/3.14159265;
   }
   return rad+materialFactor(hit)*lit;
@@ -4915,7 +4934,9 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       traceMask=viewModelOnly?viewModelInstanceMask:(phase==1u||reflectedFirst)?bounceMask():cameraMask;
       cameraRay=false;
     }
+    rayKind=phase==0u&&!reflectedFirst?raySight:rayWorld;
     Hit hit=closest(qOrigin,qDir);
+    rayKind=rayWorld;
     traceMask=cameraMask;
     cameraRay=false;
     // Past the view model's last surface: the same ray, in the scene.
@@ -5928,9 +5949,9 @@ float compositionDepth(ivec2 pixel) {
     // The centre sample has its own coverage.
     uint centerCut=frame.cutConfig.x!=0u?cutCoverage(centerNdc*.5+.5):0u;
     for (uint layer=0;layer<32;++layer) {
-      cameraCut=centerCut;cameraRay=frame.cameraCull.x!=0u;
+      cameraCut=centerCut;cameraRay=frame.cameraCull.x!=0u;rayKind=raySight;
       Hit hit=closestGeometry(depthOrigin,depthDirection,1e30,false);
-      cameraCut=0u;cameraRay=false;
+      cameraCut=0u;cameraRay=false;rayKind=rayWorld;
       if (hit.t==1e30) break;
       if (!hit.blendedDraw) {
         vec4 clip=frame.camera*vec4(hit.p,1);
@@ -6249,7 +6270,7 @@ void main() {
   vec3 eyeDirection=normalize(eyeOnRay.xyz/eyeOnRay.w-eyeOrigin);
   // As cameraHit, without camera culling (it hides what the center does not
   // see: here, what matters) or the backdrop pass.
-  Hit eyeSurface;eyeSurface.t=1e30;
+  Hit eyeSurface;eyeSurface.t=1e30;rayKind=raySight;
   if((frame.pathConfig.w&0x100u)!=0u) {
     traceMask=viewModelInstanceMask;eyeSurface=closest(eyeOrigin,eyeDirection);
     viewModelPath=eyeSurface.t<1e30;
@@ -6303,6 +6324,7 @@ void main() {
     if(!blocked)blocked=nearest(frame.eye.xyz,eyeDirection,1e30,0.).surface!=~0u;
     eyeSeen=!blocked;
   }
+  rayKind=rayWorld;
   eyeLight=clamp(eyeLight,vec3(0),vec3(60000));
   uint64_t eyeAddress=uint64_t(features.target.z)|(uint64_t(features.target.w)<<32);
   XrEyeTexels(eyeAddress).data[uint(pixel.y)*features.target.x+uint(pixel.x)]=
@@ -6388,7 +6410,9 @@ void main() {
   // The body, of the sheet's surface: a query no longer than back to it (the
   // raster G-buffer holds no material record).
   const vec3 above=offsetRay(primary.p,primary.ng);
+  rayKind=raySight;
   const Intersection sheet=nearest(above,direction,4*dot(above-primary.p,primary.ng)/max(abs(dot(direction,primary.ng)),1e-3),0);
+  rayKind=rayWorld;
   if(sheet.surface==~0u||(surfaces[sheet.surface].state.w&10)!=10||surfaces[sheet.surface].pbr.w==0)return;
   const vec2 body=unpackHalf2x16(floatBitsToUint(surfaces[sheet.surface].pbr.w));
   if(body.x<1)return;
@@ -7707,9 +7731,9 @@ void main() {
     vec3 behindOrigin=centerNear.xyz/centerNear.w;
     vec3 behindDirection=normalize(centerFar.xyz/centerFar.w-behindOrigin);
     for(uint layer=0;layer<32;++layer) {
-      cameraRay=frame.cameraCull.x!=0u;
+      cameraRay=frame.cameraCull.x!=0u;rayKind=raySight;
       Hit hit=closestGeometry(behindOrigin,behindDirection,1e30,false);
-      cameraRay=false;
+      cameraRay=false;rayKind=rayWorld;
       if(hit.t==1e30)break;
       if(!hit.blended) {
         opaqueZ=abs((temporal.view*vec4(hit.p,1)).z);

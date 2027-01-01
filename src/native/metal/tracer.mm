@@ -1058,7 +1058,8 @@ namespace remix::metal {
     frame.target[0] = width;
     frame.target[1] = height;
     const bool staticInstances = !tables.staticInputs().empty(), dynamicInstances = !tables.dynamicInputs().empty();
-    frame.target[2] = uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1 | uint32_t(faceCulling) << 2;
+    frame.target[2] = uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1 | uint32_t(faceCulling) << 2 |
+                      (options.solidBackFaces >= 1 ? 128u : 0u) | (options.solidBackFaces >= 2 ? 256u : 0u);
     frame.target[3] = options.rasterPrimary;
     // Reserved word, in scene-change detection (pathtrace/rendering.cpp).
     frame.jitter[2] = options.waterIndirectReuse && options.indirectClamp == 0 && denoiser && c.taa &&

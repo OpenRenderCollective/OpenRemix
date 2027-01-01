@@ -2040,6 +2040,13 @@ namespace remix {
                           "their front faces only, as the game's rasterizer does. Shadows, bounces and\n"
                           "reflections still meet both sides, so no light leaks.\n"
                           "rtx.native.pathtrace.cameraBackFaceCulling");
+      int backs = int(options.solidBackFaces);
+      if (ui::Combo("Backs of one-sided surfaces stop", &backs, "Nothing\0Light\0Light, bounces and reflections\0"))
+        options.solidBackFaces = uint32_t(backs);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Surfaces a game draws from one side only are never shown from behind. Light need not\n"
+                          "pass there: a hill or a house between a place and the sun then shades it.\n"
+                          "rtx.native.pathtrace.solidBackFaces");
       ui::Checkbox("Hide what the camera's cluster cannot see", &options.cameraVisibilityCulling);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Marked instances are not shown where they lie in a cluster of the host's visibility\n"

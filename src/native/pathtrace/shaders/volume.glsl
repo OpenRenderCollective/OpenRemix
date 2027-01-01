@@ -205,6 +205,7 @@ float rasterMapShadow(uint block,uint first,uint size,vec3 p) {
 // meet its back, the side a shadow ray from below would meet. Else a sealed
 // world's ceilings (one sided, nothing above them) let them through to the
 // floor beneath, and closed rooms and tunnels glowed with sunlight.
+// (With solidBackFaces both sides stop every ray.)
 float rasterShadowLayer(accelerationStructureEXT scene,vec3 origin,vec3 direction,float minimum,float maximum,
                         bool fromOutside) {
   rayQueryEXT query;
@@ -218,7 +219,7 @@ float rasterShadowLayer(accelerationStructureEXT scene,vec3 origin,vec3 directio
     Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+rayQueryGetIntersectionGeometryIndexEXT(query,false)];
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue;
-    if((s.state.w&4)==0&&rayQueryGetIntersectionFrontFaceEXT(query,false)==fromOutside)continue;
+    if((s.state.w&4)==0&&passesBacks(rayShadow)&&rayQueryGetIntersectionFrontFaceEXT(query,false)==fromOutside)continue;
     if((s.state.w&2)!=0)continue;
     if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false)))continue;
     rayQueryConfirmIntersectionEXT(query);
