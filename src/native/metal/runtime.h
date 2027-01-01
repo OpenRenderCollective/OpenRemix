@@ -15,8 +15,8 @@
 #include "runtime/profiles.h"
 #include "runtime/screenshot.h"
 #include "runtime/sky_control.h"
-#include "scene/free_camera.h"
 #include "scene/particles.h"
+#include "ui/free_camera_overlay.h"
 #include "ui/menu_shortcut.h"
 #include "ui/profiles.h"
 #include <remix/remix_c.h>
@@ -218,6 +218,11 @@ namespace remix {
       if (state == REMIXAPI_UI_STATE_NONE)
         m_window.setGuiCapture(false, false);
     }
+    bool menuOpen() const { return m_uiState != REMIXAPI_UI_STATE_NONE; }
+    void showMenu(bool open) {
+      if (open != menuOpen())
+        setUiState(open ? REMIXAPI_UI_STATE_ADVANCED : REMIXAPI_UI_STATE_NONE);
+    }
     // After each event pump (remixapi_PumpEvents): the panel's own shortcut.
     void menuShortcut() {
       if (ui::menuShortcut(m_window, m_profiles, m_profileUi, m_uiState != REMIXAPI_UI_STATE_NONE))
@@ -227,7 +232,6 @@ namespace remix {
           std::exchange(m_screenshotButton, false))
         requestScreenshotSet();
     }
-    scene::FreeCameraState &freeCamera() { return m_freeCamera; }
 
     struct Gpu; // metal/runtime_gpu.h
 
@@ -296,7 +300,6 @@ namespace remix {
     void prepareSettings(uint32_t width, uint32_t height);
     bool preparationPending() const;
     double preparationSeconds() const;
-    void updateFreeCamera();
     bool initializeUi();
     void shutdownUi();
     void buildUi();
@@ -344,6 +347,7 @@ namespace remix {
     // The diagnostics tab's path inspector (uiPathInspection).
     bool m_inspecting = false;
     int m_inspectX = -1, m_inspectY = -1;
+    void drawFreeCameraPanel();
     void drawPathInspector();
     static bool processEvent(const SDL_Event *event, void *userData);
     void destroyMetal();
@@ -358,8 +362,8 @@ namespace remix {
     std::optional<metal::PathTracer::Configuration> m_failedConfiguration;
     bool m_localSourcesSeen = false, m_loading = false;
     uint64_t m_preparationGeneration = 0; // configurations prepared
-    scene::FreeCameraState m_freeCamera;
     config::Profiles m_profiles;
+    ui::FreeCamera m_freeCamera{m_profiles.current()};
     config::Settings m_appliedSettings;
     ui::ProfileUi m_profileUi;
     TraceOptions m_traceOptions;

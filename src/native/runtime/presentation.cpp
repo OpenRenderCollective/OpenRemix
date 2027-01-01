@@ -617,8 +617,7 @@ namespace remix {
         return REMIXAPI_ERROR_CODE_SUCCESS;
       }
       queueLock.lock();
-      updateFreeCamera();
-      m_raster.applyFreeCamera(m_freeCamera);
+      ui::stepFreeCamera(m_freeCamera, m_raster);
       // The frame snapshot: from here on API calls change the next frame.
       setupTime.stop();
       measured(m_asyncCaller.captureMilliseconds, [&] { m_raster.publishFrame(frame); });
@@ -637,7 +636,7 @@ namespace remix {
         m_raster.setPersistentStatic(settings.persistentStatic && traceStatic);
         m_raster.setRetainedVisibilityCull(settings.rasterVisibilityCulling && m_backend == config::Backend::Raster &&
                                            m_targetBackend == config::Backend::Raster && !m_loading &&
-                                           !m_freeCamera.enabled);
+                                           !m_freeCamera.isActive());
         m_raster.publishStaticSetting(frame);
         if (m_pathTracer)
           m_pathTracer->setStaticValidation(settings.persistentStatic && settings.persistentStaticValidation);
@@ -932,8 +931,7 @@ namespace remix {
       // OpenXR: xrWaitFrame paces this frame to the headset, outside the lock.
       xrWaitFrame();
       queueLock.lock();
-      updateFreeCamera();
-      m_raster.applyFreeCamera(m_freeCamera);
+      ui::stepFreeCamera(m_freeCamera, m_raster);
       xrPrepareFrame();
       publishParticles();
       prepareSettings();
@@ -950,7 +948,7 @@ namespace remix {
         m_raster.setPersistentStatic(settings.persistentStatic && traceStatic);
         m_raster.setRetainedVisibilityCull(settings.rasterVisibilityCulling && m_backend == config::Backend::Raster &&
                                            m_targetBackend == config::Backend::Raster && !m_loading &&
-                                           !m_freeCamera.enabled);
+                                           !m_freeCamera.isActive());
         if (m_pathTracer)
           m_pathTracer->setStaticValidation(settings.persistentStatic && settings.persistentStaticValidation);
       }

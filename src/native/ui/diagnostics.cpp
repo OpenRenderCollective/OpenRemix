@@ -383,6 +383,21 @@ namespace remix {
   // a click on the scene, listed, and drawn over it (vertices white, light
   // samples green where visible and red where blocked, emission collected
   // by a path yellow).
+  void RemixNativeRuntime::drawFreeCameraPanel() {
+    ui::Panel panel{"Free Camera", ImGuiTreeNodeFlags_DefaultOpen};
+    if (!panel)
+      return;
+    ImGui::TextWrapped("%s", m_freeCamera.describeState().c_str());
+    if (ImGui::Button("Open Camera Window")) {
+      m_freeCamera.openWindow();
+      setUiState(REMIXAPI_UI_STATE_NONE);
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Opens a small window with all controls of the free camera and hides this menu.\n"
+                        "%s does the same.",
+                        config::describeKeys(m_profiles.current().freeCamera.keyToggleWindow).c_str());
+  }
+
   void RemixNativeRuntime::drawPathInspector() {
     const auto status = uiPathInspection();
     if (!status.available)
@@ -616,32 +631,7 @@ namespace remix {
     ui::Checkbox("Force dynamic TLAS rebuild", &options.forceRebuild);
     ui::Checkbox("Freeze emissive radiance", &options.freezeEmissiveRadiance);
     drawPathInspector();
-    if (ui::Panel panel{"Free Camera", ImGuiTreeNodeFlags_DefaultOpen}) {
-      ui::Checkbox("Enable Free Camera", &m_freeCamera.enabled);
-      if (m_freeCamera.enabled) {
-        ImGui::Indent();
-        ui::Checkbox("Lock Free Camera", &m_freeCamera.locked);
-        ui::Checkbox("Invert Y (Pitch)", &m_freeCamera.invertY);
-        ui::DragFloat3("Position offset", m_freeCamera.positionOffset.data(), 0.1f);
-        ui::DragFloat("Yaw", &m_freeCamera.yaw, 0.01f, -3.14159f, 3.14159f, "%.3f rad");
-        ui::DragFloat("Pitch", &m_freeCamera.pitch, 0.01f, -1.55f, 1.55f, "%.3f rad");
-        ui::DragFloat("Movement Speed", &m_freeCamera.speed, 0.5f, 0.1f, 500.0f, "%.1f");
-        ui::DragFloat("Turning Speed", &m_freeCamera.turningSpeed, 0.05f, 0.1f, 10.0f, "%.2f");
-        if (ImGui::Button("Reset Camera")) {
-          m_freeCamera.reset();
-        }
-        if (ui::Panel guide{"Controls guide"}) {
-          ImGui::BulletText("W / S: Move Forward / Backward");
-          ImGui::BulletText("A / D: Move Left / Right");
-          ImGui::BulletText("E / Q: Move Up / Down");
-          ImGui::BulletText("Shift: Speed boost (3x) | Ctrl: Slow precision (0.25x)");
-          ImGui::BulletText("Mouse Left-Drag: Look around (yaw & pitch)");
-          ImGui::BulletText("J / L: Turn Yaw | I / K: Tilt Pitch");
-          ImGui::BulletText("Mouse Right-Click: Reset position & angles");
-        }
-        ImGui::Unindent();
-      }
-    }
+    drawFreeCameraPanel();
     if (ui::Panel panel{"Performance statistics", ImGuiTreeNodeFlags_DefaultOpen}) {
       const auto device = uiDevice();
       ImGui::TextWrapped("%s", device.name.c_str());

@@ -42,6 +42,9 @@ namespace remix {
     frame.m_reverseDepth = m_reverseDepth;
     frame.m_cameraValid = m_cameraValid;
     frame.m_temporalEpoch = m_temporalEpoch;
+    frame.m_freeCameraCuts = m_freeCameraCuts;
+    frame.m_freeCamActive = m_freeCamActive;
+    frame.m_viewModelHidden = m_viewModelHidden;
     frame.m_skyRadiance = m_skyRadiance;
     frame.m_cameraMedium = m_cameraMedium;
     frame.m_cameraMediumFog = m_cameraMediumFog;

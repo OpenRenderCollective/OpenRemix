@@ -189,8 +189,9 @@ fragment half4 uiFragment(VertexOut in [[stage_in]], texture2d<half, access::sam
     ui::UiScope scope(m_gui);
     ui::theme::setColors(m_profiles.panel().background, m_profiles.panel().accent);
     ImGui_ImplSDL3_NewFrame();
-    ImGui::GetIO().MouseDrawCursor = m_window.embedded() && m_uiState != REMIXAPI_UI_STATE_NONE;
+    ImGui::GetIO().MouseDrawCursor = m_window.embedded() && (menuOpen() || m_freeCamera.isWindowOpen());
     ImGui::NewFrame();
+    showMenu(ui::readFreeCamera(m_freeCamera, m_window, m_profiles.current(), menuOpen(), m_loading));
     // ui/debug_ui.cpp's preparation notice.
     if (m_preparation) {
       const auto &io = ImGui::GetIO();
@@ -223,13 +224,11 @@ fragment half4 uiFragment(VertexOut in [[stage_in]], texture2d<half, access::sam
         setUiState(REMIXAPI_UI_STATE_NONE);
     }
     syncMaterialEditorOverrides();
+    showMenu(ui::drawFreeCamera(m_freeCamera, m_profiles, menuOpen(), m_screenshot.pending()));
     drawTexturePickerOverlay();
     remixapi_imgui_InvokeOverlayCallback();
     ImGui::Render();
-    const auto &io = ImGui::GetIO();
-    m_window.setGuiCapture(m_uiState != REMIXAPI_UI_STATE_NONE && io.WantCaptureKeyboard,
-                           m_uiState != REMIXAPI_UI_STATE_NONE && io.WantCaptureMouse);
-    m_window.syncTextInput(m_uiState != REMIXAPI_UI_STATE_NONE && io.WantTextInput);
+    ui::holdFreeCameraInput(m_freeCamera, m_window, m_profiles.current(), menuOpen());
     for (auto *texture : ImGui::GetPlatformIO().Textures)
       if (texture->Status != ImTextureStatus_OK)
         updateTexture(*m_gpu, texture);

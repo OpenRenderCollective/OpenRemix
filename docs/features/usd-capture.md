@@ -33,7 +33,7 @@ own hashes:
   transform becomes its own instance. Halo sources, mask sources and masked
   overlays are skipped; CUT instances are kept.
 - `DrawLightInstance` calls.
-- The host's world camera (not the free camera).
+- The host's world camera (not the [free camera](free-camera.md)).
 
 At the frame's end, `usd/capture.cpp` resolves the handles against the resource
 tables and copies what the writer needs. It never reads a shared material's

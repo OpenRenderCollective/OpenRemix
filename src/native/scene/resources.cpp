@@ -94,7 +94,8 @@ namespace remix {
     m_stereo = {};
     m_authoredCameras = m_cameras;
     m_authoredReverseDepth = m_reverseDepth;
-    m_freeCamActive = false;
+    m_freeCamActive = m_viewModelHidden = false;
+    m_sceneOrigin = {};
     std::fill(std::begin(m_tint), std::end(m_tint), 0.0f);
   }
 

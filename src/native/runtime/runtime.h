@@ -41,10 +41,10 @@
 #include "runtime/screenshot.h"
 #include "runtime/xr_resolve.h"
 #include "runtime/xr_session.h"
+#include "ui/free_camera_overlay.h"
 #include "ui/menu_shortcut.h"
 #include "ui/profiles.h"
 #include "ui/status.h"
-#include "scene/free_camera.h"
 #include "scene/up_axis.h"
 #include <remix/remix_c.h>
 #include <remix/remix_editor_ext.h>
@@ -236,6 +236,11 @@ namespace remix {
         m_window.setGuiCapture(false, false);
       }
     }
+    bool menuOpen() const { return m_uiState != REMIXAPI_UI_STATE_NONE; }
+    void showMenu(bool open) {
+      if (open != menuOpen())
+        setUiState(open ? REMIXAPI_UI_STATE_ADVANCED : REMIXAPI_UI_STATE_NONE);
+    }
     // After each event pump (remixapi_PumpEvents): the panel's own shortcut.
     void menuShortcut() {
       if (ui::menuShortcut(m_window, m_profiles, m_profileUi, m_uiState != REMIXAPI_UI_STATE_NONE))
@@ -246,8 +251,6 @@ namespace remix {
           std::exchange(m_screenshotButton, false))
         requestScreenshotSet();
     }
-    scene::FreeCameraState &freeCamera() { return m_freeCamera; }
-    const scene::FreeCameraState &freeCamera() const { return m_freeCamera; }
 
     // OpenXR (runtime/xr_session.h, remix_xr_ext.h).
     bool xrActive() const { return m_xr && m_xr->status().session; }
@@ -454,7 +457,6 @@ namespace remix {
     static bool processEvent(const SDL_Event *event, void *userData);
     // The UI's input, fed to ImGui where its frame is built (drawUi).
     void applyUiEvents();
-    void updateFreeCamera();
     // OpenXR per frame (runtime/xr_frame.cpp): begin the frame where no host
     // module did and apply its cameras; the eyes' resolve before the HUD; the
     // frame's end after it is submitted (or abandoned).
@@ -538,7 +540,6 @@ namespace remix {
       bool memoryStatistics = false;                   // take m_renderedMemory ("Report VRAM statistics")
     } m_handoff;                                       // caller writes before the handoff; render thread reads
     RasterRenderer::MemoryStatistics m_renderedMemory; // render-owned: after its last frame
-    scene::FreeCameraState m_freeCamera;
     std::shared_ptr<upscale::Ngx> m_ngx;
     std::unique_ptr<PathTracer> m_pathTracer;
     std::unique_ptr<forward::Renderer> m_forward;
@@ -612,6 +613,7 @@ namespace remix {
     std::shared_ptr<std::atomic<unsigned>> m_ngxPreparing = std::make_shared<std::atomic<unsigned>>(0);
     TraceOptions m_traceOptions;
     config::Profiles m_profiles;
+    ui::FreeCamera m_freeCamera{m_profiles.current()};
     config::Settings m_appliedSettings;
     ui::ProfileUi m_profileUi;
     uint64_t m_sharcReset = 0;
@@ -641,6 +643,7 @@ namespace remix {
     // The diagnostics tab's path inspector (PathTracer::inspectPixel).
     bool m_inspecting = false;
     int m_inspectX = -1, m_inspectY = -1;
+    void drawFreeCameraPanel();
     void drawPathInspector();
     bool m_screenshotSupported = false;
     std::shared_ptr<FrameSnapshot> m_lastFrame;

@@ -66,6 +66,7 @@ namespace remix {
       } else if (event.type == SDL_EVENT_MOUSE_MOTION && event.motion.windowID == SDL_GetWindowID(m_window)) {
         m_relativeX += event.motion.xrel;
         m_relativeY += event.motion.yrel;
+        addMovement(event.motion);
       } else if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.windowID == SDL_GetWindowID(m_window)) {
         m_wheelX += event.wheel.x;
         m_wheelY += event.wheel.y;
@@ -96,6 +97,7 @@ namespace remix {
     } else if (event->type == SDL_EVENT_MOUSE_MOTION && event->motion.windowID == SDL_GetWindowID(self->m_window)) {
       self->m_relativeX += event->motion.xrel;
       self->m_relativeY += event->motion.yrel;
+      self->addMovement(event->motion);
     } else if (event->type == SDL_EVENT_MOUSE_WHEEL && event->wheel.windowID == SDL_GetWindowID(self->m_window)) {
       self->m_wheelX += event->wheel.x;
       self->m_wheelY += event->wheel.y;
@@ -281,6 +283,11 @@ namespace remix {
     if (SDL_GetWindowFromEvent(&event) != m_window) {
       return;
     }
+    // Held back (holdInput): releases still arrive, so nothing stays pressed.
+    if (m_holdsHost && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_TEXT_INPUT ||
+                        event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_MOTION ||
+                        event.type == SDL_EVENT_MOUSE_WHEEL))
+      return;
     remixapi_InputEvent input = {};
     switch (event.type) {
     case SDL_EVENT_WINDOW_FOCUS_LOST:

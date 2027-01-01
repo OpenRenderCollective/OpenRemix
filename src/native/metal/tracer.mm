@@ -1152,7 +1152,7 @@ namespace remix::metal {
     append(&integrator, sizeof(integrator));
     const auto temporalEpoch = resources.temporalEpoch();
     append(&temporalEpoch, sizeof(temporalEpoch));
-    configureSharc(frame, options, temporalEpoch, tables.staticBytes(), tables.staticGeneration(),
+    configureSharc(frame, options, resources.hostEpoch(), tables.staticBytes(), tables.staticGeneration(),
                    tables.dynamicBytes(),
                    flags.receivers || (options.sharcGlossySurfaces && flags.sharpReceivers) ||
                        (options.sharcDynamicSurfaces &&

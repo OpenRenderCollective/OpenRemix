@@ -294,11 +294,11 @@ int main(int argc, char **argv) {
   }
   if (!status)
 #if defined(__APPLE__)
-    std::fprintf(stderr,
-                 "Cmd+X: settings panel (free camera: Rendering tab; the shortcut is set in the panel's header)\n");
+    std::fprintf(stderr, "Cmd+X: settings panel (its shortcut is set in the panel's header)\n"
+                         "Ctrl+Alt+C: free camera\n");
 #else
-    std::fprintf(stderr,
-                 "Alt+X: settings panel (free camera: Rendering tab; the shortcut is set in the panel's header)\n");
+    std::fprintf(stderr, "Alt+X: settings panel (its shortcut is set in the panel's header)\n"
+                         "Ctrl+Alt+C: free camera\n");
 #endif
 
   using Tracing = remixapi_ErrorCode(REMIXAPI_CALL *)(remixapi_TracingStatisticsEXT *);

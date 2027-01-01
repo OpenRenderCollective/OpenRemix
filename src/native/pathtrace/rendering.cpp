@@ -1073,7 +1073,7 @@ namespace remix {
     const auto temporalEpoch = resources.temporalEpoch();
     append(&temporalEpoch, sizeof(temporalEpoch));
     lap(breakdown.lightingMilliseconds);
-    configureSharc(frame, options, temporalEpoch, tables.staticBytes(), tables.staticGeneration(),
+    configureSharc(frame, options, resources.hostEpoch(), tables.staticBytes(), tables.staticGeneration(),
                    tables.dynamicBytes(), hasCacheReceivers);
     lap(breakdown.sharcMilliseconds);
     // Equal signatures stay interchangeable: keep the newest, whose prefix is

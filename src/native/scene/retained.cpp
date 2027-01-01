@@ -388,6 +388,7 @@ namespace remix {
       finite(sceneOrigin, 3);
       std::copy_n(sceneOrigin, 3, origin);
     }
+    m_sceneOrigin = {origin[0], origin[1], origin[2]};
     const bool rebase = origin[0] != 0 || origin[1] != 0 || origin[2] != 0;
     // A second replay in one frame: the first one's static set joins the draw
     // list, and this one proceeds as usual.
@@ -580,10 +581,13 @@ namespace remix {
 
   bool NativeResources::applyViewModel(float scale) {
     constexpr uint32_t world = REMIXAPI_CAMERA_TYPE_WORLD, viewModel = REMIXAPI_CAMERA_TYPE_VIEW_MODEL;
-    if (!m_cameraValid[world] || !m_cameraValid[viewModel] ||
+    if (!m_cameraValid[world] || !m_cameraValid[viewModel] || (m_freeCamActive && m_viewModelHidden) ||
         std::none_of(m_draws.begin(), m_draws.end(), [](const scene::Draw &d) { return d.camera == viewModel; }))
       return false;
-    const auto &worldProjection = m_projections[world];
+    // The view model belongs to the host's camera: the free camera's lens does
+    // not move it.
+    const auto &worldProjection =
+        m_freeCamActive && !m_stereo.valid ? m_authoredProjections[world] : m_projections[world];
     auto projection = m_projections[viewModel];
     // Perspective cameras only (w = view-space depth).
     if (std::abs(worldProjection[15]) > 1e-6f || std::abs(projection[15]) > 1e-6f)

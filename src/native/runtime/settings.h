@@ -2,6 +2,7 @@
 #include "pathtrace/options.h"
 #include "forward/presets.h"
 #include "runtime/backend.h"
+#include "runtime/free_camera_settings.h"
 #include <array>
 #include <map>
 #include <string>
@@ -91,6 +92,7 @@ namespace remix::config {
     // Screenshots (the screenshot shortcut, the post-processing tab): an SDR
     // PNG always; while HDR10 output is active also these HDR files.
     bool screenshotHdrPng = true, screenshotJxr = true, screenshotExr = true;
+    FreeCameraSettings freeCamera;
     std::array<float, 4> clearColor = {0.025f, 0.035f, 0.055f, 1.f};
     // Upload BC textures as GPU BC images instead of decoding them on the CPU.
     // Applies to textures created after the change; no restart needed.
@@ -174,6 +176,8 @@ namespace remix::config {
   SetResult set(Settings &settings, std::string_view key, std::string_view value);
   // A NUMOS setting key (rtx.atmosphere.*).
   bool isAtmosphereKey(std::string_view key);
+  // Whether a setting of this name exists (NUMOS's included).
+  bool known(std::string_view key);
   bool validate(const Settings &settings, std::string &error);
   std::string serialize(const Settings &settings, const UnknownSettings &unknown = {});
   // Transactional: all output arguments stay untouched on failure.

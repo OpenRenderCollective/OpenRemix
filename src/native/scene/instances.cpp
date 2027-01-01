@@ -178,6 +178,7 @@ namespace remix {
     m_authoredProjections[info.type] = projection;
     m_authoredReverseDepth[info.type] = reverseDepth;
     m_cameraValid[info.type] = true;
+    m_worldCameraSetups += info.type == REMIXAPI_CAMERA_TYPE_WORLD;
 
     if (!m_freeCamActive || info.type != REMIXAPI_CAMERA_TYPE_WORLD) {
       m_cameras[info.type] = camera;
@@ -186,86 +187,75 @@ namespace remix {
     }
   }
 
-  void NativeResources::applyFreeCamera(const scene::FreeCameraState &freeCam) {
-    if (!freeCam.enabled) {
+  namespace {
+    using free_camera::affineInverse;
+    using free_camera::Matrix4d;
+
+    Matrix4d product(const Matrix4d &a, const Matrix4d &b) {
+      Matrix4d result;
+      for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r)
+          for (int k = 0; k < 4; ++k)
+            result[c][r] += a[k][r] * b[c][k];
+      return result;
+    }
+    Matrix narrow(const Matrix4d &m) {
+      Matrix result;
+      for (int i = 0; i < 16; ++i)
+        result[i] = float(m[i / 4][i % 4]);
+      return result;
+    }
+  } // namespace
+
+  void NativeResources::applyFreeCamera(const scene::FreeCameraView &freeCamera) {
+    constexpr uint32_t world = REMIXAPI_CAMERA_TYPE_WORLD, sky = REMIXAPI_CAMERA_TYPE_SKY;
+    m_freeCameraCuts += freeCamera.cut;
+    if (!freeCamera.active || !m_cameraValid[world]) {
       if (m_freeCamActive) {
         m_freeCamActive = false;
         m_cameras = m_authoredCameras;
         m_views = m_authoredViews;
+        m_projections = m_authoredProjections;
         m_reverseDepth = m_authoredReverseDepth;
       }
       return;
     }
-    if (!m_cameraValid[REMIXAPI_CAMERA_TYPE_WORLD]) {
-      return;
-    }
     m_freeCamActive = true;
-
-    try {
-      const auto &baseView = m_authoredViews[REMIXAPI_CAMERA_TYPE_WORLD];
-      const auto &baseProjection = m_projections[REMIXAPI_CAMERA_TYPE_WORLD];
-
-      Matrix viewToWorld = scene::inverse(baseView);
-      const float upSign = viewToWorld[5] < 0.0f ? -1.0f : 1.0f;
-      Matrix rot = getEulerRotationMatrix(upSign * freeCam.pitch, freeCam.yaw);
-
-      Matrix viewToWorldRot = viewToWorld;
-      viewToWorldRot[12] = 0.0f;
-      viewToWorldRot[13] = 0.0f;
-      viewToWorldRot[14] = 0.0f;
-      viewToWorldRot[15] = 1.0f;
-
-      Matrix freeCamRot = multiply(viewToWorldRot, rot);
-
-      Matrix freeCamViewToWorld = freeCamRot;
-      freeCamViewToWorld[12] = viewToWorld[12] + freeCam.positionOffset[0];
-      freeCamViewToWorld[13] = viewToWorld[13] + freeCam.positionOffset[1];
-      freeCamViewToWorld[14] = viewToWorld[14] + freeCam.positionOffset[2];
-      freeCamViewToWorld[15] = 1.0f;
-
-      Matrix freeCamView = scene::inverse(freeCamViewToWorld);
-
-      Matrix unadjustedProj = baseProjection;
-      for (int c = 0; c < 4; ++c) {
-        unadjustedProj[c * 4 + 1] = -unadjustedProj[c * 4 + 1];
-      }
-
-      Matrix freeCamCamera = multiply(unadjustedProj, freeCamView);
-      for (int c = 0; c < 4; ++c) {
-        freeCamCamera[c * 4 + 1] = -freeCamCamera[c * 4 + 1];
-      }
-
-      std::array<float, 4> freeCamReverseDepth{};
+    // The lens changes the host's own projection every frame, which keeps its
+    // depth range and offsets. (Its y row is flipped as the framebuffer's.)
+    // The products are made in double precision: the view's translation and the
+    // rotated position nearly cancel for what is close to a camera far out.
+    const auto place = [&](uint32_t type, const Matrix4d &view) {
+      const auto projection =
+          free_camera::scaleProjection(widen(m_authoredProjections[type]), freeCamera.projectionScale);
+      m_projections[type] = narrow(projection);
+      m_views[type] = narrow(view);
+      m_cameras[type] = narrow(product(projection, view));
       for (int c = 0; c < 4; ++c) {
         double value = 0;
         for (int k = 0; k < 4; ++k)
-          value += (double(unadjustedProj[k * 4 + 3]) - unadjustedProj[k * 4 + 2]) * freeCamView[c * 4 + k];
-        freeCamReverseDepth[c] = float(value);
+          value += (projection[k][3] - projection[k][2]) * view[c][k];
+        m_reverseDepth[type][c] = float(value);
       }
-
-      m_views[REMIXAPI_CAMERA_TYPE_WORLD] = freeCamView;
-      m_cameras[REMIXAPI_CAMERA_TYPE_WORLD] = freeCamCamera;
-      m_reverseDepth[REMIXAPI_CAMERA_TYPE_WORLD] = freeCamReverseDepth;
-
-      if (m_cameraValid[REMIXAPI_CAMERA_TYPE_SKY]) {
-        Matrix skyViewToWorld = freeCamRot;
-        Matrix skyView = scene::inverse(skyViewToWorld);
-        Matrix skyProj = m_projections[REMIXAPI_CAMERA_TYPE_SKY];
-        for (int c = 0; c < 4; ++c) {
-          skyProj[c * 4 + 1] = -skyProj[c * 4 + 1];
-        }
-        Matrix skyCamera = multiply(skyProj, skyView);
-        for (int c = 0; c < 4; ++c) {
-          skyCamera[c * 4 + 1] = -skyCamera[c * 4 + 1];
-        }
-        m_views[REMIXAPI_CAMERA_TYPE_SKY] = skyView;
-        m_cameras[REMIXAPI_CAMERA_TYPE_SKY] = skyCamera;
-      }
-    } catch (...) {
-      m_cameras[REMIXAPI_CAMERA_TYPE_WORLD] = m_authoredCameras[REMIXAPI_CAMERA_TYPE_WORLD];
-      m_views[REMIXAPI_CAMERA_TYPE_WORLD] = m_authoredViews[REMIXAPI_CAMERA_TYPE_WORLD];
-      m_reverseDepth[REMIXAPI_CAMERA_TYPE_WORLD] = m_authoredReverseDepth[REMIXAPI_CAMERA_TYPE_WORLD];
+    };
+    const auto view = affineInverse(freeCamera.viewToWorld);
+    if (m_cameraValid[sky]) {
+      // The 3D sky turns as the world does, from where its own camera is: its
+      // scaled-down world does not move with the free camera.
+      auto game = widen(m_authoredViews[world]), turned = view, own = affineInverse(widen(m_authoredViews[sky]));
+      game[3] = turned[3] = {0, 0, 0, 1};
+      const auto position = own[3];
+      own[3] = {0, 0, 0, 1};
+      auto viewToWorld = product(product(affineInverse(turned), game), own);
+      viewToWorld[3] = position;
+      place(sky, affineInverse(viewToWorld));
     }
+    place(world, view);
+    if (freeCamera.hideViewModel)
+      for (auto &draw : m_draws)
+        if (draw.camera == REMIXAPI_CAMERA_TYPE_VIEW_MODEL)
+          draw.rasterVisible = false;
+    m_viewModelHidden = freeCamera.hideViewModel;
   }
 
   namespace {
