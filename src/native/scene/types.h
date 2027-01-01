@@ -488,8 +488,8 @@ namespace remix {
       // Set once the handle stops resolving to this object (replaced or
       // destroyed), so retained instances know to resolve the handle again.
       bool retired = false;
-      // Referenced by at least one retained instance: retiring it invalidates
-      // retained freshRetire checks. Transient objects skip that walk.
+      // Referenced by at least one retained instance: retiring it makes
+      // those resolve again (NativeResources::retire).
       bool retained = false;
     };
     // Whether the path tracer displaces surfaces of the material (SCCR): a

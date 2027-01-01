@@ -258,6 +258,28 @@ namespace remix {
     check(vkFlushMappedMemoryRanges(device, 1, &flush));
   }
 
+  void PathTracer::Gpu::writeRanges(Buffer &buffer, const void *data, const std::vector<trace::Range> &ranges,
+                                    size_t stride) {
+    if (ranges.empty())
+      return;
+    ScopedMilliseconds time{performance.uploadMilliseconds};
+    if (!buffer.mapped)
+      check(vkMapMemory(device, buffer.memory, 0, VK_WHOLE_SIZE, 0, &buffer.mapped));
+    size_t size = 0;
+    for (const auto range : ranges) {
+      std::memcpy(static_cast<char *>(buffer.mapped) + range.first * stride,
+                  static_cast<const char *>(data) + range.first * stride, range.count * stride);
+      size += range.count * stride;
+    }
+    performance.uploadBytes += size;
+    const size_t end = (size_t(ranges.back().first) + ranges.back().count) * stride;
+    VkMappedMemoryRange flush = {.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                                 .memory = buffer.memory,
+                                 .offset = buffer.memoryOffset,
+                                 .size = buffer.block ? align(end, buffer.atomSize) : VK_WHOLE_SIZE};
+    check(vkFlushMappedMemoryRanges(device, 1, &flush));
+  }
+
   void PathTracer::Gpu::hostBuffer(std::unique_ptr<Buffer> &out, const void *data, size_t size,
                                    VkBufferUsageFlags usage) {
     // Grown with room to spare, as part of a block of host memory: a buffer

@@ -31,48 +31,177 @@ namespace remix::scene {
       return slot;
     }
     m_units.emplace_back();
+    m_slots.emplace_back();
     return uint32_t(m_units.size() - 1);
+  }
+
+  void StaticScene::count(uint32_t slot, bool in) {
+    const auto &mark = m_slots[slot];
+    const size_t by = in ? 1 : ~size_t(0);
+    if (!mark.singular) {
+      m_tracedUnits += by;
+      m_tracedSurfaces += by * mark.surfaces;
+    }
+    m_liveSurfaces += by * mark.surfaces;
+    m_livePbr += by * mark.pbr;
+  }
+
+  void StaticScene::toggle(uint32_t slot) {
+    if (!m_slots[slot].toggled) {
+      m_slots[slot].toggled = 1;
+      m_toggled.push_back(slot);
+    }
+  }
+
+  void StaticScene::show(Held &held, bool visible) {
+    if (held.hidden == !visible)
+      return;
+    held.hidden = !visible;
+    for (uint32_t slot = held.first; slot != none; slot = m_slots[slot].next) {
+      auto &mark = m_slots[slot];
+      mark.hidden = !visible;
+      count(slot, visible);
+      m_hiddenUnits += visible ? ~size_t(0) : 1;
+      m_emittingDirty |= mark.glows != 0;
+      toggle(slot);
+      ++m_statistics.toggledUnits;
+    }
   }
 
   void StaticScene::removeUnit(uint32_t slot) {
     auto &unit = m_units[slot];
     if (!unit.live)
       return;
+    auto &mark = m_slots[slot];
     if (auto found = m_keys.find({unit.id, unit.index}); found != m_keys.end()) {
-      m_duplicates -= found->second > 1;
-      if (!--found->second)
+      auto &holder = found->second;
+      m_duplicates -= holder.count > 1;
+      if (!--holder.count)
         m_keys.erase(found);
+      else if (holder.slot == slot)
+        // (Two shown instances of one identity: rare.)
+        for (uint32_t other = 0; other < m_units.size(); ++other)
+          if (other != slot && m_units[other].live && m_units[other].id == unit.id &&
+              m_units[other].index == unit.index)
+            holder.slot = other;
     }
+    if (mark.hidden) {
+      --m_hiddenUnits;
+      endPast(slot);
+    } else
+      count(slot, false);
     if (auto found = m_ids.find(unit.id); found != m_ids.end() && !--found->second)
       m_ids.erase(found);
-    if (!unit.singular) {
-      --m_tracedUnits;
-      m_tracedSurfaces -= unit.surfaces.size();
-    }
-    m_liveSurfaces -= unit.surfaces.size();
-    m_livePbr -= unit.pbrSurfaces;
     m_removed.push_back({slot, unit.id, unit.index});
     m_emittingDirty |= !unit.emitters.empty();
     ++m_statistics.removedUnits;
+    m_dropped.push_back(m_removed.back());
+    mark = {.toggled = mark.toggled};
+    m_left.push_back(std::move(unit)); // sync() frees it, a part a frame
     unit = {};
     m_freeing.push_back(slot);
     m_orderDirty = true;
   }
 
-  void StaticScene::remove(uint64_t handle) {
-    const auto found = m_handles.find(handle);
-    if (found == m_handles.end())
+  // What was hidden and is given up or made again: its past ends where it was
+  // hidden. Whoever has its key now has no motion from there.
+  void StaticScene::endPast(uint32_t slot) {
+    const auto &mark = m_slots[slot];
+    const uint64_t since = mark.hiddenAt;
+    // (Shown again, but in no frame that counts yet: still not there.)
+    if (!since || (!mark.hidden && mark.shownAt && mark.shownAt <= m_committed))
       return;
-    for (const uint32_t slot : found->second)
+    const auto timeline = m_timelines.find({m_units[slot].id, m_units[slot].index});
+    if (timeline == m_timelines.end())
+      return;
+    auto &states = timeline->second;
+    while (!states.empty() && states.back().first >= since)
+      states.pop_back(); // (Made while it was hidden: never traced.)
+    states.emplace_back(since, nullptr);
+    m_prunable.push_back(timeline->first);
+  }
+
+  void StaticScene::remove(uint64_t handle) {
+    auto *found = m_handles.find(handle);
+    if (!found)
+      return;
+    for (uint32_t slot = found->second.first; slot != none;) {
+      const uint32_t next = m_slots[slot].next;
       removeUnit(slot);
+      slot = next;
+    }
     m_handles.erase(found);
+  }
+
+  void StaticScene::giveUpClaimed() {
+    for (const uint64_t handle : std::exchange(m_claimed, {}))
+      if (const auto *held = m_handles.find(handle); held && held->second.hidden)
+        remove(handle);
+    if (m_orderDirty)
+      sort();
+  }
+
+  void StaticScene::giveUpHidden() {
+    if (!m_hiddenUnits)
+      return;
+    for (uint32_t slot = 0; slot < m_units.size(); ++slot)
+      if (m_units[slot].live && hidden(slot))
+        remove(m_units[slot].handle);
+    if (m_orderDirty)
+      sort();
+  }
+
+  // Brings one handle's units to what its entry is now.
+  void StaticScene::apply(const RetainedInstance &entry, SurfaceEmissionCache &emission,
+                          const NativeResources &resources) {
+    auto *held = m_handles.find(entry.handle);
+    if (held && held->second.revision == entry.memberRevision && (entry.member || !m_duplicates)) {
+      show(held->second, entry.member);
+      return;
+    }
+    if (entry.member) {
+      build(entry, emission, &resources);
+      return;
+    }
+    // Hidden, and changed since: made again as a hidden one. Not where its
+    // identity is another's by now, nor if it was given up here. (With two
+    // units of one key about, none of them is kept.)
+    bool keep = held && !m_duplicates;
+    for (uint32_t i = 0; keep && i < entry.instanceCount(); ++i) {
+      const auto &draw = entry.records[size_t(i) * entry.surfaceCount];
+      const auto found = m_keys.find({draw.instanceId, draw.instanceIndex});
+      keep = found == m_keys.end() || m_units[found->second.slot].handle == entry.handle;
+    }
+    if (!keep) {
+      remove(entry.handle);
+      return;
+    }
+    build(entry, emission, &resources);
+    if (auto *made = m_handles.find(entry.handle))
+      show(made->second, false);
   }
 
   void StaticScene::build(const RetainedInstance &entry, SurfaceEmissionCache &emission,
                           const NativeResources *resources) {
-    auto &slots = m_handles[entry.handle];
     const uint32_t count = entry.instanceCount();
     const uint32_t surfaces = entry.surfaceCount;
+    // Hidden units of another handle with an identity of these make way.
+    if (m_hiddenUnits)
+      for (uint32_t i = 0; i < count; ++i) {
+        const auto &draw = entry.records[size_t(i) * surfaces];
+        const auto found = m_keys.find({draw.instanceId, draw.instanceIndex});
+        if (found != m_keys.end() && hidden(found->second.slot) && m_units[found->second.slot].handle != entry.handle)
+          remove(m_units[found->second.slot].handle);
+      }
+    auto &slots = m_unitsOf;
+    slots.clear();
+    if (auto *held = m_handles.find(entry.handle)) {
+      for (uint32_t slot = held->second.first; slot != none; slot = m_slots[slot].next) {
+        endPast(slot);
+        slots.push_back(slot);
+      }
+      show(held->second, true);
+    }
     while (slots.size() > count) {
       removeUnit(slots.back());
       slots.pop_back();
@@ -94,14 +223,10 @@ namespace remix::scene {
       auto &unit = m_units[slot];
       if (reuse) {
         // Rebuilt in place: the key is unchanged, so the order stays.
-        if (!unit.singular) {
-          --m_tracedUnits;
-          m_tracedSurfaces -= unit.surfaces.size();
-        }
-        m_liveSurfaces -= unit.surfaces.size();
-        m_livePbr -= unit.pbrSurfaces;
+        this->count(slot, false);
       } else {
         m_orderDirty = true;
+        m_made.push_back(slot);
       }
       unit.handle = entry.handle;
       unit.id = records[0].instanceId;
@@ -141,14 +266,16 @@ namespace remix::scene {
                bool(material.emissionTexture) && !material.portalRim});
       }
       m_emittingDirty |= !unit.emitters.empty();
-      if (!unit.singular) {
-        ++m_tracedUnits;
-        m_tracedSurfaces += unit.surfaces.size();
-      }
-      m_liveSurfaces += unit.surfaces.size();
-      m_livePbr += unit.pbrSurfaces;
+      auto &mark = m_slots[slot];
+      mark.glows = !unit.emitters.empty();
+      mark.singular = unit.singular;
+      mark.surfaces = uint32_t(unit.surfaces.size());
+      mark.pbr = unit.pbrSurfaces;
+      this->count(slot, true);
       if (!reuse) {
-        m_duplicates += m_keys[{unit.id, unit.index}]++ != 0;
+        auto &holder = m_keys[{unit.id, unit.index}];
+        m_duplicates += holder.count++ != 0;
+        holder.slot = slot;
         ++m_ids[unit.id];
       }
       if (!unit.pending) {
@@ -158,8 +285,13 @@ namespace remix::scene {
       m_partitionPending.push_back(slot);
       ++m_statistics.rebuiltUnits;
     }
-    if (slots.empty())
+    if (slots.empty()) {
       m_handles.erase(entry.handle);
+      return;
+    }
+    for (size_t i = 0; i < slots.size(); ++i)
+      m_slots[slots[i]].next = i + 1 < slots.size() ? slots[i + 1] : none;
+    m_handles[entry.handle] = {entry.memberRevision, slots[0], false};
   }
 
   bool StaticScene::sync(NativeResources &resources, OpacityCache &opacity, SurfaceEmissionCache &emission,
@@ -167,25 +299,34 @@ namespace remix::scene {
     if (!resources.staticDrawn())
       return false;
     const auto start = std::chrono::steady_clock::now();
+    // What was removed before: thousands of small pieces of memory, freed over
+    // some frames.
+    m_left.erase(m_left.end() - std::min(m_left.size(), std::max<size_t>(512, m_left.size() / 16)), m_left.end());
+    m_claimed.clear();
     resources.takeStaticChanges(m_changes);
     m_statistics.changes += m_changes.size();
     if (resources.staticEpoch() != m_epoch) {
       // A new set (or a new consumer): rebuild every unit from the members.
-      for (auto &[handle, slots] : m_handles)
-        for (const uint32_t slot : slots)
-          removeUnit(slot);
+      for (uint32_t slot = 0; slot < m_units.size(); ++slot)
+        removeUnit(slot);
       m_handles.clear();
       m_epoch = resources.staticEpoch();
       resources.forEachStatic([&](const RetainedInstance &entry) { build(entry, emission, &resources); });
       ++m_statistics.resyncs;
     } else {
+      // What is hidden or gone first: its identity may be another's now.
+      m_shown.clear();
       for (const uint64_t handle : m_changes) {
         const auto *entry = resources.retained(handle);
         if (entry && entry->member)
-          build(*entry, emission, &resources);
+          m_shown.push_back(entry);
+        else if (entry && entry->parked)
+          apply(*entry, emission, resources);
         else
           remove(handle);
       }
+      for (const auto *entry : m_shown)
+        apply(*entry, emission, resources);
     }
     // Opacity partitions of the (re)built units: cached ones found on workers,
     // the rest proved serially, as prepareScene does for the frame's draws.
@@ -246,43 +387,72 @@ namespace remix::scene {
     if (m_emittingDirty) {
       m_emitting.clear();
       for (const uint32_t slot : m_order)
-        if (!m_units[slot].emitters.empty())
+        if (m_slots[slot].glows && !m_slots[slot].hidden)
           m_emitting.push_back(slot);
       m_emittingDirty = false;
     }
     m_statistics.units = m_tracedUnits;
     m_statistics.surfaces = m_tracedSurfaces;
+    m_statistics.hiddenUnits = m_hiddenUnits;
     m_statistics.milliseconds +=
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return true;
   }
 
   void StaticScene::sort() {
-    // Surviving units keep their relative order; new ones are merged in.
-    std::vector<uint32_t> kept, added;
-    kept.reserve(m_order.size());
-    std::vector<uint8_t> seen(m_units.size(), 0);
-    for (const uint32_t slot : m_order)
-      if (slot < m_units.size() && m_units[slot].live && !seen[slot]) {
-        kept.push_back(slot);
-        seen[slot] = 1;
+    // Units keep their order: those gone are taken out and new ones put in, in
+    // one pass over the slots and keys (not the units) from the first change.
+    using Key = std::pair<uint64_t, uint32_t>;
+    const auto keyOf = [&](uint32_t slot) { return Key{m_units[slot].id, m_units[slot].index}; };
+    std::vector<size_t> gone;
+    for (const auto &removed : m_dropped) {
+      const auto range = std::equal_range(m_orderKeys.begin(), m_orderKeys.end(), Key{removed.id, removed.index});
+      for (auto it = range.first; it != range.second; ++it)
+        if (const size_t at = size_t(it - m_orderKeys.begin()); m_order[at] == removed.slot)
+          gone.push_back(at);
+    }
+    std::sort(gone.begin(), gone.end());
+    gone.erase(std::unique(gone.begin(), gone.end()), gone.end());
+    std::erase_if(m_made, [&](uint32_t slot) { return !m_units[slot].live; });
+    // (Those with one key by slot, as ever.)
+    std::sort(m_made.begin(), m_made.end(), [&](uint32_t a, uint32_t b) {
+      const Key x = keyOf(a), y = keyOf(b);
+      return x != y ? x < y : a < b;
+    });
+    m_made.erase(std::unique(m_made.begin(), m_made.end()), m_made.end());
+    size_t from = gone.empty() ? m_order.size() : gone[0];
+    if (!m_made.empty())
+      from = std::min(from, size_t(std::upper_bound(m_orderKeys.begin(), m_orderKeys.end(), keyOf(m_made[0])) -
+                                   m_orderKeys.begin()));
+    const std::vector<uint32_t> order(m_order.begin() + from, m_order.end());
+    const std::vector<Key> keys(m_orderKeys.begin() + from, m_orderKeys.end());
+    m_order.resize(from);
+    m_orderKeys.resize(from);
+    size_t made = 0, left = 0;
+    const auto putBefore = [&](const Key *key) {
+      for (; made < m_made.size() && (!key || keyOf(m_made[made]) < *key); ++made) {
+        m_order.push_back(m_made[made]);
+        m_orderKeys.push_back(keyOf(m_made[made]));
       }
-    for (uint32_t slot = 0; slot < m_units.size(); ++slot)
-      if (m_units[slot].live && !seen[slot])
-        added.push_back(slot);
-    const auto less = [&](uint32_t a, uint32_t b) {
-      const auto &x = m_units[a], &y = m_units[b];
-      return x.id != y.id ? x.id < y.id : x.index < y.index;
     };
-    std::sort(added.begin(), added.end(), less);
-    m_order.clear();
-    m_order.reserve(kept.size() + added.size());
-    std::merge(kept.begin(), kept.end(), added.begin(), added.end(), std::back_inserter(m_order), less);
+    for (size_t i = 0; i < order.size(); ++i) {
+      if (left < gone.size() && gone[left] == from + i) {
+        ++left;
+        continue;
+      }
+      putBefore(&keys[i]);
+      m_order.push_back(order[i]);
+      m_orderKeys.push_back(keys[i]);
+    }
+    putBefore(nullptr);
+    m_sortedEntries += m_order.size() - from;
+    m_made.clear();
+    m_dropped.clear();
     m_orderDirty = false;
     m_orderChanged = true;
   }
 
-  void StaticScene::acknowledge() {
+  void StaticScene::acknowledge(uint64_t serial) {
     for (const uint32_t slot : m_rebuilt)
       m_units[slot].pending = false;
     m_rebuilt.clear();
@@ -290,13 +460,32 @@ namespace remix::scene {
     m_free.insert(m_free.end(), m_freeing.begin(), m_freeing.end());
     m_freeing.clear();
     m_orderChanged = false;
+    for (const uint32_t slot : m_toggled) {
+      auto &mark = m_slots[slot];
+      mark.toggled = 0;
+      if (!mark.hidden)
+        mark.shownAt = mark.hiddenAt ? serial : 0;
+      else {
+        if (!mark.hiddenAt || (mark.shownAt && mark.shownAt <= m_committed))
+          mark.hiddenAt = serial;
+        mark.shownAt = 0;
+      }
+    }
+    m_toggled.clear();
   }
 
   void StaticScene::clear() {
     m_units.clear();
+    m_left.clear();
     m_free.clear();
     m_freeing.clear();
     m_order.clear();
+    m_orderKeys.clear();
+    m_made.clear();
+    m_dropped.clear();
+    m_slots.clear();
+    m_toggled.clear();
+    m_hiddenUnits = 0;
     m_rebuilt.clear();
     m_removed.clear();
     m_handles.clear();
@@ -463,6 +652,10 @@ namespace remix::scene {
     auto frame =
         prepareTraceFrame(resources.draws(), seconds, filterEmission, emissionCache, units ? statics : nullptr);
     frame.staticUnits = units;
+    if (units)
+      statics->giveUpClaimed();
+    else if (statics)
+      statics->giveUpHidden();
     // Coverage proof is CPU-only and can overlap the previous GPU submission.
     // Keep the result on this immutable frame, alongside its animated UVs.
     // Cached partitions are found on workers; the rest (new, revalidated or

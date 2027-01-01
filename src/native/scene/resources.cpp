@@ -45,8 +45,18 @@ namespace remix {
     m_retainedStats = {};
     m_staticDrawn = false;
     m_staticDraws = m_staticEmissive = 0;
-    m_staticPlacement.clear();
+    m_looseDraws.clear();
+    m_replayed = {};
     m_staticChanges.clear();
+    m_reordered.clear();
+    m_parked.clear();
+    m_parkedCount = m_parkedDraws = m_parkedFirst = 0;
+    m_resting = {};
+    m_settledIds.clear();
+    m_awake.clear();
+    m_allAwake = true;
+    m_users.clear();
+    m_retainedReplayed = false;
     ++m_staticEpoch;
     m_materials.clear();
     m_modMaterials.clear();
@@ -99,10 +109,12 @@ namespace remix {
   }
 
   void NativeResources::finishFrame() {
+    m_retainedReplayed = false;
     m_draws.clear();
     m_staticDrawn = false;
     m_staticDraws = m_staticEmissive = 0;
-    m_staticPlacement.clear();
+    m_looseDraws.clear();
+    m_replayed = {};
     m_frameIds.clear();
     m_uiDraws.clear();
     m_halos.clear();

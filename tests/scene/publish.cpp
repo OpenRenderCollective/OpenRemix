@@ -281,6 +281,14 @@ namespace {
       frame.forEachStatic(
           [&](const scene::RetainedInstance &entry) { replica[entry.handle] = checksum(entry.records); });
       require(members == replica, "The static set replica differs from the table's members");
+      // What it keeps hidden is what the table has for it.
+      for (const auto &entry : frame.retainedInstances())
+        if (entry.parked) {
+          const auto *own = api.retained(entry.handle);
+          require(own && own->parked && own->memberRevision == entry.revision &&
+                      checksum(own->records) == checksum(entry.records),
+                  "A hidden member's replica differs");
+        }
       render.submit([&, expected, expectedDraws] {
         // The tracer's view of the static set: its epoch, changes and members.
         std::vector<uint64_t> changes;
@@ -289,7 +297,7 @@ namespace {
           frame.takeStaticChanges(changes);
           for (const uint64_t handle : changes)
             if (const auto *entry = frame.retained(handle))
-              mismatch = mismatch || !entry->member || entry->records.empty();
+              mismatch = mismatch || entry->member == entry->parked || entry->records.empty();
           size_t members = 0;
           frame.forEachStatic([&](const scene::RetainedInstance &entry) {
             ++members;

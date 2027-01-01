@@ -177,10 +177,10 @@ namespace remix {
     const trace::FrameTables<TableViews>::Inputs tableInputs{prepared,        &statics,
                                                              history,         previousVertices,
                                                              pendingVertices, *workers,
-                                                             ++prepareSerial, options.pbrLocalReuse,
+                                                             ++prepareSerial, pbrReuseWanted(options),
                                                              digestEnabled,   PathTracer::textureLimit,
                                                              &materialTicks,  &temporalTicks,
-                                                             rrActive()};
+                                                             rrActive(),      true};
     tables.build(views, tableInputs);
     publishShells();
     {
@@ -188,7 +188,7 @@ namespace remix {
       auto &out = staticStatistics;
       out.active = prepared.staticUnits;
       out.units = s.staticUnits;
-      out.surfaces = tables.prefixSurfaces();
+      out.surfaces = tables.prefix() ? tables.prefix()->used : 0;
       out.reusedSurfaces = s.staticReused;
       out.rebuiltSurfaces = s.staticRebuilt;
       out.dynamicSurfaces = s.dynamicSurfaces;
@@ -236,8 +236,9 @@ namespace remix {
                      displacementActive ? "on" : "off");
     }
     shadowEarlyOutActive = options.shadowEarlyOut;
-    // Texture descriptors in first-use order: the static prefix's (resolved
-    // again only when the prefix changes) and the frame's other materials.
+    // Texture descriptors: the static prefix's (looked up only when a slot
+    // gets another texture; its free slots show the default one, which nothing
+    // samples) and the frame's other materials in first-use order.
     {
       ScopedTicks time{materialTicks};
       auto sampled = [&](const trace::DescriptorRequest &request) {
@@ -259,15 +260,30 @@ namespace remix {
       };
       textures.reserve(tables.requestCount() + 1);
       if (const auto *prefix = tables.prefix()) {
-        if (prefixTexturesGeneration != prefix->generation) {
-          prefixTextures.clear();
-          prefixSrgbSlots.clear();
-          for (const auto &request : prefix->requests) {
-            prefixTextures.push_back(sampled(request));
-            if (srgb(request))
-              prefixSrgbSlots.push_back(uint32_t(prefixTextures.size() - 1));
+        // Without fixed places (digests) a generation stands for the slots.
+        const uint64_t version = prefix->fixed ? tables.prefixVersion() : 0;
+        if (prefix->fixed ? prefixTexturesVersion != version : prefixTexturesGeneration != prefix->generation) {
+          std::vector<trace::Range> changed;
+          if (!tables.changedRequests(prefixTexturesVersion, changed))
+            changed = {{0, uint32_t(prefix->requests.size())}};
+          prefixTexturesVersion = prefixTexturesGeneration = 0; // (should one fail)
+          prefixTextures.resize(prefix->requests.size());
+          prefixSrgb.resize(prefix->requests.size());
+          for (const auto range : changed)
+            for (uint32_t i = range.first; i < range.first + range.count; ++i) {
+              const auto &request = prefix->requests[i];
+              prefixTextures[i] =
+                  request.material ? sampled(request) : resources.sampledMaterial(resources.defaultMaterial(), command);
+              prefixSrgb[i] = request.material && srgb(request);
+            }
+          if (!changed.empty()) {
+            prefixSrgbSlots.clear();
+            for (size_t i = 0; i < prefixSrgb.size(); ++i)
+              if (prefixSrgb[i])
+                prefixSrgbSlots.push_back(uint32_t(i));
           }
-          prefixTexturesGeneration = prefix->generation;
+          prefixTexturesVersion = version;
+          prefixTexturesGeneration = prefix->fixed ? 0 : prefix->generation;
         }
         textures = prefixTextures;
         srgbSlots = prefixSrgbSlots;
@@ -281,7 +297,7 @@ namespace remix {
     uploadTime.close();
     breakdown.traceInstances += tables.instanceCount();
     lap(breakdown.traceSurfacesMilliseconds);
-    breakdown.traceSurfaces += tables.surfaceCount();
+    breakdown.traceSurfaces += tables.tracedSurfaces();
     breakdown.primaryDraws += tables.primaryCount();
     // Retire absent deformation instances after their last-use fence. Rigid
     // geometry remains cached for the lifetime of its shared CPU mesh.
@@ -417,15 +433,18 @@ namespace remix {
     };
     trace::TableCosts tableCosts;
     tableCosts.bytes = tableBytes;
-    // A table that no longer fits grows by half again, not to the size asked:
+    // A table that no longer fits grows by a quarter more, not to the size asked:
     // a scene gaining instances one at a time (props, ragdolls, NPCs spawned
     // in play) would otherwise replace both buffers of every slot at each
     // one. The old buffers go to the idle cache, not back to the driver.
-    const size_t tableCapacity = (tableBytes + tableBytes / 2 + 65535) & ~size_t(65535);
+    const size_t tableCapacity = (tableBytes + tableBytes / 4 + 65535) & ~size_t(65535);
+    // Changed entries this close to each other are written with what is between.
+    constexpr uint32_t rangeGap = 14;
     if (deviceLocalScene) {
-      // Staged whole (a host write), copied to the device in the blocks that
+      // Staged (a host write), then copied to the device in the blocks that
       // differ from what this slot's table holds: a static world costs no
-      // copy, and the kept static prefix is not even compared.
+      // copy. Of a static prefix this slot holds an older version of, only the
+      // entries changed since are staged and compared.
       if (!tableUpload || tableUpload->size < tableBytes) {
         tableUpload = buffer(tableCapacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, true);
         ++tableCosts.grown;
@@ -440,14 +459,25 @@ namespace remix {
       tableCosts.capacity = table->size;
       const size_t held = tableShadow.size();
       const bool kept = held >= prefixBytes && tableVersion && tableVersion == tables.prefixVersion();
-      const size_t from = kept ? prefixBytes : 0;
+      std::vector<trace::Range> ranges;
+      const bool partly = !kept && held && tables.changedSurfaces(tableVersion, rangeGap, ranges);
+      const size_t from = kept || partly ? prefixBytes : 0;
       const auto writeBegan = TableClock::now();
+      writeRanges(*tableUpload, prefixData, ranges, sizeof(TraceSurface));
       write(*tableUpload, {{prefixData, prefixBytes}, {tailData, tableBytes - prefixBytes}}, from);
       tableCosts.write = tableSince(writeBegan);
       const auto compareBegan = TableClock::now();
       if (tableShadow.size() < tableBytes)
         tableShadow.resize(tableBytes);
       std::vector<VkBufferCopy> regions;
+      // Scattered changes: one copy over their span, all of it staged above.
+      auto join = [&](size_t first) {
+        if (regions.size() - first <= 64)
+          return;
+        const VkDeviceSize begin = regions[first].srcOffset, end = regions.back().srcOffset + regions.back().size;
+        regions.resize(first + 1);
+        regions[first] = {.srcOffset = begin, .dstOffset = begin, .size = end - begin};
+      };
       auto changed = [&](const void *data, size_t bytes, size_t base) {
         constexpr size_t block = 4096;
         const auto *source = static_cast<const uint8_t *>(data);
@@ -462,13 +492,14 @@ namespace remix {
             regions.push_back({.srcOffset = offset, .dstOffset = offset, .size = size});
         }
       };
-      if (!kept)
+      for (const auto range : ranges)
+        changed(static_cast<const TraceSurface *>(prefixData) + range.first, range.count * sizeof(TraceSurface),
+                range.first * sizeof(TraceSurface));
+      if (!kept && !partly)
         changed(prefixData, prefixBytes, 0);
+      const size_t tailRegions = partly ? regions.size() : 0;
       changed(tailData, tableBytes - prefixBytes, prefixBytes);
-      if (regions.size() > 64) // scattered changes: one copy over their span
-        regions = {{.srcOffset = regions.front().srcOffset,
-                    .dstOffset = regions.front().srcOffset,
-                    .size = regions.back().srcOffset + regions.back().size - regions.front().srcOffset}};
+      join(tailRegions);
       if (!regions.empty())
         vkCmdCopyBuffer(command, tableUpload->handle, table->handle, uint32_t(regions.size()), regions.data());
       for (const auto &region : regions)
@@ -477,15 +508,22 @@ namespace remix {
       tableVersion = tables.prefixVersion();
     } else {
       // This slot's table may already hold the kept static prefix.
-      bool kept = table && table->size >= tableBytes && tableVersion && tableVersion == tables.prefixVersion();
-      if (!table || table->size < tableBytes) {
+      const bool grown = !table || table->size < tableBytes;
+      const bool kept = !grown && tableVersion && tableVersion == tables.prefixVersion();
+      if (grown) {
         // (Room to spare and part of a block, as hostBuffer's.)
         if (table)
           retiredBuffers.push_back(std::move(table));
-        table = buffer(tableBytes + tableBytes / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
-        kept = false;
+        table = buffer(tableCapacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
       }
-      write(*table, {{prefixData, prefixBytes}, {tailData, tableBytes - prefixBytes}}, kept ? prefixBytes : 0);
+      std::vector<trace::Range> ranges;
+      const bool partly = !kept && !grown && tables.changedSurfaces(tableVersion, rangeGap, ranges);
+      writeRanges(*table, prefixData, ranges, sizeof(TraceSurface));
+      const size_t from = kept || partly ? prefixBytes : 0;
+      write(*table, {{prefixData, prefixBytes}, {tailData, tableBytes - prefixBytes}}, from);
+      tableCosts.copied = tableBytes - from;
+      for (const auto range : ranges)
+        tableCosts.copied += range.count * sizeof(TraceSurface);
       tableVersion = tables.prefixVersion();
     }
     tableCosts.total = tableSince(tableBegan);
@@ -953,7 +991,7 @@ namespace remix {
     // Bits 0/1: TLAS bindings 0/1 non-empty (the combined TLAS is bound to
     // both and queried once, through binding 0); bit 2: cull back faces (only
     // one-sided instances enable it, see trace::instanceFlags).
-    const bool staticInstances = !tables.staticInputs().empty(), dynamicInstances = !tables.dynamicInputs().empty();
+    const bool staticInstances = tables.anyStatic(), dynamicInstances = !tables.dynamicInputs().empty();
     frame.target[2] =
         (topCombined ? uint32_t(staticInstances || dynamicInstances)
                      : uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1) |
@@ -1073,8 +1111,7 @@ namespace remix {
     const auto temporalEpoch = resources.temporalEpoch();
     append(&temporalEpoch, sizeof(temporalEpoch));
     lap(breakdown.lightingMilliseconds);
-    configureSharc(frame, options, temporalEpoch, tables.staticBytes(), tables.staticGeneration(),
-                   tables.dynamicBytes(), hasCacheReceivers);
+    configureSharc(frame, options, temporalEpoch, tables.staticContent(), tables.dynamicBytes(), hasCacheReceivers);
     lap(breakdown.sharcMilliseconds);
     // Equal signatures stay interchangeable: keep the newest, whose prefix is
     // the one kept (an older prefix would otherwise stay alive with it).
@@ -2557,7 +2594,7 @@ namespace remix {
           count(surface);
       if (frame.staticUnits)
         for (const uint32_t slot : g.statics.order())
-          if (!g.statics.units()[slot].singular)
+          if (!g.statics.units()[slot].singular && !g.statics.hidden(slot))
             for (const auto &surface : g.statics.units()[slot].surfaces)
               count(surface);
       std::fprintf(stderr, "OPACITY mixed_surfaces=%llu", static_cast<unsigned long long>(mixed));

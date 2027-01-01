@@ -225,6 +225,97 @@ runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
 noise.
 
+## The static list
+
+With `rtx.native.scene.persistentStatic` the surfaces of static instances lie
+in front of the surface table and stay there from frame to frame
+(`pathtrace/frame_tables.h`). A change costs what changed:
+
+- Every instance has a place (`pathtrace/static_places.h`). Places rise in
+  trace order, because the shaders walk layers at one distance in the order of
+  their surface numbers. The table has a free entry for every one used (two in
+  a small one), spread through it: a new stretch of a world brings thousands of
+  surfaces within a few frames. A new instance takes free entries between its neighbours;
+  where there are none, the neighbours up to the nearest ones move. One that
+  goes leaves its entries free (all zero; no instance points at them).
+- When half of that room is used up, the table becomes longer and the free
+  entries are spread through it again a part a frame (`places::Sweep`), about
+  2048 surfaces or three times what came in. When most surfaces are gone, the
+  table becomes shorter in the same way.
+- Materials keep their texture slots while an instance uses them, and share
+  the slots of their maps. A slot without a user is free for the next material
+  and shows the default texture until then.
+- A log of changed ranges says what each frame slot's copy on the card lacks.
+  Only that is written, compared and copied, and only changed texture slots
+  are looked up again.
+- What SHARC and the scene's signature compare of the static instances is a
+  sum of one hash for each, not all their bytes.
+- A compacted structure changes one address in the list.
+- The worker threads write the surfaces of changed instances and look up their
+  last positions. What removed instances held is freed over the next frames.
+
+A scene instance that is hidden stays in the list: a host with a visible set of
+its own hides one part of a world and shows another at every camera cut, and
+back again at the next. The hidden instance keeps its place, its surfaces, its
+texture slots and its records. It is in no acceleration structure over the
+instances, does not light, and is in none of the sums, flags, counts and draw
+lists, so that the frame is the one it would be without it. Hiding or showing
+one changes its mark and those sums: nothing is made, moved, written or copied
+to the card.
+
+- One changed while hidden is made again, hidden. Shown again, an instance is a
+  static one that stood there: its motion is zero from its first frame on, where
+  a list made from scratch would have no last position for that one frame.
+- A hidden one gives way at once to anything drawn under its identity.
+- It is given up after 3600 frames without being drawn, or when more than 32,768
+  hidden draws are kept, the longest hidden first, at most 512 a frame. All of
+  them go when texture slots run out and when a frame is traced without the set.
+- Each costs 576 bytes a surface in the table of every frame slot, and as much
+  in the free entries that go with it. Its mesh and textures stay on the card.
+
+A history reset (a camera cut) changes nothing in the list. No shader uses a
+surface's last position in such a frame, so the instances that stand still keep
+theirs, and the table is not written for it.
+
+The list's next size is known long before it is reached (`places::ahead`: a
+third more, and 8192). `FrameTables::makeRoom` makes and touches the memory for
+it on another thread and moves the list there when it is ready. The card's table
+still grows when it is full, in the frame that needs it.
+
+The moving surfaces follow the list and are written every frame, by the
+workers. Their materials keep their texture slots as long as the same ones come
+in the same order; from the first that differs on they are numbered anew.
+
+All is laid out again when texture slots run out, when the static set was not
+drawn for a frame and after a frame that was given up halfway. When more than
+4096 surfaces would have to move for one spot, all move, in place.
+
+What still goes through the whole list after a change, though only through
+small records: the order of the instances and of the draws from the first
+change on, and the static acceleration structure over the instances, which the
+card builds anew. Metal and runs with geometry digests lay all out at each
+change, as before.
+
+`persistentStaticValidation` checks every place, slot and sum against tables
+written from scratch.
+
+## Scene instances that stand still
+
+Scene instances (`remixapi_AddSceneInstancesEXT`) cost processor time for what
+changed, not for how many there are. With `rtx.native.scene.persistentStatic`
+(on by default) each is looked at until it draws what it drew before. From then
+on a replay counts it without looking at it, and a named event brings it back:
+moved, shown, hidden or described anew, a mesh or material of it made anew or
+destroyed, or another set of mods. All are looked at again when the setting is
+off, when a frame draws them a second time or relative to an origin, and when
+they could pass 65,536 draws (`scene/retained.cpp`).
+
+`rtx.native.scene.persistentStaticValidation` also compares each replay with a
+look at all of them. What differs goes to the error output ("Scene instances: a
+replay differs from a walk of all of them: ..."), and the frame statistics count
+it ("# scene instances looked at ..., of them wrong ..."; 0 is right). It costs
+what it saves: for tests only.
+
 ## Tests
 
 - `remix-micromap-test`: hardware-measured order anchors, table nesting, and a

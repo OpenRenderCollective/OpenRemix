@@ -1,6 +1,8 @@
 #pragma once
 #include "scene/types.h"
+#include <array>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace remix::scene {
@@ -86,14 +88,25 @@ namespace remix::scene {
     // Persistent static set (NativeResources::setPersistentStatic). revision
     // changes whenever the records do. member: drawn through the static set by
     // the last replay, from the records of memberRevision. logged: the handle
-    // is in the consumer's change list.
+    // is in the consumer's change list. parked: no member while the host hides
+    // it, but the consumer keeps what it has of it (memberRevision), so that it
+    // comes back at no more than the cost of a flag. parkedSince: the replay
+    // that parked it.
     uint64_t revision = 0, memberRevision = 0;
     uint64_t resolvedModGeneration = 0;
-    bool staticEligible = false, member = false, logged = false;
+    bool staticEligible = false, member = false, logged = false, parked = false;
+    uint64_t parkedSince = 0;
+    uint32_t parkedDraws = 0; // its part of what NativeResources counts
+    // What a replay need not look at (NativeResources::drawRetained). settled:
+    // a member drawn frame after frame as it is, counted in RestingRetained.
+    // awake: in the list of entries the next replay looks at. An entry that is
+    // neither draws nothing and stays so. stale: something it was resolved from
+    // was replaced or destroyed; it resolves again when next looked at.
+    bool settled = false, awake = false, stale = false;
     bool staticEmissive = false; // a traced record has emission (Settings' local-light detection)
-    uint64_t freshRetire = ~0ull; // NativeResources' retire generation it was last found not stale at
+    uint64_t resolution = 0;     // which of NativeResources' resolves made the records (RetainedUsers)
     uint32_t surfaceCount = 0;
-    uint32_t replicaSlot = ~0u;   // publishFrame: its slot in the published replica, when still valid
+    uint32_t order = 0; // its slot in the API's table: replays draw in this order (kept in a replica)
     // Visibility culling (NativeResources::setRetainedVisibilityCull): the
     // partition's clusters its world bounds touch, found for these records
     // (clustersRevision) in this partition (clustersPartition). clustersAll:
@@ -117,11 +130,34 @@ namespace remix::scene {
     // Persistent static set: members drawn by this replay and their draws
     // (both included above), and handles whose membership or records changed.
     uint64_t staticMembers = 0, staticDraws = 0, staticChanges = 0;
+    // Hidden entries the static set's consumer still keeps, and their draws;
+    // those it was told to give up since the start (setParkedLimits).
+    uint64_t parked = 0, parkedDraws = 0, parkedDropped = 0;
     // Visibility culling: whether this replay culled (the camera in a
     // cluster), instances left out as unseen from it, and instances that are
     // always drawn (RetainedInstance::clustersAll).
     bool culling = false;
     uint64_t unseen = 0, unrestricted = 0;
+    // Entries this replay looked at, and since the start: replays that looked
+    // at all of them, replays checked against such a walk
+    // (setRetainedValidation) and those of them that were wrong.
+    uint64_t visited = 0, wholeWalks = 0, validations = 0, mismatches = 0;
+  };
+
+  // The settled entries, added up: what a replay adds for them without looking
+  // at one.
+  struct RestingRetained {
+    size_t members = 0, draws = 0, emissive = 0;
+    std::array<uint32_t, 32> cutGroups{}; // entries by InstanceDescription::cutGroup - 1
+    std::array<uint32_t, 8> cameraCull{}; // and by each cameraCull bit
+    bool operator==(const RestingRetained &) const = default;
+  };
+  // The entries resolved from one mesh or material, by handle and resolution:
+  // one that resolved again since is listed no more, and swept out once the
+  // list has doubled.
+  struct RetainedUsers {
+    std::vector<std::pair<uint64_t, uint64_t>> entries;
+    size_t sweepAt = 32;
   };
 
   // Whether every record of a retained instance can be traced through the

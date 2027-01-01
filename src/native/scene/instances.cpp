@@ -365,7 +365,7 @@ namespace remix {
     if (description.hidden) {
       return;
     }
-    if (description.traceIdentity && m_frameIds.count(description.instanceId))
+    if (description.traceIdentity && identityTaken(description.instanceId))
       throw invalid;
     const uint32_t count = description.instanced ? description.instanceCount : 1;
     if (uint64_t(count) * mesh->second->surfaces.size() +
@@ -398,8 +398,13 @@ namespace remix {
     }
     if (m_draws.capacity() < m_draws.size() + pending.size())
       m_draws.reserve(std::max(m_draws.size() + pending.size(), m_draws.capacity() * 2));
-    if (description.traceIdentity && !pending.empty())
+    if (description.traceIdentity && !pending.empty()) {
       m_frameIds.insert(description.instanceId);
+      // Drawn ahead of the replay: a scene instance of that identity is left
+      // out this frame.
+      if (const auto held = m_settledIds.find(description.instanceId); held != m_settledIds.end())
+        wake(m_retained[m_retainedIndex.find(held->second)->second]);
+    }
     noteCut(description, pending);
     m_draws.insert(m_draws.end(), std::make_move_iterator(pending.begin()), std::make_move_iterator(pending.end()));
   }
@@ -584,6 +589,8 @@ namespace remix {
           continue;
         if (auto replacement = m_modMaterials.find(modKey); replacement != m_modMaterials.end()) {
           const auto &mod = replacement->second;
+          if (resolved)
+            m_modSources.push_back(mod);
           traceMaterial(*original, ownKey, modKey);
           // A partial override (an `over` of a captured material) changes
           // only what it authors: the game's own values (PBR constants,

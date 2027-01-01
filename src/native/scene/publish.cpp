@@ -71,7 +71,8 @@ namespace remix {
     // so it holds exactly the members this table has, and lists the handles
     // for its own consumer.
     frame.m_staticEnabled = m_staticEnabled;
-    std::vector<uint64_t> changes;
+    std::vector<uint64_t> changes, reordered;
+    std::swap(reordered, m_reordered);
     takeStaticChanges(changes);
     if (!frame.m_replica || frame.m_staticEpoch != m_staticEpoch) {
       // A new epoch (or a new replica): every member, in table order. The
@@ -88,34 +89,22 @@ namespace remix {
     } else {
       for (const uint64_t handle : changes) {
         const auto *entry = retained(handle);
-        if (entry && entry->member)
+        if (entry && (entry->member || (entry->parked && frame.m_retainedIndex.contains(handle))))
           frame.replicate(*entry);
         else
           frame.unreplicate(handle);
       }
+      for (const uint64_t handle : reordered)
+        if (const auto *entry = retained(handle))
+          if (const auto *found = frame.m_retainedIndex.find(handle))
+            frame.m_retained[found->second].order = entry->order;
     }
     for (const uint64_t handle : changes)
       frame.logReplica(handle);
-    // This frame's placements, as replica slots (cached in the entry: a
-    // placement costs no lookup while the slot holds the same handle).
-    frame.m_staticPlacement.clear();
-    frame.m_staticPlacement.reserve(m_staticPlacement.size());
-    for (const auto [position, index] : m_staticPlacement) {
-      auto &entry = m_retained[index];
-      uint32_t slot = entry.replicaSlot;
-      if (slot >= frame.m_retained.size() || frame.m_retained[slot].handle != entry.handle) {
-        auto found = frame.m_retainedIndex.find(entry.handle);
-        if (found == frame.m_retainedIndex.end()) {
-          // Every placed entry is a member whose records were replicated when
-          // they last changed; stay correct regardless.
-          frame.replicate(entry);
-          frame.logReplica(entry.handle);
-          found = frame.m_retainedIndex.find(entry.handle);
-        }
-        slot = entry.replicaSlot = found->second;
-      }
-      frame.m_staticPlacement.emplace_back(position, slot);
-    }
+    // Of the frame itself only where the other draws belong among the members.
+    frame.m_looseDraws.clear();
+    frame.m_looseDraws.swap(m_looseDraws);
+    frame.m_replayed = m_replayed;
     frame.m_staticDrawn = m_staticDrawn;
     frame.m_staticDraws = m_staticDraws;
     frame.m_staticEmissive = m_staticEmissive;
@@ -125,22 +114,31 @@ namespace remix {
   }
 
   void NativeResources::replicate(const RetainedInstance &entry) {
-    const auto found = m_retainedIndex.find(entry.handle);
-    if (found == m_retainedIndex.end()) {
-      m_retainedIndex.emplace(entry.handle, uint32_t(m_retained.size()));
+    const auto *found = m_retainedIndex.find(entry.handle);
+    if (!found) {
+      m_retainedIndex[entry.handle] = uint32_t(m_retained.size());
       m_retained.push_back(entry);
       m_retained.back().logged = false;
       return;
     }
     auto &slot = m_retained[found->second];
+    if (slot.revision == entry.revision) {
+      // Shown or hidden.
+      slot.visible = entry.visible;
+      slot.member = entry.member;
+      slot.parked = entry.parked;
+      slot.memberRevision = entry.memberRevision;
+      slot.order = entry.order;
+      return;
+    }
     const bool logged = slot.logged;
     slot = entry;
     slot.logged = logged;
   }
 
   void NativeResources::unreplicate(uint64_t handle) {
-    const auto found = m_retainedIndex.find(handle);
-    if (found == m_retainedIndex.end())
+    auto *found = m_retainedIndex.find(handle);
+    if (!found)
       return;
     const uint32_t index = found->second;
     m_retainedIndex.erase(found);
@@ -152,7 +150,7 @@ namespace remix {
   }
 
   void NativeResources::logReplica(uint64_t handle) {
-    if (m_replicaChanges.insert(handle).second)
+    if (!std::exchange(m_replicaChanges[handle], uint8_t(1)))
       m_staticChanges.push_back(handle);
   }
 
@@ -161,7 +159,11 @@ namespace remix {
     // current members (a replay already drawn this frame included).
     ++m_staticEpoch;
     m_staticChanges.clear();
+    m_reordered.clear();
+    // (Hidden entries are not among them.)
     for (auto &entry : m_retained)
-      entry.logged = false;
+      entry.logged = entry.parked = false;
+    m_parked.clear();
+    m_parkedCount = m_parkedDraws = m_parkedFirst = 0;
   }
 } // namespace remix

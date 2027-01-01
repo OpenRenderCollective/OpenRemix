@@ -216,6 +216,7 @@ namespace remix::scene {
     // as a miss, so partition() queues the bake again.
     bool abandoned(const Entry &entry) const;
     uint64_t micromapInstalls = 0, micromapBakes = 0;
+    uint32_t pruneTurn = 0;
 
   public:
     explicit OpacityCache(uint32_t subTexelPrecisionBits = 4, bool profile = false);
@@ -228,7 +229,11 @@ namespace remix::scene {
       auto result = partition(draw, uv);
       return result->reasons[OpacityPartition::Solid] == result->triangles;
     }
+    // Once a frame: lets go of what belonged to surfaces and textures that are
+    // gone, all of it within pruneTurns calls.
+    static constexpr uint32_t pruneTurns = 32;
     void prune();
+    size_t surfaceCount() const { return surfaces.size(); }
     // rtx.native.pathtrace.hardwareFaceCulling: when set, a one-sided surface is
     // proved like a double-sided one (Solid instead of OneSided). Traversal must
     // then reject its back faces in hardware: the tracer clears the instance's

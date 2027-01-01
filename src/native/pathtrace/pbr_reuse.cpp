@@ -3,13 +3,16 @@
 namespace remix {
   using namespace trace::detail;
 
+  bool PathTracer::Gpu::pbrReuseWanted(const TraceOptions &options) const {
+    return !pbrReuse.failed && options.pbrLocalReuse && options.localDirectClamp == 0 && options.indirectClamp == 0 &&
+           denoiser && postReblur && !options.accumulate && options.samples == 1 && options.bounces;
+  }
+
   void PathTracer::Gpu::configurePbrReuse(VkCommandBuffer command, Frame &frame, const TraceOptions &options,
                                           uint64_t signature, bool stable) {
     if (!options.pbrLocalReuse)
       pbrReuse.failed = false;
-    pbrReuse.active = !pbrReuse.failed && options.pbrLocalReuse && options.localDirectClamp == 0 &&
-                      options.indirectClamp == 0 && denoiser && postReblur && !options.accumulate &&
-                      options.samples == 1 && options.bounces && frame.localConfig[0];
+    pbrReuse.active = pbrReuseWanted(options) && frame.localConfig[0];
     if (!pbrReuse.active) {
       pbrReuse.valid = false;
       for (auto &buffer : pbrReuse.history)

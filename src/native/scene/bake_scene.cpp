@@ -491,7 +491,7 @@ namespace remix {
       const auto *entry = retained(handle);
       const bool receiver = std::find(m_bakeScene->receiverInstances.begin(), m_bakeScene->receiverInstances.end(),
                                        handle) != m_bakeScene->receiverInstances.end();
-      if (!entry || entry->revision != revision || retainedStale(*entry) || (!entry->visible && !receiver) ||
+      if (!entry || entry->revision != revision || entry->stale || (!entry->visible && !receiver) ||
           entry->resolvedModGeneration != m_modGeneration)
         return false;
     }
@@ -623,7 +623,7 @@ namespace remix {
     for (uint32_t i = 0; i < info->instanceCount; ++i) {
       const auto *entry = retained(info->instances[i]);
       if (!entry || !seen.insert(entry->handle).second || !entry->mesh || entry->watch || !entry->placed ||
-          entry->description.hidden || (!entry->visible && !receiverHandles.contains(entry->handle)) || retainedStale(*entry) ||
+          entry->description.hidden || (!entry->visible && !receiverHandles.contains(entry->handle)) || entry->stale ||
           entry->resolvedModGeneration != m_modGeneration)
         refuse(__LINE__);
       drawBases.emplace(entry->handle, next->draws.size());

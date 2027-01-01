@@ -1,4 +1,5 @@
 #include "pathtrace/gpu.h"
+#include <unordered_set>
 
 namespace remix {
   using namespace scene;
@@ -184,12 +185,12 @@ namespace remix {
     ScopedMilliseconds whole{trace::g_accelNow.bottom};
     std::vector<std::shared_ptr<Geometry>> work;
     VkDeviceSize scratchBytes = 0;
+    // Geometry can be shared by multiple material variants: taken once, in the
+    // views' order.
+    std::unordered_set<const Geometry *> taken;
     for (auto &[key, view] : meshes)
-      if (view.geometry->pending) {
-        // Geometry can be shared by multiple material variants.
-        if (std::find(work.begin(), work.end(), view.geometry) == work.end())
-          work.push_back(view.geometry);
-      }
+      if (view.geometry->pending && taken.insert(view.geometry.get()).second)
+        work.push_back(view.geometry);
     if (work.empty())
       return;
     if (software) {

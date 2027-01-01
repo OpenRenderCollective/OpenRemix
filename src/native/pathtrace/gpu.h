@@ -645,6 +645,9 @@ namespace remix {
       bool active = false, valid = false, pending = false, failed = false;
       const char *diagnostics = std::getenv("REMIX_PBR_REUSE_DIAGNOSTICS");
     } pbrReuse;
+    // Whether this frame may use it, as far as is known before its lights are:
+    // the frame tables work its signature out only then.
+    bool pbrReuseWanted(const TraceOptions &options) const;
     void configurePbrReuse(VkCommandBuffer command, Frame &frame, const TraceOptions &options, uint64_t signature,
                            bool stable);
     void completePbrReuse();
@@ -1321,10 +1324,12 @@ namespace remix {
     uint64_t prepareSerial = 0, renderedSerial = 0;
     // The frame tables' prefix version this slot's surface table holds.
     uint64_t tableVersion = 0;
-    // The static prefix's texture descriptors, resolved once per prefix.
+    // The static prefix's texture descriptors, by slot.
     std::vector<VkDescriptorImageInfo> prefixTextures;
     std::vector<uint32_t> prefixSrgbSlots; // prefixTextures' sRGB-encoded slots
-    uint64_t prefixTexturesGeneration = 0;
+    std::vector<uint8_t> prefixSrgb;       // whether each is
+    uint64_t prefixTexturesVersion = 0;    // tables.prefixVersion() they are from
+    uint64_t prefixTexturesGeneration = 0; // or its generation, without fixed places
     bool staticValidation = false, staticMismatchLogged = false;
     PathTracer::StaticStatistics staticStatistics;
     scene::OpacityCache opacityCache;
@@ -1368,8 +1373,8 @@ namespace remix {
       uint32_t localConfig[4] = {};
       float localIntensity = 0, localRange = 0;
       float previousEye[3] = {}, light[9] = {};
-      std::vector<uint8_t> geometry, dynamicGeometry;
-      uint64_t geometryGeneration = 0; // the frame tables' static prefix geometry holds
+      uint64_t geometry = 0; // the static instances: FrameTables::staticContent()
+      std::vector<uint8_t> dynamicGeometry;
       remixapi_SharcStatisticsEXT stats{.structSize = sizeof(remixapi_SharcStatisticsEXT)};
     } sharc;
     struct LinearCapture {
@@ -1411,10 +1416,7 @@ namespace remix {
     void selectFrame(uint32_t slot);
     void beginSharc(const TraceOptions &options);
     void destroySharc(bool temporalOnly = false);
-    // geometryGeneration: nonzero when geometry is the frame tables' static
-    // prefix of that generation (equal generations, equal bytes).
-    void configureSharc(Frame &frame, const TraceOptions &options, scene::TemporalEpoch epoch,
-                        const std::vector<uint8_t> &geometry, uint64_t geometryGeneration,
+    void configureSharc(Frame &frame, const TraceOptions &options, scene::TemporalEpoch epoch, uint64_t geometry,
                         const std::vector<uint8_t> &dynamicGeometry, bool hasReceivers);
     void recordSharc(VkCommandBuffer command);
     void finishSharc(VkCommandBuffer command);
@@ -1522,6 +1524,8 @@ namespace remix {
     void write(Buffer &buffer, const void *data, size_t size);
     // Writes consecutive parts; offset skips bytes the buffer already holds.
     void write(Buffer &buffer, std::initializer_list<std::pair<const void *, size_t>> parts, size_t offset = 0);
+    // Entries of a table that lies in the buffer from its start.
+    void writeRanges(Buffer &buffer, const void *data, const std::vector<trace::Range> &ranges, size_t stride);
     void hostBuffer(std::unique_ptr<Buffer> &out, const void *data, size_t size, VkBufferUsageFlags usage);
     std::unique_ptr<Buffer> upload(VkCommandBuffer command, const void *data, size_t size, VkBufferUsageFlags usage);
     std::shared_ptr<Accel> acceleration(VkDeviceSize size, VkAccelerationStructureTypeKHR type);
