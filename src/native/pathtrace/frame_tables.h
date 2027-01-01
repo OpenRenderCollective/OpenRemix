@@ -40,6 +40,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <map>
 #include <memory>
 #include <set>
@@ -797,6 +798,8 @@ namespace remix::trace {
             layout(env, in);
         }
         m_layoutDirty = false;
+        if (fixed)
+          makeRoom(in);
         m_prefixVersion += std::exchange(m_prefixPatched, false);
         m_statistics.staticUnits = m_current->instances;
         m_statistics.staticReused = m_current->used - std::min<uint64_t>(m_statistics.staticRebuilt, m_current->used);
@@ -1846,12 +1849,16 @@ namespace remix::trace {
 
     // Temporal fields of units whose history may differ from what their
     // tables hold: (re)built units until their own state is committed, and
-    // every unit after a history reset or a committed frame traced without
-    // the set. Fields outside the scene signature: the kept prefix is patched
-    // in place.
+    // every unit after a committed frame traced without the set. Fields outside
+    // the scene signature: the kept prefix is patched in place.
     void updateTemporal(const Inputs &in) {
       auto &statics = *m_statics;
-      const bool steady = !in.history.reset() && statics.hasCommitted() && !statics.committedAbsent();
+      // A reset (a camera cut) leaves the units that stood still as they are:
+      // no shader uses a last position in such a frame, and the next one has
+      // the same as the one before. Clearing them wrote and copied the whole
+      // table twice. (The digest has them.)
+      const bool reset = in.history.reset();
+      const bool steady = statics.hasCommitted() && !statics.committedAbsent() && !(reset && in.digest);
       const bool all = !steady || !m_temporalSteady;
       m_temporalSteady = steady;
       const auto &units = statics.units();
@@ -1899,7 +1906,7 @@ namespace remix::trace {
         }
         out.surfaces += unit.surfaces.size();
         unit.temporalFinal =
-            steady && unit.state && statics.committedState(source.id, source.index) == unit.state.get();
+            steady && !reset && unit.state && statics.committedState(source.id, source.index) == unit.state.get();
         if (!unit.temporalFinal)
           out.pending.push_back(slot);
       };
@@ -2457,8 +2464,8 @@ namespace remix::trace {
       if (p.requests.size() > in.textureLimit)
         return false;
       if (size > p.surfaces.size()) {
-        // (A frame slot's copy may have moving surfaces there.)
-        m_surfaceLog.add(m_prefixVersion + 1, uint32_t(p.surfaces.size()), uint32_t(size - p.surfaces.size()));
+        // (Not in the log: nothing refers to a free entry, whatever a frame
+        // slot's copy has there.)
         p.surfaces.resize(size);
         p.primary.resize(size);
       }
@@ -2535,6 +2542,50 @@ namespace remix::trace {
       return true;
     }
 
+    // The memory for the list's next step up, made and touched for the first
+    // time on a thread of its own: tens of megabytes, which took the frame of
+    // the step 15 ms. The list moves there as soon as it is ready, so that the
+    // step finds it.
+    void makeRoom(const Inputs &in) {
+      auto &p = *m_current;
+      const size_t size = p.surfaces.size(), wanted = places::ahead(size);
+      if (p.surfaces.capacity() >= wanted && p.primary.capacity() >= wanted)
+        return;
+      if (!m_room.valid()) {
+        m_room = std::async(std::launch::async, [entries = wanted + wanted / 8] {
+          Room room;
+          try {
+            room.surfaces.resize(entries);
+            room.primary.resize(entries);
+          } catch (const std::bad_alloc &) {
+            return Room{}; // The step finds its memory itself, then.
+          }
+          return room;
+        });
+        return;
+      }
+      if (m_room.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+      Room room = m_room.get();
+      if (room.surfaces.size() < wanted)
+        return; // The list has outgrown it (or it was the old one going, below).
+      constexpr size_t entriesPerTask = 4096;
+      in.workers.run((size + entriesPerTask - 1) / entriesPerTask, [&](size_t task) {
+        const size_t first = task * entriesPerTask, count = std::min(entriesPerTask, size - first);
+        std::copy_n(p.surfaces.begin() + first, count, room.surfaces.begin() + first);
+        std::copy_n(p.primary.begin() + first, count, room.primary.begin() + first);
+      });
+      room.surfaces.resize(size);
+      room.primary.resize(size);
+      p.surfaces.swap(room.surfaces);
+      p.primary.swap(room.primary);
+      // (Giving the old one back takes milliseconds too.)
+      m_room = std::async(std::launch::async, [old = std::move(room)]() mutable {
+        old = {};
+        return Room{};
+      });
+    }
+
     // Lays all of it out, with room between the units so that few move for the
     // next new one.
     void layoutFixed(Env &env, const Inputs &in) {
@@ -2568,11 +2619,9 @@ namespace remix::trace {
       if (!p.places.empty() && p.places.back().surface > 0xffffffu)
         env.tooManyObjects();
       if (size > p.surfaces.capacity()) {
-        // The list grows as a world comes in: not a copy of it at each step.
+        // (Not a copy of what is there. The next step's room: makeRoom().)
         p.surfaces = {};
         p.primary = {};
-        p.surfaces.reserve(size + size / 2);
-        p.primary.reserve(size + size / 2);
       }
       p.surfaces.resize(size);
       p.primary.resize(size);
@@ -2693,6 +2742,11 @@ namespace remix::trace {
           return at("size of instance", i);
         for (size_t s = 0; s < surfaces.size(); ++s) {
           surfaces[s].textureState[3] = 0; // as updateTemporal() leaves it
+          if (in.history.reset() && unit.temporalFinal) {
+            // (updateTemporal(): still where it stood.)
+            surfaces[s].previousVertices = surfaces[s].vertices;
+            surfaces[s].previousModel = surfaces[s].model;
+          }
           if (std::memcmp(&surfaces[s], &p.surfaces[place.surface + s], sizeof(TraceSurface)))
             return at("surface", place.surface + s);
         }
@@ -3084,6 +3138,11 @@ namespace remix::trace {
     std::vector<std::shared_ptr<scene::Material>> m_releasing;
     bool m_torn = false, m_unsettled = false;
     ChangeLog m_surfaceLog, m_requestLog;
+    struct Room {
+      std::vector<TraceSurface> surfaces;
+      std::vector<PrimaryDraw> primary;
+    };
+    std::future<Room> m_room;         // makeRoom()
     std::vector<uint8_t> m_slotBytes; // scratch
     std::vector<Place> m_splicePlaces;
     std::vector<InstanceInput> m_spliceInputs;

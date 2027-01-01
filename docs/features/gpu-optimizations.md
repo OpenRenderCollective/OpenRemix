@@ -273,6 +273,15 @@ to the card.
 - Each costs 576 bytes a surface in the table of every frame slot, and as much
   in the free entries that go with it. Its mesh and textures stay on the card.
 
+A history reset (a camera cut) changes nothing in the list. No shader uses a
+surface's last position in such a frame, so the instances that stand still keep
+theirs, and the table is not written for it.
+
+The list's next size is known long before it is reached (`places::ahead`: a
+third more, and 8192). `FrameTables::makeRoom` makes and touches the memory for
+it on another thread and moves the list there when it is ready. The card's table
+still grows when it is full, in the frame that needs it.
+
 The moving surfaces follow the list and are written every frame, by the
 workers. Their materials keep their texture slots as long as the same ones come
 in the same order; from the first that differs on they are numbered anew.

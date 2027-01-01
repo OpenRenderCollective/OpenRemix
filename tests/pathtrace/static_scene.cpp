@@ -198,9 +198,11 @@ namespace {
         copied += range.count;
       }
       card.version = tables.prefixVersion();
-      require(card.surfaces.empty() || !std::memcmp(card.surfaces.data(), prefix->surfaces.data(),
-                                                    card.surfaces.size() * sizeof(trace::TraceSurface)),
-              "The card's surfaces are the table's");
+      // (What is in the free entries is nobody's business: nothing refers to them.)
+      for (const auto &place : prefix->places)
+        require(!std::memcmp(card.surfaces.data() + place.surface, prefix->surfaces.data() + place.surface,
+                             place.surfaces * sizeof(trace::TraceSurface)),
+                "The card's surfaces are the table's");
       if (!tables.changedRequests(resolvedVersion, ranges))
         ranges = {{0, uint32_t(prefix->requests.size())}};
       resolved.resize(prefix->requests.size());
@@ -297,11 +299,12 @@ namespace {
   }
 
   // An instance out of hiding has the past of one that stood there, where the
-  // rebuild path has none for its first frame.
+  // rebuild path has none for its first frame. In the frame of a history reset
+  // that goes for all that stand still (no shader looks at it then).
   bool samePast(const Pipeline &a, trace::TraceSurface &x, const trace::TraceSurface &y) {
     if (x.previousVertices == y.previousVertices || y.previousVertices)
       return true;
-    if (!a.returning || x.previousVertices != x.vertices || x.previousModel != x.model) {
+    if (!(a.returning || a.history.reset()) || x.previousVertices != x.vertices || x.previousModel != x.model) {
       std::fprintf(stderr, "returning %d, vertices %d, at %g %g, from %g %g\n", a.returning,
                    x.previousVertices == x.vertices, x.model[12], x.model[13], x.previousModel[12],
                    x.previousModel[13]);
@@ -1569,8 +1572,10 @@ void placeRules() {
       unplaced.clear();
       if (step < 10)
         grow(1700, unplaced);
+      const size_t foreseen = trace::places::ahead(size);
       require(trace::places::fit(all, unplaced, size, moved), "There is room for a new stretch of a world");
       trace::places::begin(sweep, size, used, 0xffffff);
+      require(size <= foreseen, "The next size of the table is known before it");
       trace::places::advance(sweep, all, size, trace::places::pace(step < 10 ? 1700 : 0), moved);
       trace::places::settle(moved);
       size_t surfaces = 0;
@@ -1685,7 +1690,8 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
   kept.textureLimit = textureLimit;
   kept.sweepPace = 60;
   uint64_t tailKept = 0, tailAnew = 0;
-  uint64_t layouts = 0, opening = 0, closing = 0, moved = 0, changes = 0, written = 0, unitFrames = 0, thrown = 0;
+  uint64_t roomy = 0, layouts = 0, opening = 0, closing = 0, moved = 0, changes = 0, written = 0, unitFrames = 0,
+           thrown = 0;
   for (int frame = 0; frame < frames; ++frame) {
     // Quiet, a few, or a crowd.
     unsigned count = random() % 4 == 0 ? 0 : random() % 12;
@@ -1768,6 +1774,8 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
       }
     if (random() % 50 == 0)
       r.setPersistentStatic(false);
+    if (random() % 25 == 0)
+      kept.epoch.reset = rebuilt.epoch.reset = 1 + frame;
     r.drawRetained(nullptr);
     r.setPersistentStatic(true);
     for (unsigned i = 0, n = random() % 5; i < n; ++i)
@@ -1793,6 +1801,8 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
     const auto &s = kept.tables.statistics();
     if (kept.frame.staticUnits) {
       ++unitFrames;
+      const auto &surfaces = kept.tables.prefix()->surfaces;
+      roomy += surfaces.capacity() >= trace::places::ahead(surfaces.size());
       const auto way = kept.tables.prefix()->sweep.way;
       opening += way == trace::places::Sweep::Way::open;
       closing += way == trace::places::Sweep::Way::close;
@@ -1819,6 +1829,7 @@ void churn(unsigned seed, int frames, size_t textureLimit) {
   std::printf("  moving ones: materials all as in the last frame in %llu frames, some anew in %llu\n",
               (unsigned long long)tailKept, (unsigned long long)tailAnew);
   require(tailKept && tailAnew, "Random coverage of the moving ones' materials");
+  require(roomy * 2 > unitFrames, "The memory for the next step is there before it");
   require(opening && closing && unitFrames > uint64_t(frames) * 8 / 10 && moved && thrown && layouts * 6 < unitFrames,
           "Random coverage");
 }
@@ -1866,6 +1877,8 @@ void cuts(unsigned seed, bool replica) {
     const bool cut = frame && frame % 4 == 0;
     if (cut) {
       part = !part;
+      if (seed > 2) // The game says that the picture has nothing to do with the last one.
+        kept.epoch.reset = rebuilt.epoch.reset = 1 + frame;
       std::vector<remixapi_SceneInstanceChangeEXT> changes;
       for (int i = 0; i < count; ++i)
         if (i % 3 != 2) // (one third is seen from both)
@@ -1947,6 +1960,8 @@ void cuts(unsigned seed, bool replica) {
       require(kept.statics.toggled().empty() && kept.tables.prefix()->places.size() == size_t(count),
               "What is hidden keeps its place");
     }
+    if (frame > 24 && frame <= 60)
+      require(!kept.copied, "Nothing to copy to the card for a cut, nor in the frames after it");
     known[part] = true;
     if (random() % 9) {
       kept.commit();

@@ -96,6 +96,12 @@ namespace remix::trace {
     // was laid out again several times on the way.)
     inline size_t room(size_t used) { return used + std::min<size_t>(used, 6000); }
 
+    // The size a table of `size` entries has at the most after its next step up
+    // (begin(): from two thirds in use to twice what is in use, and 6000), with
+    // a few thousand surfaces coming in at once: known long before, so that the
+    // memory for it can be there.
+    inline size_t ahead(size_t size) { return size + size / 3 + 8192; }
+
     // Lays all out; `loose` spreads room() through the table. Returns the
     // table's size.
     inline size_t layOut(std::vector<Place> &places, bool loose) {
