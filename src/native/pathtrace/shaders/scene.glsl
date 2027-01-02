@@ -654,7 +654,7 @@ vec3 sheetTransmission(Surface s, vec4 color, uint triangle, vec2 bary, float co
     // Light visibility has no camera footprint. Do not inherit UV gradients
     // left by shading the receiver; coverage traversal also uses the finest mip.
     vec2 uv = sheetTintUv(sheet, intersectionUV(s, triangle, bary)) * s.uv.xy + s.uv.zw;
-    vec3 tint = textureLod(textures[nonuniformEXT(s.textureState.x)], uv, 0).rgb;
+    vec3 tint = slotTexel(s.textureState.x, textureLod(textures[nonuniformEXT(s.textureState.x)], uv, 0)).rgb;
     vec3 depth = min(sheet.depth.rgb - log(clamp(tint, vec3(1e-6), vec3(1))) * sheet.parameters.z, vec3(80));
     return layers*dielectricSheet(depth, 1, cosine, 1, sheet.parameters.x).transmission;
   }
