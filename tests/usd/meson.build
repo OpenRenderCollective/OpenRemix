@@ -35,3 +35,6 @@ draw_distance_test = executable('remix-usd-draw-distance-test', 'draw_distance.c
   include_directories : test_includes, cpp_args : usd_args,
   dependencies : usd_deps + [threads_dep], link_with : [usd_library, scene_library])
 test('USD PointInstancer copies and their distance', draw_distance_test)
+
+load_watch_test = executable('remix-usd-load-watch-test', 'load_watch.cpp', include_directories : test_includes)
+test('USD mods a loading screen waits for', load_watch_test)

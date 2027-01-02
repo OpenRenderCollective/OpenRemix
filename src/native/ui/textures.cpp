@@ -1125,7 +1125,7 @@ namespace remix {
                                  "Target mod materials are disabled in Capture -> Mods");
               ImGui::SameLine();
               if (ImGui::SmallButton("Enable")) {
-                usd::setModsEnabled(true);
+                settings.replacementAssets = true;
                 auto p = mod.parts;
                 p.enabled = true;
                 p.materials = true;

@@ -156,6 +156,15 @@ int main(int argc, char **argv) {
                         warnings, error) &&
               parsed == partial,
           "UTF-8 BOM/CRLF file rejected");
+  {
+    config::Settings switched;
+    require(switched.replacementAssets &&
+                config::set(switched, "rtx.enableReplacementAssets", "0") == config::SetResult::Success &&
+                !switched.replacementAssets &&
+                config::set(switched, "rtx.enableReplacementAssets", "true") == config::SetResult::Success &&
+                switched.replacementAssets,
+            "The mods' switch, on by default");
+  }
   // RTX Remix's displacement keys: the mode by number or name, and the
   // quality levels' budgets.
   require(config::set(parsed, "rtx.displacement.mode", "SCCR") == config::SetResult::Success &&

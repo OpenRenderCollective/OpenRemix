@@ -213,6 +213,10 @@ namespace remix::config {
     // A mod's textures leave video memory (all but their low levels) once
     // nothing has drawn them for this long. 0: only when memory is short.
     uint32_t modTextureIdleSeconds = 0;
+    // RTX Remix's rtx.enableReplacementAssets: what the mods replace and add
+    // (meshes, materials, textures, lights) draws. Off, the game's own does, and
+    // the mods stay loaded (usd::setModsEnabled).
+    bool replacementAssets = true;
     // The raster backend leaves out scene instances the camera's cluster of
     // the host's visibility partition cannot see
     // (NativeResources::setRetainedVisibilityCull).

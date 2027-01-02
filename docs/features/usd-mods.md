@@ -111,6 +111,26 @@ short. A material drawn again reads its files again and shows the low levels unt
 A change to a mod's files, or the Mods tab's Reload, repeats the whole load. The previous set stays
 active until the new one is ready. A mod that fails to parse keeps the previous set and reports why.
 
+A mod's own `mod.usd*` is looked at about ten times a second, all other files as often as looking at
+them takes little of the time (every 0.1 to 5 s). So a game that rewrites a `mod.usda` is answered soon,
+however many files the mod has.
+
+## Switching everything off and on
+
+`rtx.enableReplacementAssets` (RTX Remix's name; on by default; **Mods → Enable mods**) switches what
+all mods replace and add: meshes, materials, textures and lights. It works in a running game, from the
+next frame on, for everything at once. The mods stay loaded and go on following their files, so nothing
+is read again.
+
+## Loading screens
+
+`remixapi_GetLoadingModCount` (`remix_usd_ext.h`, the same function as in Remix Plus) says how many mods
+load, or are about to because a file changed. A host keeps its loading screen up until it is 0. The
+textures of a mod come in whole when they are first drawn and do not count.
+
+It always comes to 0 (`usd/load_watch.h`): a mod that cannot be read has finished, a load that stands
+still for 2 minutes or goes on for 15 is no longer counted, nor is any while no frame ended for 30 s.
+
 ## Measuring
 
 `remix-usd-mods-probe <mods directory> [meters per unit] [up axis]` (built with the USD tests) loads

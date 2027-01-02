@@ -21,6 +21,10 @@ namespace remix::usd {
   bool modNamesMesh(uint64_t key, const uint64_t *alternates = nullptr, uint32_t alternateCount = 0);
   uint64_t modMeshGeneration();
   bool modLight(NativeResources &, remixapi_LightHandle, uint64_t originalHash = 0);
+  // How many mods load now, or will because their files changed (seen within
+  // about 0.1 s for a mod's own mod.usd*). One that failed has finished. Any
+  // thread, without waiting (remixapi_GetLoadingModCount).
+  uint32_t modsLoading();
   remixapi_ErrorCode configureMods(const char *directory, double meters, uint32_t axis, bool watch);
   const char *modDiagnostic();
   // Host units mods are converted to (configureMods): meters per unit and up
@@ -74,6 +78,9 @@ namespace remix::usd {
   // Seconds after which they go without that, once nothing draws them
   // (rtx.native.scene.modTextureIdleSeconds; 0: never).
   void setModTextureIdle(uint32_t seconds);
+  // rtx.enableReplacementAssets, passed on before every modBoundary: from the
+  // next frame on nothing of any mod draws, or all of it again. The mods stay
+  // loaded, and follow their files, while off.
   void setModsEnabled(bool enabled);
   void setModEnabled(const std::string &name, bool enabled);
   void setModParts(const std::string &name, const ModParts &parts);

@@ -44,7 +44,7 @@ namespace remix::api {
     if (std::strcmp(key, "rtx.native.vsync") == 0 || clearColor ||
         std::strcmp(key, "rtx.native.textures.keepCompressed") == 0 ||
         std::strcmp(key, "rtx.native.capture.retainTextureData") == 0 || std::strcmp(key, "rtx.zUp") == 0 ||
-        std::strcmp(key, "rtx.native.vramStatistics") == 0 ||
+        std::strcmp(key, "rtx.enableReplacementAssets") == 0 || std::strcmp(key, "rtx.native.vramStatistics") == 0 ||
         std::strcmp(key, "rtx.native.meshes.refreshInPlace") == 0 || std::strcmp(key, "rtx.native.hostPasses") == 0 ||
         std::strcmp(key, "rtx.native.scene.persistentStatic") == 0 ||
         std::strcmp(key, "rtx.native.scene.modTextureIdleSeconds") == 0 ||

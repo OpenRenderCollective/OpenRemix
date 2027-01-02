@@ -223,6 +223,14 @@ extern "C" REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetUSDModsDiagnost
 #endif
 }
 
+extern "C" REMIXAPI uint32_t REMIXAPI_CALL remixapi_GetLoadingModCount(void) {
+#if REMIX_HAS_USD
+  return remix::usd::modsLoading();
+#else
+  return 0;
+#endif
+}
+
 namespace remix::api {
   void publishUsdReloads() {
 #if REMIX_HAS_USD

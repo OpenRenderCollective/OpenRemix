@@ -54,6 +54,7 @@ namespace remix {
       return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
     }
     bool modsDisabled() const { return m_disableMods; }
+    bool replacementAssets() const { return m_profiles.current().replacementAssets; }
     bool isHeadless() const { return false; }
     bool isInitialized() const { return m_initialized; }
     bool hasFailed() const { return m_failed; }
