@@ -14,7 +14,10 @@ namespace remix::pipeline {
   public:
     // statistics: VK_KHR_pipeline_executable_properties is enabled; compute
     // compiles then list the driver's statistics (registers, spills) in report().
-    Service(VkDevice device, const VkPhysicalDeviceProperties &properties, bool feedback, bool statistics = false);
+    // raySubgroupSize: compute stages with both ray queries and subgroup
+    // operations ask for this subgroup size (0: the driver's choice).
+    Service(VkDevice device, const VkPhysicalDeviceProperties &properties, bool feedback, bool statistics = false,
+            uint32_t raySubgroupSize = 0);
     ~Service();
     Service(const Service &) = delete;
     Service &operator=(const Service &) = delete;
