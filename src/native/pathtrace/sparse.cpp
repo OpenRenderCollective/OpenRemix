@@ -23,7 +23,6 @@ namespace remix {
                        : !rrActive()                      ? "needs DLSS Ray Reconstruction"
                        : restir.active                    ? "ReSTIR is active"
                        : splitLightingActive && postSplit ? "separate local-lighting pass is active"
-                       : indirectPass.active              ? "separate indirect pass is active"
                        : pbrReuse.active                  ? "local-light reuse is active"
                        : options.accumulate               ? "accumulation is on"
                        : frame.splitLocal[3] || frame.sun[3] != 0 || options.sharcDebug || options.debugView
