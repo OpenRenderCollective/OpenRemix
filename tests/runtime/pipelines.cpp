@@ -1,6 +1,7 @@
 #include "runtime/pipelines.h"
 #include "runtime/pipeline_cache.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -159,6 +160,40 @@ int main(int argc, char **argv) {
       });
       await(nested);
       require(count == 3, "inline dependency must not deadlock or run twice");
+    }
+    for (int round = 0; round < 200; ++round) {
+      // A job counts as running from the moment a worker takes it: background
+      // jobs never pass half the workers, and a Serial job never overlaps one
+      // requested before it. (Many rounds: a worker must choose at the very
+      // moment another has taken a job and not begun it.)
+      PreparationQueue queue(8);
+      std::atomic<int> running{0}, most{0}, unfinished{0};
+      std::atomic<bool> early{false};
+      std::vector<PreparationQueue::Ticket> jobs;
+      for (int i = 0; i < 12; ++i)
+        jobs.push_back(queue.request(
+            "ahead-" + std::to_string(i),
+            [&] {
+              const int now = ++running;
+              for (int seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {
+              }
+              std::this_thread::sleep_for(std::chrono::microseconds(20));
+              --running;
+            },
+            PreparationQueue::Kind::Background));
+      for (int i = 0; i < 12; ++i) {
+        ++unfinished;
+        jobs.push_back(
+            queue.request("wanted-" + std::to_string(i), [&] { --unfinished; }, PreparationQueue::Kind::Parallel));
+        if (i % 4 == 3) {
+          jobs.push_back(queue.request("serial-" + std::to_string(i), [&] { early = early || unfinished != 0; }));
+          await(jobs.back());
+        }
+      }
+      for (const auto &job : jobs)
+        await(job);
+      require(most <= 4, "more background jobs at once than half the workers");
+      require(!early, "a serial job started before an earlier job had finished");
     }
     {
       // Additional workers run Parallel jobs concurrently. A Serial job still
