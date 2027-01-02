@@ -828,6 +828,8 @@ namespace remix {
       if (environment.imageView && textures.size() < PathTracer::textureLimit) {
         const float scale = numosSky->environmentScale() * skySettings.radianceScale;
         std::fill_n(frame.skyRadiance, 3, scale);
+        if (const float indirect = numosSky->indirectScale(); indirect > 0)
+          frame.skySeen = 1 / indirect;
         frame.skyRadiance[3] = float(textures.size() + 1);
         for (unsigned row = 0; row < 3; ++row)
           for (unsigned col = 0; col < 4; ++col)

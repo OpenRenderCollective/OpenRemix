@@ -513,6 +513,7 @@ namespace remix::sky {
     const float scale = 1.f / std::max(out.radianceScale, 1e-30f);
     m_environmentScale = scale;
     m_luxPerUnit = out.luxPerUnit;
+    m_indirectScale = std::max(m->numos.settings().skyIndirectRadianceScale, 0.f);
     // The scene has one distant light: the brightest of NUMOS's sun, moons and
     // lightning, by illuminance (radiance over the disc's solid angle). A
     // strike kilometres away lights the scene as a disc of its sphere's

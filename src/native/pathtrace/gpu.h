@@ -344,7 +344,9 @@ namespace remix::trace::detail {
     // Compacted fallback pixel list written by sharcIndirectFastTemporal and
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
-    uint32_t indirectFallbackPad[2] = {};
+    // The sky as mirrors and glass show it, over the dome that lights surfaces.
+    float skySeen = 1;
+    uint32_t indirectFallbackPad = 0;
     // Physics effects (scene::FlowRender, flow_volume.glsl): Flow's fire and
     // smoke. flowCells: every box's brick map and bricks (scene::FlowVolumeBox).
     // flowConfig: boxes (0: none), most march steps, the emission table's

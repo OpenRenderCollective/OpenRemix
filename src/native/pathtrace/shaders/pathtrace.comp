@@ -294,6 +294,9 @@ vec3 shownEmission(vec3 emission) {
   if(!(knee>0)||most<=knee)return emission;
   return emission*((knee+knee*(1-exp(1-most/knee)))/most);
 }
+// The sky in a mirror or through glass: as it is seen, without the scale of the
+// light it gives surfaces (rtx.atmosphere.skyIndirectRadianceScale).
+vec3 seenEnvironment(vec3 direction) { return environmentRadiance(direction)*frame.skySeen; }
 // color: what the surface reflects. self: the part of its colour that emits
 // instead (remixapi_MaterialInfoSelfIlluminationEXT), set with the emission.
 struct Hit { float t; vec3 p; vec3 n; vec4 color; bool blended; bool blendedDraw; bool decal; uint decalMode; bool tinted; bool cacheable; vec3 previousPosition; vec3 previousNormal; bool historyValid; vec3 emission; float identity; vec3 ng; vec3 wo; vec2 rm; bool pbr; vec3 self; vec2 thick; uint sheetIndex; vec3 sheetDepth; vec4 film; float lift; vec3 horizon; vec4 metal; vec4 sss; int surface; uint primitive; vec2 reliefUv; uvec2 relief; uint layers; vec3 sheen; vec4 coat; vec3 coatN; vec3 specularColor; vec3 shape; vec3 tangent; vec4 glass; vec3 under; vec2 optic; vec4 scatter; vec3 coatT; };
@@ -4898,7 +4901,7 @@ uvec4 replaceScreen(ivec2 pixel,vec3 origin,vec3 direction,float kind) {
 // Secondary sky evaluation for translucent PSR reflections (environment dome,
 // plus analytic sun disc when no glossy analytic sun glint handles it).
 vec3 psrSecondarySky(vec3 dir,vec3 p,bool includeSun) {
-  return environmentRadiance(dir)+(includeSun?sunDisc(dir,p):vec3(0));
+  return seenEnvironment(dir)+(includeSun?sunDisc(dir,p):vec3(0));
 }
 // Lean secondary surface shading for translucent PSR (shallow water fog,
 // diffuse glass coat, intermediate blended sheets, and SHARC fallback): zero
@@ -7628,7 +7631,7 @@ void main() {
     if(mirror.replaced) {
       vec3 skyDir=mirror.planar?mirrorVector(mirror,direction):mirror.n;
       // (With the sun: the surface's own highlight of it went with the surface.)
-      vec3 env=environmentRadiance(skyDir)+sunDisc(skyDir,origin);
+      vec3 env=seenEnvironment(skyDir)+sunDisc(skyDir,origin);
       if(!mirror.planar&&dot(skyDir,direction)>.999) {
         if(frame.skyRadiance.w==0)env=imageLoad(rawSky,pixel).rgb;
         else {
@@ -7638,16 +7641,16 @@ void main() {
       }
       color=env*mirror.reflectance+shownEmission(primary.emission);
     } else if(frame.skyRadiance.w!=0) {
-      if(screen.shown)color=environmentRadiance(primary.p);
+      if(screen.shown)color=seenEnvironment(primary.p);
       else {
         float left=-imageLoad(rawSky,pixel).a;
-        if(left>0)color+=(environmentRadiance(direction)-vec3(.025,.035,.055))*min(left,1.);
+        if(left>0)color+=(seenEnvironment(direction)-vec3(.025,.035,.055))*min(left,1.);
       }
     }
 #else
     if(frame.skyRadiance.w!=0) {
       float left=-imageLoad(rawSky,pixel).a;
-      if(left>0)color+=(environmentRadiance(direction)-vec3(.025,.035,.055))*min(left,1.);
+      if(left>0)color+=(seenEnvironment(direction)-vec3(.025,.035,.055))*min(left,1.);
     }
 #endif
   }

@@ -149,7 +149,8 @@ namespace remix::metal::trace {
     uint32_t reliefConfig[4] = {};
     float reliefDepth[4] = {}, reliefParams[4] = {}, reliefShell[4] = {};
     uint64_t indirectFallback = 0; // Vulkan fast-path indirect fallback list (0 here)
-    uint32_t indirectFallbackPad[2] = {};
+    float skySeen = 1;             // the sky in mirrors over the dome that lights surfaces (pathtrace/gpu.h)
+    uint32_t indirectFallbackPad = 0;
     // Flow's fire and smoke (pathtrace/gpu.h): not traced here.
     uint64_t flowCells = 0, flowLight = 0;
     uint32_t flowConfig[4] = {};
