@@ -4,6 +4,7 @@
 #include "scene/fixtures.h"
 #include "usd/loader.h"
 #include "usd/mods.h"
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -54,6 +55,68 @@ namespace {
     throw std::runtime_error(std::string("PBR material did not publish: ") + usd::modDiagnostic());
   }
 } // namespace
+void overriddenTintTests() {
+  using namespace remix;
+  using namespace remix::test;
+  const auto directory =
+      std::filesystem::temp_directory_path() / ("openremix-usd-tint-" + std::to_string(getpid()));
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory / "a");
+  const auto albedo = directory / "original.dds";
+  image(albedo, {200, 100, 50, 255});
+  // Each names its shader's file. The first two author no colour.
+  std::ofstream(directory / "a/mod.usda") << R"USD(#usda 1.0
+(metersPerUnit = 0.01; upAxis = "Z")
+over "RootNode" {
+over "Looks" {
+over "mat_00000000000000A1" {
+over "Shader" {
+ uniform asset info:mdl:sourceAsset = @AperturePBR_Opaque.mdl@
+ float inputs:reflection_roughness_constant = 0.25
+}
+}
+over "mat_00000000000000A2" {
+over "Shader" {
+ uniform asset info:mdl:sourceAsset = @AperturePBR_Opaque.mdl@
+ float inputs:reflection_roughness_constant = 0.25
+ color3f inputs:diffuse_color_constant = (1, 1, 1)
+}
+}
+over "mat_00000000000000A3" {
+over "Shader" {
+ uniform asset info:mdl:sourceAsset = @AperturePBR_Translucent.mdl@
+ float inputs:reflection_roughness_constant = 0.25
+ color3f inputs:transmittance_color = (0.3, 0.65, 0.86)
+}
+}
+}
+}
+)USD";
+  {
+    NativeResources resources;
+    struct Stop {
+      NativeResources &resources;
+      ~Stop() { usd::stopMods(resources); }
+    } stop{resources};
+    require(usd::configureMods(directory.string().c_str(), .01, 2, false) == REMIXAPI_ERROR_CODE_SUCCESS,
+            "Overrides without a colour configure");
+    uint64_t name = 0x8800;
+    const auto tint = [&](uint64_t source, bool textured) {
+      const auto original = material(resources, ++name, .8f, .6f, .4f, 1, textured ? albedo.c_str() : nullptr);
+      resources.setMaterialSourceHash(original, source);
+      const auto handle = resources.createRetained(instance(quad(resources, ++name, original)));
+      settle(resources, handle, [](const auto &m) { return m.roughness == .25f || m.transmission; });
+      const auto &m = *resources.retained(handle)->records.front().material;
+      return std::array{m.tint[0], m.tint[1], m.tint[2]};
+    };
+    require(tint(0xA1, true) == std::array{.8f, .6f, .4f},
+            "An override that authors no colour keeps the game's over the game's texture");
+    require(tint(0xA1, false) == std::array{.7f, .7f, .7f}, "Without a texture the colour is the mod's");
+    require(tint(0xA2, true) == std::array{1.f, 1.f, 1.f}, "An authored colour replaces the game's");
+    require(tint(0xA3, true) == std::array{.3f, .65f, .86f}, "Glass takes the mod's transmittance");
+  }
+  std::filesystem::remove_all(directory);
+}
 void pbrMaterialTests() {
   using namespace remix;
   using namespace remix::test;

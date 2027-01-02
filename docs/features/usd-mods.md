@@ -26,6 +26,8 @@ The Present thread then creates materials and meshes for at most a few milliseco
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and
 `inputs:displace_out` (default 0) reach the runtime as RTX Remix reads them, and a capture writes them
 back. A partial override that authors any of the three replaces the game material's height and depths.
+An override that names `AperturePBR_Opaque.mdl` (`info:mdl:sourceAsset`) but authors no colour keeps the
+game material's colour over the game's texture.
 The path tracer displaces such surfaces with SCCR when `rtx.displacement.mode` is on
 ([SCCR displacement](sccr-displacement.md)).
 

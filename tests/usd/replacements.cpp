@@ -45,6 +45,7 @@ void texture(const std::filesystem::path &p, uint8_t red) {
   f.write((char *)pixel, 4);
 }
 void pbrMaterialTests();
+void overriddenTintTests();
 int main(int argc, char **argv) {
   try {
     if (argc == 2 && std::string(argv[1]) == "--pbr") {
@@ -252,6 +253,7 @@ custom int preserveOriginalDrawCall = 0
     resources.finishFrame();
     usd::stopMods(resources);
     std::filesystem::remove_all(dir);
+    overriddenTintTests();
     std::cout << "Capture replay replacements passed\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";
