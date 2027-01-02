@@ -52,9 +52,10 @@ bool subsurfaceThinLobe(inout Hit hit,out vec3 tint,out float specular) {
 }
 // Moves `hit` to the point the profile picks: in front, or on a thin object's
 // far side, whose light then glows through (specular 0: no reflection there).
-// tint: the profile over the density it was drawn with (the three channels'
-// profiles averaged), times the crossings the probe chose from; specular: what
-// the reflection is multiplied by. False: none found; hit unchanged.
+// tint: the profile at the distance to the point found (not the disc's radius:
+// the far side of a body is its thickness away) over the density it was drawn
+// with (the three channels' profiles averaged at the radius), times the
+// crossings the probe chose from; specular: what the reflection is multiplied by. False: none found; hit unchanged.
 bool subsurfaceMove(inout Hit hit,out vec3 tint,out float specular) {
   tint=vec3(1);specular=1;
   if(hit.surface<0)return false;
@@ -86,9 +87,9 @@ bool subsurfaceMove(inout Hit hit,out vec3 tint,out float specular) {
   vec3 a=s.vertices.v[s.indices.i[base]].position.xyz;
   vec3 found=normalize(cross(model*vec4(s.vertices.v[s.indices.i[base+1]].position.xyz-a,0),
                              model*vec4(s.vertices.v[s.indices.i[base+2]].position.xyz-a,0)));
-  vec3 profile=burleyProfile(d,r);
-  tint=profile/max((profile.x+profile.y+profile.z)/3,1e-20)*float(count);
-  hit.p=origin-n*chosen;
+  vec3 drawn=burleyProfile(d,r),point=origin-n*chosen;
+  tint=burleyProfile(d,distance(point,hit.p))/max((drawn.x+drawn.y+drawn.z)/3,1e-20)*float(count);
+  hit.p=point;
   // The far side is lit from behind and seen through it, its normal (and view)
   // away from this side. Winding is not trusted: the normal is turned to the
   // side it faces. The lighting horizon was the visible point's.
