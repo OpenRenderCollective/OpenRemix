@@ -242,8 +242,8 @@ int main(int argc, char **argv) {
     }
     {
       // AperturePBR_Translucent's thin wall and body, read into the material
-      // JSON and submitted: a thin wall is the tinted sheet, a body refracts
-      // and absorbs over its measurement distance.
+      // JSON and submitted: both refract and absorb by the measurement distance,
+      // a thin wall as far as it is thick.
       std::ifstream in(fixture / "capture.usda");
       const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
       const std::string shader = "int inputs:alpha_test_type = 7";
@@ -274,9 +274,9 @@ int main(int argc, char **argv) {
         submitted.draw(false, 1);
         require(!glassResources.draws().empty(), "translucent submission");
         const auto &material = *glassResources.draws()[0].material;
-        require(material.transmission && material.transmittanceDistance == (thin ? 0 : 4) &&
-                    (thin || std::abs(material.refractiveIndex - 1.33f) < 1e-6f),
-                thin ? "thin wall submitted as a sheet" : "body submitted with its measurement distance");
+        require(material.transmission && material.transmittanceDistance == 4 &&
+                    material.thinWallThickness == (thin ? 1 : 0) && std::abs(material.refractiveIndex - 1.33f) < 1e-6f,
+                thin ? "thin wall submitted with its thickness" : "body submitted with its measurement distance");
         glassResources.finishFrame();
       }
     }
