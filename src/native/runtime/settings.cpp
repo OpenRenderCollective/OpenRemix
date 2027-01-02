@@ -658,6 +658,7 @@ namespace remix::config {
         TRACE(sharcDynamicSurfaces, 0, 1);
         TRACE(sharcGlossySurfaces, 0, 1);
         TRACE(sharcFootprintTest, 0, 1);
+        TRACE(sharcAdditiveLayers, 0, 1);
         TRACE(rayPortalTeleports, 0, 8);
         TRACE(rayPortalLightTeleports, 0, 8);
         TRACE(rayPortalExitOffset, 0, 100);

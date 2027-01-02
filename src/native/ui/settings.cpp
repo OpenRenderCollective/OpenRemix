@@ -1112,6 +1112,11 @@ namespace remix {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("On: a path reads cached lighting only where it has spread wider than a cache cell.\n"
                             "Off: faster (fewer traced bounces), but coarse distant cells can read too dark.");
+        ui::Checkbox("Cache the light of glows and flames", &options.sharcAdditiveLayers);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip(
+              "On: cached lighting holds the light of additively blended surfaces, as traced light does.\n"
+              "Off: it leaves them out. Small bright ones are found by chance and can make it uneven.");
         auto cache = sharcStatistics();
         ImGui::TextWrapped("%s | %u / %u entries | %.1f MiB",
                            cache.active ? (cache.updatePaths ? "Caching" : "Enabled (idle)") : "Inactive",

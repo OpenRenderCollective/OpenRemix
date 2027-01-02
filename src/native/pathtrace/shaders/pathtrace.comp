@@ -3264,9 +3264,25 @@ void updateCache(ivec2 pixel) {
         origin=sheetOrigin(hit,direction);continue;
       }
       if(bounce!=0)SharcSetThroughput(state,vec3(1/max(reflected,1e-20)));
+    } else if(additiveLayer(hit)) {
+      // Light added over what is behind, as the picture's path adds it
+      // (pathSteps): nothing samples it as a light, so a cell that leaves it
+      // out is darker than the paths it stands for. Unlimited, as the
+      // environment: the layer has no cell, and its light is bounded.
+      if(++layers>=32)break;
+      if((frame.sharcConfig.x&16u)!=0u)SharcUpdateMiss(parameters,state,cacheValid(hit.emission));
+      origin=offsetRay(hit.p,-hit.ng);leavingNormal=vec3(0);continue;
     } else if(hit.blended&&((frame.pathConfig.z&1u)==0||random()>=glassCover(hit))) {
       if(++layers>=32)break;
-      if(bounce!=0)SharcSetThroughput(state,transmissionColor(glassColor(hit),hit.tinted)*glassUnder(hit)*((frame.pathConfig.z&1u)==0?1-glassCover(hit):1.));
+      if(bounce!=0) {
+        // A translucent body passes its depth absorption over the segment, as
+        // on the picture's path; either over the chance it was passed with.
+        vec3 passed;float share=(frame.pathConfig.z&1u)==0?1-glassCover(hit):1;
+        if(hit.thick.y!=0){float f0=(hit.thick.x-1)/(hit.thick.x+1);
+          passed=(1-f0*f0)*(hit.thick.y<0?vec3(1):bodyTransmittance(glassColor(hit),hit.t,hit.thick.y))/max(1-hit.color.a,1e-3);}
+        else passed=transmissionColor(glassColor(hit),hit.tinted);
+        SharcSetThroughput(state,passed*glassUnder(hit)*share);
+      }
       origin=offsetRay(hit.p,-hit.ng);leavingNormal=vec3(0);continue;
     }
     bool store=cacheSurface(hit);
