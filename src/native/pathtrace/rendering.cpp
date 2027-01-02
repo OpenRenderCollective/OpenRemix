@@ -673,6 +673,11 @@ namespace remix {
     frame.splitLocal[0] = splitLightingActive ? options.separateLocalLighting : 0;
     frame.splitLocal[1] = localIlluminationActive && splitFamilies ? torchBvh.active : 0;
     frame.splitLocal[2] = localIlluminationActive && splitFamilies ? emissiveBvh.active : 0;
+    {
+      const float automatic = postProcessing && options.autoExposure ? postProcessing->statistics().exposure : 1.f;
+      const float exposure = options.exposure * automatic;
+      frame.displayLimits[0] = exposure > 0 && std::isfinite(exposure) ? options.emissiveDisplayLevel / exposure : 0.f;
+    }
     frame.splitLocal[3] = debugView;
     frame.localConfig[1] = options.localSamples;
     frame.localConfig[2] = uint32_t(lightBvh.lightingGeneration);
@@ -3000,6 +3005,10 @@ namespace remix {
         sky.sun[i] = -g.pendingSun[i]; // pendingSun: the direction the sunlight travels
       sky.sunDiameter = g.pendingSun[6];
     }
+#if REMIX_HAS_NUMOS
+    if (g.skyApplied && g.numosSky && g.skySettings.radianceScale > 0)
+      postInputs.candelas = g.numosSky->luxPerUnit() / g.skySettings.radianceScale;
+#endif
     g.postProcessing->record(command, hdr, postfx::settings(options), resources.temporalEpoch(), g.rendered,
                              (g.postProcessing == g.postFallback.get() && !g.retainPostExposure) || options.debugView ||
                                  options.shadowDebug || options.sharcDebug || options.validation,

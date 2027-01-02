@@ -157,10 +157,11 @@ namespace remix::metal::trace {
     float flowBoxes[8][5][4] = {};
     float flowEmission[16][4] = {};
     float flowMedia[8][4] = {};
+    float displayLimits[4] = {}; // emissiveDisplayLevel (pathtrace/gpu.h): off here
   };
   static_assert(offsetof(Frame, volumeShafts) == 3456 && offsetof(Frame, volumeShaftConfig) == 3456 + 32 * 80 &&
                 offsetof(Frame, reliefConfig) == 6096 && offsetof(Frame, indirectFallback) == 6160 && offsetof(Frame, flowCells) == 6176);
-  static_assert(sizeof(Frame) == 7120 && offsetof(Frame, previousRayPortals) == 2944 &&
+  static_assert(sizeof(Frame) == 7264 && offsetof(Frame, previousRayPortals) == 2944 &&
                 offsetof(Frame, wavefrontPaths) == 2912 && offsetof(Frame, rayPortalPlanes) == 2880 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, waterField) == 2344 &&
                 offsetof(Frame, woundVertices) == 2328 && offsetof(Frame, sheetMaterials) == 2320 &&

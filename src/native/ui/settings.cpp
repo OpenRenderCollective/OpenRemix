@@ -1829,6 +1829,13 @@ namespace remix {
       ui::SliderFloat("Centre weight", &options.autoExposureCentre, 0, 1, "%.2f");
       ui::SliderFloat("Minimum exposure EV", &options.autoExposureMinEv, -24, 0, "%.1f");
       ui::SliderFloat("Maximum exposure EV", &options.autoExposureMaxEv, 0, 24, "%.1f");
+      ui::SliderFloat("Night brightness (stops)", &options.autoExposureNightStops, -8, 4, "%.1f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much darker (negative) a night is shown than a day. Needs the NUMOS sky.");
+      ui::SliderFloat("Weight of the sky", &options.autoExposureSky, 0, 1, "%.2f");
+      ui::SliderFloat("Brightest glowing surface", &options.emissiveDisplayLevel, 0, 64, "%.1f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("In units of display white, 0: no limit. The light the surface gives stays whole.");
       const auto post = uiPost();
       if (post.available) {
         ImGui::TextWrapped("Automatic %.4g | target %.4g | %s", post.exposure, post.target,

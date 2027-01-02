@@ -364,6 +364,9 @@ namespace remix::config {
         TRACE(autoExposureCentre, 0, 1);
         TRACE(autoExposureMinEv, -24, 0);
         TRACE(autoExposureMaxEv, 0, 24);
+        TRACE(autoExposureNightStops, -8, 4);
+        TRACE(autoExposureSky, 0, 1);
+        TRACE(emissiveDisplayLevel, 0, 64);
         TRACE(bloom, 0, 1);
         TRACE(bloomIntensity, 0, 1);
         TRACE(bloomRadius, 0, 1);

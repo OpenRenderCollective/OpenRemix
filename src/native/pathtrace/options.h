@@ -116,6 +116,12 @@ namespace remix {
     bool autoExposure = true, bloom = true;
     float exposure = .98f, autoExposureTarget = .2f, autoExposureSpeed = 2;
     float autoExposureCentre = .75f, autoExposureMinEv = -16.3f, autoExposureMaxEv = 3.1f;
+    // docs/features/brightness.md: the stops a night is shown darker by
+    // (negative) and how much a sky pixel counts for the exposure, 0..1.
+    float autoExposureNightStops = 0, autoExposureSky = 1;
+    // The most a glowing opaque surface shows, in units of display white after
+    // exposure, rolled off toward it (0: no limit). The light it gives is whole.
+    float emissiveDisplayLevel = 0;
     float bloomIntensity = .01f, bloomRadius = .85f;
     // Per-channel contrast before the tonemapper, pivoting on middle grey:
     // c = (c / .18)^contrastAmount * .18 after exposure.

@@ -102,6 +102,9 @@ namespace remix::sky {
     // map's Y-up frame, rows).
     SampledImage environment() const;
     float environmentScale() const { return m_environmentScale; }
+    // Lux per unit of illuminance (cd/m2 per unit of radiance) of the
+    // environment and the sun, after environmentScale().
+    float luxPerUnit() const { return m_luxPerUnit; }
     const float (&domeTransform() const)[3][3] { return m_domeTransform; }
     const Sun &sun() const { return m_sun; }
     // The clouds' transmittance toward the sun around the camera: one R16
@@ -116,7 +119,7 @@ namespace remix::sky {
   private:
     struct State;
     std::unique_ptr<State> m;
-    float m_environmentScale = 1;
+    float m_environmentScale = 1, m_luxPerUnit = 0;
     float m_domeTransform[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     float m_cloudShadowTransform[3][4] = {};
     Sun m_sun;
