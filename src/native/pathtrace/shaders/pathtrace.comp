@@ -142,6 +142,9 @@ layout(constant_id=19) const bool displacementCapable=true;
 // the scene has no blended geometry (sky misses need no shadow query).
 #define indirectListLaunch ((features.bits&65536u)!=0u)
 #define indirectNoBlended ((features.bits&131072u)!=0u)
+// The bounce light came from the separate indirect pass, whose random sequence
+// is apart from the direct pass's: CONFIDENCE_PASS repeats it.
+#define indirectSequence ((features.bits&524288u)!=0u)
 // rtx.native.pathtrace.shadowEarlyOut: boolean visibility layers stop at the
 // first blocker (visibility.glsl). A setting, so it stays a variant: both
 // implementations in one binary push the stage to 255 registers.
@@ -220,6 +223,9 @@ ivec2 shadingPixel;
 layout(buffer_reference,std430,buffer_reference_align=16) buffer PathDebugRecords { uvec4 header; vec4 data[]; };
 bool pathDebugVertex=false;
 bool pathDebugged() {
+#ifdef CONFIDENCE_PASS
+  return false; // it repeats last frame's path, not the picture's
+#endif
   return frame.pathDebug.z!=0xffffffffu&&uvec2(shadingPixel)==uvec2(frame.pathDebug.z&0xffffu,frame.pathDebug.z>>16);
 }
 void pathDebugRecord(float kind,vec3 a,float aw,vec4 b,vec4 c,vec4 d) {
@@ -2577,7 +2583,12 @@ uint firstSurfacePaths=0u;
 float firstSpecularShare=0;
 vec2 firstSurfaceNoise(uint ray) {
   if((uint(frame.jitter.w)&4u)==0u)return vec2(-1);
-  vec2 blue=blueNoiseSample(shadingPixel+ivec2(17,71),frame.config.z,16392u,31u);
+#ifdef CONFIDENCE_PASS
+  const uint sequence=temporal.target.z; // last frame's: it repeats that path
+#else
+  const uint sequence=frame.config.z;
+#endif
+  vec2 blue=blueNoiseSample(shadingPixel+ivec2(17,71),sequence,16392u,31u);
   uint rotation=hash((firstSurfacePaths*16u+ray)^0x736b7921u);
   return fract(blue+vec2(rotation>>8,hash(rotation)>>8)*(1.0/16777216.0));
 }
@@ -7230,6 +7241,7 @@ void main() {
 #elif defined(CONFIDENCE_PASS)
   if(any(greaterThanEqual(pixel,imageSize(gradientA))))return;
   ivec2 fullPixel=min(pixel*5+2,ivec2(frame.target.xy)-1);
+  shadingPixel=fullPixel; // whose noise the path's first directions take (firstSurfaceNoise)
   vec3 origin,direction;
   // Last frame's sample of this pixel, retraced in the current scene. A
   // surface that stayed in place is under last frame's camera ray. One that
@@ -7257,6 +7269,7 @@ void main() {
   if(follow)ray((previousSample-movedMotion.xy)/vec2(targetSize)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
   else ray(previousSample/vec2(targetSize)*2-1,temporal.previousInverseCamera,vec3(0),origin,direction);
   rng=hash(uint(fullPixel.x)+uint(fullPixel.y)*frame.target.x+hash(temporal.target.z));
+  if(indirectSequence)rng=hash(rng^0x696e6469u); // as INDIRECT_PASS
   Hit hit=cameraHit(origin,direction);
   for(uint layer=0;layer<32&&hit.blended;++layer){origin=sheetOrigin(hit,direction);hit=cameraHit(origin,direction);}
   // The followed surface point must be the one last frame's sample saw.
@@ -7269,10 +7282,16 @@ void main() {
   }
   vec3 current=vec3(0);vec3 firstDir,specular;float firstDist;
   // The previous frame's path: the same random sequence and lobe selection.
+  // (Its subsurface draw and point as well: indirectPrimary, indirectSample.)
+  Hit lit=hit;vec3 sssTint=vec3(1);float sssSpecular=1;bool sssMoved=false;
+  if(subsurfaceCapable&&hit.t<1e30&&hit.sss.w!=0&&random()<abs(hit.sss.w))
+    sssMoved=subsurfaceMove(lit,sssTint,sssSpecular);
   if(hit.t<1e30)for(uint i=0;i<frame.config.x;++i) {
     float probability;
     int lobe=primaryLobe(hit,fullPixel,temporal.target.z,i,probability);
-    current+=continuation(hit,lobe,probability,firstDir,firstDist,specular)/float(frame.config.x);
+    vec3 light=continuation(lit,lobe,probability,firstDir,firstDist,specular);
+    if(sssMoved)light=sssTint*max(light-specular,vec3(0))+sssSpecular*specular;
+    current+=light/float(frame.config.x);
   }
   vec3 old=imageLoad(previousLighting,fullPixel).rgb;
   float delta=dot(abs(current-old),vec3(.2126,.7152,.0722));
