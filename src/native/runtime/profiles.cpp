@@ -149,6 +149,7 @@ namespace remix::config {
     if (readFile(m_directory / "state.conf", state)) {
       std::istringstream lines(state);
       std::string line, tabLayout;
+      bool themed = false;
       while (std::getline(lines, line)) {
         if (!line.empty() && line.back() == '\r') // written on Windows in text mode
           line.pop_back();
@@ -169,6 +170,11 @@ namespace remix::config {
           const auto end = value.data() + value.size();
           if (std::from_chars(value.data() + 1, end, color, 16).ptr == end)
             (key == "panel.background" ? m_panel.background : m_panel.accent) = color;
+        } else if (key == "panel.theme") {
+          themed = true;
+          // A name this version does not know stays, for the version that wrote it.
+          if (value != "auto" && value.size() <= 40)
+            m_panel.theme = value;
         } else if (key == "panel.tab") {
           int tab = 0;
           const auto end = value.data() + value.size();
@@ -198,6 +204,16 @@ namespace remix::config {
           else if (key == "panel.screenshotModifiers" && number <= 15)
             m_panel.screenshotModifiers = number;
         }
+      }
+      // State written before the panel had themes always lists both colors. Its defaults were the
+      // default theme's; colors the user had picked keep the theme they were picked on.
+      if (!themed) {
+        if (m_panel.background == 0x303030)
+          m_panel.background = themeColor;
+        if (m_panel.accent == 0x4772b3)
+          m_panel.accent = themeColor;
+        if (m_panel.background != themeColor || m_panel.accent != themeColor)
+          m_panel.theme = "openremix";
       }
       // State written before the tabs were regrouped (no panel.tabs): Rendering, Lighting, Sky,
       // Post-processing, Diagnostics, Textures become Display, Lighting, Sky, Image, Diagnostics, Textures.
@@ -412,6 +428,8 @@ namespace remix::config {
 
   namespace {
     std::string hexColor(uint32_t color) {
+      if (color == themeColor)
+        return "theme";
       char text[8];
       std::snprintf(text, sizeof(text), "#%06x", color & 0xffffffu);
       return text;
@@ -424,6 +442,7 @@ namespace remix::config {
         "# OpenRemix session state (not rendering settings)\nlastProfile = " + m_last +
         "\npanel.side = " + (m_panel.right ? "right" : "left") + "\npanel.width = " + std::to_string(m_panel.width) +
         "\npanel.tab = " + std::to_string(m_panel.tab) + "\npanel.tabs = " + kTabLayout +
+        "\npanel.theme = " + (m_panel.theme.empty() ? "auto" : m_panel.theme) +
         "\npanel.background = " + hexColor(m_panel.background) + "\npanel.accent = " + hexColor(m_panel.accent) +
         "\npanel.menuKey = " + std::to_string(m_panel.menuKey) +
         "\npanel.menuModifiers = " + std::to_string(m_panel.menuModifiers) +

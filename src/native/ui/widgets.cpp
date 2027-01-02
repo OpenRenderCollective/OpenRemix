@@ -19,6 +19,12 @@ namespace remix::ui {
   namespace {
     float scale() { return ImGui::GetStyle().FontScaleDpi; }
     ImU32 color(const ImVec4 &value) { return ImGui::GetColorU32(value); }
+    bool u32Differs(const ImVec4 &a, const ImVec4 &b) { return theme::u32(a) != theme::u32(b); }
+    // The line around a field, in themes that have one.
+    void outline(ImDrawList *list, const ImRect &bb, float rounding, ImDrawFlags corners = 0) {
+      if (const float size = ImGui::GetStyle().FrameBorderSize; size > 0)
+        list->AddRect(bb.Min, bb.Max, color(theme::colors().outline), rounding, corners, size);
+    }
 
     // --- Values -------------------------------------------------------------------------------------
     // Number widgets work in double and store through the data type.
@@ -292,38 +298,57 @@ namespace remix::ui {
       // Draw.
       auto *list = window->DrawList;
       const bool active = g.ActiveId == id;
-      const float rounding = theme::rounding * scale();
-      ImVec4 inner = active && state.moved && n.kind == Kind::Number ? theme::fieldActive
-                     : hovered || active                             ? theme::fieldHover
-                                                                     : theme::field;
+      const float rounding = theme::metrics().rounding * scale();
+      ImVec4 inner = active && state.moved && n.kind == Kind::Number ? theme::colors().fieldActive
+                     : hovered || active                             ? theme::colors().fieldHover
+                                                                     : theme::colors().field;
       ImGui::RenderNavCursor(bb, id);
       list->AddRectFilled(bb.Min, bb.Max, color(inner), rounding, n.corners);
+      float fill = bb.Min.x;
       if (n.kind == Kind::Slider && n.range.bounded) {
-        const float fill =
-            bb.Min.x + float(ratioOf(load(n.type, n.data), n.range, logarithmic, format)) * bb.GetWidth();
+        fill = bb.Min.x + float(ratioOf(load(n.type, n.data), n.range, logarithmic, format)) * bb.GetWidth();
         if (fill > bb.Min.x) {
           list->PushClipRect(bb.Min, ImVec2(fill, bb.Max.y), true);
           list->AddRectFilled(bb.Min, bb.Max,
                               color(hovered || active ? theme::colors().accentHover : theme::colors().accent), rounding,
                               n.corners);
           list->PopClipRect();
+          if (theme::colors().sliderEdge.w > 0 && fill < bb.Max.x) {
+            // At the top and the bottom, clear of the value.
+            const float left = std::max(bb.Min.x, fill - std::max(1.f, std::round(2 * scale()))),
+                        length = std::round(bb.GetHeight() * .25f);
+            const ImU32 edge = color(theme::colors().sliderEdge);
+            list->AddRectFilled(ImVec2(left, bb.Min.y), ImVec2(fill, bb.Min.y + length), edge);
+            list->AddRectFilled(ImVec2(left, bb.Max.y - length), ImVec2(fill, bb.Max.y), edge);
+          }
         }
       }
+      outline(list, bb, rounding, n.corners);
       const bool arrows = n.kind == Kind::Number && hovered && !active && size.x > arrow * 4;
       if (arrows) {
         const float c = bb.GetCenter().y, w = size.y * .45f;
-        drawChevron(list, ImVec2(bb.Min.x + arrow * .5f, c), w, ImGuiDir_Left, color(theme::text));
-        drawChevron(list, ImVec2(bb.Max.x - arrow * .5f, c), w, ImGuiDir_Right, color(theme::text));
+        drawChevron(list, ImVec2(bb.Min.x + arrow * .5f, c), w, ImGuiDir_Left, color(theme::colors().text));
+        drawChevron(list, ImVec2(bb.Max.x - arrow * .5f, c), w, ImGuiDir_Right, color(theme::colors().text));
       }
       char text[64];
       const char *end = text + ImGui::DataTypeFormatString(text, int(sizeof(text)), n.type, n.data, format);
       const float pad = (arrows || n.kind == Kind::Number ? arrow : size.y * .4f);
       const ImVec2 min(bb.Min.x + pad, bb.Min.y), max(bb.Max.x - pad, bb.Max.y);
-      ImGui::PushStyleColor(ImGuiCol_Text, n.kind == Kind::Slider ? theme::textSelected : theme::text);
+      const auto &colors = theme::colors();
+      ImGui::PushStyleColor(ImGuiCol_Text, n.kind == Kind::Slider ? colors.textSelected : colors.text);
       if (n.prefix) {
         ImGui::RenderTextClipped(ImVec2(bb.Min.x + size.y * .4f, min.y), max, n.prefix, nullptr, nullptr,
                                  ImVec2(0, .5f));
         ImGui::RenderTextClipped(min, ImVec2(bb.Max.x - size.y * .4f, max.y), text, end, nullptr, ImVec2(1, .5f));
+      } else if (n.kind == Kind::Slider && u32Differs(colors.textSelected, colors.sliderText)) {
+        // Each part of the value in the color that reads on what is under it.
+        const ImRect filled(bb.Min, ImVec2(fill, bb.Max.y)), empty(ImVec2(fill, bb.Min.y), bb.Max);
+        if (fill > bb.Min.x)
+          ImGui::RenderTextClipped(min, max, text, end, nullptr, ImVec2(.5f, .5f), &filled);
+        ImGui::PushStyleColor(ImGuiCol_Text, colors.sliderText);
+        if (fill < bb.Max.x)
+          ImGui::RenderTextClipped(min, max, text, end, nullptr, ImVec2(.5f, .5f), &empty);
+        ImGui::PopStyleColor();
       } else {
         ImGui::RenderTextClipped(min, max, text, end, nullptr, ImVec2(.5f, .5f));
       }
@@ -478,7 +503,7 @@ namespace remix::ui {
       ImFont *font = ImGui::GetFont();
       const float fontSize = ImGui::GetFontSize();
       float y = origin.y + style.FramePadding.y;
-      ImGui::PushStyleColor(ImGuiCol_Text, theme::text);
+      ImGui::PushStyleColor(ImGuiCol_Text, theme::colors().text);
       for (const char *line = label; line < end;) {
         const char *lineEnd = font->CalcWordWrapPosition(fontSize, line, end, wrap);
         if (lineEnd == line)
@@ -537,8 +562,8 @@ namespace remix::ui {
     const ImVec2 size = controlSize(), pos = window->DC.CursorPos;
     const ImRect bb(pos, pos + size);
     auto *list = window->DrawList;
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::menu);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, theme::menuHover);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::colors().menu);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, theme::colors().menuHover);
     ImGui::SetNextItemWidth(size.x);
     const bool open = ImGui::BeginCombo(id, "", ImGuiComboFlags_NoArrowButton);
     ImGui::PopStyleColor(2);
@@ -548,7 +573,8 @@ namespace remix::ui {
     ImGui::RenderTextEllipsis(list, ImVec2(bb.Min.x + pad, bb.Min.y + ImGui::GetStyle().FramePadding.y),
                               ImVec2(bb.Max.x - pad - arrow * 2, bb.Max.y), bb.Max.x - pad - arrow * 2, preview,
                               nullptr, nullptr);
-    drawChevron(list, ImVec2(bb.Max.x - pad - arrow * .5f, bb.GetCenter().y), arrow, ImGuiDir_Down, color(theme::text));
+    drawChevron(list, ImVec2(bb.Max.x - pad - arrow * .5f, bb.GetCenter().y), arrow, ImGuiDir_Down,
+                color(theme::colors().text));
     if (!open)
       return false;
     bool changed = false;
@@ -632,11 +658,13 @@ namespace remix::ui {
     auto *list = window->DrawList;
     const ImVec2 boxMin(pos.x, pos.y + std::round((height - box) * .5f));
     const ImVec4 inner = *value ? (hovered ? theme::colors().accentHover : theme::colors().accent)
-                                : (hovered ? theme::fieldHover : theme::field);
+                                : (hovered ? theme::colors().fieldHover : theme::colors().field);
     ImGui::RenderNavCursor(bb, id);
-    list->AddRectFilled(boxMin, boxMin + ImVec2(box, box), color(inner), theme::rounding * scale() * .75f);
+    list->AddRectFilled(boxMin, boxMin + ImVec2(box, box), color(inner), theme::metrics().rounding * scale() * .75f);
+    outline(list, ImRect(boxMin, boxMin + ImVec2(box, box)), theme::metrics().rounding * scale() * .75f);
     if (*value)
-      ImGui::RenderCheckMark(list, boxMin + ImVec2(box * .2f, box * .2f), color(theme::textSelected), box * .6f);
+      ImGui::RenderCheckMark(list, boxMin + ImVec2(box * .2f, box * .2f), color(theme::colors().textSelected),
+                             box * .6f);
     if (end != label)
       ImGui::RenderTextWrapped(ImVec2(pos.x + textX, pos.y + style.FramePadding.y), label, end, wrap);
     return pressed;
@@ -661,7 +689,7 @@ namespace remix::ui {
     if (window->SkipItems)
       return;
     const auto &style = ImGui::GetStyle();
-    const float s = scale(), rounding = theme::rounding * s;
+    const float s = scale(), rounding = theme::metrics().rounding * s;
     const ImGuiID id = window->GetID(label);
     m_window = window;
     m_id = id;
@@ -722,12 +750,12 @@ namespace remix::ui {
       list->AddRectFilled(bb.Min, bb.Max, color(colors.panel), rounding);
     }
     if (hovered)
-      list->AddRectFilled(bb.Min, bb.Max, color(theme::rgb(0xffffff, .04f)), rounding,
+      list->AddRectFilled(bb.Min, bb.Max, color(colors.panelHover), rounding,
                           open && !subpanel ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersAll);
     ImGui::RenderNavCursor(bb, id);
     const float arrow = headerHeight * .3f, cy = bb.GetCenter().y, textX = bb.Min.x + inset + (subpanel ? arrow : 0);
     drawChevron(list, ImVec2(textX + arrow * .5f, cy), arrow, open ? ImGuiDir_Down : ImGuiDir_Right,
-                color(theme::text));
+                color(theme::colors().text));
     const char *end = ImGui::FindRenderedTextEnd(label);
     ImGui::RenderTextClipped(ImVec2(textX + arrow * 2, bb.Min.y), bb.Max, label, end, nullptr, ImVec2(0, .5f));
     m_open = open;

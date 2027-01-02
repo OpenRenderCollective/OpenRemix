@@ -1,4 +1,5 @@
 #include "ui/profiles.h"
+#include "ui/theme.h"
 #include <algorithm>
 #include <imgui.h>
 
@@ -20,7 +21,7 @@ namespace remix::ui {
       if (profiles.message().empty())
         return;
       if (profiles.hasError())
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, .65f, .45f, 1.f));
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::colors().warning);
       ImGui::TextWrapped("%s", profiles.message().c_str());
       if (profiles.hasError())
         ImGui::PopStyleColor();
@@ -86,7 +87,7 @@ namespace remix::ui {
     }
     if (!profiles.message().empty()) {
       ImGui::SameLine();
-      ImGui::TextColored(profiles.hasError() ? ImVec4(1, .65f, .45f, 1) : ImVec4(.7f, .85f, 1, 1), "%s",
+      ImGui::TextColored(profiles.hasError() ? theme::colors().warning : theme::colors().notice, "%s",
                          ImGui::GetContentRegionAvail().x < 110 * ImGui::GetStyle().FontScaleDpi ? "!"
                          : profiles.hasError()                                                   ? "Profile error"
                                                                                                  : "Profile warning");

@@ -10,6 +10,7 @@ ui_sources = files(
   'profile_actions.cpp',
   'profiles.cpp',
   'style.cpp',
+  'themes.cpp',
   'font.cpp',
   'widgets.cpp',
   'integration.cpp',

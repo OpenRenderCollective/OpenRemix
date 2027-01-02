@@ -1,4 +1,5 @@
 #include "ui/bake_progress.h"
+#include "ui/theme.h"
 #include <algorithm>
 #include <cmath>
 #include <imgui.h>
@@ -16,7 +17,7 @@ namespace remix::ui {
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 16.f,
                                  viewport->WorkPos.y + 16.f), ImGuiCond_Always, ImVec2(1, 0));
     ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(.9f);
+    ImGui::SetNextWindowBgAlpha(theme::metrics().progressAlpha);
     constexpr auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
                            ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;

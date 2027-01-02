@@ -37,6 +37,7 @@ metal_shared_sources = files(
   '../ui/settings.cpp',
   '../ui/sky.cpp',
   '../ui/style.cpp',
+  '../ui/themes.cpp',
   '../ui/textures.cpp',
   '../ui/widgets.cpp',
 )

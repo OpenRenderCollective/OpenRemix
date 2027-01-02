@@ -2,6 +2,7 @@
 #include "scene/material_overrides.h"
 #include "ui/context.h"
 #include "ui/tabs.h"
+#include "ui/theme.h"
 #include "ui/widgets.h"
 #if REMIX_HAS_USD
 #include "usd/mods.h"
@@ -324,7 +325,7 @@ namespace {
 
     // --- Per-texture override toggle & reset ---
     if (existsInScope) {
-      ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "Override authored in mod%s",
+      ImGui::TextColored(remix::ui::theme::colors().edited, "Override authored in mod%s",
                          s_editor.targetMod.empty() ? "" : (" \"" + s_editor.targetMod + "\"").c_str());
     }
 
@@ -940,8 +941,9 @@ namespace remix {
 
     if (!overUi) {
       const ImVec2 mp = io.MousePos;
-      const uint32_t crossCol = 0xE040E8FFu;
-      drawList->AddCircle(mp, 7.f, 0xA0000000u, 16, 2.5f);
+      const auto &colors = ui::theme::colors();
+      const uint32_t crossCol = ui::theme::u32(colors.pick);
+      drawList->AddCircle(mp, 7.f, ui::theme::u32(colors.pickShadow), 16, 2.5f);
       drawList->AddCircle(mp, 7.f, crossCol, 16, 1.25f);
       drawList->AddLine(ImVec2(mp.x - 12.f, mp.y), ImVec2(mp.x - 4.f, mp.y), crossCol, 1.25f);
       drawList->AddLine(ImVec2(mp.x + 4.f, mp.y), ImVec2(mp.x + 12.f, mp.y), crossCol, 1.25f);
@@ -991,8 +993,10 @@ namespace remix {
         const float sx = (x / w * 0.5f + 0.5f) * io.DisplaySize.x;
         const float sy = (py / w * 0.5f + 0.5f) * io.DisplaySize.y;
         if (sx >= -32.f && sy >= -32.f && sx <= io.DisplaySize.x + 32.f && sy <= io.DisplaySize.y + 32.f) {
-          const uint32_t col = s_editor.pickedMarker.textureHash == s_selectedHash ? 0xFF00E0FFu : 0xCCFFFFFFu;
-          drawList->AddCircle(ImVec2(sx, sy), 10.f, 0xCC000000u, 24, 3.5f);
+          const auto &colors = ui::theme::colors();
+          const uint32_t col = ui::theme::u32(s_editor.pickedMarker.textureHash == s_selectedHash ? colors.pickSelected
+                                                                                                  : colors.pickOther);
+          drawList->AddCircle(ImVec2(sx, sy), 10.f, ui::theme::u32(colors.pickEdge), 24, 3.5f);
           drawList->AddCircle(ImVec2(sx, sy), 10.f, col, 24, 2.f);
           drawList->AddLine(ImVec2(sx - 15.f, sy), ImVec2(sx - 5.f, sy), col, 1.5f);
           drawList->AddLine(ImVec2(sx + 5.f, sy), ImVec2(sx + 15.f, sy), col, 1.5f);
@@ -1000,7 +1004,8 @@ namespace remix {
           drawList->AddLine(ImVec2(sx, sy + 5.f), ImVec2(sx, sy + 15.f), col, 1.5f);
           char label[64];
           std::snprintf(label, sizeof(label), "0x%016" PRIX64, s_editor.pickedMarker.textureHash);
-          drawList->AddText(ImVec2(sx + 15.f, sy - 6.f), 0xFF000000u, label);
+          drawList->AddText(ImVec2(sx + 15.f, sy - 6.f), ui::theme::u32(ui::theme::withAlpha(colors.pickEdge, 1)),
+                            label);
           drawList->AddText(ImVec2(sx + 14.f, sy - 7.f), col, label);
         }
       }
@@ -1074,9 +1079,9 @@ namespace remix {
       ImGui::TextDisabled("Target mod:");
       ImGui::SameLine();
       if (!modStat.active) {
-        ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1.0f), "Mods disabled for this session");
+        ImGui::TextColored(ui::theme::colors().error, "Mods disabled for this session");
       } else if (modStat.mods.empty()) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "None (create a mod below or in Capture -> Mods)");
+        ImGui::TextColored(ui::theme::colors().noMod, "None (create a mod below or in Capture -> Mods)");
         static char quickModName[96] = {};
         ImGui::SetNextItemWidth(std::max(120.f, ImGui::GetContentRegionAvail().x - 104.f));
         ImGui::InputTextWithHint("##QuickModName", "New mod name...", quickModName, sizeof quickModName);
@@ -1121,8 +1126,7 @@ namespace remix {
         for (const auto &mod : modStat.mods) {
           if (mod.name == s_editor.targetMod) {
             if (!modStat.enabled || !mod.parts.enabled || !mod.parts.materials) {
-              ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.25f, 1.0f),
-                                 "Target mod materials are disabled in Capture -> Mods");
+              ImGui::TextColored(ui::theme::colors().caution, "Target mod materials are disabled in Capture -> Mods");
               ImGui::SameLine();
               if (ImGui::SmallButton("Enable")) {
                 usd::setModsEnabled(true);
@@ -1138,7 +1142,7 @@ namespace remix {
       }
     }
 #else
-    ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1.0f), "Built without USD support (live preview only)");
+    ImGui::TextColored(ui::theme::colors().error, "Built without USD support (live preview only)");
 #endif
 
 #if REMIX_HAS_USD
@@ -1169,7 +1173,7 @@ namespace remix {
 #endif
 
     if (!s_editor.status.empty())
-      ImGui::TextColored(ImVec4(0.65f, 0.72f, 0.8f, 1.0f), "%s", s_editor.status.c_str());
+      ImGui::TextColored(ui::theme::colors().status, "%s", s_editor.status.c_str());
 
     ImGui::Separator();
 
@@ -1249,20 +1253,20 @@ namespace remix {
         ImGui::BeginGroup();
 
         const bool isSelected = (item.hash == s_selectedHash);
+        const auto &colors = ui::theme::colors();
         if (isSelected) {
-          ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.82f, 0.95f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.72f, 0.95f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_Button, colors.thumbSelected);
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colors.thumbSelectedHover);
         } else if (item.edited) {
-          ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.44f, 0.12f, 0.85f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.56f, 0.18f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_Button, colors.thumbEdited);
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colors.thumbEditedHover);
         } else {
-          ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.12f, 0.14f, 0.7f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.25f, 0.3f, 0.9f));
+          ImGui::PushStyleColor(ImGuiCol_Button, colors.thumb);
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colors.thumbHover);
         }
 
         if (texRef._TexData != nullptr || texRef._TexID != ImTextureID_Invalid) {
-          if (ImGui::ImageButton("##thumb", texRef, extent, ImVec2(0, 0), ImVec2(1, 1),
-                                 ImVec4(0.15f, 0.15f, 0.18f, 1.0f))) {
+          if (ImGui::ImageButton("##thumb", texRef, extent, ImVec2(0, 0), ImVec2(1, 1), colors.thumbImage)) {
             s_editor.selectHash(item.hash);
           }
         } else {
@@ -1277,13 +1281,15 @@ namespace remix {
         const ImVec2 rMin = ImGui::GetItemRectMin();
         const ImVec2 rMax = ImGui::GetItemRectMax();
         if (isSelected) {
-          gridDrawList->AddRect(rMin, rMax, 0xFF40E8FFu, 2.f, 0, 2.5f);
-          gridDrawList->AddRectFilled(rMin, ImVec2(rMin.x + 28.f, rMin.y + 15.f), 0xE60B2838u, 2.f);
-          gridDrawList->AddText(ImVec2(rMin.x + 3.f, rMin.y + 1.f), 0xFF80F0FFu, "SEL");
+          gridDrawList->AddRect(rMin, rMax, ui::theme::u32(colors.selectedMark), 2.f, 0, 2.5f);
+          gridDrawList->AddRectFilled(rMin, ImVec2(rMin.x + 28.f, rMin.y + 15.f), ui::theme::u32(colors.selectedBadge),
+                                      2.f);
+          gridDrawList->AddText(ImVec2(rMin.x + 3.f, rMin.y + 1.f), ui::theme::u32(colors.selectedBadgeText), "SEL");
         } else if (item.edited) {
-          gridDrawList->AddRect(rMin, rMax, 0xE040B8FFu, 2.f, 0, 1.5f);
-          gridDrawList->AddRectFilled(rMin, ImVec2(rMin.x + 22.f, rMin.y + 15.f), 0xE0382408u, 2.f);
-          gridDrawList->AddText(ImVec2(rMin.x + 3.f, rMin.y + 1.f), 0xFF60D0FFu, "ED");
+          gridDrawList->AddRect(rMin, rMax, ui::theme::u32(colors.editedMark), 2.f, 0, 1.5f);
+          gridDrawList->AddRectFilled(rMin, ImVec2(rMin.x + 22.f, rMin.y + 15.f), ui::theme::u32(colors.editedBadge),
+                                      2.f);
+          gridDrawList->AddText(ImVec2(rMin.x + 3.f, rMin.y + 1.f), ui::theme::u32(colors.editedBadgeText), "ED");
         }
 
         if (isSelected && s_scrollToSelected) {
@@ -1355,7 +1361,7 @@ namespace remix {
                       item.texture->pixels.levels());
           ImGui::Text("Color space: %s", item.texture->pixels.srgb ? "sRGB" : "Linear");
           if (item.edited)
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "PBR Override: %s",
+            ImGui::TextColored(ui::theme::colors().edited, "PBR Override: %s",
                                s_editor.targetMod.empty() ? "unsaved" : s_editor.targetMod.c_str());
           ImGui::TextDisabled("Click to edit PBR | Right-click for options");
           ImGui::EndTooltip();
@@ -1375,8 +1381,8 @@ namespace remix {
     // --- Currently Editing Card & Material PBR Editor ---
     if (s_selectedHash != 0) {
       ImGui::Separator();
-      ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.15f, 0.20f, 0.95f));
-      ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.25f, 0.82f, 1.0f, 0.85f));
+      ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::theme::colors().card);
+      ImGui::PushStyleColor(ImGuiCol_Border, ui::theme::colors().cardBorder);
       ImGui::BeginChild("SelectedTexturePanel", ImVec2(0, 0),
                         ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
 
@@ -1392,7 +1398,7 @@ namespace remix {
 
         if (selRef._TexData != nullptr || selRef._TexID != ImTextureID_Invalid) {
           ImGui::Image(selRef, previewExtent, ImVec2(0, 0), ImVec2(1, 1), ImVec4(1, 1, 1, 1),
-                       ImVec4(0.25f, 0.82f, 1.0f, 0.7f));
+                       ui::theme::withAlpha(ui::theme::colors().cardBorder, .7f));
           ImGui::SameLine();
         }
       }
@@ -1400,10 +1406,10 @@ namespace remix {
       ImGui::BeginGroup();
       char hexBuffer[32];
       std::snprintf(hexBuffer, sizeof(hexBuffer), "0x%016" PRIX64, s_selectedHash);
-      ImGui::TextColored(ImVec4(0.45f, 0.90f, 1.0f, 1.0f), "Editing: %s", hexBuffer);
+      ImGui::TextColored(ui::theme::colors().editing, "Editing: %s", hexBuffer);
       ImGui::SameLine();
       if (!s_editor.targetMod.empty())
-        ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.35f, 1.0f), "[Mod: %s]", s_editor.targetMod.c_str());
+        ImGui::TextColored(ui::theme::colors().editedMod, "[Mod: %s]", s_editor.targetMod.c_str());
       else
         ImGui::TextDisabled("[No target mod]");
 
@@ -1452,8 +1458,8 @@ namespace remix {
           std::snprintf(layerLabel, sizeof(layerLabel), "%zu: %s##layer%zu", li + 1,
                         h.translucent ? "Translucent" : "Opaque", li);
           if (activeLayer) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.62f, 0.85f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.72f, 0.95f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, ui::theme::colors().layer);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::theme::colors().layerHover);
           }
           if (ImGui::SmallButton(layerLabel)) {
             s_editor.lastHitIndex = li;
