@@ -2043,6 +2043,13 @@ namespace remix {
                           "the draw list, scene preparation, surface table, temporal history or scene\n"
                           "signature. The same output as without it. Path tracing only; applies from the\n"
                           "next frame.");
+      int idleSeconds = int(settings.modTextureIdleSeconds);
+      if (ui::SliderInt("Free unused mod textures after (s)", &idleSeconds, 0, 600))
+        settings.modTextureIdleSeconds = uint32_t(std::max(idleSeconds, 0));
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Textures of a mod that nothing has shown for this long leave video memory, except\n"
+                          "for a small version. Shown again, they are read from disk and are blurry for a\n"
+                          "moment. 0 frees them only when video memory runs short.");
       ui::Checkbox("Raster: draw only what the camera's area can see", &settings.rasterVisibilityCulling);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("With the raster backend, scene instances in areas the host's visibility data\n"

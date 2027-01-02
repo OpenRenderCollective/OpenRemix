@@ -114,7 +114,7 @@ namespace remix {
       ++m_resourceGeneration;
       return reinterpret_cast<remixapi_MaterialHandle>(uintptr_t(handle));
     }
-    void setMaterialStreamUse(remixapi_MaterialHandle handle, std::shared_ptr<uint8_t> use) {
+    void setMaterialStreamUse(remixapi_MaterialHandle handle, std::shared_ptr<scene::StreamUse> use) {
       auto it = m_materials.find(uint64_t(reinterpret_cast<uintptr_t>(handle)));
       if (it != m_materials.end())
         it->second->streamUse = std::move(use);
@@ -533,6 +533,7 @@ namespace remix {
       std::shared_ptr<scene::Material> colored;
     };
     std::unordered_map<uint64_t, InstanceColored> m_instanceColored;
+    uint32_t m_framesFinished = 0;
     std::shared_ptr<scene::Material> instanceColored(const std::shared_ptr<scene::Material> &base,
                                                      const std::array<float, 3> &emissive,
                                                      const std::array<float, 3> &transmittance);

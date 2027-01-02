@@ -53,13 +53,14 @@ namespace remix::usd {
       std::vector<size_t> lights, instances, emitters;
     };
     // A material's stream state. Its textures are the low levels until it is
-    // first drawn, and again after pressure lets it go.
+    // first drawn, and again once pressure or a long time undrawn lets it go.
     struct Streamed {
       std::string id;
       remixapi_MaterialHandle handle = nullptr;
       std::vector<std::string> paths;
-      std::shared_ptr<uint8_t> use = std::make_shared<uint8_t>(0);
-      uint64_t lastUse = 0;
+      std::shared_ptr<scene::StreamUse> use = std::make_shared<scene::StreamUse>();
+      uint64_t lastUse = 0;                              // a frame
+      std::chrono::steady_clock::time_point lastUseTime; // and when that was
       bool full = false, queued = false;
     };
     PreparedMeshes meshes;
@@ -88,7 +89,9 @@ namespace remix::usd {
     // Prepared, once a frame: pulls in the textures of the materials drawn
     // since, and with `pressure` (video memory is short) lets go of those of
     // materials not drawn for a while.
-    void service(bool pressure);
+    // idleSeconds: textures of materials not drawn for that long go even while
+    // memory is not short. 0: they stay.
+    void service(bool pressure, uint32_t idleSeconds = 0);
     // Prepared: the mod material keys (scene's m_modMaterials) a material has,
     // kept up to date as its object changes.
     void setMaterialKeys(std::map<std::string, std::vector<uint64_t>> keys) { materialKeys_ = std::move(keys); }

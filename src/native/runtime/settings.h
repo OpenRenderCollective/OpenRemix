@@ -210,6 +210,9 @@ namespace remix::config {
     // them, updated only where they change, instead of rebuilding their
     // frame tables every frame. Output-identical.
     bool persistentStatic = true;
+    // A mod's textures leave video memory (all but their low levels) once
+    // nothing has drawn them for this long. 0: only when memory is short.
+    uint32_t modTextureIdleSeconds = 0;
     // The raster backend leaves out scene instances the camera's cluster of
     // the host's visibility partition cannot see
     // (NativeResources::setRetainedVisibilityCull).

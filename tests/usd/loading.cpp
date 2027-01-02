@@ -504,6 +504,21 @@ int main(int argc, char **argv) {
       usd::setModMemoryPressure(false);
       require(usd::modStatus().materialsInFull == 0, "under pressure an idle material lets them go");
       require(drawnWidth() == usd::previewEdge, "and draws its low levels again");
+      // The same without pressure once it has not been drawn for long enough.
+      for (int i = 0; i < 200 && usd::modStatus().materialsInFull != 1; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        drawnWidth();
+      }
+      usd::setModTextureIdle(3600);
+      for (int i = 0; i < 320; ++i)
+        usd::modBoundary(resources);
+      require(usd::modStatus().materialsInFull == 1, "not idle for long enough: whole files stay");
+      usd::setModTextureIdle(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+      for (int i = 0; i < 16; ++i)
+        usd::modBoundary(resources);
+      usd::setModTextureIdle(0);
+      require(usd::modStatus().materialsInFull == 0, "idle for long enough: it lets them go");
       std::filesystem::remove(big);
       std::filesystem::remove(dir / "a/mod.usda");
       for (int i = 0; i < 100; ++i) {

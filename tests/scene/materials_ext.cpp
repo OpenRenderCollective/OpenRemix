@@ -164,6 +164,24 @@ namespace {
     r.finishFrame();
     require(drawn(r, mesh)->tint[0] == .6f, "An absent preferred key permits a compatibility fallback");
     r.clearModMaterials();
+    {
+      // A streamed mod material is in use while a scene instance draws it, and
+      // no longer: its whole textures stayed for good after the first one.
+      auto use = std::make_shared<scene::StreamUse>();
+      r.addModMaterial(902, weak);
+      r.setMaterialStreamUse(weak, use);
+      r.finishFrame();
+      const auto first = r.createRetained(instance(mesh)), second = r.createRetained(instance(mesh));
+      require(use->held() && use->drawn, "Scene instances hold a streamed material");
+      r.destroyRetained(&first, 1);
+      r.finishFrame();
+      require(use->held(), "One of two scene instances holds it still");
+      r.destroyRetained(&second, 1);
+      r.finishFrame();
+      require(!use->held(), "It is free once the last scene instance is gone");
+      r.setMaterialStreamUse(weak, nullptr);
+      r.clearModMaterials();
+    }
     const auto retained = r.createRetained(instance(mesh));
     remixapi_BakeSceneInfoEXT bake{};
     bake.structSize = sizeof(bake);

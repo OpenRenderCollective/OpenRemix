@@ -99,8 +99,12 @@ them, at most 32 MiB of new textures a frame so uploads spread out (`Submission:
 
 When the process nears its video memory budget (over 90% of `VK_EXT_memory_budget`), materials not
 drawn for 300 frames return to their low mips, which frees their whole files once nothing else uses
-them. Under budget nothing is evicted. Materials of scene instances are kept, because instance replay
-does not report use.
+them. Materials of scene instances keep theirs until the last such instance is gone.
+
+With `rtx.native.scene.modTextureIdleSeconds` above 0 (developer panel: **Free unused mod textures
+after**) they also go under budget, once nothing has drawn the material for that long, four materials
+every eighth frame. Otherwise each level of a game adds its textures to the ones before until memory is
+short. A material drawn again reads its files again and shows the low levels until then.
 
 ## Reloading
 

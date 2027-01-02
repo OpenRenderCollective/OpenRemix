@@ -109,6 +109,7 @@ namespace remix::scene {
     std::array<int32_t, maxClusters> clusters{};
     std::shared_ptr<Mesh> mesh;                       // what the mesh handle resolved to
     std::vector<std::shared_ptr<Material>> resolved;  // what the material handles resolved to
+    std::vector<std::shared_ptr<void>> streamHolds;   // the records' mod materials keep their whole textures
     std::vector<Draw> records;                        // instance-major, surfaceCount per instance
     uint32_t instanceCount() const { return description.instanced ? uint32_t(locals.size()) : 1u; }
   };
