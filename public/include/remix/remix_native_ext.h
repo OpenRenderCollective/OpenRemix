@@ -1423,6 +1423,13 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetHostPassStatisticsEXT(remi
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_SetConfigDefaultEXT)(const char *key, const char *value);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetConfigDefaultEXT(const char *key, const char *value);
 
+// Whether SetConfigVariable does anything with this key here: success if it
+// does, REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE if not. SetConfigVariable itself
+// answers success to every "rtx." key, so that hosts of other runtimes run. Any
+// thread, also before Startup. The value is not looked at.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_QueryConfigVariableEXT)(const char *key);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_QueryConfigVariableEXT(const char *key);
+
 // A light shaft drawn as a volume of glowing air (the meshes games fake god
 // rays with: an additive cone or box over a window or under a lamp). Its shape
 // is a tapered box or cone from a near cap to a far one along `axis`: the
