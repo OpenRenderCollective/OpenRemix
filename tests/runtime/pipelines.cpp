@@ -1,6 +1,7 @@
 #include "runtime/pipelines.h"
 #include "runtime/pipeline_cache.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -160,6 +161,66 @@ int main(int argc, char **argv) {
       await(nested);
       require(count == 3, "inline dependency must not deadlock or run twice");
     }
+    for (int round = 0; round < 200; ++round) {
+      // A job counts as running from the moment a worker takes it: background
+      // jobs never pass half the workers, and a Serial job never overlaps one
+      // requested before it. (Many rounds: a worker must choose at the very
+      // moment another has taken a job and not begun it.)
+      PreparationQueue queue(8);
+      std::atomic<int> running{0}, most{0}, unfinished{0};
+      std::atomic<bool> early{false};
+      std::vector<PreparationQueue::Ticket> jobs;
+      for (int i = 0; i < 12; ++i)
+        jobs.push_back(queue.request(
+            "ahead-" + std::to_string(i),
+            [&] {
+              const int now = ++running;
+              for (int seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {
+              }
+              std::this_thread::sleep_for(std::chrono::microseconds(20));
+              --running;
+            },
+            PreparationQueue::Kind::Background));
+      for (int i = 0; i < 12; ++i) {
+        ++unfinished;
+        jobs.push_back(
+            queue.request("wanted-" + std::to_string(i), [&] { --unfinished; }, PreparationQueue::Kind::Parallel));
+        if (i % 4 == 3) {
+          jobs.push_back(queue.request("serial-" + std::to_string(i), [&] { early = early || unfinished != 0; }));
+          await(jobs.back());
+        }
+      }
+      for (const auto &job : jobs)
+        await(job);
+      require(most <= 4, "more background jobs at once than half the workers");
+      require(!early, "a serial job started before an earlier job had finished");
+    }
+    {
+      // Compiles ahead of need: at most as many at once as asked for, and a
+      // wanted one does not wait for them.
+      PreparationQueue queue(8);
+      queue.limitBackground(1);
+      std::promise<void> release;
+      auto gate = release.get_future().share();
+      std::atomic<int> running{0}, most{0};
+      std::vector<PreparationQueue::Ticket> ahead;
+      for (int i = 0; i < 4; ++i)
+        ahead.push_back(queue.request(
+            "ahead-" + std::to_string(i),
+            [&] {
+              const int now = ++running;
+              for (int seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {
+              }
+              gate.wait();
+              --running;
+            },
+            PreparationQueue::Kind::Background));
+      await(queue.request("wanted", [] {}, PreparationQueue::Kind::Parallel));
+      release.set_value();
+      for (const auto &ticket : ahead)
+        await(ticket);
+      require(most == 1, "more background jobs at once than the limit");
+    }
     {
       // Additional workers run Parallel jobs concurrently. A Serial job still
       // starts after every earlier job, and a worker awaits a job another
@@ -243,6 +304,18 @@ int main(int argc, char **argv) {
       require(createShaderModule(fakeDevice, &shaderInfo, nullptr, &shader) == VK_SUCCESS, "shader creation");
       require(createShaderModule(fakeDevice, &shaderInfo, nullptr, &sameShader) == VK_SUCCESS && shader == sameShader,
               "shader content identity");
+      // Permanent code is known by its place: the same module as its content's.
+      static const uint32_t namedCode[]{0x07230203, 1, 2, 3};
+      nameCode(namedCode, "named", true);
+      VkShaderModuleCreateInfo namedInfo = shaderInfo;
+      namedInfo.pCode = namedCode;
+      for (int again = 0; again < 2; ++again) {
+        VkShaderModule namedShader{};
+        require(createShaderModule(fakeDevice, &namedInfo, nullptr, &namedShader) == VK_SUCCESS &&
+                    namedShader == shader,
+                "named shader content identity");
+        destroyShaderModule(fakeDevice, namedShader, nullptr);
+      }
       VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT};
       VkDescriptorSetLayoutCreateInfo setInfo{
           .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding};

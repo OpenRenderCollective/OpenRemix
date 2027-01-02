@@ -3,6 +3,7 @@
 #include "sky/renderer.h"
 #endif
 #include "pathtrace/sharc_policy.h"
+#include "runtime/pipelines.h"
 #include "scene/emission.h"
 #include <functional>
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <map>
 #include <tuple>
+#include <utility>
 
 namespace remix {
   using namespace scene;
@@ -222,14 +224,22 @@ namespace remix {
     decalMaterialsActive = flags.decal;
     subsurfaceActive = flags.subsurface && options.subsurface;
     const bool displacementActive = flags.displacement && options.displacement.on();
-    // Without paint or subsurface scattering in the scene, the lighting
-    // stages compile those out (selectLightingPipeline): prewarmed on a change.
+    // Without paint, subsurface scattering or displacement in the scene, the
+    // lighting stages compile those out (selectLightingPipeline): prewarmed
+    // on a change. When: rtx.native.pathtrace.leanVariants (LeanPolicy).
+    // Subsurface scattering alone is not worth a set of variants (AMD's
+    // compiler: the same registers with and without it; gpu-optimizations.md).
     // With software ray queries the full stages stay: a lean variant compiles
     // for as long as the full one there (minutes) and traces no faster.
+    const uint32_t absent = (decalMaterialsActive ? 0u : uint32_t(variantNoPaint)) |
+                            (subsurfaceActive ? 0u : uint32_t(variantNoSubsurface)) |
+                            (displacementActive ? 0u : uint32_t(variantNoDisplacement));
+    const uint32_t settingsOff = (options.subsurface ? 0u : uint32_t(variantNoSubsurface)) |
+                                 (options.displacement.on() ? 0u : uint32_t(variantNoDisplacement));
     if (const uint32_t lean = software ? 0u
-                                       : (decalMaterialsActive ? 0u : uint32_t(variantNoPaint)) |
-                                             (subsurfaceActive ? 0u : uint32_t(variantNoSubsurface)) |
-                                             (displacementActive ? 0u : uint32_t(variantNoDisplacement));
+                                       : leanPolicy.update(absent, settingsOff, variantNoSubsurface,
+                                                           variantNoPaint | variantNoSubsurface | variantNoDisplacement,
+                                                           options.leanVariants);
         lean != leanLighting) {
       leanLighting = lean;
       prewarmPending = true;
@@ -1738,9 +1748,12 @@ namespace remix {
     // One lighting family (lightingStage): the cache query is gated per
     // frame by sharcConfig, so an idle cache costs no pipeline of its own.
     const auto opaqueSource = denoiser ? temporalCompute : compute;
+    // Whether the split primary's two launches take the screen: the one
+    // launch then shades only the pixels they list.
+    const bool splitPrimary = options.splitPrimary && frame.primaryLocal && !sparse.active;
     VkPipeline opaquePipeline = VK_NULL_HANDLE;
     if (indirectPass.active) {
-      opaquePipeline = selectLightingPipeline(opaqueSource, false, true);
+      opaquePipeline = selectLightingPipeline(opaqueSource, false, true, 0, 0, splitPrimary);
       if (!opaquePipeline) {
         indirectPass.active = false;
         // Retry the optional consumer on later frames while it compiles.
@@ -1750,7 +1763,7 @@ namespace remix {
       }
     }
     if (!opaquePipeline)
-      opaquePipeline = selectLightingPipeline(opaqueSource);
+      opaquePipeline = selectLightingPipeline(opaqueSource, false, false, 0, 0, splitPrimary);
     const auto opaqueKey = selectedLightingKey;
     const auto opaqueFeatures = selectedFeatures;
     const auto opaqueLayout = selectedLayout;
@@ -1759,7 +1772,7 @@ namespace remix {
     VkPipeline primaryProducer = VK_NULL_HANDLE, primaryConsumer = VK_NULL_HANDLE;
     uint32_t primaryProducerFeatures = defaultFeatures, primaryConsumerFeatures = defaultFeatures;
     VkPipelineLayout primaryProducerLayout = opaqueLayout, primaryConsumerLayout = opaqueLayout;
-    if (frame.primaryLocal && opaquePipeline && !sparse.active) {
+    if (splitPrimary && opaquePipeline) {
       const bool separate = indirectPass.active;
       primaryProducer = selectLightingPipeline(opaqueSource, false, separate, 0, 1);
       primaryProducerFeatures = selectedFeatures;
@@ -1852,14 +1865,10 @@ namespace remix {
       // before overwriting, then publish this producer to the opaque consumer.
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-      indirectPipeline = selectLightingPipeline(indirectPass.pipeline);
-      indirectKey = selectedLightingKey;
-      const auto indirectFeatures = selectedFeatures;
-      const auto indirectLayout = selectedLayout;
       // The wavefront kernels (configureWavefront) run as a set or not at all:
       // each reads the records the one before wrote.
-      // start, trace, shade, finish, tail, shadow, deferring shade, sky, unpainted shade, unpainted deferring
-      // shade; then the arguments kernel
+      // start, trace, painted shade, finish, tail, shadow, unused, sky, unpainted shade (IndirectPass::shades),
+      // unused; then the arguments kernel
       constexpr size_t lit = 10;
       VkPipeline kernels[lit] = {};
       uint32_t kernelFeatures[lit] = {};
@@ -1867,7 +1876,14 @@ namespace remix {
       const VkPipeline arguments = indirectPass.wavefront[lit];
       bool wavefront = indirectPass.wavefrontActive && arguments && indirectPass.paths;
       for (size_t i = 0; wavefront && i < lit; ++i) {
-        kernels[i] = selectLightingPipeline(indirectPass.wavefront[i]);
+        if (i == 6 || i == 9 || (i == 5 && !(frame.wavefrontFlags & 1u)))
+          continue;
+        const auto &shades = indirectPass.shades[indirectPass.queues];
+        // (The one start kernel only stands in for the split primary's two.)
+        kernels[i] = selectLightingPipeline(i == 2   ? shades.painted
+                                            : i == 8 ? shades.plain
+                                                     : indirectPass.wavefront[i],
+                                            false, false, 0, 0, i == 0 && options.splitPrimary);
         kernelFeatures[i] = selectedFeatures;
         kernelLayouts[i] = selectedLayout;
         wavefront = kernels[i] != VK_NULL_HANDLE;
@@ -1887,58 +1903,32 @@ namespace remix {
         startRasterLayout = selectedLayout;
       }
       const bool startSplit = startTraced && startRaster;
-      // The local light queue (rtx.native.pathtrace.wavefrontLocalQueue): the
-      // deferring shade kernels' queue variants and the local kernel, as a
-      // set; until all have compiled, the shade kernels sample themselves.
-      VkPipeline localKernel = VK_NULL_HANDLE;
-      uint32_t localFeatures = defaultFeatures;
-      VkPipelineLayout localLayout = VK_NULL_HANDLE;
-      if (wavefront && options.wavefrontShadowQueue && (frame.wavefrontFlags & 2u) && indirectPass.wavefront[11]) {
-        constexpr size_t shades[2] = {6, 9};
-        VkPipeline queued[2] = {};
-        uint32_t queuedFeatures[2] = {};
-        VkPipelineLayout queuedLayouts[2] = {};
-        bool ready = true;
-        for (size_t i = 0; i < 2; ++i) {
-          queued[i] = selectLightingPipeline(indirectPass.wavefront[shades[i]], false, false, 0, 0, 1);
-          queuedFeatures[i] = selectedFeatures;
-          queuedLayouts[i] = selectedLayout;
-          ready = ready && queued[i] != VK_NULL_HANDLE;
-        }
-        const VkPipeline local = selectLightingPipeline(indirectPass.wavefront[11]);
-        if (ready && local) {
-          localKernel = local;
-          localFeatures = selectedFeatures;
-          localLayout = selectedLayout;
-          for (size_t i = 0; i < 2; ++i) {
-            kernels[shades[i]] = queued[i];
-            kernelFeatures[shades[i]] = queuedFeatures[i];
-            kernelLayouts[shades[i]] = queuedLayouts[i];
-          }
-        }
+      // The shade kernels of the running choice of queues (configureWavefront),
+      // and the kernels that take what they leave: the local light samples
+      // (rtx.native.pathtrace.wavefrontLocalQueue) and the paint peel
+      // (rtx.native.pathtrace.wavefrontPeelQueue).
+      const bool shadowQueue = frame.wavefrontFlags & 1u;
+      VkPipeline localKernel = VK_NULL_HANDLE, peelKernel = VK_NULL_HANDLE;
+      uint32_t localFeatures = defaultFeatures, peelFeatures = defaultFeatures;
+      VkPipelineLayout localLayout = VK_NULL_HANDLE, peelLayout = VK_NULL_HANDLE;
+      if (wavefront && (frame.wavefrontFlags & 2u)) {
+        localKernel = selectLightingPipeline(indirectPass.wavefront[11]);
+        localFeatures = selectedFeatures;
+        localLayout = selectedLayout;
       }
-      // The paint peel queue (rtx.native.pathtrace.wavefrontPeelQueue): the
-      // painted shade kernel's queue variant (with the local light queue's
-      // when that runs) and the peel kernel; until both have compiled, the
-      // painted shade kernel peels.
-      VkPipeline peelKernel = VK_NULL_HANDLE;
-      uint32_t peelFeatures = defaultFeatures;
-      VkPipelineLayout peelLayout = VK_NULL_HANDLE;
-      if (wavefront && options.wavefrontPeelQueue && (frame.wavefrontFlags & 4u) && indirectPass.wavefront[12]) {
-        const size_t painted = options.wavefrontShadowQueue ? 6 : 2;
-        const VkPipeline shade =
-            selectLightingPipeline(indirectPass.wavefront[painted], false, false, 0, 0, (localKernel ? 1u : 0u) | 2u);
-        const uint32_t shadeFeatures = selectedFeatures;
-        const VkPipelineLayout shadeLayout = selectedLayout;
-        const VkPipeline peel = selectLightingPipeline(indirectPass.wavefront[12]);
-        if (shade && peel) {
-          peelKernel = peel;
-          peelFeatures = selectedFeatures;
-          peelLayout = selectedLayout;
-          kernels[painted] = shade;
-          kernelFeatures[painted] = shadeFeatures;
-          kernelLayouts[painted] = shadeLayout;
-        }
+      if (wavefront && (frame.wavefrontFlags & 4u)) {
+        peelKernel = selectLightingPipeline(indirectPass.wavefront[12]);
+        peelFeatures = selectedFeatures;
+        peelLayout = selectedLayout;
+      }
+      // The single kernel, asked for only where it runs.
+      uint32_t indirectFeatures = defaultFeatures;
+      VkPipelineLayout indirectLayout = VK_NULL_HANDLE;
+      if (!wavefront) {
+        indirectPipeline = selectLightingPipeline(indirectPass.pipeline);
+        indirectKey = selectedLightingKey;
+        indirectFeatures = selectedFeatures;
+        indirectLayout = selectedLayout;
       }
       if (wavefront) {
         wavefrontRound = [=, this](uint32_t sheets) {
@@ -2038,7 +2028,7 @@ namespace remix {
               barrier(command, compute, computeWrite, compute | indirect,
                       computeAccess | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
             }
-            if (bounce && options.wavefrontShadowQueue) {
+            if (bounce && shadowQueue) {
               gpu::GpuScope scope(
                   command, sheets ? "Sheet paths (wavefront shadow)" : "Trace indirect (wavefront shadow)", extent);
               bindTrace(command, kernels[5], kernelLayouts[5], kernelFeatures[5]);
@@ -2082,8 +2072,7 @@ namespace remix {
                                   sheets ? "Sheet paths (wavefront shade unpainted)"
                                          : "Trace indirect (wavefront shade unpainted)",
                                   extent);
-              const size_t shade = options.wavefrontShadowQueue ? 9 : 8;
-              bindTrace(command, kernels[shade], kernelLayouts[shade], kernelFeatures[shade]);
+              bindTrace(command, kernels[8], kernelLayouts[8], kernelFeatures[8]);
               vkCmdDispatchIndirect(command, paths, slot);
             }
             {
@@ -2091,8 +2080,7 @@ namespace remix {
                                   sheets ? "Sheet paths (wavefront shade painted)"
                                          : "Trace indirect (wavefront shade painted)",
                                   extent);
-              const size_t shade = options.wavefrontShadowQueue ? 6 : 2;
-              bindTrace(command, kernels[shade], kernelLayouts[shade], kernelFeatures[shade]);
+              bindTrace(command, kernels[2], kernelLayouts[2], kernelFeatures[2]);
               vkCmdDispatchIndirect(command, paths, header + 152 * 4);
             }
           }
@@ -2384,7 +2372,7 @@ namespace remix {
         launchSheets(0);
       } else {
         gpu::GpuScope scope(command, "Sheet lighting (front sheet)", extent);
-        const auto sheetPipeline = selectLightingPipeline(sheetSource);
+        const auto sheetPipeline = selectLightingPipeline(sheetSource, false, false, 0, 0, options.splitPrimary);
         selectedFeatures |= sheetFeatures;
         bindSelected(command, sheetPipeline);
         launchSheets(0);
@@ -2440,11 +2428,29 @@ namespace remix {
     if (prewarmPending) {
       // Behind this frame's own requests: those get the workers first.
       prewarmPending = false;
+      prewarmQueue.clear();
       for (auto &[source, entry] : lightingPipelines)
         if (entry.variants)
-          prewarmLightingVariants(entry);
+          prewarmQueue.push_back(source);
     }
-    if (prewarmConfigurationsPending && denoiser) {
+    // A request costs this thread time (a shader module, a key), and a scene
+    // asks for some 25 at once: one source at least and about 2 ms a frame.
+    // Nothing waits for them; what a frame needs it has asked for above.
+    for (const auto start = std::chrono::steady_clock::now(); !prewarmQueue.empty();) {
+      const auto entry = lightingPipelines.find(prewarmQueue.back());
+      prewarmQueue.pop_back();
+      if (entry != lightingPipelines.end())
+        prewarmLightingVariants(entry->second);
+      if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(2))
+        break;
+    }
+    // From the first traced frame on the compiles nobody waits for take few
+    // threads (rtx.native.pathtrace.backgroundCompiles): the game needs them.
+    if (denoiser && std::exchange(backgroundLimited, true) == false)
+      pipeline::limitBackground(device, options.backgroundCompiles);
+    // The other configurations' stages, last of all.
+    if (prewarmConfigurationsPending && denoiser && prewarmQueue.empty() &&
+        (options.leanVariants != trace::LeanPolicy::Once || leanPolicy.decided)) {
       prewarmConfigurationsPending = false;
       prewarmTemporalConfigurations(indirectPlanned(options));
     }

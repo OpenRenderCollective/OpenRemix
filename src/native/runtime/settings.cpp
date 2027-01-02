@@ -433,6 +433,8 @@ namespace remix::config {
         TRACE(translucentIndirect, 0, 1);
         TRACE(skipBlendedSecondaryRays, 0, 1);
         TRACE(precompileConfigurations, 0, 1);
+        TRACE(leanVariants, 0, 2);
+        TRACE(backgroundCompiles, 0, 64);
         TRACE(viewModel, 0, 1);
         TRACE(viewModelScale, .05f, 1);
         TRACE(primarySurfaceReplacement, 0, 1);

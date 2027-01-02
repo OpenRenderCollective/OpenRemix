@@ -121,15 +121,19 @@ namespace remix {
                                                     {12, sizeof(VkBool32), sizeof(VkBool32)},
                                                     {9, 2 * sizeof(VkBool32), sizeof(VkBool32)},
                                                     {15, 3 * sizeof(VkBool32), sizeof(VkBool32)},
-                                                    {19, 4 * sizeof(VkBool32), sizeof(VkBool32)}};
-    std::vector<std::array<VkBool32, 5>> baseConstants;
+                                                    {19, 4 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                    {17, 5 * sizeof(VkBool32), sizeof(VkBool32)},
+                                                    {18, 6 * sizeof(VkBool32), sizeof(VkBool32)}};
+    std::vector<std::array<VkBool32, 7>> baseConstants;
     for (const auto &request : requests)
       baseConstants.push_back({VkBool32(request.supportsGuiding), VkBool32(lightingOptions.shadowEarlyOut),
-                               VkBool32(request.separateIndirect), VkBool32(baseSubsurface),
-                               VkBool32(baseDisplacement)});
+                               VkBool32(request.separateIndirect), VkBool32(baseSubsurface), VkBool32(baseDisplacement),
+                               VkBool32((request.queues & variantLocalQueue) != 0),
+                               VkBool32((request.queues & variantPeelQueue) != 0)});
     std::vector<VkSpecializationInfo> baseSpecializations;
     for (const auto &constants : baseConstants)
-      baseSpecializations.push_back({5, baseEntries, sizeof(constants), constants.data()});
+      baseSpecializations.push_back(
+          {uint32_t(std::size(baseEntries)), baseEntries, sizeof(constants), constants.data()});
     // Embedded stages decompress on first use; decode the batch concurrently.
     std::vector<std::future<trace::ShaderCode>> decoding;
     for (const auto &request : requests)
@@ -170,6 +174,7 @@ namespace remix {
       entry.supportsSplitPrimary = requests[i].supportsSplitPrimary;
       entry.baseEarlyOut = lightingOptions.shadowEarlyOut;
       entry.baseSeparateIndirect = requests[i].separateIndirect;
+      entry.baseQueues = requests[i].queues;
       entry.baseNoSubsurface = !baseSubsurface;
       entry.baseNoDisplacement = !baseDisplacement;
       entry.variants = requests[i].variants;

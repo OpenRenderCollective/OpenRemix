@@ -15,7 +15,7 @@ namespace remix {
   // every stage. Variants are lazy, cached, and share the source pipeline's
   // fence/layout lifetime.
   VkPipeline PathTracer::Gpu::selectLightingPipeline(VkPipeline pipeline, bool combinedDirect, bool separateIndirect,
-                                                     uint32_t sparse, uint32_t primaryRole, uint32_t queues) {
+                                                     uint32_t sparse, uint32_t primaryRole, bool general) {
     selectedLightingKey = UINT32_MAX;
     selectedFeatures = defaultFeatures;
     selectedLayout = layout;
@@ -48,14 +48,20 @@ namespace remix {
                          (primaryRole == 1   ? variantPrimaryProducer
                           : primaryRole == 2 ? variantPrimaryConsumer
                                              : 0u) |
-                         (queues & 1u ? variantLocalQueue : 0u) | (queues & 2u ? variantPeelQueue : 0u);
-    // A split primary launch or a queue variant has no stand-in: the caller
-    // keeps what it had.
-    const bool roleOnly = sparse || primaryRole || queues || (separateIndirect && !source.baseSeparateIndirect);
-    const uint32_t baseKey =
-        (source.baseEarlyOut ? variantEarlyOut : 0u) | (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) |
-        (source.baseNoSubsurface ? variantNoSubsurface : 0u) | (source.baseNoDisplacement ? variantNoDisplacement : 0u);
+                         source.baseQueues;
+    // A split primary launch has no stand-in: the caller keeps what it had.
+    const bool roleOnly = sparse || primaryRole || (separateIndirect && !source.baseSeparateIndirect);
+    const uint32_t baseKey = source.baseQueues | (source.baseEarlyOut ? variantEarlyOut : 0u) |
+                             (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) |
+                             (source.baseNoSubsurface ? variantNoSubsurface : 0u) |
+                             (source.baseNoDisplacement ? variantNoDisplacement : 0u);
     selectedLightingKey = key;
+    // What the source leaves out the scene lacks as well: it will do.
+    if (const uint32_t out = baseKey & (variantNoSubsurface | variantNoDisplacement);
+        general && (key | out) == baseKey && (out & ~leanLighting) == 0) {
+      selectedLightingKey = baseKey;
+      return pipeline;
+    }
     // A scene without paint, subsurface scattering or displacement takes the
     // role's lean variant (or the base pipeline itself when it already matches).
     if (leanLighting) {
@@ -168,10 +174,10 @@ namespace remix {
     const auto &o = lightingOptions;
     const uint32_t baseFeatures =
         (source.baseNoSubsurface ? variantNoSubsurface : 0u) | (source.baseNoDisplacement ? variantNoDisplacement : 0u);
-    const uint32_t base = (source.baseEarlyOut ? variantEarlyOut : 0u) |
+    const uint32_t base = source.baseQueues | (source.baseEarlyOut ? variantEarlyOut : 0u) |
                           (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) | baseFeatures;
-    const uint32_t earlyOut =
-        (o.shadowEarlyOut ? variantEarlyOut : 0u) | (source.baseSeparateIndirect ? variantSeparateIndirect : 0u);
+    const uint32_t earlyOut = (o.shadowEarlyOut ? variantEarlyOut : 0u) |
+                              (source.baseSeparateIndirect ? variantSeparateIndirect : 0u) | source.baseQueues;
     // The split direct pass runs split, or combined in mode 3; the opaque
     // passes split when the scene has emissive lights. Another configuration's
     // pipelines take every role only when split lighting can be reached.
@@ -184,8 +190,9 @@ namespace remix {
                   ? std::vector<uint32_t>{o.separateLocalLighting == 3 ? variantCombinedDirect : variantSplit}
                   : std::vector<uint32_t>{0u, variantSplit};
     // Prewarm the current scene's lean feature mask (or the base pipeline's
-    // feature mask before a scene has been seen).
-    const uint32_t featureMask = leanLighting ? leanLighting : baseFeatures;
+    // feature mask before a scene has been seen). Another configuration's
+    // stages, compiled in case the user switches to it, only as they are.
+    const uint32_t featureMask = leanLighting && !prewarmingLighting ? leanLighting : baseFeatures;
     auto schedule = [&](uint32_t key) {
       if (key == base)
         return;
@@ -195,11 +202,16 @@ namespace remix {
       VkPipeline none{};
       requestLightingVariant(source, key, &none, true);
     };
+    const bool splitLaunches =
+        !everyRole && !prewarmingLighting && o.splitPrimary && source.supportsSplitPrimary && !software;
+    // (Where the stage runs as two launches, the one launch, among the longest
+    // compiles, stays as it is: selectLightingPipeline's `general`.)
     for (const uint32_t role : roles)
-      schedule(earlyOut | role | featureMask);
+      if (!splitLaunches || role || featureMask == baseFeatures)
+        schedule(earlyOut | role | featureMask);
     // Prefetch the active configuration's splitPrimary producer/consumer on
     // idle workers during preparation so Frame 1 hits them immediately.
-    if (!everyRole && !prewarmingLighting && o.splitPrimary && source.supportsSplitPrimary && !software) {
+    if (splitLaunches) {
       schedule(earlyOut | variantPrimaryProducer | featureMask);
       schedule(earlyOut | variantPrimaryConsumer | featureMask);
     }

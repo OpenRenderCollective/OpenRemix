@@ -31,7 +31,9 @@ namespace remix::pipeline {
   };
 
   // Names the SPIR-V at `code` in compile reports; the code stays alive.
-  void nameCode(const void *code, const char *name);
+  // permanent: it is never freed or written again, so its modules are known by
+  // its place and its content is hashed once.
+  void nameCode(const void *code, const char *name, bool permanent = false);
 
 // The wrappers intern immutable definitions, never images, descriptor pools or
 // histories. A main-thread cache miss schedules work and returns VK_NOT_READY.
@@ -55,6 +57,8 @@ namespace remix::pipeline {
   // Background compiles run only on otherwise idle workers, until requested.
   VKAPI_ATTR void VKAPI_CALL prefetchComputePipelines(VkDevice, uint32_t, const VkComputePipelineCreateInfo *,
                                                       bool background = false);
+  // At most `count` background compiles at once (0: half the workers).
+  void limitBackground(VkDevice, unsigned count);
   VKAPI_ATTR VkResult VKAPI_CALL createGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t,
                                                          const VkGraphicsPipelineCreateInfo *,
                                                          const VkAllocationCallbacks *, VkPipeline *);
