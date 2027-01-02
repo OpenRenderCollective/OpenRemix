@@ -3,6 +3,7 @@
 #include "runtime/sky_control.h"
 #include "scene/types.h"
 #include "sky/host.h"
+#include <span>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -22,6 +23,12 @@ namespace remix::sky {
     // shadows and the ground probes: NUMOS traces its opaque world bit
     // (trace::skyOccluderInstanceMask). Null: unshadowed haze.
     AccelerationStructure scene{};
+    // The scene's lamps, which glow in NUMOS's air where
+    // rtx.atmosphere.aerialPerspectiveLocalLights is set to 1 (by the profile
+    // or the game; NUMOS's own default does not turn it on here: every lamp
+    // costs time on the graphics card). Triangle emitters are left out.
+    std::span<const scene::SphereLight> lamps{};
+    float radianceScale = 1; // config::SkySettings::radianceScale
   };
 
   // The distant light NUMOS puts in the scene (its sun, a moon or a lightning

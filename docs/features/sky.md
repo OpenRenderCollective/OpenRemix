@@ -59,6 +59,7 @@ NUMOS's own names, saved in the profile and settable with
 | `rtx.atmosphere.nightGainStops` | 0 | Brightens the night (moonlight, starlight, airglow) for a display. |
 | `rtx.atmosphere.starGainStops`, `moonlightGainStops`, `moonDiscGainStops` | 0 | The night's balance on top of the night gain: the stars and Milky Way, the moons' light, and the drawn moon discs alone. |
 | `rtx.atmosphere.skyIndirectRadianceScale` | 1 | Scales the light the sky gives surfaces. The sky seen in the path tracer's mirrors and through glass keeps its own brightness; rough reflections still carry the scale. |
+| `rtx.atmosphere.aerialPerspectiveLocalLights` | not set | The scene's sphere lights glow in fog and rain. Only when set to 1 by the profile or the host, as a town of lamps costs GPU time; `aerialPerspectiveLocalLightCutoff` shortens their reach. |
 | `rtx.atmosphere.qualityLevel` | 0 | NUMOS's GPU cost level on top of the quality settings: 0 high, 1 medium, 2 low. A setting of the machine: seeds neither carry nor change it. |
 | `rtx.atmosphere.aerialPerspectiveDebugView` | 0 | Shows one measurement of the haze per pixel (sun or sky visibility, brightness, transmittance) with a scale strip; 0 is off. |
 
