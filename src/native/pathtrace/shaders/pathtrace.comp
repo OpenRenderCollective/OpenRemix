@@ -303,6 +303,22 @@ bool emitsOnly(Hit hit) { return !hit.pbr&&hit.sheetIndex==0u&&hit.color.rgb==ve
 // An OpenPBR surface (remixapi_MaterialOpenPbrEXT): surfaceHit's, whole
 // (hit.metal, w 2).
 vec3 hitF0(Hit hit) { return hit.metal.w>1?hit.metal.rgb:mix(vec3(.04),hit.metal.w>0?hit.metal.rgb:hit.color.rgb,hit.rm.y); }
+// What paint over a receiver leaves of its metal colour, thin film and
+// subsurface scattering (remaining: the share of it that alpha paint leaves
+// uncovered; hit.color and hit.rm are already the painted ones). They belong
+// to the surface under the paint. Without this, paint that covered a coloured
+// metal still reflected in the metal's colour. A coat stays: whether the paint
+// lies under it or on it is not known.
+void paintedReceiver(inout Hit hit,float remaining) {
+  if(hit.metal.w>0) {
+    // (As hitF0 reads each: whole with w 2, a metal's colour with w 1.)
+    vec3 paint=hit.metal.w>1?mix(vec3(.04),hit.color.rgb,hit.rm.y):hit.color.rgb;
+    hit.metal.rgb=mix(paint,hit.metal.rgb,remaining);
+    hit.specularColor=mix(vec3(1),hit.specularColor,remaining);
+  }
+  hit.film.x*=remaining;
+  hit.sss.w*=remaining;
+}
 // An OpenPBR glass (remixapi_MaterialOpenPbrEXT on a translucent material;
 // frame_tables.h layerFields, layers2.w on), as surfaceHit left it in the hit.
 // glassWeight: transmission_weight, the share of the surface that transmits
@@ -1223,6 +1239,7 @@ Hit closest(vec3 origin,vec3 direction,float maximum,bool motion) {
   if(!hit.pbr&&parameters.x<(1-remaining)*.98){hit.pbr=true;hit.rm=vec2(1,0);}
   parameters+=remaining*(finish.x>=0?finish:vec2(hit.rm.x*hit.rm.x,hit.rm.y));
   hit.rm=vec2(sqrt(max(parameters.x,0)),parameters.y);
+  paintedReceiver(hit,remaining);
   // A finish is a reflection even on a receiver without PBR (Lambert).
   if(finish.x>=0)hit.pbr=true;
   if(finishFilm.x>0)hit.film=vec4(finishFilm.xyz,0);
@@ -4143,6 +4160,7 @@ Hit wavefrontPeeled(Hit hit) {
   if(!hit.pbr&&parameters.x<(1-remaining)*.98){hit.pbr=true;hit.rm=vec2(1,0);}
   parameters+=remaining*(finish.x>=0?finish:vec2(hit.rm.x*hit.rm.x,hit.rm.y));
   hit.rm=vec2(sqrt(max(parameters.x,0)),parameters.y);
+  paintedReceiver(hit,remaining);
   // A finish is a reflection even on a receiver without PBR (Lambert).
   if(finish.x>=0)hit.pbr=true;
   if(((c.w>>16)&255u)!=0u)hit.film=vec4(float((c.w>>16)&255u)/255,1+2*float(c.w>>24)/255,unpackHalf2x16(c.w).x,0);
@@ -4511,9 +4529,14 @@ bool deltaSurface(Hit hit) {
   if((hit.relief.x|hit.relief.y)!=0u&&(frame.reliefConfig.x&reliefFlagPsr)==0u)return false;
   return hit.pbr&&hit.rm.x<.041&&(hit.rm.y>.941||dot(hit.color.rgb,vec3(.2126,.7152,.0722))<.005);
 }
+// A material the G-buffer cannot hold (a thin film, a metal colour, subsurface
+// scattering or OpenPBR layers, as gbuffer.frag marks them). Only for a surface
+// on the camera's own ray: that is the ray traced again for it.
+bool tracedMaterial(Hit hit) { return hit.film.x>0||hit.metal.w>0||hit.sss.w!=0||hit.layers!=0u; }
 // A surface written over this pixel's raster G-buffer entry. kind: as
 // gbuffer.frag writes it (0 sky, 1 opaque, 2 blended, 3 tinted; plus 8 for a
-// view model, plus 16 for a thin film, traced again where it is read).
+// view model, plus 16 for a material the G-buffer cannot hold, traced again
+// where it is read: tracedMaterial).
 void storePrimary(ivec2 pixel,Hit hit,float kind) {
   imageStore(primaryPosition,pixel,vec4(hit.p,imageLoad(primaryPosition,pixel).w));
   imageStore(primaryNormal,pixel,vec4(hit.n,kind));
@@ -5455,7 +5478,7 @@ void replaceMirror(ivec2 pixel) {
     }
   }
   if(painted&&packed.w==0u)
-    storePrimary(pixel,mirror,(mirror.t==1e30?0:mirror.tinted?3:mirror.blended?2:1)+(viewModelPath?8:0)+(mirror.film.x>0?16:0));
+    storePrimary(pixel,mirror,(mirror.t==1e30?0:mirror.tinted?3:mirror.blended?2:1)+(viewModelPath?8:0)+(tracedMaterial(mirror)?16:0));
   imageStore(psrMirror,pixel,packed);
 }
 #endif

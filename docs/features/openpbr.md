@@ -333,6 +333,14 @@ the maps once), into the hit:
   anisotropy), `hit.tangent`;
 - `hit.layers`: the surface's index, for the glass's fields.
 
+Alpha paint over the surface (a decal) takes the place of `hit.metal`, the
+grazing tint, a thin film and subsurface scattering by as much as it covers
+(`paintedReceiver`). The coat and the fuzz stay, as if the paint lay under
+them: a sticker on top of a clear coat still shines like the coat. The raster
+G-buffer holds none of these fields, so a painted pixel whose surface has any
+of them is traced again wherever it is read, as an unpainted one is
+(`replaceMirror`, `tracedMaterial`).
+
 `brdf.glsl` `materialLobes` then adds only the diffuse roughness, the grazing
 tint and the coat's lobe (in the coat's own frame, `coatBasis`), without
 reading the record; `coatShare` splits the specular samples between the
