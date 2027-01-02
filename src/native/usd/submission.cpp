@@ -335,6 +335,16 @@ namespace remix::usd {
         group->second.emitters.push_back(mod.emitters.size());
         mod.emitters.push_back(e);
       }
+    // Nothing of it is there because its file is not: no mesh taken away on
+    // purpose, so the game's keeps drawing.
+    for (const auto &entry : snapshot.scene["replacements"]["meshes"])
+      if (entry.contains("absent") && !entry.value("preserve", false)) {
+        const auto &path = entry.at("path").get_ref<const std::string &>();
+        auto &own = mod.groups.at(path);
+        own.failed |= own.lights.empty() && own.emitters.empty() &&
+                      std::none_of(mod.meshes.meshes.begin(), mod.meshes.meshes.end(),
+                                   [&](const PreparedMesh &mesh) { return replacementRoot(mesh.id) == path; });
+      }
     mod.streamed.reserve(mod.materials.size());
     for (const auto &[id, def] : mod.materials) {
       PreparedMod::Streamed stream;

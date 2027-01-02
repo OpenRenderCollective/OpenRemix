@@ -68,6 +68,12 @@ A PointInstancer prim can say how far its copies draw, with two attributes that 
 
 Both are in the host's world units. A copy that is not drawn is missing from reflections and shadows too.
 
+A replacement whose own file is missing (a reference or payload under `mesh_<hash>` that is not on disk)
+and that has no mesh or light without it is not applied: the game's mesh keeps drawing, and the mod's
+warnings name the file. It is read as soon as the file is there. A replacement that is empty without a
+missing file is a mesh the author took away, and hides the game's. A cache file written before this rule
+keeps what it had until a file of the mod changes.
+
 ## Height maps
 
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and

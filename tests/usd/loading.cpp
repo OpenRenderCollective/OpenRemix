@@ -392,6 +392,30 @@ int main(int argc, char **argv) {
     }
     require(!usd::modInstance(resources, original), "removal restores original");
     {
+      // A replacement whose file is not there is no mesh taken away: the host's
+      // own draws until the file comes.
+      const auto reload = [&] {
+        for (int i = 0; i < 60; ++i) {
+          usd::modBoundary(resources);
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+      };
+      write("#usda 1.0\ndef Xform \"RootNode\" { def Scope \"meshes\" { def Xform \"mesh_0123456789ABCDEF\" "
+            "(prepend references = @./gone.usda@</RootNode>)\n{\n custom int preserveOriginalDrawCall = 0\n }\n }\n }\n");
+      reload();
+      require(!usd::modInstance(resources, original), "a missing file leaves the host's mesh");
+      std::ofstream(dir / "a/gone.usda") << "#usda 1.0\ndef Xform \"RootNode\" { def Mesh \"mesh\" {\n"
+                                            "point3f[] points = [(0,0,0),(9,0,0),(0,9,0)]\n"
+                                            "int[] faceVertexCounts = [3]\nint[] faceVertexIndices = [0,1,2]\n}\n}\n";
+      reload();
+      require(usd::modInstance(resources, original) && resources.draws().size() == 1, "the file is there: replaced");
+      resources.finishFrame();
+      std::filesystem::remove(dir / "a/mod.usda");
+      std::filesystem::remove(dir / "a/gone.usda");
+      reload();
+      require(!usd::modInstance(resources, original), "the original is back");
+    }
+    {
       // The low levels of a mipped DDS (a 256 x 256 BC1 chain) are read alone,
       // whole levels and in the same format; a file without levels gets its
       // decoded preview.

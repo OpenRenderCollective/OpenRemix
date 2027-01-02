@@ -16,6 +16,7 @@
 #include <optional>
 #include <pxr/base/gf/rotation.h>
 #include <pxr/base/tf/errorMark.h>
+#include <pxr/usd/pcp/errors.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/tokens.h>
@@ -286,9 +287,10 @@ namespace remix::usd {
           auto ext = asset.extension().string();
           std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
           if (ext == ".usd" || ext == ".usda" || ext == ".usdc") {
-            // An empty path removes the reference, sublayer or payload.
+            // One that is absent keeps its path: USD composes around it and says
+            // which prims it was for (GetCompositionErrors, below).
             const auto opened = openLayer(asset);
-            return opened ? opened->GetIdentifier() : std::string();
+            return opened ? opened->GetIdentifier() : asset.string();
           }
           // Asset dependencies include absent paths so a corrected file is watched.
           {
@@ -415,6 +417,12 @@ namespace remix::usd {
           if (warning.get<std::string>().starts_with("Unresolved texture "))
             throw std::runtime_error(warning.get<std::string>());
         }
+      // Files that prims refer to and that are not there, by the prim. USD goes
+      // on without them.
+      std::map<SdfPath, std::string> absent;
+      for (const auto &error : stage->GetCompositionErrors())
+        if (const auto file = std::dynamic_pointer_cast<PcpErrorInvalidAssetPathBase>(error))
+          absent.emplace(file->rootSite.path, file->assetPath);
       result.scene["replacements"] = {
           {"meshes", Json::array()}, {"lights", Json::array()}, {"materials", Json::array()}};
       if (options.progress) {
@@ -454,6 +462,13 @@ namespace remix::usd {
             preserve = false;
           result.scene["replacements"][group].push_back(
               {{"hash", hash}, {"path", prim.GetPath().GetString()}, {"preserve", preserve}});
+          // (Sorted: what lies under the prim follows it.)
+          if (const auto file = absent.lower_bound(prim.GetPath());
+              group == "meshes" && file != absent.end() && file->first.HasPrefix(prim.GetPath()))
+          {
+            result.scene["replacements"][group].back()["absent"] = file->second;
+            result.scene["warnings"].push_back("Missing file " + file->second + " of " + prim.GetPath().GetString());
+          }
           if (group == "lights") {
             auto &entry = result.scene["replacements"][group].back();
             entry["hidden"] = !prim.IsActive();
