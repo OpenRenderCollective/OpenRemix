@@ -4687,15 +4687,18 @@ void psrShadeReflection(uint id) {
         vec3 cached;
         if(cacheRadiance(gh,1.,true,cached)){rad+=gWeight*cached;break;}
 #endif
-        vec3 sunDir=-frame.lightDirection.xyz;
-        float ndotl=max(0.,dot(gh.n,sunDir));
-        vec3 lit=environmentRadiance(gh.n);
-        if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
-          rayKind=rayShadow;
-          const bool sunlit=nearest(offsetRay(gh.p,gh.ng),sunDir,1e30,0).surface==~0u;
-          rayKind=rayWorld;
-          if(sunlit)
-            lit+=cloudShadow(gh.p)*flowShadow(gh.p,sunDir)*ndotl*frame.lightRadiance.rgb/3.14159265;
+        // The sun (0) and the sky in one direction drawn by the cosine (1),
+        // where the shadow ray lets them through: one call site. Not direct()
+        // again, which would take the stage past the registers for every pixel.
+        // (No lamps, then, until the cache has an answer.)
+        vec3 lit=vec3(0);
+        for(uint source=0u;source<2u;++source) {
+          vec3 dir=-frame.lightDirection.xyz,light;
+          if(source==0u)light=max(0.,dot(gh.n,dir))*frame.lightRadiance.rgb/3.14159265;
+          else{dir=aboveSurface(diffuseDirection(gh.n),gh.ng);light=environmentRadiance(dir);}
+          if(!any(greaterThan(light,vec3(0))))continue;
+          light*=shadow(offsetRay(gh.p,gh.ng),dir);
+          lit+=source==0u?cloudShadow(gh.p)*flowShadow(gh.p,dir)*light:light;
         }
         rad+=gWeight*materialFactor(gh)*lit;
         break;
@@ -4893,7 +4896,8 @@ vec3 psrSecondarySky(vec3 dir,bool includeSun) {
 }
 // Lean secondary surface shading for translucent PSR (shallow water fog,
 // diffuse glass coat, intermediate blended sheets, and SHARC fallback): zero
-// direct()/materialSample() calls so PSR_PASS stays spill-free.
+// direct()/materialSample() calls so PSR_PASS stays spill-free. Only until
+// PSR_SHADE_PASS has compiled: its queue takes these surfaces then.
 vec3 psrSecondaryOpaque(Hit hit,bool smoothSharc) {
   vec3 rad=hit.emission;
 #ifdef SHARC_QUERY
@@ -4935,15 +4939,19 @@ vec3 psrSecondaryOpaque(Hit hit,bool smoothSharc) {
       return rad+cached;
   }
 #endif
-  vec3 sunDir=-frame.lightDirection.xyz;
-  float ndotl=max(0.,dot(hit.n,sunDir));
-  vec3 lit=environmentRadiance(hit.n);
-  if(ndotl>0&&any(greaterThan(frame.lightRadiance.rgb,vec3(0)))) {
+  // The sun (0) and the sky in one direction drawn by the cosine (1), each
+  // where nothing is in front of it: one query site.
+  vec3 lit=vec3(0);
+  for(uint source=0u;source<2u;++source) {
+    vec3 direction=-frame.lightDirection.xyz,light;
+    if(source==0u)light=max(0.,dot(hit.n,direction))*frame.lightRadiance.rgb/3.14159265;
+    else{direction=aboveSurface(diffuseDirection(hit.n),hit.ng);light=environmentRadiance(direction);}
+    if(!any(greaterThan(light,vec3(0))))continue;
     rayKind=rayShadow;
-    const bool sunlit=nearest(offsetRay(hit.p,hit.ng),sunDir,1e30,0).surface==~0u;
+    const bool blocked=nearest(offsetRay(hit.p,hit.ng),direction,1e30,0).surface!=~0u;
     rayKind=rayWorld;
-    if(sunlit)
-      lit+=cloudShadow(hit.p)*flowShadow(hit.p,sunDir)*ndotl*frame.lightRadiance.rgb/3.14159265;
+    if(blocked)continue;
+    lit+=source==0u?cloudShadow(hit.p)*flowShadow(hit.p,direction)*light:light;
   }
   return rad+materialFactor(hit)*lit;
 }
@@ -5350,7 +5358,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
         fogHit.wo=-waterInDir;fogHit.color=vec4(waterColor,1);fogHit.pbr=false;fogHit.rm=vec2(1,0);
         // Lit as a surface (psrShadeReflection): the radiance cache holds opaque
         // surfaces alone, so has cells at the water's plane only where its bed is
-        // near. Between them the lean shading's sky, which is not shadowed, showed
+        // near. Between them the lean shading's sky, which was not shadowed, showed
         // as glowing blocks under a roof.
         uint64_t qAddr=psrShadeQueueAddress();
         if(qAddr!=0) {
@@ -5571,7 +5579,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       Hit diffHit=hit;diffHit.emission=vec3(0);diffHit.pbr=false;diffHit.rm=vec2(1,0);
       // Lit as a surface too: the radiance cache has cells at a pane only where
       // an opaque surface is near, and they come and go. Between them the lean
-      // shading's sky is not shadowed: the pane showed flickering squares.
+      // shading's sky was not shadowed: the pane showed flickering squares.
       if(psrShadeQueueAddress()!=0)
         psrCoatCandidate(psrShadeQueueAddress(),pixel,psrFacing(diffHit,qDir),diffWeight,coat);
       else
