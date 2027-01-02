@@ -13,6 +13,9 @@ namespace remix::metal::post {
       float centre{};
       float target{}, blend{}, minEv{}, maxEv{}, radius{};
       uint32_t reset{};
+      uint32_t meterMode{};
+      uint32_t hasBackground{};
+      float nightStops{}, skyShare{1}, candelas{}, fullWeight{};
     };
     // postfx.comp set 0: two sampled sources, the output image, the meter's
     // partial sums and the exposure state.
@@ -41,7 +44,7 @@ namespace remix::metal::post {
     scene::TemporalEpoch epoch{};
     std::chrono::steady_clock::time_point time{};
     float previousRadius = -1;
-    std::array<float, 5> previousMeter{};
+    std::array<float, 7> previousMeter{};
     unsigned settlingFrames = 0;
     uint64_t sourceGeneration = UINT64_MAX;
     Statistics stats;
@@ -171,9 +174,10 @@ namespace remix::metal::post {
       g.epochValid = true;
     }
     if (meter) {
-      const std::array<float, 5> meterSettings = {options.autoExposureTarget, options.autoExposureCentre,
-                                                  options.autoExposureMinEv, options.autoExposureMaxEv,
-                                                  options.autoExposureSpeed};
+      const std::array<float, 7> meterSettings = {options.autoExposureTarget, options.autoExposureCentre,
+                                                  options.autoExposureMinEv,  options.autoExposureMaxEv,
+                                                  options.autoExposureSpeed,  options.autoExposureNightStops,
+                                                  options.autoExposureSky};
       if (meterSettings != g.previousMeter || reset || generation != g.sourceGeneration)
         g.settlingFrames = gpuFrameCount;
       g.previousMeter = meterSettings;
@@ -189,7 +193,15 @@ namespace remix::metal::post {
                       options.autoExposureMinEv,
                       options.autoExposureMaxEv,
                       0,
-                      uint32_t(reset)};
+                      uint32_t(reset),
+                      0,
+                      0,
+                      options.autoExposureNightStops,
+                      options.autoExposureSky,
+                      0, // this renderer does not say what its radiance is in cd/m2
+                      options.sceneRules()
+                          ? postfx::fullWeight({g.displayWidth, g.displayHeight}, options.autoExposureCentre)
+                          : 0.f};
       g.dispatch(command, 0, g.meterSet, push, "Auto exposure meter");
       g.dispatch(command, 1, g.resolveSet, push, "Auto exposure resolve");
       ++g.stats.meterFrames;

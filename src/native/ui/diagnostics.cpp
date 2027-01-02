@@ -526,10 +526,10 @@ namespace remix {
                     "Raw local lighting\0Raw indirect lighting\0Motion vectors\0Motion validity\0"
                     "Indirect lighting confidence\0TAA current-frame weight\0Roughness and metalness\0Local history "
                     "confidence\0"
-                    "Translucent layer count\0Shadow terminator offset\0Displacement cone ratio\0"
-                    "Displacement cone error\0Displacement depth scale\0Relief silhouette edges\0"
-                    "Relief silhouette steps\0Relief silhouette triangles crossed\0Relief silhouette result\0"
-                    "Relief silhouette shadow steps\0"))
+                    "Translucent layer count\0Shadow terminator offset\0SCCR cone ratio\0"
+                    "SCCR cone error\0SCCR depth scale\0SCCR shell edges\0"
+                    "SCCR shell steps\0SCCR shell triangles crossed\0SCCR shell result\0"
+                    "SCCR shell shadow steps\0Traced scene against raster\0"))
         options.debugView = uint32_t(view);
       static const char *help[] = {
           "Start with Triangle IDs and Shading normals at the problem angle, then compare Raw local "
@@ -550,8 +550,9 @@ namespace remix {
           "zero bounces is black.",
           "Opaque motion guides: red/green = horizontal/vertical pixels, gray = zero, full range = +/-16 "
           "pixels. Magenta = invalid motion.",
-          "Opaque motion correspondence: green = available, red = invalid/reset. This precedes per-pixel "
-          "depth/normal history rejection.",
+          "Opaque motion correspondence: green = available, yellow = the surface has no previous position (new, or "
+          "its history was lost), so only the camera's motion is known, red = invalid/reset. This precedes "
+          "per-pixel depth/normal history rejection.",
           "REBLUR indirect confidence: white = high trust, black = low. This is not the local-light "
           "denoiser's history.",
           "Actual native TAA blend weight: white = current frame only; darker = more history. Unavailable "
@@ -561,40 +562,46 @@ namespace remix {
           "Local-light denoiser history confidence: white = history kept, black = dropped (moved lights, "
           "moved occluders, moving surfaces). Indexed as NRD reads it.",
           "Translucent layers each camera ray passes: black none, blue 1, green 2, yellow 3, red 4, white 5 "
-          "or more. Pixels with two or more are lit layer by layer in the multi-sheet pass.",
+          "or more. Pixels with two or more are lit layer by layer in the multi-sheet pass. Smooth glass that "
+          "was replaced by what it shows is not counted.",
           "Shadow-ray lift off smooth-shaded triangles: red = lifted (full red at the longest offset allowed), "
           "grey = the sun's shading cosine, blue = sun-lit by the shading normal but past the lighting horizon "
           "(the triangle's, or with the offset the smooth surface's), where sun light is cut off. No red with "
           "the offset off.",
-          "Height-map displacement: how far each texel's cone lets the march jump, as grey (brighter: longer "
+          "SCCR: how far each texel's cone lets the march jump, as grey (brighter: longer "
           "jumps). Blue: no cone at this texel; red: this height map has no cone map (yet, or too large). "
           "Black: the surface is not displaced; dark red: displacement is off.",
-          "Height-map displacement: how far the displaced texture position is from a slow, exact march, in "
+          "SCCR: how far the displaced texture position is from a slow, exact march, in "
           "texels: green none, red 2 or more. Both run at full detail here. Black: not displaced; dark red: "
           "displacement is off.",
-          "Height-map displacement: how dense the texture is against the reference density. Green: the "
+          "SCCR: how dense the texture is against the reference density. Green: the "
           "reference; red: denser tiling (full red at 4x), deeper relief with depth in world units; blue: "
           "stretched (full blue at 1/4). Magenta: unknown, or no reference set.",
-          "Relief silhouettes: how the triangles of displaced static meshes join. Light grey with dark lines: "
+          "SCCR shell tracing: how the triangles of displaced static meshes join. Light grey with dark lines: "
           "joined to the next triangle; green lines: joined across a hard edge or texture seam; red: an open "
           "edge; orange: an edge shared by more than two triangles; blue: a neighbour wound the other way; "
           "yellow: no usable direction there. Magenta dots: corners that could not be joined. Mid grey: not "
-          "prepared yet. Dark red: displacement is off; purple: relief silhouettes are off. Needs Primary visibility "
+          "prepared yet. Dark red: displacement is off; purple: shell tracing is off. Needs Primary visibility "
           "set to Rasterized G-buffer.",
-          "Relief silhouettes: work per pixel, green (little) to red (the whole budget). Grey, blue, orange: "
-          "no march here (see the result view). Dark red: displacement is off; purple: relief silhouettes are "
+          "SCCR shell tracing: work per pixel, green (little) to red (the whole budget). Grey, blue, orange: "
+          "no march here (see the result view). Dark red: displacement is off; purple: shell tracing is "
           "off. Needs Primary visibility set to Rasterized G-buffer.",
-          "Relief silhouettes: how many triangles each pixel's march crossed. Dark green: none; yellow to red: "
-          "up to the budget. Dark red: displacement is off; purple: relief silhouettes are off. Needs "
+          "SCCR shell tracing: how many triangles each pixel's march crossed. Dark green: none; yellow to red: "
+          "up to the budget. Dark red: displacement is off; purple: shell tracing is off. Needs "
           "Primary visibility set to Rasterized G-buffer.",
-          "Relief silhouettes: how each pixel's march ended. Green: met the relief; red: left through an open "
+          "SCCR shell tracing: how each pixel's march ended. Green: met the relief; red: left through an open "
           "edge; yellow: left through the surface (a carved silhouette); magenta: ran out of budget; cyan: "
           "could not follow the surface; blue: too far away or too shallow to matter (fading with distance); "
           "orange: could not start; grey: not prepared yet; black: not displaced. Everything but green shows "
           "the simple displacement. Needs Primary visibility set to Rasterized G-buffer.",
-          "Relief silhouettes: the sun's shadow march per pixel, green (little work) to red (the whole budget), "
+          "SCCR shell tracing: the sun's shadow march per pixel, green (little work) to red (the whole budget), "
           "darker where the relief shadows it. Blue: the sun does not reach the texel; grey: no relief point "
-          "found; black: not a relief silhouette pixel, or their shadows are off."};
+          "found; black: not a shell tracing pixel, or their shadows are off.",
+          "Whether the traced scene holds what was rasterized. Grey: the same surface. Red: the traced scene has "
+          "nothing there, so it has no shadow and no reflection. Yellow: the traced scene has another surface in "
+          "front of it. Blue: reflections and bounce light do not see it. Green: it casts no shadow. Blue-green: "
+          "neither. Black: sky in both. Needs Primary visibility set to Rasterized G-buffer; not available with "
+          "Metal."};
       ImGui::TextWrapped("%s", help[options.debugView]);
       if (options.debugView) {
         ImGui::TextWrapped(
@@ -602,11 +609,20 @@ namespace remix {
             "requested settings keep running. FSR pixels are enlarged without filtering.");
         ImGui::TextWrapped("Purple checkerboard means the selected signal is unavailable. Normal subpixel "
                            "jitter remains visible at edges.");
+        ImGui::TextWrapped("With the Rasterized G-buffer, mirrors and smooth glass are replaced by the surface "
+                           "they show: \"first visible surface\" is then that surface.");
+#if defined(REMIX_METAL)
+        ImGui::TextWrapped("Overlays drawn by the game test depth at render resolution while a view is on, so their "
+                           "edges differ.");
+#endif
       }
     }
     int shadowView = int(options.shadowDebug);
     if (ui::Combo("Shadow view", &shadowView, "Final lighting\0Raw visibility\0SIGMA visibility\0"))
       options.shadowDebug = uint32_t(shadowView);
+    if (options.shadowDebug)
+      ImGui::TextWrapped("%s", "Needs the SIGMA shadow denoiser. Without it, as with Ray Reconstruction, the final "
+                               "lighting is shown.");
     ImGui::BeginDisabled(rrActive);
     ui::Checkbox("NRD validation", &options.validation);
     ImGui::EndDisabled();

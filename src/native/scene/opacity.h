@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "scene/opaque_texels.h"
 #include "scene/micromap.h"
 #include "scene/types.h"
 #include <map>
@@ -60,6 +61,10 @@ namespace remix::scene {
     bool profile = false;
     float texelMargin;
     using Region = std::array<uint32_t, 4>;
+    // The rectangles a proof asked about, and their answers. Only ever gone
+    // through whole: a list, where a sorted map took 30 ms to fill for a mod's
+    // plant of 100000 triangles, on the frame that first drew it.
+    using Regions = std::vector<std::pair<Region, bool>>;
     // Only opacity-affecting values belong in the key. RGB animation, emission,
     // normal maps and material snapshot addresses do not change coverage.
     using Key = std::tuple<std::array<uint32_t, 2>, std::array<float, 4>, uint32_t, float, float, uint32_t, uint32_t,
@@ -67,7 +72,7 @@ namespace remix::scene {
     struct Entry {
       std::weak_ptr<Texture> texture;
       std::shared_ptr<const OpacityPartition> partition;
-      std::map<Region, bool> regions;
+      Regions regions;
       uint64_t bakeEpoch = 0; // Baker epoch its pending micromap was queued in
     };
     struct SurfaceEntries {
@@ -113,10 +118,8 @@ namespace remix::scene {
     // background bakes keep their own reference.
     struct TextureEntries {
       std::weak_ptr<Texture> owner;
-      uint32_t width = 0;
-      // Summed-area counts of texels whose alpha is not exactly 255. This gives
-      // the same conservative rectangle predicate as scanning the RGBA bytes.
-      std::vector<uint32_t> prefix;
+      // Which of mip 0's texels have an alpha of not exactly 255.
+      OpaqueTexels texels;
       // remixapi_TextureInfoDynamicEXT: pixels change in place, so no texel is
       // ever proven opaque (and none is read here).
       bool dynamic = false;
@@ -135,12 +138,7 @@ namespace remix::scene {
       bool solid(const Region &r) const {
         if (dynamic)
           return false;
-        if (prefix.empty())
-          return true; // Compressed texture without any non-opaque texel.
-        const size_t stride = size_t(width) + 1;
-        const size_t x0 = r[0], y0 = r[1], x1 = size_t(r[2]) + 1, y1 = size_t(r[3]) + 1;
-        return prefix[y1 * stride + x1] + prefix[y0 * stride + x0] ==
-               prefix[y1 * stride + x0] + prefix[y0 * stride + x1];
+        return texels.solid(r[0], r[1], r[2], r[3]);
       }
     };
     std::unordered_map<const Surface *, SurfaceEntries> surfaces;
@@ -155,7 +153,7 @@ namespace remix::scene {
                                               const std::array<std::array<float, 2>, 3> &corners,
                                               std::array<Region, 4> &out, unsigned &count);
     OpacityPartition::Reason opaqueTexels(const Draw &draw, const std::array<float, 4> &uv, uint32_t triangle,
-                                          TextureEntries *texture, std::map<Region, bool> &regions);
+                                          TextureEntries *texture, Regions &regions);
     // One triangle's micro-triangles: a special index, or (special 0) its
     // level and packed states; counts by state.
     struct BakedTriangle {

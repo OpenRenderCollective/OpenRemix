@@ -51,6 +51,29 @@ over "mesh_0123456789ABCDEF" {
 The 12 emitters nearest the camera work at once. Scenes loaded through `remix_usd_ext.h` have them too.
 The developer panel's Mods tab turns a mod's off.
 
+## Painted point colours
+
+A mesh's `displayColor` is linear. It is encoded for display once as it is packed, because the
+renderers read a vertex colour as display encoded. A mesh with painted colours has its texture
+multiplied by them, unless its file sets a `textureColorArg2Source` other than none.
+
+## Distance of PointInstancer copies
+
+A PointInstancer prim can say how far its copies draw, with two attributes that Remix Plus reads too:
+
+- `float remix:cullingRadius`: copies farther than this from the camera are not drawn. 0, or no such
+  attribute, draws all of them.
+- `float remix:fadeStartRadius`: from this distance on they thin out towards `remix:cullingRadius`, each
+  copy leaving at a distance of its own. 0, or no such attribute, ends them all at the radius.
+
+Both are in the host's world units. A copy that is not drawn is missing from reflections and shadows too.
+
+A replacement whose own file is missing (a reference or payload under `mesh_<hash>` that is not on disk)
+and that has no mesh or light without it is not applied: the game's mesh keeps drawing, and the mod's
+warnings name the file. It is read as soon as the file is there. A replacement that is empty without a
+missing file is a mesh the author took away, and hides the game's. A cache file written before this rule
+keeps what it had until a file of the mod changes.
+
 ## Height maps
 
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and
@@ -82,13 +105,37 @@ them, at most 32 MiB of new textures a frame so uploads spread out (`Submission:
 
 When the process nears its video memory budget (over 90% of `VK_EXT_memory_budget`), materials not
 drawn for 300 frames return to their low mips, which frees their whole files once nothing else uses
-them. Under budget nothing is evicted. Materials of scene instances are kept, because instance replay
-does not report use.
+them. Materials of scene instances keep theirs until the last such instance is gone.
+
+With `rtx.native.scene.modTextureIdleSeconds` above 0 (developer panel: **Free unused mod textures
+after**) they also go under budget, once nothing has drawn the material for that long, four materials
+every eighth frame. Otherwise each level of a game adds its textures to the ones before until memory is
+short. A material drawn again reads its files again and shows the low levels until then.
 
 ## Reloading
 
 A change to a mod's files, or the Mods tab's Reload, repeats the whole load. The previous set stays
 active until the new one is ready. A mod that fails to parse keeps the previous set and reports why.
+
+A mod's own `mod.usd*` is looked at about ten times a second, all other files as often as looking at
+them takes little of the time (every 0.1 to 5 s). So a game that rewrites a `mod.usda` is answered soon,
+however many files the mod has.
+
+## Switching everything off and on
+
+`rtx.enableReplacementAssets` (RTX Remix's name; on by default; **Mods → Enable mods**) switches what
+all mods replace and add: meshes, materials, textures and lights. It works in a running game, from the
+next frame on, for everything at once. The mods stay loaded and go on following their files, so nothing
+is read again.
+
+## Loading screens
+
+`remixapi_GetLoadingModCount` (`remix_usd_ext.h`, the same function as in Remix Plus) says how many mods
+load, or are about to because a file changed. A host keeps its loading screen up until it is 0. The
+textures of a mod come in whole when they are first drawn and do not count.
+
+It always comes to 0 (`usd/load_watch.h`): a mod that cannot be read has finished, a load that stands
+still for 2 minutes or goes on for 15 is no longer counted, nor is any while no frame ended for 30 s.
 
 ## Measuring
 

@@ -87,7 +87,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 jitter; // primary offset; z water reuse; w blue-noise sun/local bits
   vec4 skyRadiance; // linear uniform environment; w reserved
   uint64_t sharcHash, sharcAccumulation, sharcResolved, sharcCounters;
-  uvec4 sharcConfig; // bits (1 active, 2 dynamic surfaces, 4 glossy surfaces, 8 no footprint test on queries), capacity, update downscale, debug view
+  uvec4 sharcConfig; // bits (1 active, 2 dynamic surfaces, 4 glossy surfaces, 8 no footprint test on queries, 16 light of additive layers), capacity, update downscale, debug view
   vec4 sharcGrid; // scene scale, update sample limit (multiple of the cell's mean; 0 none), accumulation frames, stale frames
   vec4 sharcPreviousCamera;
   vec4 sun;
@@ -169,13 +169,14 @@ layout(set=0,binding=3,std140) uniform Frame {
   vec4 reliefDepth, reliefParams, reliefShell;
   // Compacted fallback pixel list written by INDIRECT_FAST_PASS and
   // indirect-dispatched by INDIRECT_PASS (0: single-launch indirect pass).
-  uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
+  uint64_t indirectFallback; float skySeen; uint indirectFallbackPad;
   uint64_t flowCells, flowLight; // Flow's fire and smoke (flow_volume.glsl): every box's brick map and bricks; the volumetrics' cells that light the smoke (0: none)
   uvec4 flowConfig; // boxes (0: none), march steps, the emission table's top temperature, metres per world unit (floats as bits)
   vec4 flowMedium; // the first box's of flowMedia
   vec4 flowBoxes[40]; // 5 per box: minimum (w: bricks along x, bits), maximum (w: along y), (bricks along z, the map's first word; box 0: flowLight's cell size, cells a side | levels << 16) as bits, fire power (w: unorm2x16 of contrast / 8, mean smoke / 16), fire centre (w: spread)
   vec4 flowEmission[16]; // temperature to radiance: rgb, w temperature
   vec4 flowMedia[8]; // each box's smoke: extinction per metre at density 1, albedo (unorm4x8 bits), its hottest gas's absorption per metre
+  vec4 displayLimits; // x: the most a surface's own glow shows (gpu.h Frame)
 } frame;
 // Instance mask bit of view models (pathtrace/tlas_policy.h).
 const uint viewModelInstanceMask=64u;
@@ -332,6 +333,15 @@ float cloudShadow(vec3 p) {
   float a=textureLod(textures[nonuniformEXT(index)],vec2((u+lower)/slices,box.y),0).r;
   float b=textureLod(textures[nonuniformEXT(index)],vec2((u+lower+1)/slices,box.y),0).r;
   return mix(a,b,clamp(slice-lower,0,1));
+}
+// The distant light as a disc in the sky, for what reflects or passes the sky
+// without light sampling (mirrors, smooth glass): the NUMOS environment leaves
+// its sun to that light, and a dome's light comes on top of the dome, as in
+// every highlight of it. direction: unit; p: where it is seen from (clouds).
+vec3 sunDisc(vec3 direction,vec3 p) {
+  float radius=max(frame.sun.x,.008);
+  if(!any(greaterThan(frame.lightRadiance.rgb,vec3(0)))||dot(direction,-frame.lightDirection.xyz)<=cos(radius))return vec3(0);
+  return frame.lightRadiance.rgb*(cloudShadow(p)/(3.14159265*radius*radius));
 }
 // Perceptual roughness and metalness; albedo is the linear material colour.
 // A roughness (map 0) or metallic (1) texel's value (frame_tables.h
@@ -653,7 +663,7 @@ vec3 sheetTransmission(Surface s, vec4 color, uint triangle, vec2 bary, float co
     // Light visibility has no camera footprint. Do not inherit UV gradients
     // left by shading the receiver; coverage traversal also uses the finest mip.
     vec2 uv = sheetTintUv(sheet, intersectionUV(s, triangle, bary)) * s.uv.xy + s.uv.zw;
-    vec3 tint = textureLod(textures[nonuniformEXT(s.textureState.x)], uv, 0).rgb;
+    vec3 tint = slotTexel(s.textureState.x, textureLod(textures[nonuniformEXT(s.textureState.x)], uv, 0)).rgb;
     vec3 depth = min(sheet.depth.rgb - log(clamp(tint, vec3(1e-6), vec3(1))) * sheet.parameters.z, vec3(80));
     return layers*dielectricSheet(depth, 1, cosine, 1, sheet.parameters.x).transmission;
   }

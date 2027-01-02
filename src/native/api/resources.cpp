@@ -31,7 +31,6 @@
 #include "scene/images.h"
 #include <remix/remix_native_ext.h>
 #include <algorithm>
-#include <optional>
 
 namespace remix::api {
   remixapi_ErrorCode REMIXAPI_CALL createMaterial(const remixapi_MaterialInfo *info,
@@ -142,20 +141,19 @@ namespace remix::api {
     if (!info || !outHandle || info->sType != REMIXAPI_STRUCT_TYPE_TEXTURE_INFO) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
-    // "Keep BC textures compressed": copying, hashing and scanning the blocks
-    // is a pure function of the caller's data, so it runs before the API
-    // mutex and never stalls a Present. Errors surface after the usual
-    // initialization checks, as they would inside the lock.
-    std::optional<scene::Pixels> prepared;
+    // Copying, decoding, hashing and scanning the texels is a pure function of
+    // the caller's data, so it runs before the API mutex: a host that creates
+    // its textures on a thread of its own never stalls a Present. Errors surface
+    // after the usual initialization checks, as they would inside the lock.
+    // (A dynamic texture belongs to the resource table from the start.)
+    std::shared_ptr<scene::Texture> prepared;
     auto prepareError = REMIXAPI_ERROR_CODE_SUCCESS;
-    const auto *mips = static_cast<const remixapi_TextureInfoGenerateMipsEXT *>(
-        scene::extension(info->pNext, REMIXAPI_STRUCT_TYPE_TEXTURE_GENERATE_MIPS_EXT));
-    // (A dynamic texture is never compressed: the resource table rejects it.)
-    if (info->hash && g_runtime.raster().keepCompressedTextures() && scene::isBlockCompressed(info->format) &&
-        !(mips && mips->generate && info->mipLevels <= 1) &&
-        !scene::extension(info->pNext, REMIXAPI_STRUCT_TYPE_TEXTURE_DYNAMIC_EXT)) {
+    const auto *dynamic = static_cast<const remixapi_TextureInfoDynamicEXT *>(
+        scene::extension(info->pNext, REMIXAPI_STRUCT_TYPE_TEXTURE_DYNAMIC_EXT));
+    if (info->hash && !(dynamic && dynamic->dynamic)) {
       try {
-        prepared = scene::compressTexture(*info);
+        prepared = scene::preparedTexture(info->hash,
+                                          scene::submittedPixels(*info, g_runtime.raster().keepCompressedTextures()));
       } catch (remixapi_ErrorCode code) {
         prepareError = code;
       } catch (...) {
@@ -166,7 +164,7 @@ namespace remix::api {
       if (prepareError != REMIXAPI_ERROR_CODE_SUCCESS)
         throw prepareError;
       if (prepared)
-        raster.createTexture(*info, std::move(*prepared), *outHandle);
+        raster.createTexture(std::move(prepared), *outHandle);
       else
         raster.createTexture(*info, *outHandle);
     });

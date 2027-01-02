@@ -125,6 +125,12 @@ where a material without the struct uses the specular roughness for both.
   Schlick's at 82 degrees. (The dip does not follow the coat's attenuation or
   `specularWeight`, and on a part-metal texel it is taken from the mixed
   reflectance.)
+  The diffuse lobe under it keeps 1 - F of each light direction, which at flat
+  angles on smooth surfaces gives back more light than arrives (1.55 times for
+  white at roughness 0.05 and a view cosine of 0.1).
+  `rtx.native.pathtrace.diffuseUnderReflection` (0) keeps one less all that the
+  reflection takes instead, on every PBR material (1.01 there): more accurate,
+  and darker smooth non-metals at flat angles.
 - **Anisotropy.** `specularRoughnessAnisotropy` makes the base's reflection
   rougher along the surface's tangent than across it (OpenPBR's alphas: the
   tangent's `r²·sqrt(2 / (1 + (1 - a)²))`, the other `1 - a` times that). The
@@ -190,7 +196,8 @@ base's diffuse roughness, specular fields and anisotropy are not read.
   one colour's index and passes that colour alone. The camera's rays take
   the colours in turn by pixel and frame; a bounce path (a dispersive body
   seen in a mirror, or lighting a wall through it) takes one by chance and
-  keeps it. Over three frames a pixel has all three, so the image needs
+  keeps it, is bent back on its way out and reflects inside the body past
+  the critical angle. Over three frames a pixel has all three, so the image needs
   temporal accumulation (TAA, DLSS) and shows colour noise where it has none
   or the view moves fast.
 - **Subsurface.** `remixapi_MaterialInfoOpaqueSubsurfaceEXT` beside the
@@ -212,7 +219,9 @@ The limits:
   parts is a fit, not a simulation. Layers behind the front one, and the
   body seen from inside, are lit at the surface alone.
 - A dispersive body bends a bounce path where a body without dispersion lets
-  it pass straight; rays toward lights are never bent, so a body's shadow
+  it pass straight; every second dispersive surface on the path counts as a
+  way out, which is wrong for a path that starts inside a body or meets an
+  open sheet; rays toward lights are never bent, so a body's shadow
   and caustics have no colour fringes.
 - Shadows through a glass are by the transmission weight, the coat's
   constant tint and the body's scattering; they read no layer maps.
@@ -332,6 +341,27 @@ the maps once), into the hit:
 - `hit.specularColor`, `hit.shape` (the diffuse roughness, the fuzz's, the
   anisotropy), `hit.tangent`;
 - `hit.layers`: the surface's index, for the glass's fields.
+
+Alpha paint over the surface (a decal) takes the place of `hit.metal`, the
+grazing tint, a thin film and subsurface scattering by as much as it covers
+(`paintedReceiver`). The coat and the fuzz stay, as if the paint lay under
+them: a sticker on top of a clear coat still shines like the coat. The raster
+G-buffer holds none of these fields, so a painted pixel whose surface has any
+of them is traced again wherever it is read, as an unpainted one is
+(`replaceMirror`, `tracedMaterial`).
+
+A surface seen in a mirror, through glass or on a screen takes the pixel over
+(primary surface replacement), and the camera's own ray does not lead to it.
+For one with such fields the replacement leaves its triangle, its barycentrics
+and how much paint covers it in the pixel's displacement record
+(`storeReplaced`, `primaryRelief`: no new memory). Where the pixel is read,
+`closest()` takes that triangle in place of its query, and `replacedMaterial`
+adds the missing fields to what the G-buffer holds; no ray is traced. An item
+of the queue of reflections off glass (`PsrShadeItem`) carries the triangle in
+the place of the metal colour. Not kept: the thin film of paint on such a
+surface, and in a reflection off glass the material under paint and
+subsurface scattering. The Metal backend has no displacement record and keeps
+what its G-buffer holds.
 
 `brdf.glsl` `materialLobes` then adds only the diffuse roughness, the grazing
 tint and the coat's lobe (in the coat's own frame, `coatBasis`), without

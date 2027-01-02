@@ -1,4 +1,4 @@
-# Height-map displacement (SCCR)
+# SCCR (height-map displacement)
 
 Materials with a height map can show real depth in the path tracer: bricks,
 cobbles and bark stand out of their surface, hide each other and cast small
@@ -14,8 +14,9 @@ adapted from Remix Plus at commit 8086a7a1528 (MIT; see
 Outlines are not carved: a silhouette keeps the mesh's own outline.
 
 **Displacement is off by default** (`rtx.displacement.mode = 0`) until it has
-been checked on GPUs. Turn it on with **Height-map displacement** in the
-Materials tab (shell tracing: **Trace relief silhouettes on static meshes**), or `rtx.displacement.mode = SCCR`.
+been checked on GPUs. Turn it on with **SCCR** in the
+Materials tab (shell tracing: **SCCR shell tracing on static meshes**), or `rtx.displacement.mode = SCCR`.
+A host can set every `rtx.displacement.*` option with `SetConfigVariable`.
 
 ## Where it runs
 
@@ -31,6 +32,10 @@ Materials tab (shell tracing: **Trace relief silhouettes on static meshes**), or
 Cutouts (alpha-tested displaced materials) keep the mesh's UV for coverage, in
 the prepass, the stable-depth pass and ray any-hit tests: the cutout's outline
 does not move with the relief.
+
+Displacement can be turned on and off in a running game: the height fields are
+made then, and every tracing stage takes the variant that marches once it has
+compiled (the picture stays flat until then).
 
 ## Material inputs
 
@@ -245,14 +250,14 @@ no equivalent: cones are made by worker jobs. `enableNEECache` and
 
 | View | Name | Shows |
 |---|---|---|
-| 16 | Displacement cone ratio | `sqrt(cone ratio)` at the displaced texel as grey; blue no cone there; red a field without cones |
-| 17 | Displacement cone error | texels between the displaced UV and a 1/256-step linear march, both at full detail: green 0, red 2+ |
-| 18 | Displacement depth scale | texture density against the reference: green equal, red denser (full at 4×), blue stretched (full at 1/4), magenta unknown |
-| 19 | Relief silhouette edges | how the shell's triangles join: edges and boundary kinds |
-| 20 | Relief silhouette steps | shell march work per pixel, green (little) to red (the whole budget) |
-| 21 | Relief silhouette triangles crossed | prisms the shell march crossed, up to the budget |
-| 22 | Relief silhouette result | how the shell march ended: green met the relief, red an open edge, yellow left through the surface, magenta out of budget |
-| 23 | Relief silhouette shadow steps | the sun's shell shadow march per pixel |
+| 16 | SCCR cone ratio | `sqrt(cone ratio)` at the displaced texel as grey; blue no cone there; red a field without cones |
+| 17 | SCCR cone error | texels between the displaced UV and a 1/256-step linear march, both at full detail: green 0, red 2+ |
+| 18 | SCCR depth scale | texture density against the reference: green equal, red denser (full at 4×), blue stretched (full at 1/4), magenta unknown |
+| 19 | SCCR shell edges | how the shell's triangles join: edges and boundary kinds |
+| 20 | SCCR shell steps | shell march work per pixel, green (little) to red (the whole budget) |
+| 21 | SCCR shell triangles crossed | prisms the shell march crossed, up to the budget |
+| 22 | SCCR shell result | how the shell march ended: green met the relief, red an open edge, yellow left through the surface, magenta out of budget |
+| 23 | SCCR shell shadow steps | the sun's shell shadow march per pixel |
 
 Black means the pixel does not displace (or, in view 23, is not a shell pixel),
 dark red that displacement is off, and in views 19-23 purple that shell tracing

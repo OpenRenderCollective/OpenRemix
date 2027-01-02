@@ -244,7 +244,7 @@ bool localOccluder(accelerationStructureEXT scene,vec3 origin,vec3 direction,ino
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue; // Paint does not cast a separate sheet shadow.
     if(additiveSurface(s))continue; // Added light casts no shadow.
-    if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(20);continue;}
+    if((s.state.w&4)==0&&passesBacks(rayShadow)&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(20);continue;}
     profileAlpha(s,16);
     if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false)){profileRay(19);continue;}
     if((s.state.w&2)==0) {rayQueryTerminateEXT(query);return true;}
@@ -376,6 +376,14 @@ vec3 emitterCookie(LightEmitter light,vec3 outgoing) {
 vec3 emitterRadiance(LightEmitter light,vec3 outgoing) {
   return light.radiance.rgb*emitterShaping(light,outgoing)*emitterCookie(light,outgoing);
 }
+// Whether the surface leaves this light's specular share to its sampled path
+// (pathEmissiveSpecular): an emissive surface's alone. A host's rect, disk or
+// cylinder light is triangles too, but not in the scene: no ray finds it, and
+// its highlight was missing from every smooth surface. (corners[1].w: below 0
+// for emissive surfaces, scene/light_bvh.cpp emitterOf.)
+bool pathFindsLight(LightEmitter light,Hit hit) {
+  return light.radiance.w!=0&&light.corners[1].w<0&&pathEmissiveSpecular(hit);
+}
 LocalCandidate triangleCandidate(LightEmitter light,Hit hit,inout uint state,bool angular,vec2 blue,uint stream) {
   LocalCandidate result;result.physical=result.specular=vec3(0);result.endpoint=hit.p;result.distance=0;result.carried=false;
   vec3 a=light.corners[0].xyz,b=light.corners[1].xyz,c=light.corners[2].xyz;
@@ -401,7 +409,7 @@ LocalCandidate triangleCandidate(LightEmitter light,Hit hit,inout uint state,boo
   vec3 scale=emitterRadiance(light,-direction)*integral
       *localFalloff(dot(light.positionRadius.xyz-hit.p,light.positionRadius.xyz-hit.p))*frame.localScale.x;
   result.physical=materialResponse(hit,direction,result.specular);
-  if(pathEmissiveSpecular(hit)){result.physical-=result.specular;result.specular=vec3(0);}
+  if(pathFindsLight(light,hit)){result.physical-=result.specular;result.specular=vec3(0);}
   result.physical*=scale;
   result.specular*=scale;
   result.endpoint=offsetRay(endpoint,dot(normal,-direction)>0?normal:-normal);
@@ -588,7 +596,7 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
   }
   LightTop top;
   bool cachedTop=lightTopLevels(nodes,hit.p,hit.n,top);
-  vec2 blueTree=blue.x>=0?blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u):vec2(-1);
+  vec2 blueTree=lightTreeNoise(blue.x>=0,state);
   for(uint sampleIndex=0;sampleIndex<samples;++sampleIndex) {
     LocalCandidate selected;
     selected.physical=selected.specular=vec3(0);selected.endpoint=hit.p;selected.distance=0;selected.carried=false;
@@ -791,7 +799,7 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
   // emitter-point tile) for primary light-tree selection: adjacent pixels
   // anti-correlate which light they pick and cycle low-discrepancy over time,
   // avoiding spatial clumps and temporal streaks at low sample counts.
-  vec2 blueTree=blue.x>=0?blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u):vec2(-1);
+  vec2 blueTree=lightTreeNoise(blue.x>=0,state);
   // The tree (or pool) variates of the samples that are not guided are
   // stratified, (j + xi)/walked: samples no longer pile onto one bright
   // cluster by chance. Each keeps its marginal distribution, so every

@@ -3,6 +3,7 @@
 #include "runtime/sky_control.h"
 #include "scene/types.h"
 #include "sky/host.h"
+#include <span>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -22,6 +23,12 @@ namespace remix::sky {
     // shadows and the ground probes: NUMOS traces its opaque world bit
     // (trace::skyOccluderInstanceMask). Null: unshadowed haze.
     AccelerationStructure scene{};
+    // The scene's lamps, which glow in NUMOS's air where
+    // rtx.atmosphere.aerialPerspectiveLocalLights is set to 1 (by the profile
+    // or the game; NUMOS's own default does not turn it on here: every lamp
+    // costs time on the graphics card). Triangle emitters are left out.
+    std::span<const scene::SphereLight> lamps{};
+    float radianceScale = 1; // config::SkySettings::radianceScale
   };
 
   // The distant light NUMOS puts in the scene (its sun, a moon or a lightning
@@ -102,6 +109,12 @@ namespace remix::sky {
     // map's Y-up frame, rows).
     SampledImage environment() const;
     float environmentScale() const { return m_environmentScale; }
+    // Lux per unit of illuminance (cd/m2 per unit of radiance) of the
+    // environment and the sun, after environmentScale().
+    float luxPerUnit() const { return m_luxPerUnit; }
+    // rtx.atmosphere.skyIndirectRadianceScale, which environment() has in it:
+    // the sky as it is seen, in mirrors and through glass, is without.
+    float indirectScale() const { return m_indirectScale; }
     const float (&domeTransform() const)[3][3] { return m_domeTransform; }
     const Sun &sun() const { return m_sun; }
     // The clouds' transmittance toward the sun around the camera: one R16
@@ -116,7 +129,7 @@ namespace remix::sky {
   private:
     struct State;
     std::unique_ptr<State> m;
-    float m_environmentScale = 1;
+    float m_environmentScale = 1, m_luxPerUnit = 0, m_indirectScale = 1;
     float m_domeTransform[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     float m_cloudShadowTransform[3][4] = {};
     Sun m_sun;

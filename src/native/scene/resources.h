@@ -114,7 +114,7 @@ namespace remix {
       ++m_resourceGeneration;
       return reinterpret_cast<remixapi_MaterialHandle>(uintptr_t(handle));
     }
-    void setMaterialStreamUse(remixapi_MaterialHandle handle, std::shared_ptr<uint8_t> use) {
+    void setMaterialStreamUse(remixapi_MaterialHandle handle, std::shared_ptr<scene::StreamUse> use) {
       auto it = m_materials.find(uint64_t(reinterpret_cast<uintptr_t>(handle)));
       if (it != m_materials.end())
         it->second->streamUse = std::move(use);
@@ -140,8 +140,8 @@ namespace remix {
     // only these surfaces' positions (normals, texture coordinates) replaced.
     void updateMeshVertices(remixapi_MeshHandle handle, uint32_t count, const remixapi_MeshVerticesEXT *surfaces);
     void createTexture(const remixapi_TextureInfo &info, remixapi_TextureHandle &handle);
-    // Stores pixels prepared outside the API mutex (see scene::compressTexture).
-    void createTexture(const remixapi_TextureInfo &info, scene::Pixels &&pixels, remixapi_TextureHandle &handle);
+    // Stores a texture prepared outside the API mutex (scene::preparedTexture).
+    void createTexture(std::shared_ptr<scene::Texture> &&texture, remixapi_TextureHandle &handle);
     // remixapi_UpdateTextureEXT: rewrites a region of a dynamic texture.
     void updateTexture(remixapi_TextureHandle handle, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                        remixapi_Format format, const void *pixels, uint32_t rowPitch);
@@ -491,7 +491,6 @@ namespace remix {
     std::shared_ptr<scene::Material> samplerMaterial(const std::shared_ptr<scene::Texture> &texture, uint8_t filter,
                                                      uint8_t wrap);
     std::map<std::pair<const scene::Texture *, uint32_t>, std::shared_ptr<scene::Material>> m_samplerMaterials;
-    void storeTexture(uint64_t hash, scene::Pixels &&pixels, remixapi_TextureHandle &handle);
     std::atomic<bool> m_keepCompressed{false};
     bool m_refreshGeometry = false;
     bool m_blendedCutouts = true;
@@ -534,6 +533,7 @@ namespace remix {
       std::shared_ptr<scene::Material> colored;
     };
     std::unordered_map<uint64_t, InstanceColored> m_instanceColored;
+    uint32_t m_framesFinished = 0;
     std::shared_ptr<scene::Material> instanceColored(const std::shared_ptr<scene::Material> &base,
                                                      const std::array<float, 3> &emissive,
                                                      const std::array<float, 3> &transmittance);

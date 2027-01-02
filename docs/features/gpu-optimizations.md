@@ -189,6 +189,20 @@ kernels take about 0.1 ms for the second bounce and leave the tail 0.015 ms.
 Past the second bounce almost no paths are left (Russian roulette), so more
 split bounces add dispatches without work.
 
+## Subgroups of 32 on AMD with Mesa
+
+The stages that both trace rays and use subgroup operations (the path queues'
+and pixel lists' ballots: the wavefront start, trace and shade kernels, the
+SHARC fast path, the opaque lighting pass) ask for a subgroup size of 32 on
+Mesa's AMD driver, RADV (`VK_EXT_subgroup_size_control`,
+`runtime/pipelines.cpp`). On one built-in AMD chip they hung there within
+seconds without it; the cause is not known. Mesa gives ray query compute shaders
+32 by itself, because fewer rays wait for the longest one, but 64 to one with
+subgroup operations in groups of 64. No stage depends on the size, except
+ReSTIR's boiling filter, which averages over a subgroup.
+`REMIX_RAY_SUBGROUP=0` in the environment leaves the size to the driver. Every
+other driver, AMD's own among them, is left alone.
+
 ## Split primary surface
 
 `rtx.native.pathtrace.splitPrimary` (0/1, default 1) runs the denoised opaque
@@ -224,6 +238,11 @@ both launches have compiled, and with sparse rendering, the single launch
 runs. On `cp_brew` (Garry's Mod, RTX 5080, 1280x720 render) the two take
 1.08 + 0.26 ms where the one took 1.20 ms; the frame is unchanged within run
 noise.
+
+When a scene brings or loses paint, subsurface scattering or displacement, the
+lighting kernels' other variants are asked for ahead of need over several
+frames (about 2 ms a frame), not in the frame of the change. What a frame needs
+itself is still asked for at once.
 
 ## Tests
 

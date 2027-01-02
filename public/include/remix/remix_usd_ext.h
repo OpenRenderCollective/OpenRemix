@@ -57,6 +57,15 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_DestroyUSDSceneEXT(remixapi_U
 // Handle 0 returns the last load failure on the calling thread.
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetUSDDiagnosticsEXT(remixapi_USDSceneHandleEXT,
                                                                         remixapi_USDDiagnosticsEXT *);
+// How many mods load now, or will because their files changed; as Remix Plus's
+// function of this name. The mods load while frames go on, so a host can keep its
+// loading screen up until this is 0. A change to a mod's own mod.usd* is seen within
+// about 0.1 s of frames, one to any other of its files within seconds: the count is 0
+// until then. A mod that cannot be read counts as finished (GetUSDModsDiagnosticEXT
+// says why), and so does a load that stands still for two minutes. Any thread; it
+// never waits. 0 in a runtime without USD.
+typedef uint32_t(REMIXAPI_PTR *PFN_remixapi_GetLoadingModCount)(void);
+REMIXAPI uint32_t REMIXAPI_CALL remixapi_GetLoadingModCount(void);
 #ifdef __cplusplus
 }
 #endif

@@ -292,12 +292,18 @@ namespace remix {
     write(*out, data, size);
   }
 
-  VkDeviceSize PathTracer::Gpu::stage(const void *data, size_t size) {
+  VkDeviceSize PathTracer::Gpu::stage(const std::vector<std::pair<const void *, size_t>> &parts) {
+    size_t size = 0;
+    for (const auto &part : parts)
+      size += part.second;
     VkDeviceSize offset = align(staging.used, 16);
     if (!staging.buffer || offset + size > staging.buffer->size) {
       // Copies recorded from the full buffer keep it until this slot's fence.
-      const VkDeviceSize capacity = std::max<VkDeviceSize>(
-          {VkDeviceSize(size), staging.buffer ? staging.buffer->size * 2 : 0, VkDeviceSize(4 * 1024 * 1024)});
+      // Another beside it, half a block of host memory at most: twice as large
+      // each time, it outgrew the blocks and the one kept ready, and the frame
+      // that brought 25 MB waited 5 ms for the driver's memory.
+      const VkDeviceSize capacity =
+          std::max<VkDeviceSize>(size, staging.buffer ? bufferBlockSize / 2 : VkDeviceSize(4 * 1024 * 1024));
       if (staging.buffer)
         uploads.push_back(std::move(staging.buffer));
       staging.buffer = buffer(capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, true);
@@ -308,7 +314,11 @@ namespace remix {
     auto &target = *staging.buffer;
     if (!target.mapped)
       check(vkMapMemory(device, target.memory, 0, VK_WHOLE_SIZE, 0, &target.mapped));
-    std::memcpy(static_cast<char *>(target.mapped) + offset, data, size);
+    auto *to = static_cast<char *>(target.mapped) + offset;
+    for (const auto &[data, bytes] : parts) {
+      std::memcpy(to, data, bytes);
+      to += bytes;
+    }
     const VkDeviceSize atom = std::max<VkDeviceSize>(1, properties.limits.nonCoherentAtomSize);
     const VkDeviceSize begin = offset / atom * atom, end = align(offset + size, atom);
     VkMappedMemoryRange flush = {.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,

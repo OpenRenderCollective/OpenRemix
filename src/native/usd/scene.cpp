@@ -114,8 +114,13 @@ namespace remix::usd {
       auto byte = [](float value) {
         return uint32_t(std::lround(std::clamp(std::isfinite(value) ? value : 1.f, 0.f, 1.f) * 255.f));
       };
+      // displayColor is linear (as RTX Remix reads it); the renderers take a
+      // vertex colour as display encoded (scene.glsl linearColor).
+      auto encoded = [&](float value) {
+        return byte(std::isfinite(value) ? std::pow(std::max(value, 0.f), 1 / 2.2f) : 1.f);
+      };
       // HardcodedVertex's color is VK_FORMAT_B8G8R8A8_UNORM.
-      return byte(color[2]) | (byte(color[1]) << 8) | (byte(color[0]) << 16) | (byte(alpha) << 24);
+      return encoded(color[2]) | (encoded(color[1]) << 8) | (encoded(color[0]) << 16) | (byte(alpha) << 24);
     }
     std::string texture(const UsdPrim &shader, const char *name, Json &warnings) {
       if (!shader)
@@ -442,7 +447,7 @@ namespace remix::usd {
       if (!translucent) {
         if (auto height = texture(shader, "inputs:height_texture", warnings); !height.empty()) {
           result["height_texture"] = height;
-          result["displace_in"] = std::clamp(attribute(shader, "inputs:displace_in", 0.05f), 0.f, 65504.f);
+          result["displace_in"] = std::min(std::fabs(attribute(shader, "inputs:displace_in", 0.05f)), 65504.f);
           result["displace_out"] = std::clamp(attribute(shader, "inputs:displace_out", 0.0f), 0.f, 65504.f);
         }
       }
@@ -839,7 +844,8 @@ namespace remix::usd {
     // prototype mesh (world: its place in its prototype), composed once and
     // emitted at world * each copy, as instances of the same geometry.
     const auto compose_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world,
-                                  const std::vector<GfMatrix4d> &copies = {}) {
+                                  const std::vector<GfMatrix4d> &copies = {},
+                                  const std::vector<float> &distances = {}) {
       const auto path = prim.GetPath().GetString();
       const UsdGeomMesh mesh(prim);
       try {
@@ -1027,6 +1033,7 @@ namespace remix::usd {
           for (size_t k = 0; k < copies.size(); ++k) {
             ComposedMesh copy = k + 1 < copies.size() ? composed : std::move(composed);
             copy.id = path + ":instance" + std::to_string(k);
+            copy.drawDistance = k < distances.size() ? distances[k] : 0;
             const GfMatrix4d placed = world * copies[k];
             for (int row = 0; row < 4; ++row)
               for (int col = 0; col < 4; ++col)
@@ -1042,13 +1049,15 @@ namespace remix::usd {
       UsdPrim prim;
       GfMatrix4d world;
       std::vector<GfMatrix4d> copies;
+      std::vector<float> distances;
     };
     std::vector<Deferred> deferred;
-    const auto add_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world, std::vector<GfMatrix4d> copies) {
+    const auto add_mesh = [&](const UsdPrim &prim, const GfMatrix4d &world, std::vector<GfMatrix4d> copies,
+                              std::vector<float> distances = {}) {
       if (scope.meshSink)
-        deferred.push_back({prim, world, std::move(copies)});
+        deferred.push_back({prim, world, std::move(copies), std::move(distances)});
       else
-        compose_mesh(prim, world, copies);
+        compose_mesh(prim, world, copies, distances);
     };
     // A PointInstancer's meshes, at each of its points (remix mods scatter
     // grass and debris with them). Its prototypes are drawn only there.
@@ -1069,11 +1078,24 @@ namespace remix::usd {
       }
       const auto mask = instancer.ComputeMaskAtTime(time);
       std::vector<std::vector<GfMatrix4d>> copies(prototypes.size());
+      // As Remix Plus: copies past remix:cullingRadius are not drawn (0 or not
+      // authored: never culled), and from remix:fadeStartRadius on they thin
+      // out, each copy leaving at a distance of its own between the two.
+      float radius = 0, fade = 0;
+      if (const auto authored = instancer.GetPrim().GetAttribute(TfToken("remix:cullingRadius")))
+        authored.Get(&radius, time);
+      if (const auto authored = instancer.GetPrim().GetAttribute(TfToken("remix:fadeStartRadius")))
+        authored.Get(&fade, time);
+      if (!(fade > 0) || fade > radius)
+        fade = radius;
+      std::vector<std::vector<float>> distances(prototypes.size());
       for (size_t i = 0; i < protoIndices.size(); ++i) {
         const int proto = protoIndices[i];
         if (proto < 0 || size_t(proto) >= prototypes.size() || (!mask.empty() && !mask[i]))
           continue;
         copies[size_t(proto)].push_back(placements[i] * world);
+        const float spread = float((uint32_t(i) * 2654435769u) >> 8) / 16777216.f;
+        distances[size_t(proto)].push_back(radius > 0 ? fade + (radius - fade) * spread : 0);
       }
       for (size_t p = 0; p < prototypes.size(); ++p) {
         if (copies[p].empty())
@@ -1088,7 +1110,7 @@ namespace remix::usd {
         const auto inverse = transforms.GetLocalToWorldTransform(prototype).GetInverse();
         for (auto mesh : UsdPrimRange(prototype, traversal()))
           if (UsdGeomMesh(mesh) && !UsdSkelBindingAPI(mesh).GetSkeletonRel().HasAuthoredTargets())
-            add_mesh(mesh, transforms.GetLocalToWorldTransform(mesh) * inverse, copies[p]);
+            add_mesh(mesh, transforms.GetLocalToWorldTransform(mesh) * inverse, copies[p], distances[p]);
       }
     };
     const auto range = UsdPrimRange::Stage(stage, traversal());
@@ -1122,7 +1144,7 @@ namespace remix::usd {
       const auto work = [&] {
         for (size_t i; (i = next++) < deferred.size();) {
           try {
-            compose_mesh(deferred[i].prim, deferred[i].world, deferred[i].copies);
+            compose_mesh(deferred[i].prim, deferred[i].world, deferred[i].copies, deferred[i].distances);
           } catch (...) {
             // The sink's to report. Exceptions stay on their thread.
           }

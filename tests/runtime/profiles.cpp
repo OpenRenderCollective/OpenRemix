@@ -152,10 +152,28 @@ int main(int argc, char **argv) {
     require(!config::parse(bad, parsed, unknown, warnings, error), "Invalid profile accepted");
     require(parsed == before && unknown == extra && warnings == notices, "Invalid load mutated output");
   }
+  require(config::known("rtx.native.pathtrace.samples") && config::known("rtx.zUp") &&
+              !config::known("rtx.native.pathtrace.noSuchSetting") && !config::known("rtx.enableRaytracing"),
+          "Which settings exist");
+  {
+    config::Settings spelled;
+    require(config::set(spelled, "rtx.zUp", "True") == config::SetResult::Success && spelled.zUp &&
+                config::set(spelled, "rtx.zUp", "False") == config::SetResult::Success && !spelled.zUp,
+            "True and False as hosts write them");
+  }
   require(config::parse("\xef\xbb\xbfprofile.version = 1\r\nrtx.native.pathtrace.samples = 5\r\n", parsed, unknown,
                         warnings, error) &&
               parsed == partial,
           "UTF-8 BOM/CRLF file rejected");
+  {
+    config::Settings switched;
+    require(switched.replacementAssets &&
+                config::set(switched, "rtx.enableReplacementAssets", "0") == config::SetResult::Success &&
+                !switched.replacementAssets &&
+                config::set(switched, "rtx.enableReplacementAssets", "true") == config::SetResult::Success &&
+                switched.replacementAssets,
+            "The mods' switch, on by default");
+  }
   // RTX Remix's displacement keys: the mode by number or name, and the
   // quality levels' budgets.
   require(config::set(parsed, "rtx.displacement.mode", "SCCR") == config::SetResult::Success &&

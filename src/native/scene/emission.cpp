@@ -708,6 +708,11 @@ namespace remix::scene {
         light.position[c] += light.corners[i][c] / 3;
       }
     }
+    // A one-sided light shines where the cross product of its edges points. The
+    // front of a one-sided surface is the other side: there its corners turn
+    // clockwise (trace::instanceFlags, the rasterizers' front face).
+    if (light.triangle == 1)
+      std::swap(light.corners[1], light.corners[2]);
     for (unsigned i = 0; i < 3; ++i)
       light.radius = std::max(light.radius, std::hypot(light.corners[i][0] - light.position[0],
                                                        light.corners[i][1] - light.position[1],

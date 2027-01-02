@@ -120,7 +120,14 @@ int main() {
   draw.model[5] = 3;
   draw.model[12] = 10;
   auto moved = triangleEmitter(draw, 0, color);
-  require(moved.id == light.id && moved.corners[1][0] == 12, "Transform changed emitter identity");
+  require(moved.id == light.id && moved.corners[2][0] == 12, "Transform changed emitter identity");
+  // One-sided: the light leaves where the corners turn clockwise, so they are
+  // handed on the other way round; a two-sided light keeps its own order.
+  require(light.corners[1][1] == 1 && light.corners[2][0] == 1, "One-sided light shines from its back");
+  draw.doubleSided = true;
+  const auto both = triangleEmitter(draw, 0, color);
+  require(both.triangle == 2 && both.corners[1][0] == 12, "Two-sided light changed its corners");
+  draw.doubleSided = false;
   bvh.update({moved});
   require(bvh.refits == 1 && std::abs(bvh.nodes()[0].minimumPower[3] - 6 * expected) < 1e-6f, "Scaled area/refit");
   m.emissionTexture.reset();

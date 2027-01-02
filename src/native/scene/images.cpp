@@ -107,11 +107,12 @@ namespace remix::scene {
         if (offset > size || bytes > size - offset || total > 512u * 1024 * 1024) {
           throw invalid;
         }
-        auto &pixels = out.mips.emplace_back(decodedSize);
+        // (Texels that are only copied are not cleared first.)
+        auto &pixels =
+            block ? out.mips.emplace_back(decodedSize) : out.mips.emplace_back(data + offset, data + offset + bytes);
         if (block == 6 || block == 16)
           out.hdrMips.emplace_back(decodedSize);
         if (!block) {
-          std::memcpy(pixels.data(), data + offset, bytes);
           if (bgra) {
             for (size_t i = 0; i < pixels.size(); i += 4) {
               std::swap(pixels[i], pixels[i + 2]);
@@ -531,7 +532,7 @@ namespace remix::scene {
     const uint32_t blocksWide = (width + 3) / 4, blocksHigh = (height + 3) / 4;
     if (c->block == 3 || c->block == 7 || (c->block == 1 && c->bc1Alpha)) {
       // Populate transparent bitmask + 4x4 alphaBlocks and precompute cutout
-      // classification in one pass; defer alphaLevels (4 B/block) until needed.
+      // classification in one pass; only cutouts keep their alphaLevels.
       constexpr uint32_t low = 8, high = 247;
       uint64_t covering = 0, edge = 0, soft = 0;
       uint8_t alpha[16];
@@ -556,11 +557,16 @@ namespace remix::scene {
           if (c->transparent.empty()) {
             c->transparent.assign((size_t(width) * height + 63) / 64, 0);
             c->alphaBlocks.assign(size_t(blocksWide) * blocksHigh, {255, 255});
+            c->alphaLevels.assign(size_t(blocksWide) * blocksHigh, ~0u);
           }
           c->hasAlpha = true;
           const uint8_t r0 = uint8_t(std::max(0, int(range[0]) - 1));
           const uint8_t r1 = uint8_t(std::min(255, int(range[1]) + 1));
           c->alphaBlocks[index] = {r0, r1};
+          uint32_t levels = 0;
+          for (uint32_t i = 0; i < 16; ++i)
+            levels |= uint32_t(alpha[i] >> 6) << (2 * i);
+          c->alphaLevels[index] = levels;
           for (uint32_t i = 0; i < 16; ++i) {
             const uint32_t x = bx * 4 + i % 4, y = by * 4 + i / 4;
             if ((mask >> i & 1) && x < width && y < height) {
@@ -588,6 +594,12 @@ namespace remix::scene {
       const bool cutout =
           c->hasAlpha && texels && covering * 100 >= texels && nothing * 100 >= texels && soft * 4 <= covering + edge;
       c->cutoutAlpha = cutout ? 2 : 1;
+      // A cutout's levels are read once it is drawn: decoded here, by a loader's
+      // thread, not a second time on that frame. Others' still wait for a use.
+      if (cutout)
+        c->alphaLevelsBuilt = true;
+      else
+        std::vector<uint32_t>().swap(c->alphaLevels);
     } else {
       c->cutoutAlpha = 1;
     }
@@ -813,6 +825,16 @@ namespace remix::scene {
             floatChannels = 1;
             floatHalf = true;
             break;
+          case 61: {
+            // R8_UNORM: one value in every colour channel, as BC4 decodes.
+            const uint64_t texels = uint64_t(width) * height;
+            if (texels > 128u * 1024 * 1024)
+              throw invalid;
+            std::vector<uint8_t> grey(size_t(std::min<uint64_t>(data.size() - offset, texels * 2)) * 4, 255);
+            for (size_t i = 0; i < grey.size(); i += 4)
+              grey[i] = grey[i + 1] = grey[i + 2] = data[offset + i / 4];
+            return decode(width, height, word(data, 28), false, 0, false, grey.data(), grey.size());
+          }
           case 28:
           case 29:
             break;
@@ -1159,6 +1181,19 @@ namespace remix::scene {
       width = w;
       height = h;
     }
+  }
+
+  Pixels submittedPixels(const remixapi_TextureInfo &info, bool keepCompressed) {
+    const auto *mips = static_cast<const remixapi_TextureInfoGenerateMipsEXT *>(
+        extension(info.pNext, REMIXAPI_STRUCT_TYPE_TEXTURE_GENERATE_MIPS_EXT));
+    // A requested chain is built from decoded texels, so such BC data is not kept compressed.
+    const bool generate = mips && mips->generate && info.mipLevels <= 1;
+    if (!generate && keepCompressed && isBlockCompressed(info.format))
+      return compressTexture(info);
+    auto pixels = decodeTexture(info);
+    if (generate)
+      generateMips(pixels);
+    return pixels;
   }
 
   void updateMips(Pixels &pixels, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {

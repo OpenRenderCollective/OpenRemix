@@ -23,6 +23,9 @@ test('Temporal submitted-frame ownership and correspondence', temporal_test)
 light_bvh_test = executable('remix-light-bvh-test', 'light_bvh.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Analytic lights and importance hierarchy', light_bvh_test)
+opaque_texels_test = executable('remix-opaque-texels-test', 'opaque_texels.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('Texels that are not opaque by rectangle', opaque_texels_test)
 light_gather_test = executable('remix-light-gather-test', 'light_gather.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Light gather kept from frame to frame', light_gather_test)
@@ -74,6 +77,9 @@ test('Stereo center camera, eyes and head look', stereo_test)
 packages_test = executable('remix-packages-test', 'packages.cpp',
   include_directories : test_includes, link_with : scene_library, dependencies : gdeflate_encoder_dep)
 test('Remix asset packages and GDeflate blobs', packages_test, args : [meson.current_build_dir() / 'packages'], timeout : 120)
+dds_formats_test = executable('remix-dds-formats-test', 'dds_formats.cpp',
+  include_directories : test_includes, link_with : scene_library)
+test('DDS formats read from files', dds_formats_test)
 relief_cones_test = executable('remix-relief-cones-test', 'relief_cones.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('SCCR cone maps against brute-force cones', relief_cones_test, timeout : 120)

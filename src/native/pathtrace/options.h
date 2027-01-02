@@ -116,6 +116,12 @@ namespace remix {
     bool autoExposure = true, bloom = true;
     float exposure = .98f, autoExposureTarget = .2f, autoExposureSpeed = 2;
     float autoExposureCentre = .75f, autoExposureMinEv = -16.3f, autoExposureMaxEv = 3.1f;
+    // docs/features/brightness.md: the stops a night is shown darker by
+    // (negative) and how much a sky pixel counts for the exposure, 0..1.
+    float autoExposureNightStops = 0, autoExposureSky = 1;
+    // The most a glowing opaque surface shows, in units of display white after
+    // exposure, rolled off toward it (0: no limit). The light it gives is whole.
+    float emissiveDisplayLevel = 0;
     float bloomIntensity = .01f, bloomRadius = .85f;
     // Per-channel contrast before the tonemapper, pivoting on middle grey:
     // c = (c / .18)^contrastAmount * .18 after exposure.
@@ -215,7 +221,10 @@ namespace remix {
     // doubled area grows to shadowTerminatorMaxArea square meters (see sceneScale).
     bool shadowTerminatorSoften = true, shadowTerminatorLift = true;
     float shadowTerminatorMaxArea = .05f, shadowTerminatorMaxLength = .02f;
-    // Smooth PBR surfaces (roughness below this; 0 off, at most 0.45, under
+    // The diffuse lobe takes what the specular lobe over it leaves (brdf.glsl
+    // diffuseShare), not one less the Fresnel term of each light direction.
+    bool diffuseUnderReflection = false;
+    // Smooth PBR surfaces (roughness, or their coat's, below this; 0 off, at most 0.45, under
     // the radiance cache's 0.5) reflect emissive surfaces through their
     // sampled paths instead of light sampling (brdf.glsl pathEmissiveSpecular).
     float emissiveSpecularRoughness = .3f;
@@ -560,6 +569,9 @@ namespace remix {
     // remixapi_InstanceInfoCameraCullingEXT: honour the instances' flags.
     // Camera rays only; lighting is the same either way.
     bool cameraBackFaceCulling = true, cameraVisibilityCulling = true;
+    // What the back of a one-sided surface stops (docs/features/one-sided-surfaces.md):
+    // 0 nothing, 1 rays towards lights, 2 every ray but the camera's line of sight.
+    uint32_t solidBackFaces = 0;
     // Meters per world unit. Scales meter-based defaults: denoiser hit
     // distances and guiding cells (Source engine inches: 0.0254).
     float sceneScale = 1;
@@ -646,6 +658,10 @@ namespace remix {
     // (footprint > cell diagonal). Off: every cacheable vertex reads it,
     // ~1.5 ms faster on df_range, but coarse far cells read too dark.
     bool sharcFootprintTest = true;
+    // Cells hold the light of additively blended layers (glows, flames) that
+    // their paths pass, as traced paths show it. Such layers are found by
+    // chance only: small bright ones can make cells uneven.
+    bool sharcAdditiveLayers = true;
     uint64_t sharcReset = 0; // Runtime action sequence; excluded from profiles.
     bool overrideLight = false;
     float lightDirection[3] = {-0.4f, -0.8f, -0.3f};

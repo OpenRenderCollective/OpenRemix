@@ -123,8 +123,9 @@ namespace remix::postfx {
       uint32_t reset{};
       uint32_t meterMode{};
       uint32_t hasBackground{};
+      float nightStops{}, skyShare{1}, candelas{}, fullWeight{};
     };
-    static_assert(sizeof(Push) == 48); // mirrored by shaders/postfx.comp
+    static_assert(sizeof(Push) == 64); // mirrored by shaders/postfx.comp
     // composite.glsl's PostSettings: values, lens, glare, glareSource.
     constexpr VkDeviceSize uniformBytes = 64;
   } // namespace
@@ -175,7 +176,7 @@ namespace remix::postfx {
     bool initialized = false, guideValid = false, bloomValid = false;
     bool activeMeter = false;
     float previousRadius = -1, timestampPeriod = 0;
-    std::array<float, 5> previousMeter{};
+    std::array<float, 8> previousMeter{};
     unsigned settlingFrames = 0;
     uint64_t sourceGeneration = UINT64_MAX;
     uint32_t timestampBits = 0;
@@ -493,9 +494,11 @@ namespace remix::postfx {
     }
     barrier(command);
     if (meter) {
-      const std::array<float, 5> meterSettings = {options.autoExposureTarget, options.autoExposureCentre,
-                                                  options.autoExposureMinEv, options.autoExposureMaxEv,
-                                                  options.autoExposureSpeed};
+      const float candelas = options.sceneRules() ? inputs.candelas : 0;
+      const std::array<float, 8> meterSettings = {options.autoExposureTarget, options.autoExposureCentre,
+                                                  options.autoExposureMinEv,  options.autoExposureMaxEv,
+                                                  options.autoExposureSpeed,  options.autoExposureNightStops,
+                                                  options.autoExposureSky,    candelas};
       if (meterSettings != g.previousMeter || reset || generation != g.sourceGeneration)
         g.settlingFrames = gpuFrameCount;
       g.previousMeter = meterSettings;
@@ -543,7 +546,13 @@ namespace remix::postfx {
              0,
              uint32_t(reset),
              materialScene ? 2u : uint32_t(g.radianceMeter),
-             uint32_t(background)};
+             uint32_t(background),
+             options.autoExposureNightStops,
+             options.autoExposureSky,
+             candelas,
+             g.radianceMeter || !options.sceneRules()
+                 ? 0.f
+                 : fullWeight({g.display.width, g.display.height}, options.autoExposureCentre)};
       {
         gpu::GpuScope scope(command, "Auto exposure meter", g.display);
         g.dispatch(command, 0, f.meter, p);

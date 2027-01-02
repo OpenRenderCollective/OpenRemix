@@ -673,6 +673,11 @@ namespace remix {
     frame.splitLocal[0] = splitLightingActive ? options.separateLocalLighting : 0;
     frame.splitLocal[1] = localIlluminationActive && splitFamilies ? torchBvh.active : 0;
     frame.splitLocal[2] = localIlluminationActive && splitFamilies ? emissiveBvh.active : 0;
+    {
+      const float automatic = postProcessing && options.autoExposure ? postProcessing->statistics().exposure : 1.f;
+      const float exposure = options.exposure * automatic;
+      frame.displayLimits[0] = exposure > 0 && std::isfinite(exposure) ? options.emissiveDisplayLevel / exposure : 0.f;
+    }
     frame.splitLocal[3] = debugView;
     frame.localConfig[1] = options.localSamples;
     frame.localConfig[2] = uint32_t(lightBvh.lightingGeneration);
@@ -823,6 +828,8 @@ namespace remix {
       if (environment.imageView && textures.size() < PathTracer::textureLimit) {
         const float scale = numosSky->environmentScale() * skySettings.radianceScale;
         std::fill_n(frame.skyRadiance, 3, scale);
+        if (const float indirect = numosSky->indirectScale(); indirect > 0)
+          frame.skySeen = 1 / indirect;
         frame.skyRadiance[3] = float(textures.size() + 1);
         for (unsigned row = 0; row < 3; ++row)
           for (unsigned col = 0; col < 4; ++col)
@@ -1058,6 +1065,8 @@ namespace remix {
         (topCombined ? uint32_t(staticInstances || dynamicInstances)
                      : uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1) |
         uint32_t(faceCulling) << 2 |
+        // What the backs of one-sided surfaces stop (passesBacks, pathtrace.comp).
+        (options.solidBackFaces >= 1 ? 128u : 0u) | (options.solidBackFaces >= 2 ? 256u : 0u) |
         (options.traversalDebug == 1   ? 8u
          : options.traversalDebug == 2 ? 16u
                                        : 0u) |
@@ -1108,6 +1117,8 @@ namespace remix {
       frame.pathConfig[3] |= 0x8000u; // the camera's medium is a fog body (pathtrace.comp cameraMedium)
     if (options.playerModelShadows)
       frame.pathConfig[3] |= 0x10000u; // reflection-only instances cast shadows (scene.glsl shadowMask)
+    if (options.diffuseUnderReflection)
+      frame.pathConfig[3] |= 0x20000u; // the diffuse lobe's share by the view (brdf.glsl diffuseShare)
     // SCCR displacement (relief.glsl). Off, or without a displaced material
     // in the scene, every word stays zero. With shell tracing on, layer 1
     // takes world-unit depth and a zero plane at the top of the field, as the
@@ -1167,7 +1178,7 @@ namespace remix {
         options.sharcReset,          options.sharcCapacityLog2,       options.sharcSceneScale,
         options.sharcDownscale,      options.sharcAccumulationFrames, options.sharcStaleFrames,
         options.sharcMotionFrames,   options.sharcMaxUpdatePaths,     options.sharcDynamicSurfaces,
-        options.sharcGlossySurfaces, options.sharcFootprintTest};
+        options.sharcGlossySurfaces, options.sharcFootprintTest,      options.sharcAdditiveLayers};
     append(cacheSettings, sizeof(cacheSettings));
     append(&options.sharcFireflyClamp, sizeof(options.sharcFireflyClamp));
     const auto temporalEpoch = resources.temporalEpoch();
@@ -1185,7 +1196,16 @@ namespace remix {
     // An unchanged world can reuse its cached output once both histories are warm.
     // The host's paint is no part of the signature: it is drawn while there is
     // any, and the first frame without it is traced.
-    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !profileEveryFrame &&
+    // The NUMOS sky moves on its own (wind, the clock, weather, lightning), takes
+    // its settings and compiles its shaders only where it is recorded, below; none
+    // of that is in the signature. While it is on, and for the frame after it was
+    // turned off, the frame is traced.
+#if REMIX_HAS_NUMOS
+    const bool skyRuns = skyActive || (skySettings.enabled && skyUnavailable.empty() && skyFailure.empty());
+#else
+    const bool skyRuns = false;
+#endif
+    if (!sceneChanged && !skyRuns && !surfacePaint.view && !surfacePainted && !profileEveryFrame &&
         !std::getenv("REMIX_PATH_LINEAR_CAPTURE") && !options.accumulate && !debugView &&
         !postProcessing->needsGuide() && denoiser && !denoiser->statistics().redrawRequested && !history.reset() &&
         !((upscaler || options.neuralUplift) && reconstructionWarmFrames < 128) &&
@@ -1245,12 +1265,14 @@ namespace remix {
     // Bit 0: mirrors replace their pixels; bit 1: the pass ran (its screen and
     // portal records in psrMirror are this frame's); bit 2: optical glass and
     // water replace their pixels deterministically (primary transmission +
-    // secondary reflection/fog).
-    viewEffectsValid = denoiser && psrCompute && options.rasterPrimary;
-    temporalFrame.translucency[2] = denoiser && psrCompute && options.rasterPrimary
-                                        ? (options.primarySurfaceReplacement ? 1u : 0u) | 2u |
-                                              (options.translucentPsr && !options.accumulate ? 4u : 0u)
-                                        : 0u;
+    // secondary reflection/fog). Bit 3: the G-buffer's displacement record can
+    // name the triangle of a surface put in a pixel (pathtrace.comp replacedRecord).
+    // (The view of the traced scene against the raster needs the G-buffer as it was drawn.)
+    const bool replaces = denoiser && psrCompute && options.rasterPrimary && debugView != sceneAgainstRasterView;
+    viewEffectsValid = replaces;
+    temporalFrame.translucency[2] = replaces ? (options.primarySurfaceReplacement ? 1u : 0u) | 2u | 8u |
+                                                   (options.translucentPsr && !options.accumulate ? 4u : 0u)
+                                             : 0u;
     temporalFrame.local[0] = denoiser && postLocalDenoise;
     temporalFrame.local[1] = frame.localConfig[0];
     temporalFrame.local[2] = localResponsiveFrames;
@@ -1324,19 +1346,22 @@ namespace remix {
           numosSky->selectFrame(frameIndex);
         }
         numosSky->setSettings(skySettings, skyControl);
-        sky::FrameDescription description{.view = resources.view(),
-                                          .projection = resources.projection(),
-                                          .previousView = temporalFrame.previousView,
-                                          .previousProjection =
-                                              history.reset() ? resources.projection() : previousProjection,
-                                          .jitter = {temporalFrame.jitter[0], temporalFrame.jitter[1]},
-                                          .renderWidth = extent.width,
-                                          .renderHeight = extent.height,
-                                          .outputWidth = displayExtent.width,
-                                          .outputHeight = displayExtent.height,
-                                          .metersPerUnit = options.sceneScale,
-                                          .upAxis = options.volumetricUpAxis,
-                                          .cameraCut = history.reset() || !skyReady};
+        sky::FrameDescription description{
+            .view = resources.view(),
+            .projection = resources.projection(),
+            .previousView = temporalFrame.previousView,
+            .previousProjection = history.reset() ? resources.projection() : previousProjection,
+            .jitter = {temporalFrame.jitter[0], temporalFrame.jitter[1]},
+            .renderWidth = extent.width,
+            .renderHeight = extent.height,
+            .outputWidth = displayExtent.width,
+            .outputHeight = displayExtent.height,
+            .metersPerUnit = options.sceneScale,
+            .upAxis = options.volumetricUpAxis,
+            .cameraCut = history.reset() || !skyReady,
+            .lamps = options.localLights ? std::span<const scene::SphereLight>(sphereInput)
+                                         : std::span<const scene::SphereLight>(),
+            .radianceScale = skySettings.radianceScale};
         // The combined TLAS, or the static one (the world) without it.
         if (const auto &accel = tlas[topCombined ? 2 : 0].accel)
           description.scene = accel->handle;
@@ -1809,12 +1834,12 @@ namespace remix {
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 1, 1, &inputs, 0, nullptr);
     }
     // Also with mirrors off: it resolves painted raster pixels once (replaceMirror).
-    if (denoiser && psrCompute && options.rasterPrimary) {
+    if (replaces) {
       if (psrShadeActive) {
         barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        const uint32_t header[4] = {0, 0, 1, 1};
+        const uint32_t header[4] = {0, 0, 0, 1};
         vkCmdUpdateBuffer(command, psrShadeQueue->handle, 0, sizeof(header), header);
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -2164,7 +2189,7 @@ namespace remix {
         // with traced surfaces; those whole (the one launch's pipeline over
         // the list), then the rest from the producer's results.
         const VkDeviceSize listOffset = VkDeviceSize(extent.width) * extent.height * 48;
-        const uint32_t listArguments[4] = {0, 1, 1, 0};
+        const uint32_t listArguments[4] = {0, 0, 1, 0};
         vkCmdUpdateBuffer(command, primaryLocal->handle, listOffset, sizeof(listArguments), listArguments);
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -2213,7 +2238,9 @@ namespace remix {
       if (postReblur) {
         barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        bindSelected(command, selectLightingPipeline(confidenceCompute));
+        const auto confidence = selectLightingPipeline(confidenceCompute);
+        bindTrace(command, confidence, selectedLayout,
+                  selectedFeatures | (indirectPass.active ? featureIndirectSequence : 0u));
         gpu::GpuScope scope(command, "Trace indirect confidence (1/5 res)", (extent.width + 4) / 5,
                             (extent.height + 4) / 5);
         vkCmdDispatch(command, ((extent.width + 4) / 5 + 7) / 8, ((extent.height + 4) / 5 + 7) / 8, 1);
@@ -2277,9 +2304,14 @@ namespace remix {
     const bool media = (frame.volumeConfig[0] & 1) || rasterFog || frame.volumeShaftConfig[0] || frame.flowConfig[0];
     // (It compiles with the raw or the temporal lighting passes; never a frame
     // without the media for want of it.)
-    if (media && !cameraFogCompute)
-      awaitLightingPipelines({{trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false}});
-    const bool cameraFog = media && cameraFogCompute;
+    // With the denoiser the variant that reads what a mirror, glass, a portal
+    // or a screen shows, as the composition does: both take the same distance.
+    VkPipeline &fogCompute = denoiser ? cameraFogTemporalCompute : cameraFogCompute;
+    const VkPipelineLayout fogLayout = denoiser ? temporalLayout : layout;
+    if (media && !fogCompute)
+      awaitLightingPipelines({{denoiser ? trace::Stage::cameraFogTemporal : trace::Stage::cameraFog, fogLayout,
+                               &fogCompute, false, false, false, false}});
+    const bool cameraFog = media && fogCompute;
     // The scattered light at half resolution: a sample of each 2x2 block
     // (rtx.native.pathtrace.volumetricHalfResolution). Not while there is fire
     // or smoke to see (but in a traced medium, whose march costs far more):
@@ -2298,8 +2330,12 @@ namespace remix {
     if (cameraFog) {
       const VkExtent2D fogExtent = fogHalf ? VkExtent2D{(extent.width + 1) / 2, (extent.height + 1) / 2} : extent;
       gpu::GpuScope scope(command, "Camera fog (volumetrics)", fogExtent);
-      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-      bindTrace(command, cameraFogCompute, layout, defaultFeatures | fogFeatures);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, fogLayout, 0, 1, &set, 0, nullptr);
+      if (denoiser) {
+        auto inputs = denoiser->inputs();
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, fogLayout, 1, 1, &inputs, 0, nullptr);
+      }
+      bindTrace(command, fogCompute, fogLayout, defaultFeatures | fogFeatures);
       vkCmdDispatch(command, (fogExtent.width + 7) / 8, (fogExtent.height + 7) / 8, 1);
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
@@ -2440,9 +2476,21 @@ namespace remix {
     if (prewarmPending) {
       // Behind this frame's own requests: those get the workers first.
       prewarmPending = false;
+      prewarmQueue.clear();
       for (auto &[source, entry] : lightingPipelines)
         if (entry.variants)
-          prewarmLightingVariants(entry);
+          prewarmQueue.push_back(source);
+    }
+    // A request costs this thread time (a shader module, a key), and a scene
+    // asks for some 25 at once: one source at least and about 2 ms a frame.
+    // Nothing waits for them; what a frame needs it has asked for above.
+    for (const auto start = std::chrono::steady_clock::now(); !prewarmQueue.empty();) {
+      const auto entry = lightingPipelines.find(prewarmQueue.back());
+      prewarmQueue.pop_back();
+      if (entry != lightingPipelines.end())
+        prewarmLightingVariants(entry->second);
+      if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(2))
+        break;
     }
     if (prewarmConfigurationsPending && denoiser) {
       prewarmConfigurationsPending = false;
@@ -2558,6 +2606,19 @@ namespace remix {
       frameGeneration.valid = frameGeneration.images.valid && !debugView;
     }
     captureLinear(command);
+    if (debugView == sceneAgainstRasterView) {
+      if (!sceneAgainstRasterCompute)
+        awaitLightingPipelines(
+            {{trace::Stage::sceneAgainstRaster, layout, &sceneAgainstRasterCompute, false, false, false, false}});
+      if (sceneAgainstRasterCompute) {
+        gpu::GpuScope scope(command, "Debug view: traced scene against raster", extent);
+        barrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+        bindTrace(command, sceneAgainstRasterCompute, layout, defaultFeatures);
+        vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+      }
+    }
     finishPbrReuse(command);
     finishRayProfile(command);
     finishPathInspector(command);
@@ -2888,6 +2949,19 @@ namespace remix {
         g.commitMesh(command, g.conversions[g.instanceViews[index].conversion]);
       views[index] = g.instanceViews[index].view;
     }
+    // The conversions' storage is kept for the next frame, but not all that a
+    // load once filled: the first ones serve what deforms every frame.
+    if (pendingConversions) {
+      constexpr size_t kept = 64 * 1024 * 1024;
+      size_t bytes = 0;
+      for (auto &conversion : g.conversions) {
+        bytes += conversion.data.bytes();
+        if (bytes > kept) {
+          bytes -= conversion.data.bytes();
+          conversion.data = {};
+        }
+      }
+    }
     // SCCR shell data of these instances' displaced static surfaces, before
     // their tables are filled.
     g.requestShells(instances, views);
@@ -2968,6 +3042,10 @@ namespace remix {
         sky.sun[i] = -g.pendingSun[i]; // pendingSun: the direction the sunlight travels
       sky.sunDiameter = g.pendingSun[6];
     }
+#if REMIX_HAS_NUMOS
+    if (g.skyApplied && g.numosSky && g.skySettings.radianceScale > 0)
+      postInputs.candelas = g.numosSky->luxPerUnit() / g.skySettings.radianceScale;
+#endif
     g.postProcessing->record(command, hdr, postfx::settings(options), resources.temporalEpoch(), g.rendered,
                              (g.postProcessing == g.postFallback.get() && !g.retainPostExposure) || options.debugView ||
                                  options.shadowDebug || options.sharcDebug || options.validation,
@@ -3079,7 +3157,7 @@ namespace remix {
       vkCmdSetScissor(command, 0, 1, &scissor);
       vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.blitPipeline);
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.blitLayout, 0, 1, &g.blitSet, 0, nullptr);
-      const uint32_t push[] = {0u, uint32_t(!g.upscaler || g.debugView)};
+      const uint32_t push[] = {0u, uint32_t(!g.upscaler)};
       vkCmdPushConstants(command, g.blitLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push);
       vkCmdDraw(command, 3, 1, 0, 0);
       g.neuralUpliftRan = false;
@@ -3112,6 +3190,10 @@ namespace remix {
       vkCmdPushConstants(command, g.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
       vkCmdDraw(command, 3, 1, 0, 0);
     }
+    // A debug view draws its render resolution image itself: what is drawn
+    // over it still tests the depth it tests over the finished picture.
+    if (g.upscaler)
+      g.upscaler->composite(command, g.display, g.postProcessing->bindings(), false, true);
   }
 
 } // namespace remix

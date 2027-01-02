@@ -91,7 +91,8 @@ namespace {
   //   config.request     "key = value" lines applied as SetConfigVariable
   //   screenshot.request presented frame to screenshot.png
   //   probes.request     published reflection boxes/positions to probes.json
-  //   timings.request    GPU pass timings (rtx.native.gpuPassTimers) to timings.txt
+  //   timings.request    GPU pass timings (rtx.native.gpuPassTimers) to timings.txt, and
+  //                      whether all shaders asked for have compiled
   //   pipelines.request  every pipeline compile and cache save to pipelines.txt
   //   lighttree.request  the next frame's combined light tree to lighttree.bin
   //                      (LightBvh::save)
@@ -665,6 +666,17 @@ namespace {
             text += line;
           }
         }
+#if !REMIX_METAL
+        // While shaders compile, processor times are too long and a new setting
+        // may not show yet: a measurement waits for "ready".
+        const auto shaders = g_runtime.preparationStatus();
+        std::snprintf(line, sizeof(line), "# shaders: %s, %llu of %llu compiled\n",
+                      !shaders.pending && shaders.pipelines.completed >= shaders.pipelines.requested
+                          ? "ready"
+                          : "still preparing",
+                      (unsigned long long)shaders.pipelines.completed, (unsigned long long)shaders.pipelines.requested);
+        text += line;
+#endif
       }
       std::ofstream(directory / "timings.txt") << text;
     }
@@ -727,6 +739,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_Presen
       if (status == REMIXAPI_ERROR_CODE_SUCCESS) {
         remix::usd::captureBoundary(g_runtime.raster());
         remix::usd::setModMemoryPressure(g_runtime.videoMemoryShort());
+        remix::usd::setModsEnabled(g_runtime.replacementAssets());
         remix::usd::modBoundary(g_runtime.raster());
       }
 #endif

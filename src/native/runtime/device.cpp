@@ -486,6 +486,41 @@ namespace remix {
         features.pNext = &deviceFault;
       }
     }
+    // Mesa's AMD driver (RADV): subgroups of 32 for the ray tracing stages. It
+    // compiles ray query shaders so by itself (rays diverge less in small
+    // groups), but one with subgroup operations in groups of 64 for 64. The
+    // path queues' ballots are such, and hung there. They work with either
+    // size. AMD's own driver keeps its choice: nothing was seen there.
+    // REMIX_RAY_SUBGROUP=0: the driver's choice here too.
+    VkPhysicalDeviceSubgroupSizeControlFeatures subgroupSize = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES};
+    uint32_t raySubgroupSize = 0;
+    const char *raySubgroupSwitch = std::getenv("REMIX_RAY_SUBGROUP");
+    VkPhysicalDeviceDriverProperties driver = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    if (m_instanceApiVersion >= VK_API_VERSION_1_1 && properties.apiVersion >= VK_API_VERSION_1_2) {
+      VkPhysicalDeviceProperties2 query = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver};
+      vkGetPhysicalDeviceProperties2(selection.physicalDevice, &query);
+    }
+    if (driver.driverID == VK_DRIVER_ID_MESA_RADV && m_traceSupported && !m_softwareRayQuery &&
+        !(raySubgroupSwitch && *raySubgroupSwitch == '0') &&
+        supportsDeviceExtension(selection.physicalDevice, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)) {
+      VkPhysicalDeviceFeatures2 available = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                             .pNext = &subgroupSize};
+      vkGetPhysicalDeviceFeatures2(selection.physicalDevice, &available);
+      VkPhysicalDeviceSubgroupSizeControlProperties sizes = {
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+      VkPhysicalDeviceProperties2 limits = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sizes};
+      vkGetPhysicalDeviceProperties2(selection.physicalDevice, &limits);
+      // (The stages' groups are 64 invocations.)
+      if (subgroupSize.subgroupSizeControl && (sizes.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+          sizes.minSubgroupSize <= 32 && sizes.maxSubgroupSize >= 32 && sizes.maxComputeWorkgroupSubgroups >= 2) {
+        raySubgroupSize = 32;
+        extensions.push_back(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
+        subgroupSize.computeFullSubgroups = VK_FALSE;
+        subgroupSize.pNext = features.pNext;
+        features.pNext = &subgroupSize;
+      }
+    }
     // Frame latency statistics: GPU timestamps on the host's clock
     // (latency::FrameStamps) need calibrated timestamps with the host domain
     // the statistics use. KHR or the EXT it was promoted from.
@@ -630,7 +665,8 @@ namespace remix {
     m_latencyRecorder.reset();
     // Frames count once their GPU times are in, where there will be any.
     m_latencyRecorder.expectGpu(m_frameStamps.supported() && !m_headless);
-    m_pipelines = std::make_unique<pipeline::Service>(m_device, m_properties, pipelineFeedback, pipelineStatistics);
+    m_pipelines = std::make_unique<pipeline::Service>(m_device, m_properties, pipelineFeedback, pipelineStatistics,
+                                                      raySubgroupSize);
     m_hostPasses.initialize(m_physicalDevice, m_device);
     // Ray queries are enabled with tracing.
     m_particles = std::make_unique<particles::Renderer>(m_physicalDevice, m_device, m_rayQueries);

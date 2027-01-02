@@ -89,7 +89,7 @@ over "Shader" {
  asset inputs:reflectionroughness_texture = @./roughness.dds@ (colorSpace = "raw")
  float inputs:metallic_constant = 0.7
  asset inputs:height_texture = @./roughness.dds@ (colorSpace = "raw")
- float inputs:displace_in = 0.1
+ float inputs:displace_in = -0.1
  float inputs:displace_out = 0.02
 }
 }

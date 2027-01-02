@@ -12,7 +12,7 @@ namespace remix::pipeline {
     if (value != State::Complete)
       throw std::runtime_error("Preparation cancelled or incomplete");
   }
-  PreparationQueue::PreparationQueue(unsigned count) {
+  PreparationQueue::PreparationQueue(unsigned count) : backgroundLimit(std::max(1u, count / 2)) {
     workers.reserve(std::max(count, 1u));
     workers.emplace_back([this] { run(true); });
     for (unsigned i = 1; i < count; ++i)
@@ -114,17 +114,25 @@ namespace remix::pipeline {
       if (job->cancelRequested)
         throw std::runtime_error("Preparation superseded or stopped");
   }
+  bool PreparationQueue::claim(const Ticket &job, std::function<void()> &work) {
+    if (job->state != State::Queued)
+      return false;
+    job->state = State::Running;
+    active.push_back(job);
+    foregroundActive += job->kind != Kind::Background;
+    work = std::move(job->work);
+    return true;
+  }
   void PreparationQueue::execute(const Ticket &job) {
     std::function<void()> work;
     {
       std::lock_guard lock(mutex);
-      if (job->state != State::Queued)
+      if (!claim(job, work))
         return;
-      job->state = State::Running;
-      active.push_back(job);
-      foregroundActive += job->kind != Kind::Background;
-      work = std::move(job->work);
     }
+    execute(job, std::move(work));
+  }
+  void PreparationQueue::execute(const Ticket &job, std::function<void()> work) {
     const bool foreground = job->kind != Kind::Background;
     running.push_back(job.get());
     try {
@@ -151,6 +159,7 @@ namespace remix::pipeline {
     current = this;
     for (;;) {
       Ticket job;
+      std::function<void()> work;
       {
         std::unique_lock lock(mutex);
         // Jobs claimed inline or cancelled stay listed until a worker passes them.
@@ -172,8 +181,7 @@ namespace remix::pipeline {
         // Keep half the workers free from Background work, so a compile wanted
         // now (scene variants, frame-1 passes) never waits behind prewarms.
         auto takeBackground = [&] {
-          const auto limit = std::max<size_t>(1, workers.size() / 2);
-          return !background.empty() && active.size() - foregroundActive < limit &&
+          return !background.empty() && active.size() - foregroundActive < backgroundLimit &&
                  (!primary || std::none_of(
                                   pending.begin(), pending.end(),
                                   [](const Ticket &queued) { return queued->state == State::Queued; }));
@@ -188,8 +196,12 @@ namespace remix::pipeline {
           job = std::move(background.front());
           background.pop_front();
         }
+        // Counted as running before another worker can choose: the limit on
+        // Background jobs and a Serial job's wait both go by that count.
+        if (!claim(job, work))
+          continue;
       }
-      execute(job);
+      execute(job, std::move(work));
     }
     current = nullptr;
   }

@@ -753,6 +753,7 @@ namespace remix {
         draw.cameraOnly = d.cameraOnly;
         draw.backdrop = d.backdrop;
         draw.wound = wound;
+        draw.previousModel = d.instanced ? nullptr : d.previousModel;
         draw.rasterOrder = d.rasterOrder;
         draw.texcoord = d.texcoord;
         draw.texcoordVelocity = d.texcoordVelocity;
@@ -804,9 +805,10 @@ namespace remix {
         }
         draw.material = applyUserMaterialOverride(draw.material);
         draw.material = instanceColored(draw.material, d.emissiveColor, d.transmittanceColor);
-        // A scene instance replays these records without coming back here.
+        // (A scene instance replays these records without coming back here:
+        // resolveRetained holds the use.)
         if (draw.material && draw.material->streamUse)
-          *draw.material->streamUse = std::max<uint8_t>(*draw.material->streamUse, resolved ? 2 : 1);
+          draw.material->streamUse->drawn = true;
         if (surface->bonesPerVertex) {
           if (!d.bones || d.bones->empty()) {
             throw invalid;
@@ -963,6 +965,10 @@ namespace remix::scene {
       d.classification = identity->classification;
       d.rasterVisible = identity->rasterVisible != 0;
     }
+    if (const auto *last = static_cast<const remixapi_InstancePreviousTransformEXT *>(
+            extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_PREVIOUS_TRANSFORM_EXT));
+        last && d.instanceId && d.classification == REMIXAPI_INSTANCE_DYNAMIC_EXT)
+      d.previousModel = std::make_shared<const Matrix>(transform(last->transform));
     d.traceIdentity =
         identity && identity->classification != REMIXAPI_INSTANCE_RASTER_ONLY_EXT &&
         !(info.categoryFlags & (REMIXAPI_INSTANCE_CATEGORY_BIT_SKY | REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL));

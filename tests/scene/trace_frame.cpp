@@ -201,6 +201,26 @@ int main() {
   texcoord.offset[1] = NAN;
   rejected([&] { describeInstance(info, described); });
 
+  // remixapi_InstancePreviousTransformEXT: a moving named instance's only.
+  remixapi_InstanceIdentityEXT named{REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT, nullptr, 7,
+                                     REMIXAPI_INSTANCE_DYNAMIC_EXT, 1};
+  remixapi_InstancePreviousTransformEXT last{REMIXAPI_STRUCT_TYPE_INSTANCE_PREVIOUS_TRANSFORM_EXT, &named,
+                                             info.transform};
+  last.transform.matrix[0][3] = 5;
+  info.pNext = &last;
+  InstanceDescription carried, kept, unnamed;
+  describeInstance(info, carried);
+  require(carried.previousModel && (*carried.previousModel)[12] == 5, "The body's last place was not taken");
+  named.classification = REMIXAPI_INSTANCE_STATIC_EXT;
+  describeInstance(info, kept);
+  last.pNext = nullptr;
+  describeInstance(info, unnamed);
+  require(!kept.previousModel && !unnamed.previousModel, "A still or nameless instance took a last place");
+  named.classification = REMIXAPI_INSTANCE_DYNAMIC_EXT;
+  last.pNext = &named;
+  last.transform.matrix[0][3] = NAN;
+  rejected([&] { describeInstance(info, kept); });
+
   scrolled.classification = REMIXAPI_INSTANCE_STATIC_EXT;
   scrolled.material->fps = 0;
   auto resting = scrolled;

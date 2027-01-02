@@ -108,6 +108,7 @@ namespace remix::sky {
     // The game's control (remix_sky_ext.h) and what of it is applied.
     config::SkyControl control;
     bool game = true, timeOverride = false;
+    std::vector<numos::LocalLight> lamps; // FrameInputs::localLights of this frame
     // The profile's settings with the game's time; the game's sun and moon go
     // over them for the world's up axis (lightsZUp).
     numos::Settings values;
@@ -375,6 +376,28 @@ namespace remix::sky {
       m->scene = frame.scene;
     }
     inputs.opaqueTlas = m->sceneImport;
+    m->lamps.clear();
+    if (m->atmosphere.contains("rtx.atmosphere.aerialPerspectiveLocalLights") &&
+        m->numos.settings().aerialPerspectiveLocalLights) {
+      const float physical = 1 / std::max(frame.radianceScale, 1e-30f);
+      for (const auto &light : frame.lamps) {
+        const float scale = light.volumetric * physical;
+        if (light.triangle || !(light.radius > 0) || !(scale > 0) ||
+            !(light.radiance[0] > 0 || light.radiance[1] > 0 || light.radiance[2] > 0))
+          continue;
+        auto &lamp = m->lamps.emplace_back();
+        lamp.position = vector(light.position);
+        lamp.radiance = {light.radiance[0] * scale, light.radiance[1] * scale, light.radiance[2] * scale};
+        lamp.radius = light.radius;
+        lamp.shaped = light.coneCos > -1 || light.focus > 0;
+        lamp.shapingDirection = vector(light.direction);
+        lamp.cosConeAngle = light.coneCos;
+        lamp.coneSoftness = light.softness;
+        lamp.focusExponent = light.focus;
+      }
+    }
+    inputs.localLights = m->lamps.data();
+    inputs.localLightCount = uint32_t(m->lamps.size());
 
     // The game's weather eases in from the weather in force; cleared, it
     // eases back to the profile's and then lets go.
@@ -512,6 +535,8 @@ namespace remix::sky {
     const auto &out = m->numos.outputs();
     const float scale = 1.f / std::max(out.radianceScale, 1e-30f);
     m_environmentScale = scale;
+    m_luxPerUnit = out.luxPerUnit;
+    m_indirectScale = std::max(m->numos.settings().skyIndirectRadianceScale, 0.f);
     // The scene has one distant light: the brightest of NUMOS's sun, moons and
     // lightning, by illuminance (radiance over the disc's solid angle). A
     // strike kilometres away lights the scene as a disc of its sphere's

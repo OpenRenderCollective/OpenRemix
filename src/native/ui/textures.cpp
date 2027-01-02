@@ -847,10 +847,10 @@ namespace {
       }
     }
 
-    // 8. Height-map displacement: only for materials that have a height map.
+    // 8. SCCR: only for materials that have a height map.
     if (!effectiveTranslucent && baseMat && baseMat->heightTexture) {
       const ImGuiTreeNodeFlags displacementFlags = ov.overrideDisplacement ? ImGuiTreeNodeFlags_DefaultOpen : 0;
-      if (remix::ui::Panel panel{"Height-Map Displacement", displacementFlags}) {
+      if (remix::ui::Panel panel{"SCCR", displacementFlags}) {
         if (remix::ui::Checkbox("Override relief depth", &ov.overrideDisplacement)) {
           changed = true;
           if (ov.overrideDisplacement) {
@@ -1125,7 +1125,7 @@ namespace remix {
                                  "Target mod materials are disabled in Capture -> Mods");
               ImGui::SameLine();
               if (ImGui::SmallButton("Enable")) {
-                usd::setModsEnabled(true);
+                settings.replacementAssets = true;
                 auto p = mod.parts;
                 p.enabled = true;
                 p.materials = true;

@@ -72,7 +72,6 @@ namespace remix::scene {
     // A new object, never one a background bake may still read.
     auto next = std::make_shared<TextureEntries>();
     next->owner = texture;
-    next->width = p.width;
     if (texture->dynamic) {
       next->dynamic = true;
       cache = std::move(next);
@@ -80,31 +79,33 @@ namespace remix::scene {
     }
     // Compressed textures carry a mip-0 bitmask of non-opaque texels (and
     // per-block alpha ranges for micromaps). A fully opaque texture needs no
-    // summed-area table (empty prefix = all solid). Populate per-texel
+    // table of them (OpaqueTexels: all solid). Populate per-texel
     // alphaLevels lazily from upload blocks here before GPU upload releases them.
     if (p.compressed) {
       if (!p.compressed->hasAlpha && p.compressed->transparent.empty()) {
         cache = std::move(next);
         return cache;
       }
-      if (!p.compressed->alphaLevelsBuilt)
+      if (!p.compressed->alphaLevelsBuilt) {
         populateCompressedAlphaLevels(*p.compressed, p.width, p.height);
+      }
       texture->cpuBytesCached.store(p.cpuBytes(), std::memory_order_relaxed);
     } else if (p.released && !p.hasAlpha) {
       cache = std::move(next);
       return cache;
     }
-    const size_t stride = size_t(p.width) + 1;
-    next->prefix.resize(stride * (size_t(p.height) + 1));
-    for (uint32_t y = 0; y < p.height; ++y) {
-      uint32_t row = 0;
-      for (uint32_t x = 0; x < p.width; ++x) {
-        row += p.compressed ? p.compressed->transparentTexel(x, y, p.width)
-               : p.released ? p.alphaTexels[size_t(y) * p.width + x] != 255
-                            : p.mips[0][4 * (size_t(y) * p.width + x) + 3] != 255;
-        next->prefix[(size_t(y) + 1) * stride + x + 1] = next->prefix[size_t(y) * stride + x + 1] + row;
-      }
+    const size_t texels = size_t(p.width) * p.height;
+    std::vector<uint64_t> clear;
+    if (p.compressed)
+      clear = p.compressed->transparent;
+    else {
+      clear.resize((texels + 63) / 64);
+      const uint8_t *alpha = p.released ? p.alphaTexels.data() : p.mips[0].data() + 3;
+      const size_t step = p.released ? 1 : 4;
+      for (size_t i = 0; i < texels; ++i)
+        clear[i >> 6] |= uint64_t(alpha[i * step] != 255) << (i & 63);
     }
+    next->texels.assign(p.width, p.height, std::move(clear));
     cache = std::move(next);
     return cache;
   }
@@ -180,8 +181,7 @@ namespace remix::scene {
   }
 
   OpacityPartition::Reason OpacityCache::opaqueTexels(const Draw &draw, const std::array<float, 4> &uv,
-                                                      uint32_t triangle, TextureEntries *texture,
-                                                      std::map<Region, bool> &regions) {
+                                                      uint32_t triangle, TextureEntries *texture, Regions &regions) {
     using P = OpacityPartition;
     if (!texture)
       return P::MissingTexture;
@@ -197,7 +197,9 @@ namespace remix::scene {
       return reason;
     for (unsigned i = 0; i < count; ++i) {
       const bool solid = texture->solid(footprints[i]);
-      regions.emplace(footprints[i], solid);
+      // (A quad's two triangles often ask for the same one.)
+      if (regions.empty() || regions.back().first != footprints[i])
+        regions.emplace_back(footprints[i], solid);
       if (!solid)
         return P::TextureCutout;
     }
@@ -336,7 +338,7 @@ namespace remix::scene {
         return entry.partition;
       }
     }
-    std::map<Region, bool> regions;
+    Regions regions;
     uint64_t bakeEpoch = 0;
     if (profile)
       ++statistics.proofs;
@@ -363,6 +365,8 @@ namespace remix::scene {
       result->key[0] = 2;
       if (usesTexture)
         getPixels();
+      if (usesTexture && pixels && !layer)
+        regions.reserve(result->triangles);
       for (uint32_t triangle = 0; triangle < result->triangles; ++triangle) {
         Range vertex{1, 0};
         bool valid = true;
@@ -813,6 +817,8 @@ namespace remix::scene {
 #endif
         std::shared_ptr<const OpacityMicromap> micromap;
         try {
+          if (job.texture && job.draw.material && job.draw.material->texture)
+            job.texture->buildAlpha(*job.draw.material->texture);
           micromap = bakeMicromap(job.texelMargin, job.level, job.draw, job.uv, *job.partition, job.texture.get(),
                                   job.usesTexture);
         } catch (...) {
@@ -832,7 +838,9 @@ namespace remix::scene {
     // Build the alpha pyramid synchronously on the render thread before the
     // background worker starts, so RasterRenderer::Gpu::uploadPixels() can
     // release CPU mips immediately after upload without racing Baker::work().
-    if (texture && draw.material && draw.material->texture)
+    // A compressed texture's block ranges are never released: the worker
+    // builds from them (a 4096x4096 texture's takes over 10 ms).
+    if (texture && draw.material && draw.material->texture && !draw.material->texture->pixels.compressed)
       texture->buildAlpha(*draw.material->texture);
     const uint64_t epoch = baker->epoch.load(std::memory_order_relaxed);
     ++micromapBakes;

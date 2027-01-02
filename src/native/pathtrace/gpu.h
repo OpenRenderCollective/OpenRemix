@@ -62,7 +62,11 @@ namespace remix::trace::detail {
     // The composition stages multiply the opaque surfaces by the host's paint (PathTracer::SurfacePaint,
     // pathtrace.comp surfacePaint).
     featureSurfacePaint = 32768,
+    // The confidence pass repeats a path of the separate indirect pass (pathtrace.comp indirectSequence).
+    featureIndirectSequence = 524288,
   };
+  // TraceOptions::debugView: the traced scene against the raster G-buffer, a stage of its own.
+  constexpr uint32_t sceneAgainstRasterView = 24;
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.
   inline constexpr uint32_t defaultFeatures = featureDecals | featureLocalLights | featureLocalGuiding;
@@ -342,7 +346,9 @@ namespace remix::trace::detail {
     // Compacted fallback pixel list written by sharcIndirectFastTemporal and
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
-    uint32_t indirectFallbackPad[2] = {};
+    // The sky as mirrors and glass show it, over the dome that lights surfaces.
+    float skySeen = 1;
+    uint32_t indirectFallbackPad = 0;
     // Physics effects (scene::FlowRender, flow_volume.glsl): Flow's fire and
     // smoke. flowCells: every box's brick map and bricks (scene::FlowVolumeBox).
     // flowConfig: boxes (0: none), most march steps, the emission table's
@@ -366,6 +372,9 @@ namespace remix::trace::detail {
     alignas(16) float flowBoxes[scene::flowVolumeSlots][5][4] = {};
     float flowEmission[scene::flowEmissionEntries][4] = {};
     float flowMedia[scene::flowVolumeSlots][4] = {};
+    // x: the most radiance a surface's own glow shows (TraceOptions::
+    // emissiveDisplayLevel over the exposure; 0: no limit).
+    float displayLimits[4] = {};
   };
   static_assert(offsetof(Frame, previousRayPortals) == 2944 && offsetof(Frame, volumeShafts) == 3456 &&
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
@@ -373,7 +382,7 @@ namespace remix::trace::detail {
                 offsetof(Frame, indirectFallback) == 3456 + volumeShaftSlots * 80 + 144 &&
                 offsetof(Frame, flowCells) == 3456 + volumeShaftSlots * 80 + 160 &&
                 sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160 + 16 + 32 + scene::flowVolumeSlots * 80 +
-                                     scene::flowEmissionEntries * 16 + scene::flowVolumeSlots * 16);
+                                     scene::flowEmissionEntries * 16 + scene::flowVolumeSlots * 16 + 16);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, waterField) == 2344 &&
                 offsetof(Frame, rayPortals) == 2352 && offsetof(Frame, rayPortalPlanes) == 2880 &&
@@ -500,7 +509,8 @@ namespace remix {
     // composition pass, and its transport (16 bytes a pixel), then the camera
     // fog pass's (CAMERA_FOG_PASS: the media and depth for every composition
     // stage, 16 bytes a pixel).
-    VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{};
+    VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{}, cameraFogTemporalCompute{};
+    VkPipeline sceneAgainstRasterCompute{}; // debug view 24, compiled when first chosen
     bool multiSheetFailed = false; // the multi-sheet pass's compile failed: the composition pass composes layers
     std::unique_ptr<Buffer> sheetResults;
     // Compacted reflection-shading work queue written by PSR_PASS and
@@ -629,6 +639,7 @@ namespace remix {
     // (beginFrame): the settings the scene variants are prewarmed for.
     TraceOptions lightingOptions{};
     bool prewarmPending = false;               // a variant setting changed: prewarm after the frame's requests
+    std::vector<VkPipeline> prewarmQueue;      // sources whose variants are still to be prewarmed
     bool prewarmConfigurationsPending = false; // defer cross-configuration prewarm until after first frame
     // On a SHARC-capable device the cache-querying stages are the only
     // lighting family (lightingStage): the query is gated per frame, the
@@ -696,6 +707,9 @@ namespace remix {
     // queue, bit 1 the paint peel queue), null until compiled.
     VkPipeline selectLightingPipeline(VkPipeline pipeline, bool combinedDirect = false, bool separateIndirect = false,
                                       uint32_t sparse = 0, uint32_t primaryRole = 0, uint32_t queues = 0);
+    // What bindTrace binds for a stage without scene variants: the stage, or
+    // its variant with the displacement or subsurface code it lacks.
+    VkPipeline selectStagePipeline(VkPipeline pipeline);
     void forgetLightingPipeline(VkPipeline pipeline);
     VkShaderModule shaders[3] = {};
     VkQueryPool compaction = VK_NULL_HANDLE, timestamps = VK_NULL_HANDLE;
@@ -1198,7 +1212,9 @@ namespace remix {
       std::unique_ptr<Buffer> buffer;
       VkDeviceSize used = 0;
     } staging;
-    VkDeviceSize stage(const void *data, size_t size);
+    VkDeviceSize stage(const void *data, size_t size) { return stage({{data, size}}); }
+    // Several parts one behind the other, in the same buffer.
+    VkDeviceSize stage(const std::vector<std::pair<const void *, size_t>> &parts);
     std::vector<std::shared_ptr<Accel>> retired;
     struct GeometryGroup {
       uint32_t surface = 0, count = 0;

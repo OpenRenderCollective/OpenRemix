@@ -1,5 +1,6 @@
 #include "usd/mods.h"
 #include "platform/utf8_path.h"
+#include "usd/load_watch.h"
 #include "usd/material_overrides_usd.h"
 #include "usd/mod_cache.h"
 #include "usd/submission.h"
@@ -44,6 +45,7 @@ namespace remix::usd {
       Stamps stamps;
       std::optional<std::string> error; // in-band, like Set::error
       uint64_t epoch = 0;
+      bool whole = true; // false: only the mods' own mod.usd* files
       Clock::duration took{};
     };
     // What of a loaded set is created on the Present thread, a little a frame.
@@ -76,6 +78,7 @@ namespace remix::usd {
       Clock::time_point loadStarted{};
       double loadSeconds = 0;
       bool pressure = false;
+      uint32_t textureIdleSeconds = 0;
       uint64_t partsVersion = 0;  // Bumped by the toggles.
       std::future<void> retiring; // A previous set going, off the Present thread.
       std::vector<std::future<void>> cacheWrites;
@@ -98,8 +101,31 @@ namespace remix::usd {
       // the baseline was last reset is discarded.
       std::future<Scan> scan;
       uint64_t scanEpoch = 0;
-      Clock::time_point next{}, changed{};
+      Clock::time_point next{}, nextRoots{}, changed{};
+      LoadWatch loadWatch;
     } state;
+    // modsLoading: the count, and when a frame boundary last looked.
+    std::atomic<uint32_t> loadingCount{0};
+    std::atomic<Clock::rep> loadingSeen{0};
+    void noteLoading() {
+      const auto now = Clock::now();
+      const bool loads = state.pending.valid() || state.publishing;
+      uint32_t count = 0;
+      LoadWatch::Mark mark{};
+      if (state.enabled && loads) {
+        const auto &progress = *state.progress;
+        count = std::max(1u, progress.mods.load());
+        mark = {uint64_t(progress.stage.load()) + 1, progress.done, progress.total,
+                state.publishing ? state.publishing->next + 1 : 0};
+      } else if (state.enabled && (state.reload || (state.watch && state.changed != Clock::time_point{})))
+        count = 1; // about to (a changed file is only read again where files are watched)
+      const bool waited = !state.loadWatch.gaveUp();
+      count = state.loadWatch.step(now, count, mark);
+      if (waited && state.loadWatch.gaveUp())
+        std::fprintf(stderr, "Mods: loading takes too long, the game is told not to wait for it\n");
+      loadingSeen = now.time_since_epoch().count();
+      loadingCount = count;
+    }
     // Changes whenever state.active.meshes may have (modMeshGeneration).
     uint64_t meshGeneration = 1;
     std::vector<std::string> paths(const std::string &directory) {
@@ -292,7 +318,9 @@ namespace remix::usd {
       // One missing texture in a large mod must not cost every replacement.
       options.strictAssets = false;
       options.progress = progress.get();
-      for (const auto &path : paths(directory)) {
+      const auto files = paths(directory);
+      progress->mods = uint32_t(files.size());
+      for (const auto &path : files) {
         options.path = path;
         Snapshot snapshot;
         PreparedMeshes prepared;
@@ -578,6 +606,7 @@ namespace remix::usd {
     state.hostAxis = false;
     state.stamps = stamps();
     launch();
+    noteLoading();
   }
   void stopMods(NativeResources &resources) {
     // A cache write in flight stops where it is; its file was never in place.
@@ -590,6 +619,7 @@ namespace remix::usd {
     state.submissions.clear();
     state = State{};
     ++meshGeneration;
+    noteLoading();
   }
   remixapi_ErrorCode configureMods(const char *directory, double meters, uint32_t axis, bool watch) {
     if (!directory || !std::isfinite(meters) || meters <= 0 || axis < 1 || axis > 2)
@@ -607,6 +637,7 @@ namespace remix::usd {
     try {
       state.stamps = stamps();
       launch();
+      noteLoading();
       return REMIXAPI_ERROR_CODE_SUCCESS;
     } catch (...) {
       return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
@@ -617,14 +648,22 @@ namespace remix::usd {
     return {state.options.meters > 0 ? state.options.meters : .01,
             state.hostAxis ? state.options.axis : scene::sceneUpAxis.load()};
   }
+  uint32_t modsLoading() {
+    const uint32_t count = loadingCount;
+    const Clock::duration unattended = Clock::now().time_since_epoch() - Clock::duration(loadingSeen.load());
+    return unattended > LoadWatch::unattended ? 0 : count;
+  }
   void modBoundary(NativeResources &resources) {
     if (!state.enabled)
       return;
+    struct Noted {
+      ~Noted() { noteLoading(); }
+    } noted; // on every way out
     state.placedBefore.swap(state.placed);
     state.placed.clear();
     for (size_t i = 0; i < state.submissions.size(); ++i) {
       state.submissions[i]->retireAttachments();
-      state.submissions[i]->service(state.pressure);
+      state.submissions[i]->service(state.pressure, state.textureIdleSeconds);
       state.submissions[i]->setLightScale(lightScale(i));
     }
     if (state.publishing) {
@@ -691,12 +730,18 @@ namespace remix::usd {
       launch();
     }
     auto now = Clock::now();
-    if (!state.watch || state.pending.valid() || state.publishing || now < state.next)
+    if (!state.watch || state.pending.valid() || state.publishing)
       return;
     if (!state.scan.valid()) {
+      // The mods' own files are few, and what a game rewrites to change a mod's
+      // layers (for its next level, say): looked at often, whatever all files take.
+      const bool whole = now >= state.next;
+      if (!whole && now < state.nextRoots)
+        return;
+      auto deps = whole ? watchedDependencies() : std::set<std::string>();
       state.scan = std::async(std::launch::async,
-                              [directory = state.directory, deps = watchedDependencies(), epoch = state.scanEpoch] {
-                                Scan scan{.epoch = epoch};
+                              [directory = state.directory, deps = std::move(deps), epoch = state.scanEpoch, whole] {
+                                Scan scan{.epoch = epoch, .whole = whole};
                                 const auto started = Clock::now();
                                 try {
                                   scan.stamps = scanStamps(directory, std::move(deps));
@@ -713,15 +758,27 @@ namespace remix::usd {
     auto scan = state.scan.get();
     // A large mod's files take a while to look at: the scans leave most of the
     // time to the game.
-    state.next = now + std::clamp(20 * scan.took, Clock::duration(std::chrono::milliseconds(100)),
-                                  Clock::duration(std::chrono::seconds(5)));
+    (scan.whole ? state.next : state.nextRoots) =
+        now + std::clamp(20 * scan.took, Clock::duration(std::chrono::milliseconds(100)),
+                         Clock::duration(std::chrono::seconds(5)));
     if (scan.error) {
       state.diagnostic = *scan.error;
       return;
     }
-    if (scan.epoch == state.scanEpoch && scan.stamps != state.stamps) {
-      state.stamps = std::move(scan.stamps);
-      state.changed = now;
+    if (scan.epoch == state.scanEpoch) {
+      if (!scan.whole) {
+        // Of all that is watched, these. (One that a look at everything no longer
+        // finds is known to be gone.)
+        auto all = state.stamps;
+        for (const auto &[path, stamp] : scan.stamps)
+          if (const auto known = all.find(path); known != all.end())
+            known->second = stamp;
+        scan.stamps = std::move(all);
+      }
+      if (scan.stamps != state.stamps) {
+        state.stamps = std::move(scan.stamps);
+        state.changed = now;
+      }
     }
     if (state.changed != Clock::time_point{} && now - state.changed >= std::chrono::milliseconds(250)) {
       state.changed = {};
@@ -920,6 +977,7 @@ namespace remix::usd {
     return text;
   }
   void setModMemoryPressure(bool pressure) { state.pressure = pressure; }
+  void setModTextureIdle(uint32_t seconds) { state.textureIdleSeconds = seconds; }
   ModStatus modStatus() {
     ModStatus status;
     status.active = state.enabled;
@@ -998,6 +1056,7 @@ namespace remix::usd {
   void reloadMods() {
     if (state.enabled)
       state.reload = true;
+    noteLoading();
   }
   std::string activeEditMod() { return state.activeEditMod; }
   void setActiveEditMod(const std::string &name) {

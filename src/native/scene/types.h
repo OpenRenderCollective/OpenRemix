@@ -195,6 +195,9 @@ namespace remix {
         return fingerprint();
       }
     };
+    // A texture with these pixels, its fingerprint and cutout found: a pure
+    // function of them, so any thread can do it ahead of the API mutex.
+    std::shared_ptr<Texture> preparedTexture(uint64_t hash, Pixels &&pixels);
     // REMIX_CUTOUT_TRACE=<file>: each texture's cutout statistics as they are
     // found, and why a blended draw stays blended (once per texture and
     // reason). Null when not asked for.
@@ -309,13 +312,27 @@ namespace remix {
       constexpr uint32_t color = 1, roughness = 2, metallic = 4, normal = 8, emission = 16, transmission = 32,
                          film = 64, alpha = 128, sampling = 256, subsurface = 512, displacement = 1024, layers = 2048, all = ~0u;
     }
+    // Whether anything shows a mod material whose textures stream
+    // (usd/submission.h). Guarded by the API mutex.
+    struct StreamUse {
+      bool drawn = false; // by a draw since the mod loader last looked; it clears this
+      // Scene instances replay their draws without resolving them again, so
+      // each holds one of these for as long as it has such draws.
+      std::shared_ptr<void> hold() {
+        auto held = holders.lock();
+        if (!held)
+          holders = held = std::make_shared<char>();
+        return held;
+      }
+      bool held() const { return !holders.expired(); }
+
+    private:
+      std::weak_ptr<void> holders;
+    };
     struct Material {
       uint64_t sourceHash = 0;
       std::vector<uint64_t> replacementKeys;
-      // A mod material whose textures stream (usd/submission.h): a draw that
-      // resolves to it sets 1, or 2 when a scene instance keeps it. The mod
-      // loader reads and clears it. Guarded by the API mutex.
-      std::shared_ptr<uint8_t> streamUse;
+      std::shared_ptr<StreamUse> streamUse; // null: its textures do not stream
       std::shared_ptr<Texture> texture;
       std::shared_ptr<Texture> emissionTexture;
       std::shared_ptr<Texture> roughnessTexture, metallicTexture, normalTexture;
@@ -699,6 +716,9 @@ namespace remix {
       // remixapi_InstanceInfoWoundCutEXT (null: none): cut away for every ray
       // and raster pass, evaluated at the mesh's own (bind pose) positions.
       std::shared_ptr<const WoundCut> wound;
+      // remixapi_InstancePreviousTransformEXT (null: none): where its body was
+      // in the last frame, for a draw without history of its own.
+      std::shared_ptr<const Matrix> previousModel;
       // remixapi_InstanceInfoRasterOrderEXT: the host's place for a blended
       // raster-only draw among its layer's (0: sorted by depth).
       uint32_t rasterOrder = 0;

@@ -29,12 +29,15 @@ namespace remix::usd {
     std::vector<ComposedSurface> surfaces;
     bool skinned = false, doubleSided = false, ignoreAlpha = false, alphaBlendToCutout = false;
     Json alphaState;
+    // How far from the camera a PointInstancer's copy draws (0: always).
+    float drawDistance = 0;
   };
   // What a load has got to (mods.h modLoadText says it).
   enum class LoadStage : uint32_t { Waiting, Opening, Meshes, Materials, Cache, Textures, Finishing };
   struct Progress {
     std::atomic<LoadStage> stage{LoadStage::Waiting};
     std::atomic<uint32_t> done{0}, total{0}; // of the stage
+    std::atomic<uint32_t> mods{0};           // that this load reads
     void enter(LoadStage next, uint32_t count) {
       done = 0;
       total = count;

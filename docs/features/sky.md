@@ -45,7 +45,8 @@ The **Sky** tab shows the common settings with ranges for each, a weather
 preset menu, and every NUMOS setting under **All NUMOS settings** (the tooltip
 of each is NUMOS's description). All of them are `rtx.atmosphere.*` keys,
 NUMOS's own names, saved in the profile and settable with
-`SetConfigVariable`.
+`SetConfigVariable`. An empty value takes a setting back: NUMOS's default holds
+again (for a host whose weather ends).
 
 | Setting | Default | |
 |---|---|---|
@@ -58,6 +59,8 @@ NUMOS's own names, saved in the profile and settable with
 | `rtx.atmosphere.timeOfDayHours` | 12 | The time of day; `timeCycleEnable` runs it, a day in `dayLengthMinutes`. |
 | `rtx.atmosphere.nightGainStops` | 0 | Brightens the night (moonlight, starlight, airglow) for a display. |
 | `rtx.atmosphere.starGainStops`, `moonlightGainStops`, `moonDiscGainStops` | 0 | The night's balance on top of the night gain: the stars and Milky Way, the moons' light, and the drawn moon discs alone. |
+| `rtx.atmosphere.skyIndirectRadianceScale` | 1 | Scales the light the sky gives surfaces. The sky seen in the path tracer's mirrors and through glass keeps its own brightness; rough reflections still carry the scale. |
+| `rtx.atmosphere.aerialPerspectiveLocalLights` | not set | The scene's sphere lights glow in fog and rain. Only when set to 1 by the profile or the host, as a town of lamps costs GPU time; `aerialPerspectiveLocalLightCutoff` shortens their reach. |
 | `rtx.atmosphere.qualityLevel` | 0 | NUMOS's GPU cost level on top of the quality settings: 0 high, 1 medium, 2 low. A setting of the machine: seeds neither carry nor change it. |
 | `rtx.atmosphere.aerialPerspectiveDebugView` | 0 | Shows one measurement of the haze per pixel (sun or sky visibility, brightness, transmittance) with a scale strip; 0 is off. |
 
@@ -93,3 +96,8 @@ and composites before the upscaler. The shaders are Slang, compiled at build
 time with a pinned slangc (`scripts/shaders/toolchain.py --slang`) and checked
 against NUMOS's pass table; their SPIR-V translates to MSL with the pinned
 SPIRV-Cross. The Sky tab's GPU time needs **GPU pass timers** (Diagnostics).
+
+With Vulkan, a frame in which nothing changed is not traced again: the last
+picture is shown once the denoisers and upscaler have settled. While the sky is
+on every frame is traced, as the sky changes by itself (wind, the clock,
+weather, lightning).

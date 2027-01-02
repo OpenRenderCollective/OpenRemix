@@ -43,6 +43,13 @@ namespace remix::postfx {
     bool autoExposure = false, bloom = false, contrast = false, chromaticAberration = false;
     float exposure = 1, autoExposureTarget = .18f, autoExposureSpeed = 2;
     float autoExposureCentre = .75f, autoExposureMinEv = -8, autoExposureMaxEv = 4;
+    // How many stops darker than autoExposureTarget a night is shown (negative:
+    // darker; meter.h nightShare), and how much a sky pixel counts against one
+    // of the scene (0..1).
+    float autoExposureNightStops = 0, autoExposureSky = 1;
+    // Either set: the meter also weighs a dark sky less and waits while little
+    // scene is in view (meter.h). At the defaults it is as it was.
+    bool sceneRules() const { return autoExposureNightStops != 0 || autoExposureSky != 1; }
     float bloomIntensity = .01f, bloomRadius = .85f, contrastAmount = 1.15f;
     // Lens chromatic aberration: the red and blue channels' displacement from
     // the green at the left and right edges of the image, a fraction of its
@@ -62,6 +69,13 @@ namespace remix::postfx {
     result.autoExposureCentre = source.autoExposureCentre;
     result.autoExposureMinEv = source.autoExposureMinEv;
     result.autoExposureMaxEv = source.autoExposureMaxEv;
+    if constexpr (requires {
+                    source.autoExposureNightStops;
+                    source.autoExposureSky;
+                  }) {
+      result.autoExposureNightStops = source.autoExposureNightStops;
+      result.autoExposureSky = source.autoExposureSky;
+    }
     if constexpr (requires { source.bloom; source.bloomIntensity; source.bloomRadius; }) {
       result.bloom = source.bloom;
       result.bloomIntensity = source.bloomIntensity;

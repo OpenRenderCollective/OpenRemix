@@ -242,8 +242,8 @@ int main(int argc, char **argv) {
     }
     {
       // AperturePBR_Translucent's thin wall and body, read into the material
-      // JSON and submitted: a thin wall is the tinted sheet, a body refracts
-      // and absorbs over its measurement distance.
+      // JSON and submitted: both refract and absorb by the measurement distance,
+      // a thin wall as far as it is thick.
       std::ifstream in(fixture / "capture.usda");
       const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
       const std::string shader = "int inputs:alpha_test_type = 7";
@@ -274,9 +274,9 @@ int main(int argc, char **argv) {
         submitted.draw(false, 1);
         require(!glassResources.draws().empty(), "translucent submission");
         const auto &material = *glassResources.draws()[0].material;
-        require(material.transmission && material.transmittanceDistance == (thin ? 0 : 4) &&
-                    (thin || std::abs(material.refractiveIndex - 1.33f) < 1e-6f),
-                thin ? "thin wall submitted as a sheet" : "body submitted with its measurement distance");
+        require(material.transmission && material.transmittanceDistance == 4 &&
+                    material.thinWallThickness == (thin ? 1 : 0) && std::abs(material.refractiveIndex - 1.33f) < 1e-6f,
+                thin ? "thin wall submitted with its thickness" : "body submitted with its measurement distance");
         glassResources.finishFrame();
       }
     }
@@ -392,6 +392,30 @@ int main(int argc, char **argv) {
     }
     require(!usd::modInstance(resources, original), "removal restores original");
     {
+      // A replacement whose file is not there is no mesh taken away: the host's
+      // own draws until the file comes.
+      const auto reload = [&] {
+        for (int i = 0; i < 60; ++i) {
+          usd::modBoundary(resources);
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+      };
+      write("#usda 1.0\ndef Xform \"RootNode\" { def Scope \"meshes\" { def Xform \"mesh_0123456789ABCDEF\" "
+            "(prepend references = @./gone.usda@</RootNode>)\n{\n custom int preserveOriginalDrawCall = 0\n }\n }\n }\n");
+      reload();
+      require(!usd::modInstance(resources, original), "a missing file leaves the host's mesh");
+      std::ofstream(dir / "a/gone.usda") << "#usda 1.0\ndef Xform \"RootNode\" { def Mesh \"mesh\" {\n"
+                                            "point3f[] points = [(0,0,0),(9,0,0),(0,9,0)]\n"
+                                            "int[] faceVertexCounts = [3]\nint[] faceVertexIndices = [0,1,2]\n}\n}\n";
+      reload();
+      require(usd::modInstance(resources, original) && resources.draws().size() == 1, "the file is there: replaced");
+      resources.finishFrame();
+      std::filesystem::remove(dir / "a/mod.usda");
+      std::filesystem::remove(dir / "a/gone.usda");
+      reload();
+      require(!usd::modInstance(resources, original), "the original is back");
+    }
+    {
       // The low levels of a mipped DDS (a 256 x 256 BC1 chain) are read alone,
       // whole levels and in the same format; a file without levels gets its
       // decoded preview.
@@ -504,6 +528,21 @@ int main(int argc, char **argv) {
       usd::setModMemoryPressure(false);
       require(usd::modStatus().materialsInFull == 0, "under pressure an idle material lets them go");
       require(drawnWidth() == usd::previewEdge, "and draws its low levels again");
+      // The same without pressure once it has not been drawn for long enough.
+      for (int i = 0; i < 200 && usd::modStatus().materialsInFull != 1; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        drawnWidth();
+      }
+      usd::setModTextureIdle(3600);
+      for (int i = 0; i < 320; ++i)
+        usd::modBoundary(resources);
+      require(usd::modStatus().materialsInFull == 1, "not idle for long enough: whole files stay");
+      usd::setModTextureIdle(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+      for (int i = 0; i < 16; ++i)
+        usd::modBoundary(resources);
+      usd::setModTextureIdle(0);
+      require(usd::modStatus().materialsInFull == 0, "idle for long enough: it lets them go");
       std::filesystem::remove(big);
       std::filesystem::remove(dir / "a/mod.usda");
       for (int i = 0; i < 100; ++i) {

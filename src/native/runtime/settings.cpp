@@ -60,11 +60,12 @@ namespace remix::config {
     template <typename T> bool readNumber(std::string_view text, T &value) {
       if constexpr (std::is_unsigned_v<T>) {
         // Retain the configuration API's historical integer/boolean aliases.
-        if (text == "true") {
+        // (True and False: as rtx.conf files and Remix hosts write them.)
+        if (text == "true" || text == "True") {
           value = 1;
           return true;
         }
-        if (text == "false") {
+        if (text == "false" || text == "False") {
           value = 0;
           return true;
         }
@@ -107,18 +108,26 @@ namespace remix::config {
               }};
     }
     // Stores one NUMOS setting in its normalised form; without NUMOS, as given.
+    // An empty value takes the setting back: NUMOS's default holds again.
     SetResult setAtmosphere(std::map<std::string, std::string> &atmosphere, std::string_view key,
                             std::string_view value) {
 #if REMIX_HAS_NUMOS
       const auto *info = numos::findSetting(key);
       if (!info)
         return SetResult::Unknown;
+      if (value.empty()) {
+        atmosphere.erase(std::string(key));
+        return SetResult::Success;
+      }
       numos::Settings scratch;
       if (!numos::setSetting(scratch, key, value))
         return SetResult::Invalid;
       atmosphere[std::string(key)] = numos::formatSetting(scratch, *info);
 #else
-      atmosphere[std::string(key)] = std::string(value);
+      if (value.empty())
+        atmosphere.erase(std::string(key));
+      else
+        atmosphere[std::string(key)] = std::string(value);
 #endif
       return SetResult::Success;
     }
@@ -364,6 +373,9 @@ namespace remix::config {
         TRACE(autoExposureCentre, 0, 1);
         TRACE(autoExposureMinEv, -24, 0);
         TRACE(autoExposureMaxEv, 0, 24);
+        TRACE(autoExposureNightStops, -8, 4);
+        TRACE(autoExposureSky, 0, 1);
+        TRACE(emissiveDisplayLevel, 0, 64);
         TRACE(bloom, 0, 1);
         TRACE(bloomIntensity, 0, 1);
         TRACE(bloomRadius, 0, 1);
@@ -413,6 +425,7 @@ namespace remix::config {
         TRACE(shadowTerminatorMaxArea, 0, 10);
         TRACE(shadowTerminatorMaxLength, 0, 1);
         TRACE(emissiveSpecularRoughness, 0, .45);
+        TRACE(diffuseUnderReflection, 0, 1);
         TRACE(adaptiveLocalSampling, 0, 1);
         TRACE(stabilizeEmissiveLighting, 0, 1);
         TRACE(emissiveSolidAngleSampling, 0, 1);
@@ -443,6 +456,7 @@ namespace remix::config {
         TRACE(sceneScale, .0001, 1000);
         TRACE(lightVisibilityCulling, 0, 1);
         TRACE(cameraBackFaceCulling, 0, 1);
+        TRACE(solidBackFaces, 0, 2);
         TRACE(cameraVisibilityCulling, 0, 1);
         TRACE(restir, 0, 1);
         TRACE(regir, 0, 1);
@@ -540,7 +554,7 @@ namespace remix::config {
         TRACE(restirPermutation, 0, 1);
         TRACE(localSamples, 1, 16);
         TRACE(shadowDebug, 0, 2);
-        TRACE(debugView, 0, 23);
+        TRACE(debugView, 0, 24);
         TRACE(taa, 0, 1);
         TRACE(waterIndirectReuse, 0, 1);
         TRACE(caustics, 0, 1);
@@ -657,6 +671,7 @@ namespace remix::config {
         TRACE(sharcDynamicSurfaces, 0, 1);
         TRACE(sharcGlossySurfaces, 0, 1);
         TRACE(sharcFootprintTest, 0, 1);
+        TRACE(sharcAdditiveLayers, 0, 1);
         TRACE(rayPortalTeleports, 0, 8);
         TRACE(rayPortalLightTeleports, 0, 8);
         TRACE(rayPortalExitOffset, 0, 100);
@@ -743,6 +758,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.textures.keepCompressed", FIELD(compressedTextures), 0, 1));
         result.push_back(scalar("rtx.native.capture.retainTextureData", FIELD(captureRetainTextureData), 0, 1));
         result.push_back(scalar("rtx.zUp", FIELD(zUp), 0, 1));
+        result.push_back(scalar("rtx.enableReplacementAssets", FIELD(replacementAssets), 0, 1));
         result.push_back(scalar("rtx.native.vramStatistics", FIELD(vramStatistics), 0, 1));
         result.push_back(scalar("rtx.native.meshes.refreshInPlace", FIELD(refreshGeometry), 0, 1));
         result.push_back(scalar("rtx.native.hostPasses", FIELD(hostPasses), 0, 1));
@@ -750,6 +766,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.scene.enabled", FIELD(sceneEnabled), 0, 1));
         result.push_back(scalar("rtx.native.scene.blendedCutouts", FIELD(blendedCutouts), 0, 1));
         result.push_back(scalar("rtx.native.scene.persistentStatic", FIELD(persistentStatic), 0, 1));
+        result.push_back(scalar("rtx.native.scene.modTextureIdleSeconds", FIELD(modTextureIdleSeconds), 0, 86400));
         result.push_back(scalar("rtx.native.scene.rasterVisibilityCulling", FIELD(rasterVisibilityCulling), 0, 1));
         result.push_back(
             scalar("rtx.native.scene.persistentStaticValidation", FIELD(persistentStaticValidation), 0, 1));
@@ -913,6 +930,15 @@ namespace remix::config {
   } // namespace
 
   bool isAtmosphereKey(std::string_view key) { return key.starts_with("rtx.atmosphere."); }
+
+  bool known(std::string_view key) {
+#if REMIX_HAS_NUMOS
+    if (isAtmosphereKey(key))
+      return numos::findSetting(key) != nullptr;
+#endif
+    return isAtmosphereKey(key) ||
+           std::any_of(registry().begin(), registry().end(), [&](const Entry &entry) { return entry.key == key; });
+  }
 
   SetResult set(Settings &settings, std::string_view key, std::string_view value) {
     for (const auto &entry : registry())

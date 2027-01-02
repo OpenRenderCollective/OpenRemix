@@ -1112,6 +1112,11 @@ namespace remix {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("On: a path reads cached lighting only where it has spread wider than a cache cell.\n"
                             "Off: faster (fewer traced bounces), but coarse distant cells can read too dark.");
+        ui::Checkbox("Cache the light of glows and flames", &options.sharcAdditiveLayers);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip(
+              "On: cached lighting holds the light of additively blended surfaces, as traced light does.\n"
+              "Off: it leaves them out. Small bright ones are found by chance and can make it uneven.");
         auto cache = sharcStatistics();
         ImGui::TextWrapped("%s | %u / %u entries | %.1f MiB",
                            cache.active ? (cache.updatePaths ? "Caching" : "Enabled (idle)") : "Inactive",
@@ -1581,11 +1586,11 @@ namespace remix {
       options.subsurfaceThicknessScale = std::clamp(options.subsurfaceThicknessScale, 0.f, 1000.f);
       ImGui::EndDisabled();
     }
-    if (ui::Panel panel{"Height-map displacement", ImGuiTreeNodeFlags_DefaultOpen}) {
+    if (ui::Panel panel{"SCCR", ImGuiTreeNodeFlags_DefaultOpen}) {
       auto &d = options.displacement;
       // RTX Remix's mode numbers: 0 off, 1 the plain march, 2 and 3 SCCR.
       int mode = d.mode == 0 ? 0 : d.mode == 1 ? 1 : 2;
-      if (ui::Combo("Displacement", &mode, "Off\0Simple march (for comparison)\0Cone relief\0"))
+      if (ui::Combo("Displacement", &mode, "Off\0Simple march (for comparison)\0SCCR\0"))
         d.mode = mode == 2 ? 3u : uint32_t(mode);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Materials with a height map show real depth: bricks, cobbles and bark stand out\n"
@@ -1613,7 +1618,7 @@ namespace remix {
         ImGui::SetTooltip("The same material is as deep on a large wall as on a small crate: depth follows\n"
                           "how large the texture is drawn, not only the material's value.");
       ui::Checkbox("Relief in reflections and bounced light (slow)", &d.enableIndirectHit);
-      ui::Checkbox("Trace relief silhouettes on static meshes", &d.shell.enable);
+      ui::Checkbox("SCCR shell tracing on static meshes", &d.shell.enable);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Deep relief follows static meshes around their corners and changes their\n"
                           "outline, so edges show the bumps instead of a flat cut. Uses some memory per\n"
@@ -1624,11 +1629,11 @@ namespace remix {
         const uint32_t ready = shell.ready.load(std::memory_order_relaxed);
         const uint32_t overBudget = shell.overBudget.load(std::memory_order_relaxed);
         if (d.mode < 2)
-          ImGui::TextDisabled("Relief silhouettes need Cone relief.");
+          ImGui::TextDisabled("SCCR shell tracing needs the SCCR mode.");
         else if (!d.shellActive())
-          ImGui::TextDisabled("Relief silhouettes need a reference texture size above 0.");
+          ImGui::TextDisabled("SCCR shell tracing needs a reference texture size above 0.");
         else if (!shell.active.load(std::memory_order_relaxed))
-          ImGui::TextDisabled("Relief silhouettes start with the path tracer.");
+          ImGui::TextDisabled("SCCR shell tracing starts with the path tracer.");
         else if (!surfaces)
           ImGui::TextDisabled("No displaced static surface in view.");
         else
@@ -1699,8 +1704,8 @@ namespace remix {
           d.coneMap.cacheMaxMB = uint32_t(cacheMegabytes);
         ImGui::EndDisabled();
         ImGui::BeginDisabled(!d.shell.enable);
-        ImGui::TextDisabled("Relief silhouettes");
-        ui::DragFloat("Relief silhouettes up to (world units)", &d.shell.maxDistance, 10.f, 0.f, 1e9f, "%.0f");
+        ImGui::TextDisabled("SCCR shell tracing");
+        ui::DragFloat("SCCR shell tracing up to (world units)", &d.shell.maxDistance, 10.f, 0.f, 1e9f, "%.0f");
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Farther away the simple relief is used; it looks the same there.");
         int shellBudgets[] = {int(d.shell.maxSteps), int(d.shell.maxPrisms), int(d.shell.maxShadowPrisms)};
@@ -1760,6 +1765,10 @@ namespace remix {
       ImGui::EndDisabled();
     }
     if (ui::Panel panel{"Experimental"}) {
+      ui::Checkbox("Diffuse light takes what the reflection leaves", &options.diffuseUnderReflection);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Smooth floors, roads and paint seen at a flat angle give back no more light than they\n"
+                          "get: their own colour darkens where the reflection covers it. Off: as before.");
       ImGui::BeginDisabled(rrActive || options.localDirectClamp > 0 || options.indirectClamp > 0);
       ui::Checkbox("Experimental PBR lighting reuse", &options.pbrLocalReuse);
       ImGui::EndDisabled();
@@ -1820,6 +1829,13 @@ namespace remix {
       ui::SliderFloat("Centre weight", &options.autoExposureCentre, 0, 1, "%.2f");
       ui::SliderFloat("Minimum exposure EV", &options.autoExposureMinEv, -24, 0, "%.1f");
       ui::SliderFloat("Maximum exposure EV", &options.autoExposureMaxEv, 0, 24, "%.1f");
+      ui::SliderFloat("Night brightness (stops)", &options.autoExposureNightStops, -8, 4, "%.1f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much darker (negative) a night is shown than a day. Needs the NUMOS sky.");
+      ui::SliderFloat("Weight of the sky", &options.autoExposureSky, 0, 1, "%.2f");
+      ui::SliderFloat("Brightest glowing surface", &options.emissiveDisplayLevel, 0, 64, "%.1f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("In units of display white, 0: no limit. The light the surface gives stays whole.");
       const auto post = uiPost();
       if (post.available) {
         ImGui::TextWrapped("Automatic %.4g | target %.4g | %s", post.exposure, post.target,
@@ -2027,6 +2043,13 @@ namespace remix {
                           "the draw list, scene preparation, surface table, temporal history or scene\n"
                           "signature. The same output as without it. Path tracing only; applies from the\n"
                           "next frame.");
+      int idleSeconds = int(settings.modTextureIdleSeconds);
+      if (ui::SliderInt("Free unused mod textures after (s)", &idleSeconds, 0, 600))
+        settings.modTextureIdleSeconds = uint32_t(std::max(idleSeconds, 0));
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Textures of a mod that nothing has shown for this long leave video memory, except\n"
+                          "for a small version. Shown again, they are read from disk and are blurry for a\n"
+                          "moment. 0 frees them only when video memory runs short.");
       ui::Checkbox("Raster: draw only what the camera's area can see", &settings.rasterVisibilityCulling);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("With the raster backend, scene instances in areas the host's visibility data\n"
@@ -2049,6 +2072,13 @@ namespace remix {
                           "their front faces only, as the game's rasterizer does. Shadows, bounces and\n"
                           "reflections still meet both sides, so no light leaks.\n"
                           "rtx.native.pathtrace.cameraBackFaceCulling");
+      int backs = int(options.solidBackFaces);
+      if (ui::Combo("Backs of one-sided surfaces stop", &backs, "Nothing\0Light\0Light, bounces and reflections\0"))
+        options.solidBackFaces = uint32_t(backs);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Surfaces a game draws from one side only are never shown from behind. Light need not\n"
+                          "pass there: a hill or a house between a place and the sun then shades it.\n"
+                          "rtx.native.pathtrace.solidBackFaces");
       ui::Checkbox("Hide what the camera's cluster cannot see", &options.cameraVisibilityCulling);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Marked instances are not shown where they lie in a cluster of the host's visibility\n"

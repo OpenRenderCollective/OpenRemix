@@ -18,7 +18,7 @@ namespace remix::usd {
   namespace {
     // Bump when what a mod's load makes changes in a way a new build's file stamp
     // would not show (it always does in a release).
-    constexpr uint32_t format = 1;
+    constexpr uint32_t format = 2;
     constexpr uint32_t magic = 0x434d524f; // "ORMC"
     constexpr uint32_t endMagic = 0x444e4543;
     // Keep this much of a disk free: a cache is never worth filling one.
@@ -192,6 +192,7 @@ namespace remix::usd {
         mesh.doubleSided = source.at("doubleSided").get<bool>();
         mesh.alphaState = source.at("alphaState");
         mesh.bones = source.at("bones").get<uint32_t>();
+        mesh.drawDistance = source.at("drawDistance").get<float>();
         for (const auto &part : source.at("parts")) {
           PreparedMesh::Part out;
           out.key = part.at(0).get<uint64_t>();
@@ -271,6 +272,7 @@ namespace remix::usd {
                                   {"doubleSided", mesh.doubleSided},
                                   {"alphaState", mesh.alphaState},
                                   {"bones", mesh.bones},
+                                  {"drawDistance", mesh.drawDistance},
                                   {"parts", std::move(parts)}});
     }
     write.tables = Json::to_cbor(tables);

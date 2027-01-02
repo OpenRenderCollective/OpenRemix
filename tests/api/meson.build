@@ -12,6 +12,9 @@ endif
 particles_api_test = executable('remix-particles-api-test', 'particles.cpp',
   include_directories : remix_public_include, link_with : remix)
 test('Particle exports before startup', particles_api_test)
+settings_query_test = executable('remix-settings-query-test', 'settings_query.cpp',
+  include_directories : remix_public_include, link_with : remix)
+test('Settings a host can ask about, before startup', settings_query_test)
 if get_option('gpu_tests')
   bake_statistics_test = executable('remix-bake-statistics-test', 'bake_statistics.cpp',
     include_directories : test_includes, dependencies : [sdl3_dep, threads_dep, filesystem_dep], link_with : remix)

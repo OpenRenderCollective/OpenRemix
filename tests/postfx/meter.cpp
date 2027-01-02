@@ -62,6 +62,47 @@ int main() {
   require(e.current == std::exp2(-16.f), "Invalid frame lost previous exposure");
   e.resolve(m, .2, -16, 2, 0);
   require(e.current == 4, "Invalid reset did not defer snap until a valid frame");
+  // Day and night: one unit of radiance is 7768 cd/m2 with the NUMOS sky.
+  {
+    const float unit = 7768;
+    const auto shown = [&](float candelas, float stops, float calibration) {
+      Meter frame;
+      const float radiance = candelas / unit;
+      frame.sample({radiance, radiance, radiance}, {.18f, .18f, .18f}, 0, 0, {1, 1}, 0, meterFloor(.2f, 16));
+      Exposure exposure;
+      exposure.resolve(frame, .2f, -16, 16, 1, true, stops, calibration);
+      return exposure.current * radiance;
+    };
+    require(std::abs(shown(5000, -2, unit) - .2f) < 1e-3f && std::abs(shown(.05f, -2, unit) - .05f) < 1e-3f,
+            "A day shows at the target, a night the setting's stops below it");
+    require(std::abs(shown(.05f, -2, 0) - .2f) < 1e-3f && std::abs(shown(.05f, 0, unit) - .2f) < 1e-3f,
+            "Without a calibration or a night setting nothing depends on the hour");
+    float last = 0;
+    for (float candelas = .01f; candelas < 20000; candelas *= 1.5f) {
+      const float now = shown(candelas, -2, unit);
+      require(now >= last - 1e-4f, "A brighter scene never shows darker");
+      last = now;
+    }
+    require(skyWeight(.5f, unit, 1) == 1 && std::abs(skyWeight(1e-6f, unit, 1) - .02f) < 1e-6f &&
+                skyWeight(1e-6f, 0, .5f) == .5f,
+            "A night sky hardly counts, a day sky as set");
+    require(meterFloor(.2f, 3.1f) == 1e-4f && meterFloor(.2f, 16) < 1e-6f, "The floor follows the highest exposure");
+    // A view with nearly no scene in it keeps the exposure.
+    Exposure held{2, 2, 1, 0};
+    Meter little;
+    little.sample({9, 9, 9}, {1, 1, 1}, 50, 50, {101, 101}, 0);
+    held.resolve(little, .2f, -16, 2, 1, false, 0, 0, fullWeight({101, 101}, 0));
+    require(held.current == 2, "A sliver of scene does not move the exposure");
+    held.resolve(little, .2f, -16, 2, 1, true, 0, 0, fullWeight({101, 101}, 0));
+    require(held.current < 1, "but starts it");
+    double whole = 0;
+    Meter frame;
+    for (unsigned y = 0; y < 90; ++y)
+      for (unsigned x = 0; x < 160; ++x)
+        frame.sample({1, 1, 1}, {1, 1, 1}, x, y, {160, 90}, .75f);
+    whole = frame.weightSum;
+    require(std::abs(fullWeight({160, 90}, .75f) / whole - 1) < .01, "Weight of a whole frame");
+  }
   for (unsigned fps : {24, 30, 60, 144, 240}) {
     Exposure a{1, 1, 1, 0};
     for (unsigned i = 0; i < fps * 2; ++i)
@@ -103,6 +144,9 @@ int main() {
                                                                                {"autoExposureCentre", "0", "1"},
                                                                                {"autoExposureMinEv", "-24", "0"},
                                                                                {"autoExposureMaxEv", "0", "24"},
+                                                                               {"autoExposureNightStops", "-8", "4"},
+                                                                               {"autoExposureSky", "0", "1"},
+                                                                               {"emissiveDisplayLevel", "0", "64"},
                                                                                {"bloomIntensity", "0", "1"},
                                                                                {"bloomRadius", "0", "1"}}) {
     auto full = std::string("rtx.native.pathtrace.") + key;

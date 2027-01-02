@@ -161,7 +161,15 @@ namespace remix::usd {
       for (int c = 0; c < 4; ++c)
         mesh.transform.matrix[r][c] = float(composed.transform[c * 4 + r]);
     mesh.doubleSided = composed.doubleSided;
+    mesh.drawDistance = composed.drawDistance;
     mesh.alphaState = std::move(composed.alphaState);
+    // Colours painted on the points tint the texture unless the file names an
+    // argument of its own: RTX Remix takes the replaced draw's, which multiplies
+    // by them (a plant of one plain white texture is all in its points).
+    if (std::any_of(composed.surfaces.begin(), composed.surfaces.end(),
+                    [](const ComposedSurface &surface) { return !surface.colors.empty(); }) &&
+        mesh.alphaState.value("textureColorArg2Source", 0u) == 0u)
+      mesh.alphaState["textureColorArg2Source"] = 2u;
     // The surfaces of each category flags, as Submission::mesh groups them.
     std::map<uint32_t, std::vector<size_t>> groups;
     for (size_t i = 0; i < composed.surfaces.size(); ++i)
@@ -327,6 +335,16 @@ namespace remix::usd {
         group->second.emitters.push_back(mod.emitters.size());
         mod.emitters.push_back(e);
       }
+    // Nothing of it is there because its file is not: no mesh taken away on
+    // purpose, so the game's keeps drawing.
+    for (const auto &entry : snapshot.scene["replacements"]["meshes"])
+      if (entry.contains("absent") && !entry.value("preserve", false)) {
+        const auto &path = entry.at("path").get_ref<const std::string &>();
+        auto &own = mod.groups.at(path);
+        own.failed |= own.lights.empty() && own.emitters.empty() &&
+                      std::none_of(mod.meshes.meshes.begin(), mod.meshes.meshes.end(),
+                                   [&](const PreparedMesh &mesh) { return replacementRoot(mesh.id) == path; });
+      }
     mod.streamed.reserve(mod.materials.size());
     for (const auto &[id, def] : mod.materials) {
       PreparedMod::Streamed stream;
@@ -412,6 +430,7 @@ namespace remix::usd {
         instances_.push_back(instance);
         instance_hashes_.push_back(0);
         instance_bones_.push_back(mesh.bones);
+        instance_distances_.push_back(mesh.drawDistance);
         instance_unbound_.push_back(std::all_of(part.materials.begin(), part.materials.end(),
                                                 [](const std::string &id) { return id == "default"; }));
         blend_states_.push_back(blend_state(mesh.alphaState));
@@ -460,18 +479,19 @@ namespace remix::usd {
     auto it = groups_.find(root);
     return published_ && it != groups_.end() && !it->second.failed;
   }
-  void Submission::service(bool pressure) {
+  void Submission::service(bool pressure, uint32_t idleSeconds) {
     if (!prepared_ || !published_)
       return;
     ++frame_;
+    const auto now = std::chrono::steady_clock::now();
     // What was drawn since the last frame.
     for (size_t i = 0; i < streamed_.size(); ++i) {
       auto &stream = streamed_[i];
-      if (!*stream.use)
+      if (!stream.use->drawn && !stream.use->held())
         continue;
       stream.lastUse = frame_;
-      if (*stream.use == 1)
-        *stream.use = 0;
+      stream.lastUseTime = now;
+      stream.use->drawn = false;
       if (!stream.full && !stream.queued) {
         stream.queued = true;
         if (stream.paths.empty()) {
@@ -533,19 +553,25 @@ namespace remix::usd {
     }
     // RTX Remix's budget: only when video memory is short, the materials not
     // drawn for a while go back to their low levels; their files stay as long as
-    // another material holds them. Scene instances keep theirs.
-    if (pressure) {
+    // another material holds them. Those of scene instances count as drawn.
+    // Those of a level long left go without that too (idleSeconds), a few at a
+    // time: else each new level adds its own until memory is short.
+    const bool idling = !pressure && idleSeconds && frame_ % 8 == 0;
+    if (pressure || idling) {
+      const auto tooLong = now - std::chrono::seconds(idleSeconds);
       const uint64_t idle = 300;
       std::vector<size_t> candidates;
       for (size_t i = 0; i < streamed_.size(); ++i) {
         const auto &stream = streamed_[i];
-        if (stream.full && !stream.paths.empty() && *stream.use != 2 && frame_ - stream.lastUse > idle)
+        if (stream.full && !stream.paths.empty() && frame_ - stream.lastUse > idle &&
+            (pressure || stream.lastUseTime < tooLong))
           candidates.push_back(i);
       }
       std::sort(candidates.begin(), candidates.end(),
                 [&](size_t a, size_t b) { return streamed_[a].lastUse < streamed_[b].lastUse; });
-      if (candidates.size() > 16)
-        candidates.resize(16);
+      const size_t most = pressure ? 16 : 4;
+      if (candidates.size() > most)
+        candidates.resize(most);
       for (const size_t i : candidates) {
         auto &stream = streamed_[i];
         try {
@@ -668,12 +694,25 @@ namespace remix::usd {
         return;
       group = &it->second;
     }
+    // The camera as the host set it, for ComposedMesh::drawDistance.
+    const auto &view = resources_.authoredView();
+    float eye[3];
+    for (int c = 0; c < 3; ++c)
+      eye[c] = -(view[c * 4] * view[12] + view[c * 4 + 1] * view[13] + view[c * 4 + 2] * view[14]);
     const size_t instanceCount = group ? group->instances.size() : instances_.size();
     for (size_t n = 0; meshes && n < instanceCount; ++n) {
       const size_t i = group ? group->instances[n] : n;
       if (!group && !root.empty() && instance_origins_[i].first != root &&
           !instance_origins_[i].first.starts_with(root + "/"))
         continue;
+      if (const float reach = instance_distances_[i]; reach > 0) {
+        const auto placed = parent ? transformed(parent->transform, instances_[i].transform) : instances_[i].transform;
+        float squared = 0;
+        for (int c = 0; c < 3; ++c)
+          squared += (placed.matrix[c][3] - eye[c]) * (placed.matrix[c][3] - eye[c]);
+        if (squared > reach * reach)
+          continue;
+      }
       auto instance = instances_[i];
       instance.pNext = &blend_states_[i];
       // A replacement mesh that binds no material keeps the material of the
@@ -1297,6 +1336,7 @@ namespace remix::usd {
       for (const auto &joint : surface.value("joint_indices", Json::array()))
         bones = std::max(bones, joint.get<uint32_t>() + 1);
     instance_bones_.push_back(bones);
+    instance_distances_.push_back(0);
     bool unbound = true;
     for (const auto &surface : data.at("surfaces"))
       unbound &= surface.value("material", std::string()) == "default";

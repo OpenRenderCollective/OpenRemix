@@ -219,6 +219,10 @@ namespace remix {
     if (psrCompute)
       pipeline::destroyPipeline(device, psrCompute, nullptr);
     psrCompute = VK_NULL_HANDLE;
+    forgetLightingPipeline(cameraFogTemporalCompute);
+    if (cameraFogTemporalCompute)
+      pipeline::destroyPipeline(device, cameraFogTemporalCompute, nullptr);
+    cameraFogTemporalCompute = VK_NULL_HANDLE;
     forgetLightingPipeline(psrShadeCompute);
     if (psrShadeCompute)
       pipeline::destroyPipeline(device, psrShadeCompute, nullptr);
@@ -370,9 +374,10 @@ namespace remix {
                                       &confidenceCompute};
         auto requests = temporalRequests(postSplit, postSigma, postLocal, postSplit && options.restir, reblur,
                                          separateIndirect, targets);
-        // The camera fog pass (the base layout's, as without the denoiser):
-        // the composition stages compose no media without it.
-        requests.push_back({trace::Stage::cameraFog, layout, &cameraFogCompute, false, false, false, false});
+        // The camera fog pass: the composition stages compose no media
+        // without it.
+        requests.push_back(
+            {trace::Stage::cameraFogTemporal, temporalLayout, &cameraFogTemporalCompute, false, false, false, false});
         // Prefetch sheet-tile composition passes on idle workers during Wave 1
         // so Frame 1 gets them without waiting (never blocks activation).
         if (options.sheetTiles) {

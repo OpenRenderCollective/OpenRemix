@@ -320,8 +320,9 @@ namespace remix {
     // Arenas small geometry is part of, and the ones its staging copies are
     // part of: those per frame slot, since a slot's staging is released
     // together when the slot comes round again.
-    // Blocks texture images are parts of, and the next one, allocated ahead
-    // on another thread so that no frame waits for it.
+    // Blocks texture images are parts of (empty ones are freed once a frame
+    // passes without a new image), and the next one, allocated ahead on
+    // another thread so that no frame waits for it.
     std::vector<std::shared_ptr<MemoryBlock>> imageBlocks;
     std::future<std::shared_ptr<MemoryBlock>> spareImageBlock;
     // The spare is not allocated the moment its predecessor is taken: the
@@ -340,6 +341,10 @@ namespace remix {
     std::vector<std::shared_ptr<Arena>> stagingArenas[gpuFrameCount];
     std::unique_ptr<Buffer> part(std::vector<std::shared_ptr<Arena>> &arenas, VkDeviceSize size,
                                  VkBufferUsageFlags usage, VkMemoryPropertyFlags flags, VkDeviceSize arenaSize);
+    static constexpr VkDeviceSize arenaBytes = 8u * 1024u * 1024u, stagedPart = 2u * 1024u * 1024u;
+    // Bytes to copy from in this frame, filled by write(mapped); in `uploads` until
+    // the frame is done. Up to stagedPart they are a part of a mapped arena.
+    Buffer &stage(size_t size, const std::function<void(uint8_t *)> &write);
     struct FrameResources {
       std::vector<std::unique_ptr<Buffer>> uploads, retiredBuffers;
       std::vector<std::unique_ptr<Image>> retiredImages;
@@ -573,8 +578,9 @@ namespace remix {
     TextureGpu uploadPixels(const std::shared_ptr<scene::Texture> &owner, const scene::Pixels &p,
                             VkCommandBuffer command, VkImageCreateFlags flags);
     TextureGpu &compressedTexture(const std::shared_ptr<scene::Texture> &source, VkCommandBuffer command);
-    void copyLevels(VkCommandBuffer command, VkImage image, uint32_t levels,
-                    const std::vector<VkBufferImageCopy> &copies);
+    // The copies' offsets are within `staged`.
+    void copyLevels(VkCommandBuffer command, const Buffer &staged, VkImage image, uint32_t levels,
+                    std::vector<VkBufferImageCopy> &copies);
     bool textureCompression = false; // Device enabled textureCompressionBC.
     bool fillModeNonSolid = false;   // wireframe draws as lines (else filled)
     float maxAnisotropy = 0;         // Material sampler anisotropy (0: samplerAnisotropy unavailable).

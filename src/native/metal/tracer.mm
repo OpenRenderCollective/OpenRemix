@@ -42,6 +42,7 @@ namespace remix::metal {
     constexpr uint32_t featureDecals = 1, featureRoulette = 2, featurePbrReuse = 4, featureAngularEmitters = 8,
                        featureFirstOpaqueHit = 16, featureMultiSheetFallback = 32, featureLocalLights = 64,
                        featureLocalGuiding = 128, featureSmallSet = 256, featureResampling = 512,
+                       featureIndirectSequence = 524288,
                        defaultFeatures = featureDecals | featureLocalLights | featureLocalGuiding;
     // The push constant block holding `features` (offset 28).
     struct FeaturesPush {
@@ -995,6 +996,8 @@ namespace remix::metal {
           environment.texture && textures.size() < PathTracer::textureLimit) {
         const float scale = numosSky->environmentScale() * skySettings.radianceScale;
         std::fill_n(frame.skyRadiance, 3, scale);
+        if (const float indirect = numosSky->indirectScale(); indirect > 0)
+          frame.skySeen = 1 / indirect;
         frame.skyRadiance[3] = float(textures.size() + 1);
         for (unsigned row = 0; row < 3; ++row)
           for (unsigned col = 0; col < 4; ++col)
@@ -1058,7 +1061,8 @@ namespace remix::metal {
     frame.target[0] = width;
     frame.target[1] = height;
     const bool staticInstances = !tables.staticInputs().empty(), dynamicInstances = !tables.dynamicInputs().empty();
-    frame.target[2] = uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1 | uint32_t(faceCulling) << 2;
+    frame.target[2] = uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1 | uint32_t(faceCulling) << 2 |
+                      (options.solidBackFaces >= 1 ? 128u : 0u) | (options.solidBackFaces >= 2 ? 256u : 0u);
     frame.target[3] = options.rasterPrimary;
     // Reserved word, in scene-change detection (pathtrace/rendering.cpp).
     frame.jitter[2] = options.waterIndirectReuse && options.indirectClamp == 0 && denoiser && c.taa &&
@@ -1097,6 +1101,8 @@ namespace remix::metal {
       frame.pathConfig[3] |= 0x2000u; // subsurface maps off (pathtrace.comp surfaceSubsurface)
     if (!options.subsurfaceTransmission)
       frame.pathConfig[3] |= 0x4000u; // a profile's far side off (subsurface.glsl)
+    if (options.diffuseUnderReflection)
+      frame.pathConfig[3] |= 0x20000u; // the diffuse lobe's share by the view (brdf.glsl diffuseShare)
     frame.subsurfaceUnits = options.subsurfaceProfileScale / options.sceneScale;
     frame.subsurfaceThickness = options.subsurfaceThicknessScale;
     std::copy_n(resources.cameraMedium().data(), 4, frame.cameraMedium);
@@ -1567,9 +1573,12 @@ namespace remix::metal {
     } else if (splitLightingActive && denoiser && c.split && splitDirect)
       dispatch(command, splitDirect, select(splitDirect, false, 0, c.splitMode == 3),
                "Trace split local/emissive direct", width, height);
-    if (denoiser && c.reblur)
-      dispatch(command, confidence, select(confidence), "Trace indirect confidence (1/5 res)", (width + 4) / 5,
-               (height + 4) / 5);
+    if (denoiser && c.reblur) {
+      auto selected = select(confidence);
+      if (indirectPass.active)
+        selected.features |= featureIndirectSequence;
+      dispatch(command, confidence, selected, "Trace indirect confidence (1/5 res)", (width + 4) / 5, (height + 4) / 5);
+    }
     if (denoiser)
       denoiser->recordOpaque(command);
     // The front sheet's light (direct, paths, reused GI) for the composition
@@ -1943,7 +1952,8 @@ namespace remix::metal {
                                          options.sharcMaxUpdatePaths)
         ++sharc.downscale;
     frame.sharcConfig[0] = uint32_t(hasReceivers) | uint32_t(options.sharcDynamicSurfaces) << 1 |
-                           uint32_t(options.sharcGlossySurfaces) << 2 | uint32_t(!options.sharcFootprintTest) << 3;
+                           uint32_t(options.sharcGlossySurfaces) << 2 | uint32_t(!options.sharcFootprintTest) << 3 |
+                           uint32_t(options.sharcAdditiveLayers) << 4;
     frame.sharcConfig[1] = sharc.stats.capacity;
     frame.sharcConfig[2] = sharc.downscale;
     frame.sharcConfig[3] = options.sharcDebug;

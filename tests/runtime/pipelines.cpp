@@ -1,6 +1,7 @@
 #include "runtime/pipelines.h"
 #include "runtime/pipeline_cache.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -25,6 +26,7 @@ namespace {
   std::condition_variable compilerWake;
   bool blocked = false, entered = false;
   bool failCompile = false;
+  uint32_t requestedSubgroup = 0; // the last compute stage's
   VkDevice fakeDevice = reinterpret_cast<VkDevice>(uintptr_t(1));
   void blockCompiler() {
     std::lock_guard lock(compilerMutex);
@@ -98,6 +100,8 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice, VkP
                                                                    const VkAllocationCallbacks *, VkPipeline *out) {
   require(count == 1, "compiler batches must be isolated");
   require(std::string(info->stage.pName) == "main", "entry point lifetime");
+  const auto *size = static_cast<const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo *>(info->stage.pNext);
+  requestedSubgroup = size ? size->requiredSubgroupSize : 0;
   return compile(info->pNext, out);
 }
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t,
@@ -159,6 +163,40 @@ int main(int argc, char **argv) {
       });
       await(nested);
       require(count == 3, "inline dependency must not deadlock or run twice");
+    }
+    for (int round = 0; round < 200; ++round) {
+      // A job counts as running from the moment a worker takes it: background
+      // jobs never pass half the workers, and a Serial job never overlaps one
+      // requested before it. (Many rounds: a worker must choose at the very
+      // moment another has taken a job and not begun it.)
+      PreparationQueue queue(8);
+      std::atomic<int> running{0}, most{0}, unfinished{0};
+      std::atomic<bool> early{false};
+      std::vector<PreparationQueue::Ticket> jobs;
+      for (int i = 0; i < 12; ++i)
+        jobs.push_back(queue.request(
+            "ahead-" + std::to_string(i),
+            [&] {
+              const int now = ++running;
+              for (int seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {
+              }
+              std::this_thread::sleep_for(std::chrono::microseconds(20));
+              --running;
+            },
+            PreparationQueue::Kind::Background));
+      for (int i = 0; i < 12; ++i) {
+        ++unfinished;
+        jobs.push_back(
+            queue.request("wanted-" + std::to_string(i), [&] { --unfinished; }, PreparationQueue::Kind::Parallel));
+        if (i % 4 == 3) {
+          jobs.push_back(queue.request("serial-" + std::to_string(i), [&] { early = early || unfinished != 0; }));
+          await(jobs.back());
+        }
+      }
+      for (const auto &job : jobs)
+        await(job);
+      require(most <= 4, "more background jobs at once than half the workers");
+      require(!early, "a serial job started before an earlier job had finished");
     }
     {
       // Additional workers run Parallel jobs concurrently. A Serial job still
@@ -234,6 +272,35 @@ int main(int argc, char **argv) {
     properties.vendorID = 7;
     properties.deviceID = 9;
     properties.driverVersion = 11;
+    for (const uint32_t size : {0u, 32u}) {
+      // Only a stage with ray queries and subgroup operations asks for the
+      // service's subgroup size, and none does where the service has none.
+      Service service(fakeDevice, properties, false, false, size);
+      constexpr uint32_t capability = 2u << 16 | 17u, shaderStage = 1, rayQuery = 4472, ballot = 64;
+      auto requested = [&](std::initializer_list<uint32_t> capabilities) {
+        std::vector<uint32_t> code{0x07230203, 0x00010500, 0, 9, 0};
+        for (const uint32_t value : capabilities)
+          code.insert(code.end(), {capability, value});
+        VkShaderModuleCreateInfo shaderInfo{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                            .codeSize = code.size() * sizeof(uint32_t),
+                                            .pCode = code.data()};
+        VkPipelineLayoutCreateInfo layoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                   .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                                   .pName = "main"}};
+        require(createShaderModule(fakeDevice, &shaderInfo, nullptr, &info.stage.module) == VK_SUCCESS, "shader");
+        require(createPipelineLayout(fakeDevice, &layoutInfo, nullptr, &info.layout) == VK_SUCCESS, "layout");
+        await(service.prepare("subgroup " + std::to_string(code.size()) + std::to_string(code.back()), [&] {
+          VkPipeline out{};
+          require(createComputePipelines(fakeDevice, {}, 1, &info, nullptr, &out) == VK_SUCCESS, "compilation");
+        }));
+        return requestedSubgroup;
+      };
+      require(requested({shaderStage, rayQuery, ballot}) == size, "ray stages with subgroup operations");
+      require(requested({shaderStage, rayQuery}) == 0 && requested({shaderStage, ballot}) == 0, "other stages");
+    }
+    compilations = destroyedPipelines = destroyedObjects = 0;
     {
       Service service(fakeDevice, properties, true);
       uint32_t code[]{0x07230203, 1, 2, 3};
@@ -243,6 +310,18 @@ int main(int argc, char **argv) {
       require(createShaderModule(fakeDevice, &shaderInfo, nullptr, &shader) == VK_SUCCESS, "shader creation");
       require(createShaderModule(fakeDevice, &shaderInfo, nullptr, &sameShader) == VK_SUCCESS && shader == sameShader,
               "shader content identity");
+      // Permanent code is known by its place: the same module as its content's.
+      static const uint32_t namedCode[]{0x07230203, 1, 2, 3};
+      nameCode(namedCode, "named", true);
+      VkShaderModuleCreateInfo namedInfo = shaderInfo;
+      namedInfo.pCode = namedCode;
+      for (int again = 0; again < 2; ++again) {
+        VkShaderModule namedShader{};
+        require(createShaderModule(fakeDevice, &namedInfo, nullptr, &namedShader) == VK_SUCCESS &&
+                    namedShader == shader,
+                "named shader content identity");
+        destroyShaderModule(fakeDevice, namedShader, nullptr);
+      }
       VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT};
       VkDescriptorSetLayoutCreateInfo setInfo{
           .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding};

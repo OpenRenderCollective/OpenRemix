@@ -450,14 +450,15 @@ namespace remix {
     vkGetBufferMemoryRequirements(device, m_buffer, &requirements);
     VkPhysicalDeviceMemoryProperties properties;
     vkGetPhysicalDeviceMemoryProperties(physical, &properties);
+    // Cached memory if there is any: the processor reads the picture back, and
+    // from uncached (write combined) memory that takes many times as long.
     uint32_t type = properties.memoryTypeCount;
-    for (uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
-      if ((requirements.memoryTypeBits & (1u << i)) &&
-          (properties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
-        type = i;
-        break;
-      }
-    }
+    for (const VkMemoryPropertyFlags wanted :
+         {VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT),
+          VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)})
+      for (uint32_t i = 0; i < properties.memoryTypeCount && type == properties.memoryTypeCount; ++i)
+        if ((requirements.memoryTypeBits & (1u << i)) && (properties.memoryTypes[i].propertyFlags & wanted) == wanted)
+          type = i;
     if (type == properties.memoryTypeCount)
       throw VK_ERROR_FEATURE_NOT_PRESENT;
     const VkMemoryAllocateInfo allocation = {
@@ -561,16 +562,16 @@ namespace remix {
       read(job.halves.data(), job.halves.size() * sizeof(uint16_t));
     else
       read(job.bytes.data(), job.bytes.size());
-    for (size_t i = 0; i < job.bytes.size(); i += 4) {
-      if (m_bgra)
-        std::swap(job.bytes[i], job.bytes[i + 2]);
-      job.bytes[i + 3] = 255;
-    }
     // Encoding takes long enough to show as a hitch: a worker writes the
     // files (the previous capture's first, if it still runs).
     if (m_writer.joinable())
       m_writer.join();
-    m_writer = std::thread([this, job = std::move(job)]() mutable {
+    m_writer = std::thread([this, bgra = m_bgra, job = std::move(job)]() mutable {
+      for (size_t i = 0; i < job.bytes.size(); i += 4) {
+        if (bgra)
+          std::swap(job.bytes[i], job.bytes[i + 2]);
+        job.bytes[i + 3] = 255;
+      }
       std::string status;
       try {
         if (job.set) {
