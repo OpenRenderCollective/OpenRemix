@@ -1675,6 +1675,36 @@ typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetFrameBreakdownEXT)(remi
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetFrameBreakdownEXT(remixapi_FrameBreakdownEXT *statistics);
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetGpuPassTimingsEXT)(remixapi_GpuPassTimingsEXT *timings);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetGpuPassTimingsEXT(remixapi_GpuPassTimingsEXT *timings);
+
+// The host's own part of the performance log (docs/features/performance-log.md).
+// "rtx.native.performanceLog" switches the log, through SetConfigVariable too:
+// "off" (the default), "summary", "passes" or "detail".
+// All five can be called at any time and on any thread, before Startup too.
+// They take no lock and return SUCCESS; while the log is off they do nothing.
+// Texts are UTF-8 and copied; names are cut off after 63 bytes and should be
+// few and fixed ("streaming", not "streaming tile 4711"): after some 700 the
+// new ones share one name.
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetPerformanceLogLevelEXT)(uint32_t *level);
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_BeginPerformancePartEXT)(const char *name);
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_EndPerformancePartEXT)(void);
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_AddPerformanceCountEXT)(const char *name, uint64_t value);
+typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_MarkPerformanceEXT)(const char *text, uint32_t flags);
+// 0: off, 1: summary, 2: passes, 3: detail. For a host whose own figures take
+// time to gather.
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetPerformanceLogLevelEXT(uint32_t *level);
+// A part of the host's work, until the matching End on the same thread; parts
+// may nest. On the thread that calls Present it is a part of the frame. On any
+// other thread the outermost part is work beside the frames, which the log
+// holds against the slow ones.
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_BeginPerformancePartEXT(const char *name);
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_EndPerformancePartEXT(void);
+// How much there was to do in this frame ("objects moved", 120). Values under
+// one name add up over the frame.
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_AddPerformanceCountEXT(const char *name, uint64_t value);
+// A line of the host's in the log: something happened here. With SECTION, a
+// report of its own begins under this name: a level, a menu, a benchmark's part.
+#define REMIXAPI_PERFORMANCE_MARK_SECTION_EXT 1u
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_MarkPerformanceEXT(const char *text, uint32_t flags);
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetDenoisingCapabilitiesEXT)(
     remixapi_DenoisingCapabilitiesEXT *capabilities);
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_GetDenoisingStatisticsEXT)(

@@ -73,6 +73,21 @@ int main(int argc, char **argv) try {
   passTimings.structSize = sizeof(passTimings);
   require(remixapi_GetGpuPassTimingsEXT(&passTimings) == REMIXAPI_ERROR_CODE_NOT_INITIALIZED,
           "GPU pass timings before startup");
+  uint32_t logLevel = 7;
+  require(remixapi_GetPerformanceLogLevelEXT(&logLevel) == REMIXAPI_ERROR_CODE_SUCCESS && logLevel == 0 &&
+              remixapi_GetPerformanceLogLevelEXT(nullptr) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS,
+          "The performance log's level before startup");
+  require(remixapi_BeginPerformancePartEXT("loading") == REMIXAPI_ERROR_CODE_SUCCESS &&
+              remixapi_AddPerformanceCountEXT("files", 3) == REMIXAPI_ERROR_CODE_SUCCESS &&
+              remixapi_MarkPerformanceEXT("a level", REMIXAPI_PERFORMANCE_MARK_SECTION_EXT) ==
+                  REMIXAPI_ERROR_CODE_SUCCESS &&
+              remixapi_EndPerformancePartEXT() == REMIXAPI_ERROR_CODE_SUCCESS &&
+              remixapi_EndPerformancePartEXT() == REMIXAPI_ERROR_CODE_SUCCESS,
+          "The host's parts before startup");
+  require(remixapi_BeginPerformancePartEXT(nullptr) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS &&
+              remixapi_AddPerformanceCountEXT("", 1) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS &&
+              remixapi_MarkPerformanceEXT("a level", 2) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS,
+          "Parts without a name or with unknown flags accepted");
   remixapi_DenoisingCapabilitiesEXT denoiseCaps{};
   remixapi_DenoisingStatisticsEXT denoiseStats{};
   require(remixapi_GetDenoisingCapabilitiesEXT(nullptr) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS,

@@ -21,6 +21,8 @@
  */
 
 #include "api/state.h"
+#include "platform/perf_host.h"
+#include "platform/perf_log.h"
 #include "api/entrypoints.h"
 #include <remix/remix_reconstruction_ext.h>
 #include <algorithm>
@@ -233,6 +235,39 @@ static_assert(sizeof(remixapi_GpuPassTimingEXT) == 88 && sizeof(remixapi_GpuPass
 #if !REMIX_METAL // The Metal backend records no Vulkan pass timers.
 static_assert(REMIXAPI_GPU_PASS_TIMING_CAPACITY_EXT >= remix::gpu::GpuTimers::maxPasses);
 #endif
+
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetPerformanceLogLevelEXT(uint32_t *level) {
+  if (!level)
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  *level = uint32_t(remix::perf::log().level());
+  return REMIXAPI_ERROR_CODE_SUCCESS;
+}
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_BeginPerformancePartEXT(const char *name) {
+  if (!name || !*name)
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  remix::perf::host::begin(name);
+  return REMIXAPI_ERROR_CODE_SUCCESS;
+}
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_EndPerformancePartEXT(void) {
+  remix::perf::host::end();
+  return REMIXAPI_ERROR_CODE_SUCCESS;
+}
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_AddPerformanceCountEXT(const char *name, uint64_t value) {
+  if (!name || !*name)
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  remix::perf::host::count(name, value);
+  return REMIXAPI_ERROR_CODE_SUCCESS;
+}
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_MarkPerformanceEXT(const char *text, uint32_t flags) {
+  if (!text || !*text || (flags & ~REMIXAPI_PERFORMANCE_MARK_SECTION_EXT))
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  try {
+    remix::perf::host::mark(text, flags & REMIXAPI_PERFORMANCE_MARK_SECTION_EXT);
+  } catch (...) {
+    return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+  }
+  return REMIXAPI_ERROR_CODE_SUCCESS;
+}
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_GetGpuPassTimingsEXT(remixapi_GpuPassTimingsEXT *out) {
   if (!out || out->structSize != sizeof(*out))

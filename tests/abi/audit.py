@@ -45,6 +45,8 @@ if notice.exists():
         assert line.strip() in notices, 'ThirdPartyLicenses.txt lacks NUMOS NOTICE line: ' + line
 required_exports = (root / 'tests/abi/exports.txt').read_text().splitlines()
 required_exports += ['remixapi_GetReconstructionDiagnosticsEXT', 'remixapi_InstanceBackdropSupportedEXT', 'remixapi_SpriteLitSupportedEXT', 'remixapi_SpriteLinearAddSupportedEXT', 'remixapi_MaterialColorModulationSupportedEXT', 'remixapi_GetBackendCapabilitiesEXT', 'remixapi_GetTracingStatisticsEXT', 'remixapi_GetFramePerformanceEXT', 'remixapi_GetFrameBreakdownEXT', 'remixapi_GetGpuPassTimingsEXT',
+             'remixapi_GetPerformanceLogLevelEXT', 'remixapi_BeginPerformancePartEXT', 'remixapi_EndPerformancePartEXT',
+             'remixapi_AddPerformanceCountEXT', 'remixapi_MarkPerformanceEXT',
              'remixapi_GetLocalLightGuidingStatisticsEXT', 'remixapi_GetLocalLightStatisticsEXT',
              'remixapi_GetLocalLightSetStatisticsEXT', 'remixapi_GetCameraCullingStatisticsEXT',
              'remixapi_GetShadowStatisticsEXT', 'remixapi_GetSharcStatisticsEXT',

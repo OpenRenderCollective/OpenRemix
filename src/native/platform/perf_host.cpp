@@ -127,6 +127,6 @@ namespace remix::perf::host {
 
   void mark(const char *text, bool section) {
     if (on())
-      log().push(Note{text ? text : "", section ? Note::Section : Note::Mark});
+      log().push(Note{std::string(text, strnlen(text, 500)), section ? Note::Section : Note::Mark});
   }
 } // namespace remix::perf::host
