@@ -156,6 +156,47 @@ int main() {
   const std::string afterRemove = readAll(modPath);
   check(afterRemove.find("mat_1122334455667788") == std::string::npos, "removed editor-only prim stripped from mod.usda");
 
+  // A plain constant of a mod is the surface's colour, and stays one when
+  // something else is saved.
+  {
+    std::ofstream(modPath) << R"USD(#usda 1.0
+over "RootNode"
+{
+    over "Looks"
+    {
+        over "mat_1122334455667788"
+        {
+            over "Shader"
+            {
+                color3f inputs:diffuse_color_constant = (0.1, 0, 2.5)
+            }
+        }
+    }
+}
+)USD";
+    check(remix::usd::loadModMaterialOverrides(modPath.string(), loaded, &editorOnly, &err) &&
+              loaded.count(kOpaqueHash) == 1,
+          "a plain constant is read");
+    auto &plain = loaded[kOpaqueHash];
+    check(plain.albedoReplaces && approx(plain.albedoScale, 2.5f) && approx(plain.modAlbedo[2], 2.5f),
+          "a plain constant is the surface's colour");
+    plain.normalStrength = 2.f;
+    const auto edited = loaded;
+    check(remix::usd::saveModMaterialOverrides(modPath.string(), edited, {}, &err) &&
+              remix::usd::loadModMaterialOverrides(modPath.string(), loaded, &editorOnly, &err),
+          "a plain constant is saved");
+    check(loaded == edited && readAll(modPath).find("openremix:albedo:") == std::string::npos,
+          "a plain constant stays one");
+    plain.albedoTint[1] = 0.5f;
+    const auto colored = loaded;
+    check(remix::usd::saveModMaterialOverrides(modPath.string(), colored, {}, &err) &&
+              remix::usd::loadModMaterialOverrides(modPath.string(), loaded, &editorOnly, &err),
+          "an edited constant is saved");
+    check(loaded[kOpaqueHash].albedoReplaces && approx(loaded[kOpaqueHash].albedoTint[1], 0.5f) &&
+              loaded[kOpaqueHash].modAlbedo[0] == -1.f,
+          "an edited constant still replaces the colour");
+  }
+
   fs::remove_all(dir, ec);
   if (g_failures == 0)
     std::printf("PASS: material_overrides_usd tests\n");

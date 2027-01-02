@@ -211,7 +211,7 @@ namespace remix {
     entry.base = base;
     entry.hash = matchedHash;
     entry.revision = rev;
-    auto merged = scene::applyMaterialOverride(base, *found);
+    auto merged = scene::applyMaterialOverride(base, *found, base->texture && !isDefaultTexture(base->texture.get()));
     // The layers' maps, read before the last merged material lets go of them.
     // One that cannot be read leaves the material's own map.
     if (merged != base && found->overrideLayers && merged->openPbr.enabled) {

@@ -3,6 +3,7 @@
 #include "scene/bake_material.h"
 #include "scene/fixtures.h"
 #include "usd/loader.h"
+#include "usd/material_overrides_usd.h"
 #include "usd/mods.h"
 #include <array>
 #include <chrono>
@@ -64,7 +65,7 @@ void overriddenTintTests() {
   std::filesystem::create_directories(directory / "a");
   const auto albedo = directory / "original.dds";
   image(albedo, {200, 100, 50, 255});
-  // Each names its shader's file. The first two author no colour.
+  // Each names its shader's file. The first authors no colour.
   std::ofstream(directory / "a/mod.usda") << R"USD(#usda 1.0
 (metersPerUnit = 0.01; upAxis = "Z")
 over "RootNode" {
@@ -79,7 +80,7 @@ over "mat_00000000000000A2" {
 over "Shader" {
  uniform asset info:mdl:sourceAsset = @AperturePBR_Opaque.mdl@
  float inputs:reflection_roughness_constant = 0.25
- color3f inputs:diffuse_color_constant = (1, 1, 1)
+ color3f inputs:diffuse_color_constant = (0.1, 0.2, 0.5)
 }
 }
 over "mat_00000000000000A3" {
@@ -99,7 +100,7 @@ over "Shader" {
       ~Stop() { usd::stopMods(resources); }
     } stop{resources};
     require(usd::configureMods(directory.string().c_str(), .01, 2, false) == REMIXAPI_ERROR_CODE_SUCCESS,
-            "Overrides without a colour configure");
+            "Overrides with and without a colour configure");
     uint64_t name = 0x8800;
     const auto tint = [&](uint64_t source, bool textured) {
       const auto original = material(resources, ++name, .8f, .6f, .4f, 1, textured ? albedo.c_str() : nullptr);
@@ -112,8 +113,42 @@ over "Shader" {
     require(tint(0xA1, true) == std::array{.8f, .6f, .4f},
             "An override that authors no colour keeps the game's over the game's texture");
     require(tint(0xA1, false) == std::array{.7f, .7f, .7f}, "Without a texture the colour is the mod's");
-    require(tint(0xA2, true) == std::array{1.f, 1.f, 1.f}, "An authored colour replaces the game's");
+    require(tint(0xA2, false) == std::array{.1f, .2f, .5f}, "An authored colour is applied once");
+    require(tint(0xA2, true) == std::array{.8f, .6f, .4f}, "An authored colour does nothing over a texture");
     require(tint(0xA3, true) == std::array{.3f, .65f, .86f}, "Glass takes the mod's transmittance");
+
+    // The live material editor shows the mod's colour and changes it.
+    const auto close = [](const std::array<float, 3> &a, const std::array<float, 3> &b) {
+      return std::abs(a[0] - b[0]) < 1e-5f && std::abs(a[1] - b[1]) < 1e-5f && std::abs(a[2] - b[2]) < 1e-5f;
+    };
+    const auto mod = usd::modStatus().mods.at(0).name;
+    auto draft = usd::modMaterialOverrides(mod);
+    auto &edit = draft.at(0xA2);
+    require(edit.albedoTint[0] == .1f && edit.albedoTint[1] == .2f && edit.albedoTint[2] == .5f &&
+                edit.albedoScale == 1.f,
+            "The editor shows the mod's colour");
+    edit.normalStrength = 2.f;
+    usd::setMaterialEditorPreview(mod, draft, true);
+    resources.finishFrame();
+    usd::modBoundary(resources);
+    require(tint(0xA2, false) == std::array{.1f, .2f, .5f} && tint(0xA2, true) == std::array{.8f, .6f, .4f},
+            "Editing something else leaves the colour");
+    edit.albedoTint[0] = .5f;
+    edit.albedoTint[2] = .25f;
+    usd::setMaterialEditorPreview(mod, draft, true);
+    resources.finishFrame();
+    usd::modBoundary(resources);
+    require(close(tint(0xA2, false), {.5f, .2f, .25f}), "A colour edited live is applied once");
+    require(close(tint(0xA2, true), {.4f, .12f, .1f}), "A colour edited live tints a texture once");
+    // Saved, both look as they did in the editor.
+    require(usd::saveModMaterialOverrides(mod, draft).empty(), "The edited colour is saved");
+    scene::MaterialOverrideMap saved;
+    require(usd::loadModMaterialOverrides((directory / "a/mod.usda").string(), saved), "The saved mod is read");
+    usd::setMaterialEditorPreview(mod, saved, true);
+    resources.finishFrame();
+    usd::modBoundary(resources);
+    require(close(tint(0xA2, false), {.5f, .2f, .25f}) && close(tint(0xA2, true), {.4f, .12f, .1f}),
+            "A saved colour looks as it did in the editor");
   }
   std::filesystem::remove_all(directory);
 }
