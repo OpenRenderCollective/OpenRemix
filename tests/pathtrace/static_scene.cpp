@@ -612,6 +612,12 @@ namespace {
       if (frame == 10)
         kept.epoch.reset = rebuilt.epoch.reset = 1; // A history reset.
       kept.filterEmission = rebuilt.filterEmission = frame >= 30; // Animated emission layouts.
+      if (frame == 100 || frame == 105) {
+        // Glowing surfaces as lights, off and on: no unit is built again (below).
+        kept.emission.enable(frame == 105);
+        rebuilt.emission.enable(frame == 105);
+        kept.statics.relight();
+      }
       if (frame == 13 || frame == 27) {
         // BLAS compaction moves a mesh's acceleration structure.
         const auto *mesh = resources.retained(scene.handles[8])->mesh.get();
@@ -636,6 +642,10 @@ namespace {
         require(frame < 28 || frame == 249 || frame == 250 || s.relayouts == 0,
                 "A frame without static changes laid the prefix out again");
       }
+      require(frame < 100 || frame >= 105 || kept.emitters.empty(), "Lights of glowing surfaces that are switched off");
+      require(frame != 101 || !kept.emission.cachedSurfaces(), "Surfaces kept while none is a light");
+      require(frame < 100 || frame > 110 || kept.tables.statistics().staticRebuilt == 0,
+              "Switching lights rebuilt what is drawn");
       require(frame != 3 || kept.frame.staticUnits, "Static set unused on a quiet frame");
       require(frame != 12 || !kept.frame.staticUnits, "A frame-local static instance was not traced from draws");
       require(frame != 3 || kept.tables.statistics().staticRebuilt == 0, "A quiet frame rebuilt static surfaces");

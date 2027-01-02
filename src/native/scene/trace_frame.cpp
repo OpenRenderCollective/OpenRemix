@@ -93,7 +93,8 @@ namespace remix::scene {
         // A view model's emission is seen, not sampled: it lights nothing
         // from where it is placed (shrunk toward the eye).
         frame.viewModel |= draw.viewModel;
-        if (draw.viewModel || material.suppressEmissionLight || (draw.alphaOverride && draw.compare == 0) ||
+        if (!emissionCache.enabled || draw.viewModel || material.suppressEmissionLight ||
+            (draw.alphaOverride && draw.compare == 0) ||
             (material.emission[0] <= 0 && material.emission[1] <= 0 && material.emission[2] <= 0))
           continue;
         // Emitters of a draw whose texcoords move are estimated at rest, once
@@ -109,7 +110,8 @@ namespace remix::scene {
         const bool dynamic =
             draw.classification == REMIXAPI_INSTANCE_DYNAMIC_EXT && frame.persistentIds.count(draw.instanceId) != 0;
         if (!reduction->empty()) {
-          frame.emitters.push_back({emissionCache.emitters(draw, reduction), reduction, animated, dynamic});
+          frame.emitters.push_back(
+              {emissionCache.emitters(draw, reduction), reduction, animated, dynamic, draw.surface});
           frame.emitterCount += reduction->size();
         }
         emitting |= !reduction->empty();
@@ -124,6 +126,7 @@ namespace remix::scene {
     costs.emitterCount += frame.emitterCount;
     emissionCache.emitterHint = frame.emitters.size();
     emissionCache.prune();
+    spent(costs.emitterPrune);
     return frame;
   }
 } // namespace remix::scene

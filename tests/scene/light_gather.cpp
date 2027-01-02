@@ -1,5 +1,6 @@
 #include "scene/light_gather.h"
 #include <algorithm>
+#include <chrono>
 #include <tuple>
 #include <cstdio>
 #include <cstdlib>
@@ -128,10 +129,16 @@ int main() {
         }
     expectedHistory.end();
     // In any order; a dynamic run keeps its place while it is not drawn, and
-    // its lights are then unlit (the run removed at frame 300 is one).
+    // its lights are then unlit (the run removed at frame 300 is one). A run's
+    // lights are named by its place: compared without their identities.
     auto order = [](std::vector<SphereLight> list) {
+      for (auto &light : list)
+        light.id = light.group = light.rank = 0;
       std::sort(list.begin(), list.end(), [](const SphereLight &a, const SphereLight &b) {
-        return std::tuple(a.group, a.id, a.position[1]) < std::tuple(b.group, b.id, b.position[1]);
+        const auto key = [](const SphereLight &l) {
+          return std::tuple(l.triangle, l.position[0], l.position[1], l.position[2], l.radiance[0], l.dynamic);
+        };
+        return key(a) < key(b);
       });
       return list;
     };
@@ -220,6 +227,91 @@ int main() {
       size = count(next);
     require(size == 1100, "A few absent dynamic runs were dropped");
     std::printf("Light gather: a level's absent dynamic runs were dropped, a few kept\n");
+  }
+  // Flames: a new mesh every frame, among props at rest. Each takes the place
+  // of one before it, so the input neither grows nor changes its layout, the
+  // tree is not built again for each, and what the tree holds stays about what
+  // is lit. Switched off, all of it goes at once.
+  {
+    LightGather flames;
+    LightBvh tree;
+    LightTreeBuilds builds;
+    LightBvh::InputChanges flameChanges;
+    EmissionHistory none;
+    std::vector<std::pair<std::shared_ptr<std::vector<SphereLight>>, std::shared_ptr<Surface>>> props;
+    const auto spread = [&](std::vector<SphereLight> &lights, float x, float y) {
+      for (auto &light : lights) {
+        light.radius = .5f;
+        light.position[0] = x + float(random() % 100) * .01f;
+        light.position[1] = y + float(random() % 100) * .01f;
+        for (unsigned v = 0; v < 3; ++v)
+          for (unsigned c = 0; c < 3; ++c)
+            light.corners[v][c] = light.position[c] + (c == v ? .3f : 0.f);
+      }
+    };
+    for (uint64_t i = 0; i < 350; ++i) {
+      auto lights = list(5000 + i, 13);
+      spread(*lights, float(random() % 2000), float(random() % 2000));
+      props.emplace_back(lights, std::make_shared<Surface>());
+    }
+    const auto reduction = std::make_shared<std::vector<SurfaceEmissionCache::Triangle>>(64);
+    std::vector<std::shared_ptr<Surface>> alive;
+    size_t largest = 0, layouts = 0;
+    double milliseconds = 0;
+    uint64_t rebuilt = 0;
+    for (int frame = 0; frame < 3000; ++frame) {
+      TraceFrame trace;
+      for (const auto &[lights, surface] : props)
+        trace.emitters.push_back({lights, reduction, false, true, surface});
+      // Its mesh is destroyed two frames later; now and then there are two.
+      std::vector<std::shared_ptr<std::vector<SphereLight>>> now;
+      for (int k = 0; k < 1 + (frame % 5 == 0); ++k) {
+        auto lights = list(100000 + uint64_t(frame) * 2 + k, 28 + random() % 12);
+        spread(*lights, 300 + float(frame) * .1f, 300.f * k);
+        alive.push_back(std::make_shared<Surface>());
+        trace.emitters.push_back({lights, reduction, false, true, alive.back()});
+        now.push_back(lights);
+      }
+      // One whose mesh changes its size, under the same identity.
+      auto changing = list(4000, 10 + (frame / 100 * 5) % 23);
+      spread(*changing, 900, 900);
+      trace.emitters.push_back({changing, reduction, false, true, props[0].second});
+      now.push_back(changing);
+      while (alive.size() > 3)
+        alive.erase(alive.begin());
+      none.begin(1, 0, 1);
+      const auto start = std::chrono::steady_clock::now();
+      const auto &input = flames.gather({}, trace, nullptr, none, {true, false}, flameChanges);
+      builds.update(tree, input, flameChanges);
+      if (frame >= 1000)
+        milliseconds +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 2000;
+      none.end();
+      if (frame == 1000)
+        rebuilt = tree.dynamicBuilds;
+      layouts += !flameChanges.previous;
+      largest = std::max(largest, input.size());
+      size_t litLights = 0, expectedLit = 350 * 13;
+      for (const auto &lights : now)
+        expectedLit += lights->size();
+      for (const auto &light : input)
+        litLights += light.radiance[0] > 0;
+      require(litLights == expectedLit && tree.active == expectedLit, "A flame's lights are not all lit");
+    }
+    std::printf(
+        "Light gather: %d flames of ~34 lights, input at most %zu for %d at rest, %zu layouts, tree built again "
+        "%llu times in 2000 frames, %.3f ms a frame\n",
+        3600, largest, 350 * 13, layouts, (unsigned long long)(tree.dynamicBuilds - rebuilt), milliseconds);
+    require(largest < 350 * 13 + 600, "Flames that are gone kept their places");
+    require(layouts <= 1, "Flames changed the layout");
+    require(tree.dynamicBuilds - rebuilt < 60, "The dynamic part was built again for each flame");
+    none.begin(1, 0, 1);
+    // (With a lamp: an empty input clears the tree in any case.)
+    const auto &off =
+        flames.gather(std::span(spheres).first(1), TraceFrame{}, nullptr, none, {false, false}, flameChanges);
+    none.end();
+    builds.update(tree, off, flameChanges);
+    require(tree.active == 1 && tree.lights().size() < 100, "Lights stayed in the tree after they were switched off");
   }
   // Lamps that ride along and are other lights to the host every frame, among
   // unlit places all over the map: each stays in one place, the nearest.

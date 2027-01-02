@@ -908,6 +908,7 @@ namespace remix {
     std::vector<std::shared_ptr<Arena>> arenas;
     std::unique_ptr<Buffer> scratch, table, uniform, sheetMaterials;
     scene::LightBvh lightBvh;
+    scene::LightTreeBuilds lightTreeBuilds; // with TraceOptions::emissiveMergeDistance
     // prepareScene's light input, gathered as it changes, and its scratch: the
     // sphere lights and what changed in it.
     scene::LightGather lightGather;

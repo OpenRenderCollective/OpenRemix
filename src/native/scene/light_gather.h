@@ -13,8 +13,9 @@ namespace remix::scene {
   // static set's emitters (StaticScene::emitting), then the frame's emitter
   // runs, each light once, leaving out those without size (and every emitter
   // when emissive lights are off). Kept from frame to frame with the sources
-  // its parts came from (a run keeps its place while it is not drawn: Run): a part whose source is last frame's (the same build
-  // of a static unit, the same immutable run) is not gathered again unless
+  // its parts came from (a run keeps its place while it is not drawn: Run): a
+  // part whose source is last frame's (the same emitters of a static unit, the
+  // same immutable run) is not gathered again unless
   // its emission is filtered (EmissionHistory). When every part kept its place
   // and size the input keeps its layout, and the gather names the ranges of it
   // that changed (LightBvh::InputChanges): a level's emitters at rest are then
@@ -56,8 +57,21 @@ namespace remix::scene {
     // second in a large Portal 2 map, and each change made the light tree
     // match, order and upload all of its 125,000 lights again: 20 ms. Runs
     // not seen for kForget gathers are dropped, together.
+    // A run's lights are named by the run's place (group, rank and
+    // identity), so a surface seen for the first time can take over the place
+    // of one that is gone for good (its mesh was destroyed), the nearest that
+    // fits, or of the same mesh drawn under another identity in the last
+    // gather: to the tree its lights moved. Flames and sparks are a new mesh
+    // every frame; each was appended (the whole dynamic part rebuilt every
+    // frame, 5 ms) and stayed unlit for minutes, 57,000 lights for 5,591 lit
+    // ones. A place has as many lights as its first surface; a smaller one
+    // leaves the rest unlit, a larger one gets a place of its own.
     struct Run {
       uint64_t key = 0, seen = 0;
+      uint64_t group = 0;    // of its lights, the place's own
+      uint32_t triangle = 0; // SphereLight::triangle of them all
+      bool vacant = false;   // its surface outgrew it: free
+      std::weak_ptr<const Surface> surface;
       uint32_t first = 0, count = 0; // its segment's, in m_lights
       uint32_t pending = ~0u;        // its run in the frame being gathered (~0u: absent)
       bool dynamic = false;          // a dynamic instance's (it stays one)
@@ -81,6 +95,12 @@ namespace remix::scene {
     // rebuilt a dynamic part of that size and uploaded every light: 60 to
     // 80 ms a time, several times a minute.
     std::vector<Run> m_runs;
+    static constexpr size_t kTakeOver = 64; // new surfaces of a gather that look for a place (a level's are appended)
+    uint64_t m_places = 0;                  // given so far
+    std::vector<uint32_t> m_free;           // this gather's places to take over
+    std::vector<std::pair<uint32_t, uint32_t>> m_byRank;
+    static bool gone(const Run &run);
+    void takePlaces(const TraceFrame &frame, size_t known);
     std::unordered_map<uint64_t, uint32_t> m_runIndex;
     std::vector<uint32_t> m_nextRun; // per next segment: its run in m_runs, ~0u: none
     // The oldest sighting of an absent run, of one that is not a dynamic

@@ -2,6 +2,7 @@
 #include "scene/emission.h"
 #include "scene/trace_frame.h"
 #include "scene/light_bvh.h"
+#include <chrono>
 #include <cmath>
 #include <limits>
 using namespace remix::scene;
@@ -312,4 +313,92 @@ int main() {
             "A portal rim's lights do not carry its mesh's power");
   }
   std::puts("Emission color, atlas region, transforms, flux, caching and validation passed");
+  // A mesh made anew every frame, its glow averaged in the background: nothing
+  // of it stays once it is destroyed, also when it was never drawn again.
+  {
+    SurfaceEmissionCache cache;
+    cache.mergeDistance = 1;
+    Draw flame;
+    auto glow = std::make_shared<Material>();
+    std::fill_n(glow->emission, 3, 1.f);
+    flame.material = glow;
+    const std::array<float, 4> uv{1, 1, 0, 0};
+    for (int frame = 0; frame < 300; ++frame) {
+      auto surface = std::make_shared<Surface>();
+      surface->vertices = {{{0, 0, 0}}, {{1, 0, 0}}, {{0, 1, 0}}};
+      for (int i = 0; i < 100; ++i)
+        surface->indices.insert(surface->indices.end(), {0, 1, 2});
+      flame.surface = surface;
+      cache.reduce(flame, uv);
+      flame.surface = nullptr;
+      if (frame % 100 == 99)
+        cache.wait(); // this one's is done
+      surface = nullptr;
+      cache.prune();
+    }
+    require(cache.finished() > 2, "Surfaces were not averaged in the background");
+    require(cache.cachedSurfaces() <= 1, "Surfaces that are gone stayed in the cache");
+  }
+  // Flames: a mesh of a few hundred triangles made anew every frame gives its
+  // light in the one frame it is there; many at once share the frame's work.
+  {
+    Draw flame;
+    auto glow = std::make_shared<Material>();
+    std::fill_n(glow->emission, 3, 2.f);
+    glow->emissionTexture = std::make_shared<Texture>();
+    glow->emissionTexture->pixels = {2, 1, false, {{255, 255, 255, 255, 0, 0, 0, 255}}};
+    flame.material = glow;
+    flame.model = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const std::array<float, 4> uv{1, 1, 0, 0};
+    const auto fire = [&](int frame, unsigned triangles) {
+      auto surface = std::make_shared<Surface>();
+      for (unsigned i = 0; i < triangles; ++i) {
+        const float x = float(i % 20) * .05f, y = float(i / 20) * .05f, u = float((i * 7 + unsigned(frame)) % 97) / 97;
+        const uint32_t base = uint32_t(surface->vertices.size());
+        surface->vertices.push_back({{x, y, 0}, {u, .5f}, {1, 1, 1, 1}});
+        surface->vertices.push_back({{x + .05f, y, 0}, {u + .01f, .5f}, {1, 1, 1, 1}});
+        surface->vertices.push_back({{x, y + .05f, 0}, {u, .5f}, {1, 1, 1, 1}});
+        surface->indices.insert(surface->indices.end(), {base, base + 1, base + 2});
+      }
+      return surface;
+    };
+    const auto light = [&](SurfaceEmissionCache &cache) {
+      const auto lights = cache.emitters(flame, cache.reduce(flame, uv));
+      double sum = 0;
+      for (const auto &l : *lights) {
+        const double a[2] = {l.corners[1][0] - l.corners[0][0], l.corners[1][1] - l.corners[0][1]},
+                     b[2] = {l.corners[2][0] - l.corners[0][0], l.corners[2][1] - l.corners[0][1]};
+        sum += .5 * std::abs(a[0] * b[1] - a[1] * b[0]) * l.radiance[0];
+      }
+      return sum;
+    };
+    SurfaceEmissionCache cache, exact;
+    cache.mergeDistance = 1;
+    double worst = 0, milliseconds = 0;
+    for (int frame = 0; frame < 200; ++frame) {
+      flame.surface = fire(frame, 400);
+      const double whole = light(exact);
+      glow->emissionCache.clear();
+      const auto start = std::chrono::steady_clock::now();
+      const double now = light(cache);
+      milliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 200;
+      worst = std::max(worst, std::abs(now / whole - 1));
+      flame.surface = nullptr;
+      cache.prune();
+      exact.prune();
+    }
+    std::printf("Flames of 400 triangles made anew: light within %.0f %%, %.2f ms each\n", 100 * worst, milliseconds);
+    require(worst < .25, "A mesh made anew every frame does not give its light");
+    std::vector<std::shared_ptr<Surface>> many;
+    unsigned lit = 0;
+    for (int i = 0; i < 12; ++i) {
+      many.push_back(flame.surface = fire(i, 400));
+      lit += light(cache) > 0;
+    }
+    require(lit == 12, "Of a dozen new flames in a frame some gave no light");
+    // What stays takes its whole estimate.
+    cache.wait();
+    flame.surface = many[0];
+    require(std::abs(light(cache) / light(exact) - 1) < 1e-3, "A surface that stayed kept its first estimate");
+  }
 }

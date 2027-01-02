@@ -921,6 +921,17 @@ namespace remix {
       ui::Checkbox("Emissive lighting", &options.emissiveLights);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Controls light cast onto the world. Emissive textures remain visible.");
+      ui::SliderFloat("Join glowing triangles (m)", &options.emissiveMergeDistance, 0, 10, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Glowing triangles of a surface this near to each other become one light with the light\n"
+                          "of all of them. For scenes with a great many. 0: each is a light.");
+      if (options.emissiveMergeDistance > 0) {
+        int lamps = int(options.emissiveLampsPerPatch);
+        if (ui::SliderInt("Lamps per glowing patch", &lamps, 1, 2))
+          options.emissiveLampsPerPatch = uint32_t(std::clamp(lamps, 1, 2));
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("2: the light near flat signs and strips is more exact. 1: fewer lights.");
+      }
       int samples = int(options.localSamples);
       if (ui::SliderInt("Local light samples", &samples, 1, 16))
         options.localSamples = uint32_t(samples);

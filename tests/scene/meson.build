@@ -26,6 +26,9 @@ test('Analytic lights and importance hierarchy', light_bvh_test)
 light_gather_test = executable('remix-light-gather-test', 'light_gather.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('Light gather kept from frame to frame', light_gather_test)
+light_builds_test = executable('remix-light-builds-test', 'light_builds.cpp',
+  include_directories : test_includes, link_with : scene_library, cpp_args : test_cpp_args, dependencies : threads_dep)
+test('Joined emitters and light tree builds in the background', light_builds_test)
 ies_test = executable('remix-ies-test', 'ies.cpp',
   include_directories : test_includes, link_with : scene_library)
 test('IES profiles and light cookies', ies_test)

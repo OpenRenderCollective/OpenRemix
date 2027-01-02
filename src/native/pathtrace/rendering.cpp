@@ -2633,6 +2633,19 @@ namespace remix {
     const uint32_t micromapLevel = options.opacityMicromaps && g.micromapLevelLimit
                                        ? std::clamp(options.opacityMicromapLevel, 1u, g.micromapLevelLimit)
                                        : 0u;
+    // With emissive lighting off no triangle becomes a light: estimating them
+    // each frame (400,000 in a scene with many glowing signs) was wasted.
+    if (const bool lights = options.emissiveLights && options.localLights; lights != g.surfaceEmissionCache.enabled) {
+      g.surfaceEmissionCache.enable(lights);
+      g.statics.relight();
+    }
+    if (const float merge = options.emissiveMergeDistance / std::max(options.sceneScale, 1e-6f);
+        merge != g.surfaceEmissionCache.mergeDistance ||
+        options.emissiveLampsPerPatch != g.surfaceEmissionCache.lampsPerPatch) {
+      g.surfaceEmissionCache.mergeDistance = merge;
+      g.surfaceEmissionCache.lampsPerPatch = options.emissiveLampsPerPatch;
+      g.statics.relight();
+    }
     if (micromapLevel != g.opacityCache.micromapLevelEnabled()) {
       g.opacityCache.setMicromapLevel(micromapLevel);
       g.statics.invalidate();
@@ -2770,7 +2783,12 @@ namespace remix {
     const auto split = Clock::now();
     staged.combined.setClusterSize(options.emissiveClusterSize);
     staged.combined.setPowerExponent(options.lightPowerExponent);
-    staged.combined.update(lights, &changes);
+    if (options.emissiveMergeDistance > 0)
+      m_gpu->lightTreeBuilds.update(staged.combined, lights, changes);
+    else {
+      staged.combined.deferBuilds(false);
+      staged.combined.update(lights, &changes);
+    }
     {
       std::lock_guard lock(scene::g_lightTreeSaveMutex);
       if (!scene::g_lightTreeSavePath.empty()) {

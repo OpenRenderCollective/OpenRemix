@@ -23,6 +23,7 @@ namespace remix::scene {
   // and emitters, cached opacity partitions (workers) and new ones.
   struct FrameCosts {
     double sync = 0, local = 0, ids = 0, instances = 0, sort = 0, emitters = 0, find = 0, partition = 0;
+    double emitterPrune = 0; // forgetting surfaces that are gone (SurfaceEmissionCache::prune)
     uint64_t frames = 0, draws = 0, surfaces = 0, emitterCount = 0;
     // The frame whose steps took longest together: sync, local, ids,
     // instances, sort, emitters, find, partition.
@@ -50,6 +51,7 @@ namespace remix::scene {
       std::shared_ptr<const std::vector<SphereLight>> lights;
       std::shared_ptr<const std::vector<SurfaceEmissionCache::Triangle>> reduction;
       bool animated = false, dynamic = false;
+      std::weak_ptr<const scene::Surface> surface; // the mesh surface it is of (LightGather::Run)
       Emitter operator[](size_t i) const {
         Emitter e{(*lights)[i], animated ? (*reduction)[i].layout : 0, animated};
         e.light.dynamic = dynamic;
