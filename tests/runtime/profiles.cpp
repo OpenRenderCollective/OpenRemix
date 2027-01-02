@@ -152,6 +152,15 @@ int main(int argc, char **argv) {
     require(!config::parse(bad, parsed, unknown, warnings, error), "Invalid profile accepted");
     require(parsed == before && unknown == extra && warnings == notices, "Invalid load mutated output");
   }
+  require(config::known("rtx.native.pathtrace.samples") && config::known("rtx.zUp") &&
+              !config::known("rtx.native.pathtrace.noSuchSetting") && !config::known("rtx.enableRaytracing"),
+          "Which settings exist");
+  {
+    config::Settings spelled;
+    require(config::set(spelled, "rtx.zUp", "True") == config::SetResult::Success && spelled.zUp &&
+                config::set(spelled, "rtx.zUp", "False") == config::SetResult::Success && !spelled.zUp,
+            "True and False as hosts write them");
+  }
   require(config::parse("\xef\xbb\xbfprofile.version = 1\r\nrtx.native.pathtrace.samples = 5\r\n", parsed, unknown,
                         warnings, error) &&
               parsed == partial,
