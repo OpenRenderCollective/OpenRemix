@@ -53,7 +53,12 @@ namespace remix::gpu {
                               uint32_t frameEnd, uint32_t validBits, double period) {
     FrameTimings out;
     const uint64_t mask = validBits >= 64 ? UINT64_MAX : validBits ? (uint64_t(1) << validBits) - 1 : 0;
-    auto elapsed = [&](uint32_t a, uint32_t b) { return double((stamps[b] - stamps[a]) & mask) * period / 1e6; };
+    // (Two stamps with little between them can come the wrong way round, on
+    // some cards: no time, not the counter's whole range.)
+    auto elapsed = [&](uint32_t a, uint32_t b) {
+      const uint64_t ticks = (stamps[b] - stamps[a]) & mask;
+      return ticks > mask / 2 ? 0. : double(ticks) * period / 1e6;
+    };
     out.available = true;
     out.timestampValidBits = validBits;
     out.timestampPeriod = period;

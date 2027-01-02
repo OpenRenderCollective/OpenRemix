@@ -67,6 +67,13 @@ int main() {
   t = resolve({range("Wrap", 0, 1)}, wrapped, 0, 2, 32, 1e6);
   require(near(t.passes[0].milliseconds, 3) && near(t.frameMilliseconds, 5), "Counter wrap");
 
+  // Two stamps the wrong way round are no time, in a range and in a gap.
+  const uint64_t swapped[] = {10, 20, 19, 18, 30};
+  t = resolve({range("Short", 1, 2), range("Next", 3, 4)}, swapped, 0, 4, 64, 1e6);
+  require(near(t.passes[0].milliseconds, 0) && near(t.passes[1].milliseconds, 12) && near(t.gaps[1].milliseconds, 0) &&
+              near(t.frameMilliseconds, 20),
+          "Stamps the wrong way round");
+
   // An open range (never closed) counts zero.
   auto open = range("Open", 1, 1);
   t = resolve({open}, stamps, 0, 9, 64, 1e6);
