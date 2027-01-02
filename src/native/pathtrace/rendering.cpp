@@ -1814,7 +1814,7 @@ namespace remix {
         barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        const uint32_t header[4] = {0, 0, 1, 1};
+        const uint32_t header[4] = {0, 0, 0, 1};
         vkCmdUpdateBuffer(command, psrShadeQueue->handle, 0, sizeof(header), header);
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -2164,7 +2164,7 @@ namespace remix {
         // with traced surfaces; those whole (the one launch's pipeline over
         // the list), then the rest from the producer's results.
         const VkDeviceSize listOffset = VkDeviceSize(extent.width) * extent.height * 48;
-        const uint32_t listArguments[4] = {0, 1, 1, 0};
+        const uint32_t listArguments[4] = {0, 0, 1, 0};
         vkCmdUpdateBuffer(command, primaryLocal->handle, listOffset, sizeof(listArguments), listArguments);
         barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
