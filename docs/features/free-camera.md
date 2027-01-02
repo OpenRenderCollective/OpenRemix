@@ -110,7 +110,7 @@ The gamepad only moves the camera while you are moving the camera, not while you
 - **Glide** moves it there in a straight line over the **Glide Time**. Moving the camera with the keys stops the glide.
 - **Delete** removes it. **Bring Back** restores the last one that you deleted.
 
-Click a name to change it. The positions are in the file `Saved Positions.txt`, so they are still there after a restart. It lies in the folder `CameraPaths` beside the game's executable, as the camera paths do; `rtx.freeCam.folder` names another one.
+Click a name to change it. The positions are in the file `Saved Positions.txt`, so they are still there after a restart. It lies in `openremix/CameraPaths`, beside the profiles (`REMIX_CONFIG_DIR` moves both), as the camera paths do. `rtx.freeCam.folder` names another folder; a relative one starts at the game's executable. Without it, files that Remix Plus left in `CameraPaths` beside the executable are found too. A change to one of those is saved in the new folder, and the old file stays as it is.
 
 ### Camera paths
 

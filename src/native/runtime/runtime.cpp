@@ -113,8 +113,8 @@ namespace remix {
       if (!m_disableProfiles)
         m_profiles.startup();
       m_freeCamera.reset();
-      if (const char *folder = SDL_GetBasePath())
-        m_freeCamera.setBaseFolder(utf8Path(folder));
+      const char *folder = SDL_GetBasePath();
+      m_freeCamera.setFolders(folder ? utf8Path(folder) : ".", config::Profiles::defaultDirectory());
       m_profileUi = {};
       m_uiState = REMIXAPI_UI_STATE_NONE;
       if (!m_profiles.message().empty())

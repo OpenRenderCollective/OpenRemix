@@ -237,7 +237,7 @@ namespace {
 
   void paths(const char *folder) {
     Fixture f;
-    f.camera.setBaseFolder(folder);
+    f.camera.setFolders(folder, folder);
     f.settings.freeCamera.enabled = true;
     f.step();
     f.press({'N'});
@@ -280,7 +280,7 @@ namespace {
   // Every tab, clicked in turn.
   void window(const char *folder) {
     Fixture f;
-    f.camera.setBaseFolder(folder);
+    f.camera.setFolders(folder, folder);
     f.settings.freeCamera.enabled = true;
     f.settings.freeCamera.guideThirds = f.settings.freeCamera.guideCenter = f.settings.freeCamera.guideSafeArea = true;
     f.settings.freeCamera.guideFrameShape = config::FreeCameraSettings::FrameShape::CinemaWide;
@@ -321,6 +321,24 @@ namespace {
     require(files.read("A \xC3\xA9.campath", text) && text == "text\n", "And read");
     require(files.list(".campath") == std::vector<std::string>{"A \xC3\xA9"}, "And listed, without a leftover");
     require(!files.read("none", text), "A missing file");
+    // Without a folder of its own: beside the profiles, and what lies beside
+    // the executable is found too, but never written.
+    const auto base = std::filesystem::path(folder) / "camera base",
+               data = std::filesystem::path(folder) / "camera data";
+    std::filesystem::remove_all(base); // from an earlier run
+    std::filesystem::remove_all(data);
+    const ui::CameraFiles beside{base, "CameraPaths", data}, standard{base, "", data};
+    require(beside.write("old.campath", "old") && beside.write("both.campath", "old") &&
+                standard.write("both.campath", "new") && standard.write("new.campath", "new"),
+            "Files in both places");
+    require(standard.folder() == data / "CameraPaths" && beside.folder() == base / "CameraPaths", "The two places");
+    require(standard.list(".campath") == std::vector<std::string>{"both", "new", "old"}, "Each name once");
+    require(standard.read("old.campath", text) && text == "old" && standard.read("both.campath", text) && text == "new",
+            "The new place counts first");
+    require(standard.write("old.campath", "changed") && standard.read("old.campath", text) && text == "changed" &&
+                beside.read("old.campath", text) && text == "old",
+            "A change leaves the old file as it is");
+    require(!beside.exists("new.campath"), "A folder of one's own stands alone");
     require(ui::CameraFiles::cleanName("a/b:c. ") == "a_b_c", "Names for files");
   }
 } // namespace

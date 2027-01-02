@@ -62,7 +62,11 @@ namespace remix::ui {
     // The settings the camera reads: the active profile's, wherever it is used.
     explicit FreeCamera(const config::Settings &settings) : m_settings(settings) {}
     // Where a relative folder for its files starts: the executable's folder.
-    void setBaseFolder(std::filesystem::path folder) { m_baseFolder = std::move(folder); }
+    // The executable's folder, and the profiles' (CameraFiles).
+    void setFolders(std::filesystem::path base, std::filesystem::path data) {
+      m_baseFolder = std::move(base);
+      m_dataFolder = std::move(data);
+    }
 
     // A new session starts with the camera off and its window closed.
     void reset();
@@ -159,7 +163,7 @@ namespace remix::ui {
     // Returns whether the view jumped.
     bool advanceGlide(double seconds);
     CameraPathEditor::Camera getCameraForPath() const;
-    CameraFiles files() const { return {m_baseFolder, options().folder}; }
+    CameraFiles files() const { return {m_baseFolder, options().folder, m_dataFolder}; }
     void loadSavedPositions();
     void storeSavedPositions();
 
@@ -175,7 +179,7 @@ namespace remix::ui {
     void drawKeySettings(config::FreeCameraSettings &settings, const config::PanelState &panel);
 
     const config::Settings &m_settings;
-    std::filesystem::path m_baseFolder = ".";
+    std::filesystem::path m_baseFolder = ".", m_dataFolder = ".";
 
     State m_state = State::Off;
     scene::free_camera::CameraPose m_pose;

@@ -28,6 +28,7 @@
 
 namespace remix::ui {
   namespace {
+    constexpr const char *standardFolder = "CameraPaths";
     constexpr uintmax_t maxFileSize = 64 * 1024 * 1024;
 
     std::string textOf(const std::filesystem::path &path) {
@@ -37,8 +38,25 @@ namespace remix::ui {
   } // namespace
 
   std::filesystem::path CameraFiles::folder() const {
-    const auto path = option.empty() ? std::filesystem::path("CameraPaths") : utf8Path(option);
+    if (option.empty())
+      return (data / standardFolder).lexically_normal();
+    const auto path = utf8Path(option);
     return (path.is_relative() ? base / path : path).lexically_normal();
+  }
+
+  std::vector<std::filesystem::path> CameraFiles::folders() const {
+    std::vector<std::filesystem::path> result{folder()};
+    if (option.empty())
+      result.push_back((base / standardFolder).lexically_normal());
+    return result;
+  }
+
+  std::filesystem::path CameraFiles::find(const std::string &name) const {
+    const auto file = utf8Path(name);
+    for (const auto &folder : folders())
+      if (std::error_code error; std::filesystem::exists(folder / file, error))
+        return folder / file;
+    return folder() / file;
   }
 
   std::string CameraFiles::folderName() const { return textOf(folder()); }
@@ -46,22 +64,24 @@ namespace remix::ui {
   std::vector<std::string> CameraFiles::list(const char *extension) const {
     std::vector<std::string> names;
     std::error_code error;
-    for (std::filesystem::directory_iterator it(folder(), error), end; !error && it != end; it.increment(error)) {
-      std::error_code typeError;
-      if (it->path().extension() == extension && it->is_regular_file(typeError))
-        names.push_back(textOf(it->path().stem()));
-    }
+    for (const auto &folder : folders())
+      for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+        std::error_code typeError;
+        if (it->path().extension() == extension && it->is_regular_file(typeError))
+          names.push_back(textOf(it->path().stem()));
+      }
     std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
     return names;
   }
 
   bool CameraFiles::exists(const std::string &name) const {
     std::error_code error;
-    return std::filesystem::exists(folder() / utf8Path(name), error);
+    return std::filesystem::exists(find(name), error);
   }
 
   bool CameraFiles::read(const std::string &name, std::string &text) const {
-    const auto path = folder() / utf8Path(name);
+    const auto path = find(name);
     std::error_code error;
     const auto size = std::filesystem::file_size(path, error);
     if (error || size > maxFileSize)

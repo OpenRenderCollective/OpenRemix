@@ -28,7 +28,7 @@ namespace remix::config {
     bool followGameCamera = false;
     float blendBackSeconds = 0;
     float glideSeconds = 1.5f;
-    std::string folder; // empty: CameraPaths beside the executable
+    std::string folder; // empty: CameraPaths in the profiles' folder
     bool hideViewModel = true;
     bool holdGameInput = true;
     // Also in a game whose own window Remix draws into (platform/host_input.h).
