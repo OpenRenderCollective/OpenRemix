@@ -1624,6 +1624,7 @@ namespace remix {
     const auto target = hdr ? m_hdrOutput.backBuffer(m_frameIndex) : image;
     const auto targetFormat = hdr ? HdrOutput::backBufferFormat : m_swapchainFormat;
     const auto layout = m_headless || hdr ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    m_hostPasses.preparePipelines(targetFormat);
     const auto &settings = m_profiles.current();
     const HdrNits nits{settings.hdrPeakNits, settings.hdrPaperWhiteNits, settings.hdrUiNits};
     // The HUD layer and the developer UI at their own brightness
@@ -1713,7 +1714,8 @@ namespace remix {
       const bool split = halos || masks || hudless || particles || rasterSky || xrResolve || linearWorld ||
                          linearViewModel;
       // The host's screen-space passes (remixapi_HostPassEXT) take the frame,
-      // view model included, between render passes before its UI layer.
+      // view model included, between render passes before its UI layer; those of
+      // the host's own HUD (REMIXAPI_HOST_PASS_HUD_EXT) follow that layer.
       const bool hostPasses = !m_loading && m_snapshotSupported && m_hostPasses.pending();
       // HDR10 draws the UI layer on its own, at the UI brightness.
       const bool hudApart = hostPasses || hdr;
@@ -1728,8 +1730,8 @@ namespace remix {
         vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         raster.recordLinearComposite(buffer, layer);
       };
-      auto recordHostPasses = [&] {
-        gpu::GpuScope hostTime(buffer, "Host passes", m_swapchainExtent);
+      auto recordHostPasses = [&](bool hud) {
+        gpu::GpuScope hostTime(buffer, hud ? "Host passes (HUD)" : "Host passes", m_swapchainExtent);
         // The scene's depth stays in the target's depth attachment.
         vkCmdEndRenderPass(buffer);
         HostPasses::ViewImages view;
@@ -1761,13 +1763,17 @@ namespace remix {
           }
         }
         m_hostPasses.record(buffer, m_frameIndex, target, targetFormat, m_swapchainExtent, layout, view, sceneDepth,
-                            haveDepthTerms ? depthTerms : nullptr);
+                            haveDepthTerms ? depthTerms : nullptr, hud);
         pass.renderPass = m_resumePass;
         vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
       };
       auto recordHud = [&] {
         gpu::GpuScope overlay(buffer, "Raster overlay (HUD)", m_swapchainExtent);
-        drawUiLayer([&] { raster.record(buffer, false, true, nullptr, {}, 3, 3); });
+        drawUiLayer([&] {
+          raster.record(buffer, false, true, nullptr, {}, 3, 3);
+          if (hostPasses)
+            recordHostPasses(true); // REMIXAPI_HOST_PASS_HUD_EXT
+        });
       };
       if (!m_loading && m_pathTracer) {
         m_pathTracer->setDisplayOutput(displayOutput());
@@ -1883,7 +1889,7 @@ namespace remix {
           vkCmdBeginRenderPass(buffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         }
         if (hostPasses)
-          recordHostPasses();
+          recordHostPasses(false);
         if (hudless) {
           // The scene's depth stays in the target's depth attachment.
           vkCmdEndRenderPass(buffer);
@@ -1907,7 +1913,7 @@ namespace remix {
         }
       } else if (hudApart) {
         if (hostPasses)
-          recordHostPasses();
+          recordHostPasses(false);
         recordHud();
       }
     }

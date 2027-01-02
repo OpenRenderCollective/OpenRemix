@@ -1,4 +1,5 @@
 #include "runtime/host_passes.h"
+#include "runtime/host_pass_order.h"
 #if !defined(REMIX_METAL)
 #include "runtime/pipelines.h"
 #include "upscale/shaders/embedded.h"
@@ -7,6 +8,7 @@
 #include <iterator>
 #include <cstring>
 #include <stdexcept>
+#include <tuple>
 
 namespace remix {
   namespace {
@@ -36,6 +38,7 @@ namespace remix {
         throw result;
     }
     constexpr VkDeviceSize kSlotMinimum = 256 * 1024;
+    constexpr VkFormat kFrameDepth = VK_FORMAT_D32_SFLOAT; // REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT's
     constexpr VkAccessFlags all = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     constexpr VkPipelineStageFlags everything = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     // The module's own targets, past the handles the API reserves: the copy a
@@ -79,6 +82,18 @@ namespace remix {
               uint32_t(rect[0] + rect[2]) <= extent.width && uint32_t(rect[1] + rect[3]) <= extent.height);
     }
 #endif
+    // A list's flags (remixapi_HostPassListFlagsEXT), when it has them; false: they are invalid.
+    bool listFlags(const remixapi_HostPassListEXT &list, const uint32_t *&flags, uint32_t &count) {
+      for (auto *next = static_cast<const remixapi_HostPassListFlagsEXT *>(list.pNext); next;
+           next = static_cast<const remixapi_HostPassListFlagsEXT *>(next->pNext))
+        if (next->sType == REMIXAPI_STRUCT_TYPE_HOST_PASS_LIST_FLAGS_EXT) {
+          if (next->flagCount && !next->flags)
+            return false;
+          flags = next->flags;
+          count = std::min(next->flagCount, list.passCount);
+        }
+      return true;
+    }
   } // namespace
 
 #if !defined(REMIX_METAL)
@@ -118,6 +133,7 @@ namespace remix {
     std::lock_guard lock(m_mutex);
     m_shaders.clear();
     m_pending.clear();
+    m_prepared.clear();
     m_device = VK_NULL_HANDLE;
   }
 
@@ -184,20 +200,84 @@ namespace remix {
     std::erase_if(m_pending, [](const Pass &pass) { return !pass.always; });
   }
 
+  remixapi_ErrorCode HostPasses::copyPass(const remixapi_HostPassEXT &info, uint32_t flags, Pass &pass) const {
+    pass.info = info;
+    pass.always = flags & REMIXAPI_HOST_PASS_ALWAYS_EXT;
+    pass.sceneDepthTerms = flags & REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT;
+    pass.srgbWrite = flags & REMIXAPI_HOST_PASS_SRGB_WRITE_EXT;
+    pass.hud = flags & REMIXAPI_HOST_PASS_HUD_EXT;
+    const bool frameDepthTarget = info.target == REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT;
+    const bool paintTarget = kSurfacePaint && info.target == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT;
+    if (info.kind > REMIXAPI_HOST_PASS_CLEAR_EXT || (paintTarget && info.kind != REMIXAPI_HOST_PASS_DRAW_EXT) ||
+        (info.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && !frameDepthTarget && !paintTarget) ||
+        (info.kind == REMIXAPI_HOST_PASS_COPY_EXT &&
+         (info.source >= REMIXAPI_HOST_TARGET_RESERVED_EXT || frameDepthTarget)) ||
+        (info.depth && ((info.depth & 0xff) > 8 || (info.target && !frameDepthTarget))))
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    if (info.target && !frameDepthTarget && !paintTarget &&
+        (!info.targetWidth || !info.targetHeight || info.targetWidth > 16384 || info.targetHeight > 16384 ||
+         info.targetChannels > REMIXAPI_HOST_CHANNELS_NO_ALPHA_EXT))
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    if (info.kind == REMIXAPI_HOST_PASS_DRAW_EXT) {
+      if (!m_shaders.count(info.vertexShader) || !m_shaders.count(info.fragmentShader) ||
+          info.bufferCount > kMaxBuffers || info.samplerCount > kMaxSamplers ||
+          info.vertexBindingCount > kMaxBindings || info.attributeCount > kMaxAttributes ||
+          (info.bufferCount && !info.buffers) || (info.samplerCount && !info.samplers) ||
+          (info.vertexBindingCount && !info.vertexBindings) || (info.attributeCount && !info.attributes) ||
+          !info.indices || !info.indexCount || info.indexCount > (1u << 20) || info.topology > 2 ||
+          info.pushConstantBytes > 128 || (info.pushConstantBytes && !info.pushConstants) || info.srcColorBlend > 18 ||
+          info.dstColorBlend > 18 || info.srcAlphaBlend > 18 || info.dstAlphaBlend > 18 || info.colorBlendOp > 4 ||
+          info.alphaBlendOp > 4)
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      pass.buffers.assign(info.buffers, info.buffers + info.bufferCount);
+      pass.samplers.assign(info.samplers, info.samplers + info.samplerCount);
+      pass.vertexBindings.assign(info.vertexBindings, info.vertexBindings + info.vertexBindingCount);
+      pass.attributes.assign(info.attributes, info.attributes + info.attributeCount);
+      size_t bytes = info.pushConstantBytes;
+      for (const auto &b : pass.buffers) {
+        if (!b.data || !b.bytes || b.bytes > (1u << 20))
+          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+        bytes += b.bytes;
+      }
+      for (const auto &v : pass.vertexBindings) {
+        if (!v.data || !v.bytes || !v.stride || v.bytes > (16u << 20))
+          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+        bytes += v.bytes;
+      }
+      for (const auto &a : pass.attributes)
+        if (a.binding >= info.vertexBindingCount || a.location > 31)
+          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      for (const auto &s : pass.samplers)
+        if (s.addressU > 3 || s.addressV > 3 ||
+            (s.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && s.target != REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT &&
+             s.target != REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT &&
+             s.target != REMIXAPI_HOST_TARGET_VIEW_TRANSMITTANCE_EXT &&
+             s.target != REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT))
+          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      // One copy of every byte, in a known order (see record).
+      pass.data.reserve(bytes);
+      auto append = [&](const void *data, size_t size) {
+        const auto *p = static_cast<const uint8_t *>(data);
+        pass.data.insert(pass.data.end(), p, p + size);
+      };
+      for (const auto &b : pass.buffers)
+        append(b.data, b.bytes);
+      if (info.pushConstantBytes)
+        append(info.pushConstants, info.pushConstantBytes);
+      for (const auto &v : pass.vertexBindings)
+        append(v.data, v.bytes);
+      pass.indices.assign(info.indices, info.indices + info.indexCount);
+    }
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
   remixapi_ErrorCode HostPasses::submit(const remixapi_HostPassListEXT &list) {
     if ((list.passCount && !list.passes) || list.passCount > 1024)
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-    // The passes' flags (remixapi_HostPassListFlagsEXT), when the list has them.
     const uint32_t *flags = nullptr;
     uint32_t flagCount = 0;
-    for (auto *next = static_cast<const remixapi_HostPassListFlagsEXT *>(list.pNext); next;
-         next = static_cast<const remixapi_HostPassListFlagsEXT *>(next->pNext))
-      if (next->sType == REMIXAPI_STRUCT_TYPE_HOST_PASS_LIST_FLAGS_EXT) {
-        if (next->flagCount && !next->flags)
-          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-        flags = next->flags;
-        flagCount = std::min(next->flagCount, list.passCount);
-      }
+    if (!listFlags(list, flags, flagCount))
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     // The setting off: only the passes flagged to run regardless; the rest are
     // dropped unchecked, as before the flag.
     const bool enabled = m_enabled;
@@ -219,80 +299,18 @@ namespace remix {
     std::lock_guard lock(m_mutex);
     for (uint32_t i = 0; i < list.passCount; ++i) {
       const auto &info = list.passes[i];
+      const uint32_t flag = i < flagCount ? flags[i] : 0;
       Pass pass;
-      pass.info = info;
-      pass.always = i < flagCount && (flags[i] & REMIXAPI_HOST_PASS_ALWAYS_EXT);
-      pass.sceneDepthTerms = i < flagCount && (flags[i] & REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT);
-      pass.srgbWrite = i < flagCount && (flags[i] & REMIXAPI_HOST_PASS_SRGB_WRITE_EXT);
       // The terms take the place of the last two floats the host pushes.
-      if (pass.sceneDepthTerms && (info.kind != REMIXAPI_HOST_PASS_DRAW_EXT || info.pushConstantBytes < 8))
+      if ((flag & REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT) &&
+          (info.kind != REMIXAPI_HOST_PASS_DRAW_EXT || info.pushConstantBytes < 8))
         return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-      if (!enabled && !pass.always) {
+      if (!enabled && !(flag & REMIXAPI_HOST_PASS_ALWAYS_EXT)) {
         ++dropped;
         continue;
       }
-      const bool frameDepthTarget = info.target == REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT;
-      const bool paintTarget = kSurfacePaint && info.target == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT;
-      if (info.kind > REMIXAPI_HOST_PASS_CLEAR_EXT || (paintTarget && info.kind != REMIXAPI_HOST_PASS_DRAW_EXT) ||
-          (info.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && !frameDepthTarget && !paintTarget) ||
-          (info.kind == REMIXAPI_HOST_PASS_COPY_EXT &&
-           (info.source >= REMIXAPI_HOST_TARGET_RESERVED_EXT || frameDepthTarget)) ||
-          (info.depth && ((info.depth & 0xff) > 8 || (info.target && !frameDepthTarget))))
-        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-      if (info.target && !frameDepthTarget && !paintTarget &&
-          (!info.targetWidth || !info.targetHeight || info.targetWidth > 16384 || info.targetHeight > 16384 ||
-           info.targetChannels > REMIXAPI_HOST_CHANNELS_NO_ALPHA_EXT))
-        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-      if (info.kind == REMIXAPI_HOST_PASS_DRAW_EXT) {
-        if (!m_shaders.count(info.vertexShader) || !m_shaders.count(info.fragmentShader) ||
-            info.bufferCount > kMaxBuffers || info.samplerCount > kMaxSamplers ||
-            info.vertexBindingCount > kMaxBindings || info.attributeCount > kMaxAttributes ||
-            (info.bufferCount && !info.buffers) || (info.samplerCount && !info.samplers) ||
-            (info.vertexBindingCount && !info.vertexBindings) || (info.attributeCount && !info.attributes) ||
-            !info.indices || !info.indexCount || info.indexCount > (1u << 20) || info.topology > 2 ||
-            info.pushConstantBytes > 128 || (info.pushConstantBytes && !info.pushConstants) ||
-            info.srcColorBlend > 18 || info.dstColorBlend > 18 || info.srcAlphaBlend > 18 || info.dstAlphaBlend > 18 ||
-            info.colorBlendOp > 4 || info.alphaBlendOp > 4)
-          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-        pass.buffers.assign(info.buffers, info.buffers + info.bufferCount);
-        pass.samplers.assign(info.samplers, info.samplers + info.samplerCount);
-        pass.vertexBindings.assign(info.vertexBindings, info.vertexBindings + info.vertexBindingCount);
-        pass.attributes.assign(info.attributes, info.attributes + info.attributeCount);
-        size_t bytes = info.pushConstantBytes;
-        for (const auto &b : pass.buffers) {
-          if (!b.data || !b.bytes || b.bytes > (1u << 20))
-            return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-          bytes += b.bytes;
-        }
-        for (const auto &v : pass.vertexBindings) {
-          if (!v.data || !v.bytes || !v.stride || v.bytes > (16u << 20))
-            return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-          bytes += v.bytes;
-        }
-        for (const auto &a : pass.attributes)
-          if (a.binding >= info.vertexBindingCount || a.location > 31)
-            return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-        for (const auto &s : pass.samplers)
-          if (s.addressU > 3 || s.addressV > 3 ||
-              (s.target >= REMIXAPI_HOST_TARGET_RESERVED_EXT && s.target != REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT &&
-               s.target != REMIXAPI_HOST_TARGET_VIEW_OPAQUE_DEPTH_EXT &&
-               s.target != REMIXAPI_HOST_TARGET_VIEW_TRANSMITTANCE_EXT &&
-               s.target != REMIXAPI_HOST_TARGET_SCENE_DEPTH_EXT))
-            return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-        // One copy of every byte, in a known order (see record).
-        pass.data.reserve(bytes);
-        auto append = [&](const void *data, size_t size) {
-          const auto *p = static_cast<const uint8_t *>(data);
-          pass.data.insert(pass.data.end(), p, p + size);
-        };
-        for (const auto &b : pass.buffers)
-          append(b.data, b.bytes);
-        if (info.pushConstantBytes)
-          append(info.pushConstants, info.pushConstantBytes);
-        for (const auto &v : pass.vertexBindings)
-          append(v.data, v.bytes);
-        pass.indices.assign(info.indices, info.indices + info.indexCount);
-      }
+      if (const auto status = copyPass(info, flag, pass); status != REMIXAPI_ERROR_CODE_SUCCESS)
+        return status;
       passes.push_back(std::move(pass));
     }
     // REMIXAPI_HOST_PASS_KEPT_EXT: what the list before this one wrote into
@@ -319,6 +337,31 @@ namespace remix {
     m_stats.skippedBuffer = m_stats.skippedSampler = m_stats.skippedTarget = m_stats.skippedViewDepth = 0;
     m_stats.always = always;
     m_stats.dropped = dropped;
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  remixapi_ErrorCode HostPasses::prepare(const remixapi_HostPassListEXT *list, remixapi_Bool &ready) {
+    std::lock_guard lock(m_mutex);
+    if (list && list->passCount) {
+      const uint32_t *flags = nullptr;
+      uint32_t flagCount = 0;
+      if (!list->passes || list->passCount > 1024 - m_prepared.size() || !listFlags(*list, flags, flagCount))
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      std::vector<Pass> added(list->passCount);
+      for (uint32_t i = 0; i < list->passCount; ++i) {
+        const auto &info = list->passes[i];
+        if (info.kind != REMIXAPI_HOST_PASS_DRAW_EXT || info.target)
+          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+        if (const auto status = copyPass(info, i < flagCount ? flags[i] : 0, added[i]);
+            status != REMIXAPI_ERROR_CODE_SUCCESS)
+          return status;
+      }
+      m_prepared.insert(m_prepared.end(), std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()));
+#if !defined(REMIX_METAL) // Metal compiles a pass's pipeline where it is first drawn, and waits for it
+      m_preparedReady = false;
+#endif
+    }
+    ready = m_preparedReady;
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
@@ -382,7 +425,7 @@ namespace remix {
 #else
     statistics.passFlags = REMIXAPI_HOST_PASS_ALWAYS_EXT | REMIXAPI_HOST_PASS_SCENE_DEPTH_TERMS_EXT |
                            REMIXAPI_HOST_PASS_SRGB_WRITE_EXT | REMIXAPI_HOST_PASS_KEPT_EXT |
-                           REMIXAPI_HOST_PASS_SURFACE_PAINT_EXT;
+                           REMIXAPI_HOST_PASS_SURFACE_PAINT_EXT | REMIXAPI_HOST_PASS_HUD_EXT;
 #endif
     return statistics;
   }
@@ -456,33 +499,7 @@ namespace remix {
         t.lastFrame = m_frame;
         return t;
       }
-      // Its render pass: load and keep, in GENERAL layout throughout.
-      const VkAttachmentDescription attachment{.format = format,
-                                               .samples = VK_SAMPLE_COUNT_1_BIT,
-                                               .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-                                               .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-                                               .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-                                               .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-                                               .initialLayout = VK_IMAGE_LAYOUT_GENERAL,
-                                               .finalLayout = VK_IMAGE_LAYOUT_GENERAL};
-      const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_GENERAL};
-      const VkSubpassDescription subpass{.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                         .colorAttachmentCount = 1,
-                                         .pColorAttachments = &reference};
-      const VkSubpassDependency dependencies[] = {
-          {VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-           VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
-           VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0},
-          {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0}};
-      const VkRenderPassCreateInfo pass{.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-                                        .attachmentCount = 1,
-                                        .pAttachments = &attachment,
-                                        .subpassCount = 1,
-                                        .pSubpasses = &subpass,
-                                        .dependencyCount = 2,
-                                        .pDependencies = dependencies};
-      check(pipeline::createRenderPass(m_device, &pass, nullptr, &t.pass));
+      t.pass = renderPass(format, VK_FORMAT_UNDEFINED);
       const VkFramebufferCreateInfo framebuffer{.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
                                                 .renderPass = t.pass,
                                                 .attachmentCount = 1,
@@ -493,11 +510,7 @@ namespace remix {
       check(vkCreateFramebuffer(m_device, &framebuffer, nullptr, &t.framebuffer));
       if (t.srgbFormat) {
         // The same pass and framebuffer over the image's sRGB view.
-        VkAttachmentDescription srgbAttachment = attachment;
-        srgbAttachment.format = t.srgbFormat;
-        VkRenderPassCreateInfo srgbPass = pass;
-        srgbPass.pAttachments = &srgbAttachment;
-        check(pipeline::createRenderPass(m_device, &srgbPass, nullptr, &t.srgbPass));
+        t.srgbPass = renderPass(t.srgbFormat, VK_FORMAT_UNDEFINED);
         VkFramebufferCreateInfo srgbFramebuffer = framebuffer;
         srgbFramebuffer.renderPass = t.srgbPass;
         srgbFramebuffer.pAttachments = &t.srgbView;
@@ -526,7 +539,7 @@ namespace remix {
       }
     }
     if (!t.image) {
-      t.format = VK_FORMAT_D32_SFLOAT;
+      t.format = kFrameDepth;
       t.extent = extent;
       t.initialized = false;
       const VkImageCreateInfo image{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -608,10 +621,8 @@ namespace remix {
     return t;
   }
 
-  void HostPasses::attachDepth(Target &frame, const Target &depth) {
-    if (frame.depthFramebuffer)
-      return;
-    const VkAttachmentDescription attachments[] = {{.format = frame.format,
+  VkRenderPass HostPasses::renderPass(VkFormat color, VkFormat depth) {
+    const VkAttachmentDescription attachments[] = {{.format = color,
                                                     .samples = VK_SAMPLE_COUNT_1_BIT,
                                                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
                                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -619,7 +630,7 @@ namespace remix {
                                                     .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
                                                     .initialLayout = VK_IMAGE_LAYOUT_GENERAL,
                                                     .finalLayout = VK_IMAGE_LAYOUT_GENERAL},
-                                                   {.format = depth.format,
+                                                   {.format = depth,
                                                     .samples = VK_SAMPLE_COUNT_1_BIT,
                                                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
                                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -627,11 +638,11 @@ namespace remix {
                                                     .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
                                                     .initialLayout = VK_IMAGE_LAYOUT_GENERAL,
                                                     .finalLayout = VK_IMAGE_LAYOUT_GENERAL}};
-    const VkAttachmentReference color{0, VK_IMAGE_LAYOUT_GENERAL}, depthReference{1, VK_IMAGE_LAYOUT_GENERAL};
+    const VkAttachmentReference colorReference{0, VK_IMAGE_LAYOUT_GENERAL}, depthReference{1, VK_IMAGE_LAYOUT_GENERAL};
     const VkSubpassDescription subpass{.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
                                        .colorAttachmentCount = 1,
-                                       .pColorAttachments = &color,
-                                       .pDepthStencilAttachment = &depthReference};
+                                       .pColorAttachments = &colorReference,
+                                       .pDepthStencilAttachment = depth ? &depthReference : nullptr};
     const VkSubpassDependency dependencies[] = {
         {VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
          VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
@@ -640,13 +651,21 @@ namespace remix {
          VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
          0}};
     const VkRenderPassCreateInfo pass{.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-                                      .attachmentCount = 2,
+                                      .attachmentCount = depth ? 2u : 1u,
                                       .pAttachments = attachments,
                                       .subpassCount = 1,
                                       .pSubpasses = &subpass,
                                       .dependencyCount = 2,
                                       .pDependencies = dependencies};
-    check(pipeline::createRenderPass(m_device, &pass, nullptr, &frame.depthPass));
+    VkRenderPass result = VK_NULL_HANDLE;
+    check(pipeline::createRenderPass(m_device, &pass, nullptr, &result));
+    return result;
+  }
+
+  void HostPasses::attachDepth(Target &frame, const Target &depth) {
+    if (frame.depthFramebuffer)
+      return;
+    frame.depthPass = renderPass(frame.format, depth.format);
     const VkImageView views[] = {frame.view, depth.view};
     const VkFramebufferCreateInfo framebuffer{.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
                                               .renderPass = frame.depthPass,
@@ -657,11 +676,7 @@ namespace remix {
                                               .layers = 1};
     check(vkCreateFramebuffer(m_device, &framebuffer, nullptr, &frame.depthFramebuffer));
     if (frame.srgbFormat) {
-      VkAttachmentDescription srgbAttachments[] = {attachments[0], attachments[1]};
-      srgbAttachments[0].format = frame.srgbFormat;
-      VkRenderPassCreateInfo srgbPass = pass;
-      srgbPass.pAttachments = srgbAttachments;
-      check(pipeline::createRenderPass(m_device, &srgbPass, nullptr, &frame.srgbDepthPass));
+      frame.srgbDepthPass = renderPass(frame.srgbFormat, depth.format);
       const VkImageView srgbViews[] = {frame.srgbView, depth.view};
       VkFramebufferCreateInfo srgbFramebuffer = framebuffer;
       srgbFramebuffer.renderPass = frame.srgbDepthPass;
@@ -697,6 +712,40 @@ namespace remix {
     if (t.memory)
       vkFreeMemory(m_device, t.memory, nullptr);
     t = {};
+  }
+
+  std::pair<std::shared_ptr<HostPasses::Shader>, std::shared_ptr<HostPasses::Shader>>
+  HostPasses::shaders(const Pass &pass) const {
+    std::lock_guard lock(m_mutex);
+    const auto v = m_shaders.find(pass.info.vertexShader), f = m_shaders.find(pass.info.fragmentShader);
+    if (v == m_shaders.end() || f == m_shaders.end())
+      return {};
+    return {v->second, f->second};
+  }
+
+  void HostPasses::preparePipelines(VkFormat format) {
+    const VkFormat frameFormat = unorm(format);
+    std::vector<Pass> prepared;
+    {
+      std::lock_guard lock(m_mutex);
+      m_preparedReady &= m_prepared.empty() || m_preparedFormat == uint32_t(frameFormat);
+      if (m_preparedReady)
+        return;
+      m_preparedFormat = uint32_t(frameFormat);
+      prepared = m_prepared;
+    }
+    bool ready = true;
+    for (const auto &pass : prepared) {
+      const auto [vertex, fragment] = shaders(pass);
+      if (!vertex || !vertex->vertex || fragment->vertex)
+        continue;
+      const VkFormat srgb = pass.srgbWrite ? srgbSibling(frameFormat) : VK_FORMAT_UNDEFINED;
+      const VkRenderPass on =
+          renderPass(srgb ? srgb : frameFormat, pass.info.depth ? kFrameDepth : VK_FORMAT_UNDEFINED);
+      ready &= pipeline(pass, *vertex, *fragment, layout(*vertex, *fragment), on, false) != VK_NULL_HANDLE;
+    }
+    std::lock_guard lock(m_mutex);
+    m_preparedReady = ready && m_prepared.size() == prepared.size(); // (else the host added some meanwhile)
   }
 
   const HostPasses::Layout &HostPasses::layout(const Shader &vertex, const Shader &fragment) {
@@ -1024,6 +1073,15 @@ namespace remix {
           .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = all, .dstAccessMask = all};
       vkCmdPipelineBarrier(command, everything, everything, 0, 1, &memory, 0, nullptr, 0, nullptr);
     };
+    // The draw on the frame whose render pass is still open: those that follow
+    // it draw on in it where they can, without a barrier between them (a HUD is
+    // hundreds of them).
+    const Pass *open = nullptr;
+    auto close = [&] {
+      if (open)
+        vkCmdEndRenderPass(command);
+      open = nullptr;
+    };
     // The runtime's own passes (edge smoothing) stay out of the host's counts.
     const Pass *current = nullptr;
     uint32_t draws = 0;
@@ -1061,7 +1119,11 @@ namespace remix {
         if (pass.edge != edgeStage + 1)
           continue;
       }
-      between();
+      const bool joins = open && sharesRenderPass(*open, pass);
+      if (!joins) {
+        close();
+        between();
+      }
       if (i.kind == REMIXAPI_HOST_PASS_CLEAR_EXT && i.target == REMIXAPI_HOST_TARGET_FRAME_DEPTH_EXT) {
         auto &t = frameDepth(command, extent);
         const VkClearDepthStencilValue value{i.clearColor[0], 0};
@@ -1102,12 +1164,7 @@ namespace remix {
         vertex = m_edgeVertex;
         fragment = pass.edge == kEdgeMaskDraw ? m_edgeMask : m_edgeResolve;
       } else {
-        std::lock_guard lock(m_mutex);
-        auto v = m_shaders.find(i.vertexShader), f = m_shaders.find(i.fragmentShader);
-        if (v != m_shaders.end() && f != m_shaders.end()) {
-          vertex = v->second;
-          fragment = f->second;
-        }
+        std::tie(vertex, fragment) = shaders(pass);
       }
       if (!vertex || !fragment || vertex->stage != VK_SHADER_STAGE_VERTEX_BIT ||
           fragment->stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
@@ -1331,7 +1388,8 @@ namespace remix {
                                         .renderPass = renderPass,
                                         .framebuffer = framebuffer,
                                         .renderArea = {{0, 0}, t.extent}};
-      vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
+      if (!joins)
+        vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
       vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
       // D3D9's viewport: y down (a negative height flips it) with pixel
       // centres half a pixel before Vulkan's, so the host's geometry shifts by
@@ -1365,13 +1423,16 @@ namespace remix {
         vkCmdBindVertexBuffers(command, v, 1, &slot.buffer, &vertexOffsets[v]);
       vkCmdBindIndexBuffer(command, slot.buffer, indexOffset, VK_INDEX_TYPE_UINT32);
       vkCmdDrawIndexed(command, uint32_t(pass.indices.size()), 1, 0, 0, 0);
-      vkCmdEndRenderPass(command);
+      open = &pass;
+      if (i.target)
+        close();
       frameWritten |= !i.target;
       count(m_stats.draws);
       ++draws;
       if (pass.edge)
         edgeStage = pass.edge;
     }
+    close();
     between();
     return {frameWritten, draws};
   }
@@ -1404,7 +1465,7 @@ namespace remix {
           pass.data.size() + pass.indices.size() * 4 + 256 * (pass.buffers.size() + pass.vertexBindings.size() + 2);
     for (const auto &upload : uploads)
       bytes += upload.pixels.size() + 256;
-    bytes += kMaxEdgeRuns * 2 * 1024; // the indices of edge smoothing's draws, which record adds
+    bytes += 2 * kMaxEdgeRuns * 2 * 1024; // the indices of edge smoothing's draws, which each record adds
     reserve(slot, bytes);
     slot.used = 0;
     // The host's texture contents first: into their targets, through staging.
@@ -1430,12 +1491,9 @@ namespace remix {
       check(vkCreateDescriptorPool(m_device, &pool, nullptr, &slot.pool));
     }
     check(vkResetDescriptorPool(m_device, slot.pool, 0));
-    const auto paints = [](const Pass &pass) { return pass.info.target == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT; };
-    for (auto &pass : passes)
-      if (paints(pass))
-        result.paint.push_back(std::move(pass));
-    if (!result.paint.empty())
-      std::erase_if(passes, paints);
+    result.paint =
+        takePasses(passes, [](const Pass &pass) { return pass.info.target == REMIXAPI_HOST_TARGET_SURFACE_PAINT_EXT; });
+    result.hud = takePasses(passes, [](const Pass &pass) { return pass.hud; });
     return result;
   }
 
@@ -1477,15 +1535,14 @@ namespace remix {
 
   void HostPasses::record(VkCommandBuffer command, uint32_t slotIndex, VkImage image, VkFormat format,
                           VkExtent2D extent, VkImageLayout imageLayout, const ViewImages &view,
-                          VkDescriptorImageInfo sceneDepth, const float *sceneDepthTerms) {
-    Frame begun = m_begun ? std::move(*m_begun) : begin(command, slotIndex);
-    m_begun.reset();
-    auto &passes = begun.passes;
-    if (!begun.paint.empty()) {
-      // Not a path-traced frame: there is no surface to paint.
-      m_stats.skipped += uint32_t(begun.paint.size());
-      m_stats.skippedViewDepth += uint32_t(begun.paint.size());
-    }
+                          VkDescriptorImageInfo sceneDepth, const float *sceneDepthTerms, bool hud) {
+    if (!m_begun)
+      m_begun = begin(command, slotIndex);
+    auto passes = std::move(hud ? m_begun->hud : m_begun->passes);
+    // Not a path-traced frame: there is no surface to paint.
+    m_stats.skipped += uint32_t(m_begun->paint.size());
+    m_stats.skippedViewDepth += uint32_t(m_begun->paint.size());
+    m_begun->paint.clear();
     if (!passes.empty()) {
       if (m_edgeSmoothing)
         addEdgePasses(passes, extent);
@@ -1503,7 +1560,7 @@ namespace remix {
       vkCmdCopyImage(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.image, VK_IMAGE_LAYOUT_GENERAL, 1,
                      &copy);
       const Replay whole{&frame, frameFormat, extent, view, sceneDepth, sceneDepthTerms};
-      const bool frameWritten = replay(command, m_slots[begun.slot], passes, whole).frameWritten;
+      const bool frameWritten = replay(command, m_slots[m_begun->slot], passes, whole).frameWritten;
       // The frame back, if a pass wrote it; the swapchain image to its layout.
       if (frameWritten) {
         barrier(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -1518,6 +1575,9 @@ namespace remix {
                 VK_PIPELINE_STAGE_TRANSFER_BIT, everything);
       }
     }
+    if (!hud)
+      return; // the HUD's passes follow, later in the frame
+    m_begun.reset();
     // Replaced targets once no frame in flight can use them (each recorded
     // frame waits for its slot's previous one).
     for (auto it = m_retired.begin(); it != m_retired.end();) {

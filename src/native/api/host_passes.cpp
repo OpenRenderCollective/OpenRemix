@@ -45,6 +45,14 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SubmitHostPassesEXT(const rem
   return hostCall([&](auto &passes) { return passes.submit(*list); });
 }
 
+REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_PrepareHostPassesEXT(const remixapi_HostPassListEXT *list,
+                                                                        remixapi_Bool *ready) {
+  if (!ready || (list && list->sType != REMIXAPI_STRUCT_TYPE_HOST_PASS_LIST_EXT))
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  *ready = 0;
+  return hostCall([&](auto &passes) { return passes.prepare(list, *ready); });
+}
+
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_UpdateHostTargetEXT(remixapi_HostTargetHandleEXT target,
                                                                        uint32_t width, uint32_t height,
                                                                        uint32_t vkFormat, const void *pixels,

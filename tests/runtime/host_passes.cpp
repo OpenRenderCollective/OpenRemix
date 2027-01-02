@@ -101,7 +101,10 @@ int main(int argc, char **argv) {
       reinterpret_cast<PFN_remixapi_UpdateHostVolumeEXT>(extension(library, "remixapi_UpdateHostVolumeEXT"));
   auto passesEnabled =
       reinterpret_cast<PFN_remixapi_GetHostPassesEnabledEXT>(extension(library, "remixapi_GetHostPassesEnabledEXT"));
-  require(registerShader && destroyShader && submit && statistics && updateTarget && updateVolume && passesEnabled,
+  auto prepare =
+      reinterpret_cast<PFN_remixapi_PrepareHostPassesEXT>(extension(library, "remixapi_PrepareHostPassesEXT"));
+  require(registerShader && destroyShader && submit && prepare && statistics && updateTarget && updateVolume &&
+              passesEnabled,
           "Host pass exports");
   remixapi_HostShaderInfoEXT info = {};
   info.sType = REMIXAPI_STRUCT_TYPE_HOST_SHADER_INFO_EXT;
@@ -272,6 +275,44 @@ int main(int argc, char **argv) {
       ok(submit(&list));
       ok(api.Present(nullptr));
     }
+  }
+  // A host's HUD (REMIXAPI_HOST_PASS_HUD_EXT) with its pipeline prepared: once
+  // that is ready, the first frame that has the passes draws every one of them.
+  // Added and replacing blending: pipelines the draws above did not make.
+  {
+    remixapi_HostPassEXT hud[3] = {};
+    for (auto &pass : hud) {
+      draw(pass, 0, 0, 0, sample, &sampleBuffer, blue, &targetSampler);
+      pass.blendEnable = 1;
+    }
+    hud[1].dstColorBlend = 1;
+    const uint32_t onHud[3] = {REMIXAPI_HOST_PASS_HUD_EXT, REMIXAPI_HOST_PASS_HUD_EXT, REMIXAPI_HOST_PASS_HUD_EXT};
+    listFlags.flags = onHud;
+    listFlags.flagCount = 3;
+    list.pNext = &listFlags;
+    list.passes = hud;
+    list.passCount = 3;
+    remixapi_Bool ready = 1;
+    const uint32_t before = stats.pipelines;
+    ok(prepare(&list, &ready));
+    for (int frame = 0; frame < 2000 && !ready; ++frame) {
+      ok(api.Present(nullptr));
+      ok(prepare(nullptr, &ready));
+      if (!ready)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(ready, "Prepared pipelines never compiled");
+    ok(submit(&list));
+    ok(api.Present(nullptr));
+    ok(statistics(&stats));
+    require(stats.passes == 3 && stats.draws == 3 && stats.skipped == 0, "The first HUD misses nothing");
+    if (stats.passFlags & REMIXAPI_HOST_PASS_HUD_EXT)
+      require(stats.pipelines == before + 2, "Prepared once each");
+    hud[0].target = 7;
+    hud[0].targetWidth = 320;
+    hud[0].targetHeight = 240;
+    require(prepare(&list, &ready) == REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS && !ready, "Only draws on the frame");
+    list.pNext = nullptr;
   }
   // The runtime's view depth (REMIXAPI_HOST_TARGET_VIEW_DEPTH_EXT): sampled
   // only, and absent on the raster backend, which skips the draw.
