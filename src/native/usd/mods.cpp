@@ -117,8 +117,8 @@ namespace remix::usd {
         count = std::max(1u, progress.mods.load());
         mark = {uint64_t(progress.stage.load()) + 1, progress.done, progress.total,
                 state.publishing ? state.publishing->next + 1 : 0};
-      } else if (state.enabled && (state.reload || state.changed != Clock::time_point{}))
-        count = 1; // about to
+      } else if (state.enabled && (state.reload || (state.watch && state.changed != Clock::time_point{})))
+        count = 1; // about to (a changed file is only read again where files are watched)
       const bool waited = !state.loadWatch.gaveUp();
       count = state.loadWatch.step(now, count, mark);
       if (waited && state.loadWatch.gaveUp())
