@@ -137,13 +137,26 @@ namespace remix {
   } // namespace scene
 
   TextureStream &NativeResources::textureStream() {
-    if (!m_textureStream) {
+    if (!m_textureStream)
+      m_textureStream = std::make_unique<TextureStream>();
+    return *m_textureStream;
+  }
+
+  void NativeResources::setStreamTextures(bool enabled, bool folders) {
+    m_streamTextures = enabled;
+    folders = folders && enabled;
+    if (folders == m_streamFolders)
+      return;
+    m_streamFolders = folders;
+    std::filesystem::path list;
+    if (folders) {
       const char *config = std::getenv("REMIX_CONFIG_DIR");
       std::error_code error;
       const auto directory = config && *config ? utf8Path(config) : std::filesystem::current_path(error) / "openremix";
-      m_textureStream = std::make_unique<TextureStream>(directory / "cache" / "texture-folders.txt");
+      list = directory / "cache" / "texture-folders.txt";
     }
-    return *m_textureStream;
+    // At once: it reads ahead what the last run's materials used.
+    textureStream().readFolders(std::move(list));
   }
 
   void NativeResources::prepareStandIns(std::initializer_list<remixapi_Path> paths) {

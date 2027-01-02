@@ -123,6 +123,9 @@ namespace remix::config {
     // File textures of the host's materials are read in the background, small
     // stand-ins in their place until then.
     bool streamTextures = false;
+    // With it: the other textures of a folder are read ahead, and so are the
+    // last runs' folders. For games with a folder for each thing they load.
+    bool streamTextureFolders = false;
     // The raster backend leaves out scene instances the camera's cluster of
     // the host's visibility partition cannot see
     // (NativeResources::setRetainedVisibilityCull).

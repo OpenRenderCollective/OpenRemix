@@ -30,9 +30,23 @@ namespace remix::scene {
     if (foldersChanged && foldersLoaded)
       saveFolders();
   }
-  TextureStream::TextureStream(std::filesystem::path folderList) : folderList(std::move(folderList)) {
-    if (!this->folderList.empty())
-      startReaders();
+  TextureStream::TextureStream(std::filesystem::path folderList) { readFolders(std::move(folderList)); }
+  void TextureStream::readFolders(std::filesystem::path list) {
+    {
+      std::lock_guard lock(mutex);
+      folderList = std::move(list);
+      if (folderList.empty()) {
+        // (Turned on again, it starts anew.)
+        unlisted.clear();
+        files.clear();
+        folders.clear();
+        used.clear();
+        foldersAsked = foldersLoaded = false;
+        return;
+      }
+    }
+    startReaders();
+    readerWake.notify_one();
   }
   void TextureStream::startReaders() {
     // A folder of 2,400 textures takes one thread two seconds and more.
@@ -55,16 +69,18 @@ namespace remix::scene {
     };
     startReaders();
     std::unique_lock lock(mutex);
-    const auto folder = path.parent_path();
-    if (used.insert(folder).second && (remembered.empty() || remembered.front() != folder)) {
-      std::erase(remembered, folder);
-      remembered.insert(remembered.begin(), folder);
-      foldersChanged = true;
-      readerWake.notify_one();
-    }
-    if (folders.insert(folder).second) {
-      unlisted.push_back(folder);
-      readerWake.notify_one();
+    if (!folderList.empty()) {
+      const auto folder = path.parent_path();
+      if (used.insert(folder).second && (remembered.empty() || remembered.front() != folder)) {
+        std::erase(remembered, folder);
+        remembered.insert(remembered.begin(), folder);
+        foldersChanged = true;
+        readerWake.notify_one();
+      }
+      if (folders.insert(folder).second) {
+        unlisted.push_back(folder);
+        readerWake.notify_one();
+      }
     }
     readerDone.wait(lock, [&] { return !reading.contains(path); });
     if (const auto found = ahead.find(path); found != ahead.end())
@@ -106,18 +122,22 @@ namespace remix::scene {
   }
   void TextureStream::read() {
     std::unique_lock lock(mutex);
-    if (!std::exchange(foldersAsked, true)) {
-      lock.unlock();
-      loadFolders();
-      lock.lock();
-      foldersLoaded = true; // from here on the list may be written
-    }
     for (;;) {
       readerWake.wait(lock, [&] {
-        return stop || (foldersChanged && foldersLoaded) || !wanted.empty() || !unlisted.empty() || !files.empty();
+        return stop || (!foldersAsked && !folderList.empty()) || (foldersChanged && foldersLoaded) || !wanted.empty() ||
+               !unlisted.empty() || !files.empty();
       });
       if (stop)
         return;
+      if (!foldersAsked && !folderList.empty()) {
+        foldersAsked = true;
+        const auto list = folderList;
+        lock.unlock();
+        loadFolders(list);
+        lock.lock();
+        foldersLoaded = true; // from here on the list may be written
+        continue;
+      }
       if (wanted.empty() && !unlisted.empty()) {
         const auto folder = std::move(unlisted.front());
         unlisted.pop_front();
@@ -170,14 +190,16 @@ namespace remix::scene {
         found.push_back(std::move(path));
     {
       std::lock_guard lock(mutex);
+      if (folderList.empty()) // turned off meanwhile
+        return;
       for (auto &path : found)
         files.push_back(std::move(path));
     }
     readerWake.notify_all();
   }
-  void TextureStream::loadFolders() {
+  void TextureStream::loadFolders(const std::filesystem::path &list) {
     std::vector<std::filesystem::path> known;
-    std::ifstream in(folderList);
+    std::ifstream in(list);
     for (std::string line; known.size() < rememberedFolders && std::getline(in, line);)
       if (!line.empty())
         known.push_back(std::filesystem::path(std::u8string(line.begin(), line.end())));
@@ -193,12 +215,14 @@ namespace remix::scene {
     readerWake.notify_all();
   }
   void TextureStream::saveFolders() {
-    if (folderList.empty())
-      return;
     std::lock_guard saving(saveMutex);
+    std::filesystem::path list;
     std::string text;
     {
       std::lock_guard lock(mutex);
+      if (folderList.empty())
+        return;
+      list = folderList;
       if (remembered.size() > rememberedFolders)
         remembered.resize(rememberedFolders);
       for (const auto &folder : remembered) {
@@ -207,9 +231,9 @@ namespace remix::scene {
       }
     }
     std::error_code error;
-    std::filesystem::create_directories(folderList.parent_path(), error);
+    std::filesystem::create_directories(list.parent_path(), error);
     // A list that can't be written only costs the next run its head start.
-    std::ofstream(folderList, std::ios::binary | std::ios::trunc) << text;
+    std::ofstream(list, std::ios::binary | std::ios::trunc) << text;
   }
   void TextureStream::add(const std::filesystem::path &path, const std::shared_ptr<Texture> &standIn) {
     {

@@ -24,18 +24,22 @@ namespace remix::scene {
     };
     // A stand-in's longest edge.
     static constexpr uint32_t standInEdge = 64;
-    // folderList: a text file with the folders of the last runs' stand-ins, one
-    // a line, the latest first. They are read ahead at once, before a material
-    // names one of their textures. Empty: nothing is kept.
-    explicit TextureStream(std::filesystem::path folderList = {});
+    explicit TextureStream(std::filesystem::path folderList = {}); // readFolders
     ~TextureStream();
     TextureStream(const TextureStream &) = delete;
     TextureStream &operator=(const TextureStream &) = delete;
     void add(const std::filesystem::path &path, const std::shared_ptr<Texture> &standIn);
-    // The stand-in of a file. The first from a folder has the readers read those
-    // of the folder's other textures ahead: reading one took a millisecond and
-    // more of the game's own thread, and a host may make a few hundred at once.
-    // One that a reader has begun is waited for, not read twice.
+    // Reading ahead, for a game with a folder for each thing it loads (a car, a
+    // character): the first texture named from a folder has the readers read the
+    // stand-ins of its others, as one took a millisecond and more of the game's
+    // own thread. folderList: a text file with the folders of the last runs, one
+    // a line, the latest first, which are read at once, before a material names
+    // one of their textures. Empty: no folder is read and nothing is kept, right
+    // for a game with all its textures in one folder.
+    // ("rtx.native.scene.streamTextureFolders".)
+    void readFolders(std::filesystem::path folderList);
+    // The stand-in of a file. One that a reader has begun is waited for, not
+    // read twice.
     Pixels standIn(const std::filesystem::path &path);
     // Stand-ins that the next calls of standIn ask for (one material's): read
     // side by side, before any folder's.
@@ -64,7 +68,7 @@ namespace remix::scene {
     void read();
     void startReaders();
     void list(const std::filesystem::path &folder);
-    void loadFolders();
+    void loadFolders(const std::filesystem::path &list);
     void saveFolders();
     static Pixels readStandIn(const std::filesystem::path &path);
     static bool fitsStandIn(const Pixels &pixels) {
@@ -72,7 +76,7 @@ namespace remix::scene {
     }
     static constexpr size_t folderLimit = 8192; // files read ahead, about 22 KB each
     static constexpr size_t rememberedFolders = 8;
-    const std::filesystem::path folderList;
+    std::filesystem::path folderList;              // empty: not reading ahead
     std::set<std::filesystem::path> folders;       // listed or waiting to be
     std::vector<std::filesystem::path> remembered; // those a material used in the last runs, latest first
     std::unordered_map<std::filesystem::path, Pixels> ahead;

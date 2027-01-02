@@ -110,8 +110,8 @@ int main(int argc, char **argv) {
         (void)direct(files[i * (files.size() / 168)]);
       std::printf("%-44s %7.1f ms for 168 stand-ins\n", "read one after the other (files now cached)", since(start));
     }
-    time(files, {}, "first run, one texture at a time", false, false);
-    time(files, list, "first run, a material's side by side", true, false);
+    time(files, {}, "folders not read ahead, one at a time", false, false);
+    time(files, list, "first run, a material's side by side, folder", true, false);
     time(files, list, "later run, the folder read at the start", true, true);
     fs::remove(list);
     return 0;
@@ -161,10 +161,29 @@ int main(int argc, char **argv) {
     expect(same(stream.standIn(files[7]), direct(files[7])), "a stand-in read at the start differs");
   }
   {
-    // Without a list nothing is read before it is asked for.
+    // Without a list nothing is read before it is asked for, and nothing of
+    // the folder but that.
     TextureStream stream;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     expect(!stream.standInsRead(), "read ahead without a list");
+    expect(same(stream.standIn(files[3]), direct(files[3])), "a stand-in without a list differs");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    expect(stream.standInsRead() == 1, "a folder was read ahead without a list");
+    // Turned on while it runs: the last run's folder, and the one in use.
+    stream.readFolders(list);
+    expect(waitFor(stream, files.size()), "turned on later, the folder was not read");
+    // And off again: what is there stays, no new folder is read.
+    stream.readFolders({});
+    const auto other = root / "other";
+    fs::create_directories(other);
+    write(other / "a.dds", 100);
+    write(other / "b.dds", 101);
+    (void)stream.standIn(other / "a.dds");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    expect(stream.standInsRead() == files.size() + 1, "a folder was read after it was turned off");
+    stream.readFolders(list);
+    (void)stream.standIn(other / "a.dds");
+    expect(waitFor(stream, files.size() + 2), "turned on again, a folder was not read");
   }
   {
     // Many finished at once come a few at a time, and all of them come.

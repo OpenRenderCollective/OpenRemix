@@ -705,6 +705,7 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.scene.blendedCutouts", FIELD(blendedCutouts), 0, 1));
         result.push_back(scalar("rtx.native.scene.persistentStatic", FIELD(persistentStatic), 0, 1));
         result.push_back(scalar("rtx.native.scene.streamTextures", FIELD(streamTextures), 0, 1));
+        result.push_back(scalar("rtx.native.scene.streamTextureFolders", FIELD(streamTextureFolders), 0, 1));
         result.push_back(scalar("rtx.native.scene.rasterVisibilityCulling", FIELD(rasterVisibilityCulling), 0, 1));
         result.push_back(
             scalar("rtx.native.scene.persistentStaticValidation", FIELD(persistentStaticValidation), 0, 1));

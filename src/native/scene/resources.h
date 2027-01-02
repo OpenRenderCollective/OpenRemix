@@ -110,13 +110,9 @@ namespace remix {
     // streamed: file textures not read before may start as stand-ins
     // (setStreamTextures), for a plain material without displacement.
     void createMaterial(const remixapi_MaterialInfo &info, remixapi_MaterialHandle &handle, bool streamed = false);
-    // "rtx.native.scene.streamTextures" (scene/texture_stream.h).
-    void setStreamTextures(bool enabled) {
-      m_streamTextures = enabled;
-      // At once: it reads ahead what the last run's materials used.
-      if (enabled)
-        textureStream();
-    }
+    // "rtx.native.scene.streamTextures" and, with it, "streamTextureFolders"
+    // (scene/texture_stream.h).
+    void setStreamTextures(bool enabled, bool folders);
     // Once a frame: puts whole textures in the place of their stand-ins, as a
     // repeated remixapi_CreateMaterial would.
     void serviceTextureStream();
@@ -486,7 +482,7 @@ namespace remix {
     std::shared_ptr<scene::Texture> texturePath(remixapi_Path path);
     std::shared_ptr<scene::Texture> dataTexturePath(remixapi_Path path);
     std::shared_ptr<scene::Texture> dataTexture(const std::shared_ptr<scene::Texture> &source);
-    bool m_streamTextures = false;
+    bool m_streamTextures = false, m_streamFolders = false;
     bool m_streaming = false; // within a createMaterial whose textures may stream
     std::unordered_map<std::filesystem::path, std::weak_ptr<scene::Texture>> m_standIns;
     std::unique_ptr<scene::TextureStream> m_textureStream;

@@ -237,11 +237,15 @@ opaque ones, and those with the flow, gradient, portal rim, solid energy, blend
 or colour modulation extension.
 
 Stand-ins come from up to four readers, so that the game's thread does not open
-the files itself. The first texture named from a folder has them read the
-stand-ins of all its others (at most 8,192, about 22 KB each); one material's
-missing textures go first and are read side by side. The last eight folders used
-are kept in `openremix/cache/texture-folders.txt` and read when the next run
-starts. A first run, or one without that file, reads them as they are named. The
+the files itself: one material's missing textures are read side by side.
+
+With `rtx.native.scene.streamTextureFolders` as well (off by default), the first
+texture named from a folder has them read the stand-ins of all its others, after
+those a material waits for (at most 8,192, about 22 KB each). The last eight
+folders used are kept in `openremix/cache/texture-folders.txt` and read when the
+next run starts. This is for games with a folder for each thing they load, such
+as a car or a character, and for textures kept as `.dds`. A game with all its
+textures in one folder would read many it never shows, so leave it off there. The
 pixels are the same either way. `remix-texture-stream-test <scratch folder>
 <folder of .dds>` times it.
 

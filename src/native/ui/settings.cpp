@@ -2022,6 +2022,13 @@ namespace remix {
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("A new material shows small versions of its texture files at once and the whole\n"
                           "ones a moment later, instead of holding the game up while they are read.");
+      ImGui::BeginDisabled(!settings.streamTextures);
+      ui::Checkbox("Read whole texture folders ahead", &settings.streamTextureFolders);
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Small versions of all textures in a folder are read as soon as one of them is\n"
+                          "used, and those of the last run's folders at the start. Helps games that keep\n"
+                          "each car or character in a folder of its own. Takes up to 180 MB of memory.");
+      ImGui::EndDisabled();
       ui::Checkbox("Raster: draw only what the camera's area can see", &settings.rasterVisibilityCulling);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("With the raster backend, scene instances in areas the host's visibility data\n"
