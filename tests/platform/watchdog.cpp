@@ -1,5 +1,5 @@
 // The watchdog of the performance log: what it says about a thread that is
-// gone, one that sleeps, a lock that is kept and a game that asks for nothing;
+// gone, one that sleeps, a lock that is kept and a host that asks for nothing;
 // that it needs no memory for it; and that it still writes when the heap hangs.
 #include "platform/perf_log.h"
 #include "platform/render_thread.h"
@@ -82,15 +82,15 @@ namespace {
     look(1);
     require(text.view().empty(), "Nothing to say");
     look(12);
-    show("a game that is paused");
-    require(has("the game has not asked for a picture for 1") && !has("thread "), "A pause is no fault");
+    show("a host that is paused");
+    require(has("the host has not asked for a picture for 1") && !has("thread "), "A pause is no fault");
     look(25);
     require(text.view().empty(), "Said once");
     {
       watch::Presenting present;
     }
     look(1);
-    require(has("the game asks for pictures again, after "), "And once that it is over");
+    require(has("the host asks for pictures again, after "), "And once that it is over");
     look(2);
     require(text.view().empty(), "Then nothing");
   }
@@ -185,6 +185,7 @@ namespace {
   void heap(const std::filesystem::path &directory) {
     const auto path = directory / "performance.log";
     const std::string name = path.string();
+    perf::recording = false;
     require(perf::log().start(path), "The log starts");
     perf::log().push(perf::Note{"[Start] before"});
     perf::log().flush();
@@ -197,7 +198,7 @@ namespace {
     const size_t size = std::fread(contents, 1, sizeof(contents), file);
     const std::string_view found(contents, size);
     std::printf("--- the file while the heap hangs\n%.*s", int(size), contents);
-    require(found.find("[Start] before\n") != found.npos && found.find("warn:  [Stop] ") != found.npos &&
+    require(found.find("[Start] before\n") != found.npos && found.find("] [Stop] ") != found.npos &&
                 found.find("FOUND: the render thread") != found.npos,
             "The watchdog writes while the heap hangs");
     require(found.find("the writer of this log: exists; last step \"putting together") != found.npos,
@@ -208,6 +209,7 @@ namespace {
 } // namespace
 
 int main(int argc, char **argv) {
+  perf::recording = true; // steps, waits and holders are noted only then
   quiet();
   sleeping();
   locks();

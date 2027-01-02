@@ -89,13 +89,13 @@ namespace remix {
       double before;
       RenderRecord(std::shared_ptr<const perf::ZoneTimes> &zones, double &processor)
           : zones(zones), processor(processor) {
-        perf::recordZones();
+        perf::recordZones(perf::on());
         perf::mainThreads[perf::RenderingThread].store(watch::threadId(), std::memory_order_relaxed);
-        before = perf::threadMilliseconds();
+        before = perf::on() ? perf::threadMilliseconds() : -1;
       }
       ~RenderRecord() {
         zones = perf::takeZones();
-        const double after = perf::threadMilliseconds();
+        const double after = before >= 0 ? perf::threadMilliseconds() : -1;
         processor = before >= 0 && after >= 0 ? after - before : -1;
       }
     };
@@ -428,7 +428,7 @@ namespace remix {
       const auto state = vkGetFenceStatus(m_device, m_frames[slot].fence);
       auto where = m_gpuTimers.stalled(slot);
       if (where.empty())
-        where = "no pass is known (rtx.profile.detailedLogging = 1 records them)";
+        where = "no pass is known (rtx.native.performanceLog = passes records them)";
       const std::string text = std::string(why) + ": frame slot " + std::to_string(slot) + ", " +
                                (state == VK_SUCCESS     ? "finished"
                                 : state == VK_NOT_READY ? "not finished"
@@ -436,7 +436,7 @@ namespace remix {
                                ": " + where + cardWait(m_frames[slot]);
       SDL_Log("OpenRemix GPU stall: %s", text.c_str());
       if (state != VK_SUCCESS)
-        perf::log().push(perf::Note{"[GpuStall] " + text, false, true});
+        perf::log().push(perf::Note{"[GpuStall] " + text});
     }
     perf::log().flush();
   }
@@ -457,8 +457,7 @@ namespace remix {
     if (frame.submittedAt)
       perf::log().push(perf::Note{"[GpuStall] over: the card finished the frame " +
                                       std::to_string((perf::now() - frame.submittedAt) / 1'000'000) +
-                                      " ms after it was given to it",
-                                  false, true});
+                                      " ms after it was given to it"});
   }
 
   // No screen image for a second. A hidden window is no stall, a frame that the
@@ -1310,9 +1309,6 @@ namespace remix {
       result = vkCreateFence(m_device, &unsignalled, nullptr, &frame.presented);
       if (result != VK_SUCCESS)
         return fail(result);
-      result = vkCreateFence(m_device, &unsignalled, nullptr, &frame.imageReady);
-      if (result != VK_SUCCESS)
-        return fail(result);
       result = vkCreateFence(m_device, &fence, nullptr, &frame.fence);
       if (result != VK_SUCCESS)
         return fail(result);
@@ -1505,7 +1501,12 @@ namespace remix {
     // The frame's own image also signals a fence, which only [GpuStall] reads.
     // Never waited for: while the last image's is still to come, this one goes without.
     VkFence ready = VK_NULL_HANDLE;
-    if (frame) {
+    if (frame && perf::on()) {
+      if (!frame->imageReady) {
+        const VkFenceCreateInfo unsignalled = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (vkCreateFence(m_device, &unsignalled, nullptr, &frame->imageReady) != VK_SUCCESS)
+          frame->imageReady = VK_NULL_HANDLE;
+      }
       if (frame->imageAsked && vkGetFenceStatus(m_device, frame->imageReady) == VK_SUCCESS &&
           vkResetFences(m_device, 1, &frame->imageReady) == VK_SUCCESS)
         frame->imageAsked = false;
@@ -1733,13 +1734,13 @@ namespace remix {
     }
     // GPU pass timers: this slot's previous frame has completed (its fence);
     // its timestamps are read without waiting before the slot is reused.
-    // The performance log's detailed level times half of the frames.
-    const bool detailed = perf::log().detailed();
-    const bool timed = m_gpuTimersEnabled || (detailed && perf::passesTimed(++m_performanceFrames));
+    // The performance log times half of the frames.
+    const bool passes = perf::log().passes();
+    const bool timed = m_gpuTimersEnabled || (passes && perf::passesTimed(++m_performanceFrames));
     m_gpuTimers.beginFrame(buffer, m_frameIndex, timed, m_latencyRenderFrame,
                            m_pathTracer && !m_loading ? m_pathTracer->renderExtent() : m_swapchainExtent,
-                           m_swapchainExtent, detailed, m_gpuTimerParts);
-    if (const auto *finished = m_gpuTimers.finished(); finished)
+                           m_swapchainExtent, passes, m_gpuTimerParts);
+    if (const auto *finished = m_gpuTimers.finished(); finished && passes)
       perf::log().push(perf::Passes{std::make_unique<gpu::FrameTimings>(*finished)});
     // Latency statistics: the GPU's start and end of the frame.
     m_frameStamps.begin(buffer, m_frameIndex, m_latencyRenderFrame, m_latencyRecorder, timed);

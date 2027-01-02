@@ -191,7 +191,7 @@ namespace remix {
     if (sprites && sprites->enabled > 1)
       throw invalid;
     const bool spriteVertices = sprites && sprites->enabled;
-    perf::count("meshes created by the game");
+    perf::count("meshes created by the host");
     perf::Zone part("checking and copying vertices");
     auto mesh = std::make_shared<Mesh>();
     mesh->motionCorrespondence = motion && motion->enabled;

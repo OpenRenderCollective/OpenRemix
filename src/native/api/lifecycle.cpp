@@ -10,6 +10,7 @@
 #include "pathtrace/block_costs.h"
 #include "pathtrace/volume_policy.h"
 #include "platform/gpu_timings.h"
+#include "platform/perf_host.h"
 #include "platform/perf_log.h"
 #include "platform/perf_parts.h"
 #include "platform/perf_threads.h"
@@ -43,7 +44,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_Startup(const remixapi_Startu
       g_frameExitStages = 0;
       restartPacing();
 #if !REMIX_METAL
-      g_runtime.startPerformanceLog();
+      g_runtime.updatePerformanceLog(true); // from here on with every Present
 #endif
 #if REMIX_HAS_USD
       try {
@@ -177,10 +178,10 @@ namespace {
     } else
       text += "# card: n/a (its queue has no timestamps, or no frame has finished)\n";
 #if !REMIX_METAL
-    if (const auto memory = g_runtime.videoMemory()) {
+    if (const auto memory = g_runtime.videoMemory(); memory.allowed) {
       std::snprintf(line, sizeof(line),
                     "# card memory: %.0f MiB used by this process of %.0f MiB the driver allows it\n",
-                    double(memory->used) / 1048576, double(memory->allowed) / 1048576);
+                    double(memory.used) / 1048576, double(memory.allowed) / 1048576);
       text += line;
     } else
       text += "# card memory: n/a (the driver does not report it)\n";
@@ -716,12 +717,14 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_Present(const remixapi_Presen
     const remix::watch::Presenting presenting;
     const auto entered = Clock::now();
     // The frame that ends here, as its thread recorded it by part.
-    remix::perf::recordZones();
+    remix::perf::recordZones(remix::perf::on());
+    g_makesFrames = true;
     remix::perf::mainThreads[remix::perf::HostThread].store(remix::watch::threadId(), std::memory_order_relaxed);
     if (const uint64_t elsewhere = g_apiElsewhereNanoseconds.exchange(0, std::memory_order_relaxed); elsewhere > 1000)
-      remix::perf::count("microseconds in calls from the game's other threads", elsewhere / 1000);
+      remix::perf::count("microseconds in calls from the host's other threads", elsewhere / 1000);
+    remix::perf::host::takeCounts();
     auto zones = remix::perf::takeZones();
-    const double processor = remix::perf::threadMilliseconds();
+    const double processor = remix::perf::on() ? remix::perf::threadMilliseconds() : -1;
     const double processorBefore = std::exchange(g_pacing.processorAt, processor);
     PresentPacing::Call call{.entered = remix::perf::now(), .thread = remix::perf::threadNumber()};
     if (g_pacing.hasPrevious) {

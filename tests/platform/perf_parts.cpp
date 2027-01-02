@@ -2,7 +2,8 @@
 // up with "not named", usual values, and the summary of slow pictures. With
 // "cost" as the argument: what the timers take on this processor.
 #include "platform/perf_collector.h"
-#include "platform/perf_text.h"
+#include "platform/perf_host.h"
+#include "platform/perf_rows.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,7 +19,7 @@ namespace {
       std::exit(1);
     }
   }
-  bool has(const std::string &text, const char *part) { return text.find(part) != text.npos; }
+  using rows::has;
   bool near(double a, double b, double by = 1e-3) { return std::abs(a - b) <= by; }
   uint64_t inTicks(double ms) { return uint64_t(ms / tickMilliseconds(1)); }
   const ZoneTimes::Zone *find(const ZoneTimes &times, std::string_view name) {
@@ -147,26 +148,32 @@ namespace {
     for (uint32_t id = 0; id < partCount; ++id)
       whole += parts.at(id);
     require(near(sum, whole, 1e-3) && near(whole, 20 + 11, 1e-3), "What each part has for itself adds up to the frame");
-    const auto text = table.text(parts, nullptr, uint32_t(Part::Record), .5);
-    std::puts(text.c_str());
-    require(text == "recording commands 10.0 [surfaces 8.0 [materials x3 3.0, meshes 2.0, not named 3.0], "
-                    "smaller 0.2, not named 1.8]",
-            "Every sum with what it leaves");
-    const auto called = table.text(parts, nullptr, uint32_t(Part::Calls), .5);
-    std::puts(called.c_str());
-    require(called == "the game's calls into OpenRemix 5.0 [CreateMesh x12 3.0, DrawInstance x700 1.0 "
-                      "[matching with mods x700 0.6, not named 0.4], not named 1.0]",
+    const auto rowsOf = [&](Part part, const FrameParts *usual) {
+      std::vector<std::string> lines;
+      table.rows(lines, [] { return Row("Part"); }, parts, usual, {uint32_t(part)}, .5);
+      return lines;
+    };
+    auto lines = rowsOf(Part::Record, nullptr);
+    require(lines ==
+                std::vector<std::string>{"[Part] path=\"recording commands\" ms=10.00 selfMs=1.80",
+                                         "[Part] path=\"recording commands > surfaces\" ms=8.00 calls=1.00 selfMs=3.00",
+                                         "[Part] path=\"recording commands > surfaces > materials\" ms=3.00 calls=3.00",
+                                         "[Part] path=\"recording commands > surfaces > meshes\" ms=2.00 calls=1.00",
+                                         "[Part] path=\"recording commands > smaller parts\" ms=0.20"},
+            "Every part with what its own parts leave");
+    const auto called = rowsOf(Part::Calls, nullptr);
+    require(!rows::row(called, "Part", {"OpenRemix > CreateMesh\" ms=3.00 calls=12.00"}).empty() &&
+                !rows::row(called, "Part", {"OpenRemix > DrawInstance\" ms=1.00 calls=700.00 selfMs=0.40"}).empty(),
             "Calls by kind and by what they do");
-    require(has(table.text(parts, nullptr, uint32_t(Part::Setup), .5), "[copying the scene 0.7, not named 0.3"),
+    require(!rows::row(rowsOf(Part::Setup, nullptr), "Part", {"Present > copying the scene\" ms=0.70"}).empty(),
             "The parts of Present");
 
     Usual usual;
     for (int i = 0; i < 200; ++i)
       usual.learn(table.read(frame(10, 1, 2, nullptr, recording(1, .1, 0))));
-    const auto compared = table.text(parts, &usual.parts(), uint32_t(Part::Record), .5);
-    std::puts(compared.c_str());
-    require(has(compared, "recording commands 10.0 (usually 2.0) [surfaces 8.0 (usually 1.0) [materials x3 3.0 "
-                          "(usually 0.1), meshes 2.0 (usually 0.0), not named 3.0]"),
+    lines = rowsOf(Part::Record, &usual.parts());
+    require(!rows::row(lines, "Part", {"commands\" ms=10.00 usualMs=2.00"}).empty() &&
+                !rows::row(lines, "Part", {"materials\" ms=3.00 usualMs=0.10"}).empty(),
             "The usual value beside every part");
     require(table.path(table.deepest(parts, usual.parts(), uint32_t(Part::Record))) == "recording commands > surfaces",
             "The part inside that has most of the time beyond the usual");
@@ -177,12 +184,39 @@ namespace {
     require(near(table.read(same).at(size_t(Part::Setup)), 2, 1e-3), "Present without the rendering inside it");
   }
 
+  // The host's own parts: [ai 4 [OpenRemix call 1], sound 2] of 14 ms with 3 ms of calls.
+  void hosts() {
+    PartTable table;
+    auto zones = std::make_shared<ZoneTimes>();
+    const char *ai = host::kept("ai"), *paths = host::kept("finding paths"), *sound = host::kept("sound");
+    zones->zones = {
+        {ai, ZoneTimes::none, 1, inTicks(4)},      {paths, 0, 1, inTicks(3)},
+        {"remixapi_CreateMesh", 1, 2, inTicks(1)}, {"copying", 2, 2, inTicks(.5)},
+        {sound, ZoneTimes::none, 1, inTicks(2)},   {"remixapi_CreateLight", ZoneTimes::none, 1, inTicks(2)}};
+    const auto parts = table.read(frame(15, 3, 4, zones, nullptr));
+    std::vector<std::string> lines;
+    std::vector<uint32_t> ids(partCount);
+    for (uint32_t i = 0; i < partCount; ++i)
+      ids[i] = i;
+    table.rows(lines, [] { return Row("Part"); }, parts, nullptr, ids, 0);
+    require(near(parts.at(size_t(Part::Host)), 11) && near(parts.at(size_t(Part::Calls)), 3), "The host and its calls");
+    require(!rows::row(lines, "Part", {"path=\"the host itself\" ms=11.00 selfMs=6.00"}).empty() &&
+                !rows::row(lines, "Part", {"path=\"the host itself > ai\" ms=3.00"}).empty() &&
+                !rows::row(lines, "Part", {"path=\"the host itself > ai > finding paths\" ms=2.00"}).empty() &&
+                !rows::row(lines, "Part", {"path=\"the host itself > sound\" ms=2.00"}).empty(),
+            "The host's own parts are without the calls made in them");
+    require(!rows::row(lines, "Part", {"into OpenRemix > CreateMesh\" ms=1.00"}).empty() &&
+                !rows::row(lines, "Part", {"into OpenRemix > CreateMesh > copying\" ms=0.50"}).empty(),
+            "Those are with the other calls");
+  }
+
   void slow() {
     PartTable table;
     std::vector<LaidOut> pictures;
-    const auto add = [&](double interval, double surfaces, double materials, double meshes) {
+    const auto add = [&](double interval, double surfaces, double materials, double meshes, bool slow = false) {
       LaidOut picture;
       picture.interval = interval;
+      picture.slow = slow;
       picture.parts = table.read(
           frame(interval - surfaces - 2 + 1, 0, surfaces + 1, nullptr, recording(surfaces, materials, meshes)));
       for (uint32_t id = 0; id < partCount; ++id)
@@ -190,42 +224,46 @@ namespace {
       picture.unknown += interval;
       pictures.push_back(std::move(picture));
     };
-    for (int i = 0; i < 950; ++i)
+    const auto summary = [&] {
+      std::vector<std::string> lines;
+      groupRows(lines, table, pictures);
+      return lines;
+    };
+    for (int i = 0; i < 960; ++i)
       add(10, 1, .5, .1);
-    for (int i = 0; i < 50; ++i)
-      add(30, 21, 15, 4);
-    const auto text = slowText(table, pictures);
-    std::puts(text.c_str());
-    require(has(text, "1000 pictures, the usual one (mean of the middle half) 10.00 ms"), "The usual picture");
-    require(has(text, "over 16.7 ms: 50, mean 30.00 ms, longer than the usual by 1000 ms together") &&
-                has(text, "the worst 5 %: 50, mean 30.00 ms"),
+    for (int i = 0; i < 40; ++i)
+      add(30, 21, 15, 4, true);
+    const auto lines = summary();
+    require(!rows::row(lines, "Group", {"group=usual pictures=500 ms=10.00"}).empty(), "The usual picture");
+    require(!rows::row(lines, "Group", {"group=slow pictures=40 ms=30.00 moreMs=20.00 moreTogetherMs=800"}).empty() &&
+                !rows::row(lines, "Group", {"group=\"slowest 5 %\" pictures=50 ms=26.00"}).empty() &&
+                !rows::row(lines, "Group", {"group=\"slowest 1 %\" pictures=10 ms=30.00"}).empty(),
             "How many and how much");
-    require(has(text, "a picture: recording commands > surfaces > materials +14.50 (15.00, usually 0.50); recording "
-                      "commands > surfaces > meshes +3.90 (4.00, usually 0.10); recording commands > surfaces, not "
-                      "named +1.60 (2.00, usually 0.40); everything else "),
+    require(has(rows::row(lines, "GroupPart"), "group=slow path=\"recording commands > surfaces > materials\" ms=15.00 "
+                                               "usualMs=0.50 moreMs=14.50"),
             "The part that lost the most first");
-    require(has(text, "everything else +0.00") || has(text, "everything else -0.00"),
-            "The differences add up to the whole");
-    require(has(text, "more to do, a picture: new meshes 400 (usually 10)"), "What there was more of");
-    require(!has(text, "surfaces in all"), "Not what was as usual");
-    require(amountText("bytes copied", 12.5 * 1048576) == "12.5 MB" && amountText("bytes copied", 512) == "0.5 KB" &&
-                amountText("surfaces", 15000) == "15000" && amountText("surfaces", .16) == "0.16",
-            "Amounts");
+    double sum = 0;
+    for (const auto &line : lines)
+      if (line.starts_with("[GroupPart] group=slow "))
+        sum += std::stod(line.substr(line.find("moreMs=") + 7));
+    require(near(sum, 20, .05), "The differences add up to the whole");
+    require(!rows::row(lines, "GroupCount", {"group=slow name=\"new meshes\" value=400.00 usual=10.00"}).empty() &&
+                rows::row(lines, "GroupCount", {"surfaces in all"}).empty(),
+            "What there was more of, not what was as usual");
     pictures.resize(20);
-    require(has(slowText(table, pictures), "n/a: only 20 pictures"), "Too few to say");
-    pictures.insert(pictures.end(), 30, LaidOut{.interval = 9000, .waited = true});
-    require(has(slowText(table, pictures), "n/a: only 20 pictures"), "Waits for shaders are not among them");
-    pictures.resize(20);
+    require(has(summary().at(0), "n/a: too few pictures\" pictures=20"), "Too few to say");
+    pictures.insert(pictures.end(), 30, LaidOut{.interval = 9000, .parts = {}, .waited = true});
+    require(has(summary().at(0), "pictures=20"), "Waits for shaders are not among them");
     pictures.clear();
     for (int i = 0; i < 100; ++i)
       add(10, 1, .5, .1);
-    require(has(slowText(table, pictures), "over 16.7 ms: none"), "None is said");
+    require(!rows::row(summary(), "Group", {"group=slow pictures=0"}).empty(), "None is said");
   }
 
   // The windows of the log: the lines are there, with the frame a pass time belongs to.
   void lines() {
     Collector collector;
-    std::vector<Line> lines;
+    std::vector<std::string> lines;
     int64_t time = 1'000'000'000;
     RenderedFrame previous;
     const auto step = [&](uint64_t i, bool slow) {
@@ -260,41 +298,74 @@ namespace {
                              .ids = {1, 2},
                              .process = double(i) * 9,
                              .faults = -1});
-      for (auto &line : collector.advance(time, false, 0))
+      for (auto &line : collector.advance(time, Level::Passes, 0))
         lines.push_back(std::move(line));
     };
     for (uint64_t i = 0; i < 3300; ++i)
       step(i, i + 1 == 1400); // frame 1400
-    const auto line = [&](const char *tag) {
-      for (const auto &l : lines)
-        if (l.text.starts_with(tag))
-          return l.text;
-      return std::string();
+    const auto row = [&](const char *tag, const std::vector<std::string> &parts) {
+      return !rows::row(lines, tag, parts).empty();
     };
-    const auto spike = line("[Spike]");
-    std::puts(spike.c_str());
-    require(has(spike, "frame=1400 ") && has(spike, "cause=\"recording commands > surfaces > materials\""),
+    require(row("Slow", {"frame=1400 ", "cause=\"recording commands > surfaces > materials\"", "passesTimed=yes"}),
             "The cause by its name");
-    require(has(spike, "Shadow rays 9.00 (usually 2.0"), "The pass times are this frame's own");
-    require(has(spike, "to do in it: new meshes 500 (usually 0.01), surfaces in all 15000 (usually 15000)"),
+    require(row("SlowPass", {"frame=1400 pass=\"Shadow rays\" ms=9.00 usualMs=2.0"}),
+            "The pass times are this frame's own");
+    require(row("SlowCount", {"name=\"new meshes\" value=500.00 usual=0."}) &&
+                row("SlowCount", {"name=\"surfaces in all\" value=15000.00 usual=1"}),
             "What there was to do");
-    require(has(spike, "the game's thread ran 40 of the ") && has(spike, "page faults n/a"), "Processor time");
-    for (const char *tag : {"[PerfParts]", "[PerfSlow]", "[PerfPasses]"}) {
-      std::puts(line(tag).c_str());
-      require(!line(tag).empty(), std::string("The line ") + tag);
-    }
-    require(has(line("[PerfPasses]"), "ShadowRays=2.00/2.00"), "The largest passes");
+    require(row("SlowThread", {"thread=host", "ranMs=40.00"}) &&
+                row("SlowThread", {"thread=\"all others\"", "pageFaults=n/a"}),
+            "Processor time");
+    require(row("Pass", {"name=\"Shadow rays\" ms=2.0"}), "The passes");
     // (The first sample of the stretch is a frame off.)
-    const auto parts = line("[PerfParts]");
-    require(has(parts, "all other threads together 1.99") || has(parts, "all other threads together 2.0"),
+    require(row("Thread", {"thread=\"all others\" ranMs=2.0"}) || row("Thread", {"thread=\"all others\" ranMs=1.99"}),
             "The other threads");
-    require(has(parts, "the render thread ran 2.99 of the 5.01 it had work") ||
-                has(parts, "the render thread ran 3.00 of the 5.01 it had work"),
+    require(row("Thread", {"thread=render", "workMs=5.0", "ranMs=3.0"}) ||
+                row("Thread", {"thread=render", "workMs=5.0", "ranMs=2.99"}),
             "The render thread's processor time against its wall time");
-    require(has(line("[PerfSlow]"), "over 16.7 ms: 1, "), "The slow ones of the stretch");
+    require(row("Group", {"group=slow pictures=1 "}), "The slow ones of the stretch");
+    // First the whole, then parts that add up to it.
+    for (const std::string thread : {"host", "render"}) {
+      double sum = 0, whole = 0, idle = 0;
+      for (const auto &line : lines) {
+        if (line.starts_with("[Report] number=2"))
+          break;
+        if (line.starts_with("[Thread] thread=" + thread)) {
+          whole = std::stod(line.substr(line.find("frameMs=") + 8));
+          idle = std::stod(line.substr(line.find("idleMs=") + 7));
+        }
+        if (line.starts_with("[Part] thread=" + thread) && std::count(line.begin(), line.end(), '>') == 0)
+          sum += std::stod(line.substr(line.find(" ms=") + 4));
+      }
+      std::printf("%s: parts %.2f and %.2f idle of %.2f\n", thread.c_str(), sum, idle, whole);
+      require(near(sum + idle, whole, .1), "The parts of a thread add up to the frame");
+    }
   }
 
+  // What a place that is measured costs while the log is off.
+  void off() {
+    constexpr int rounds = 20'000'000;
+    const auto time = [](const char *what, auto &&work) {
+      const uint64_t began = ticks();
+      for (int i = 0; i < rounds; ++i)
+        work(i);
+      std::printf("%s: %.2f ns\n", what, tickMilliseconds(ticks() - began) * 1e6 / rounds);
+    };
+    time("a zone", [](int) {
+      Zone zone("a");
+      std::atomic_signal_fence(std::memory_order_seq_cst);
+    });
+    time("a timed step", [](int) { Timed step(Cause::Allocate); });
+    time("a part of the host's", [](int) {
+      host::begin("a");
+      host::end();
+    });
+  }
   void cost() {
+    std::puts("off:");
+    off();
+    std::puts("on:");
+    remix::perf::recording = true;
     recordZones();
     constexpr int rounds = 2'000'000;
     const auto time = [](const char *what, auto &&work) {
@@ -353,6 +424,7 @@ int main(int argc, char **argv) {
   }
   nesting();
   sums();
+  hosts();
   slow();
   lines();
 }

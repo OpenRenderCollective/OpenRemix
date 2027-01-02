@@ -24,7 +24,7 @@ int main() {
   require(d.count == 100 && near(d.p50, 10) && near(d.p95, 10), "Percentiles");
   require(near(d.p99, 400) && near(d.maximum, 400), "The slowest frame is the 99th percentile and the maximum");
   require(near(d.average, 14.2), "Average over all");
-  require(d.slow == 2 && near(d.lost, 30 + 390), "Slow frames and the time they lost");
+  require(near(d.slowest1, 400) && near(d.slowest5, (400 + 40 + 3 * 10) / 5.), "The slowest 1 % and 5 %");
 
   // The card's clock, 1 tick = 1 ms: 10 at work, 5 idle, 20 at work.
   CardClock clock;

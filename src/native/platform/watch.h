@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/perf_switch.h"
 #include "platform/timing.h"
 #include <atomic>
 #include <condition_variable>
@@ -19,7 +20,10 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetCurrentThreadId();
 // A thread says who it is, what it has begun and what it waits for; the locks
 // that everything goes through say who holds them. All of it is atomics in
 // memory that is there from the start: nothing here allocates or waits, and it
-// can be read while the threads hang or are gone. Header-only, so that a
+// can be read while the threads hang or are gone. Steps, waits and holders are
+// noted only while the log is on. Which threads there are, and the few counters
+// of frames, are kept always, so that the log can be switched on at any time and
+// they fit together. Header-only, so that a
 // library with such a thread needs nothing else of the log.
 namespace remix::watch {
   inline uint64_t threadId() {
@@ -49,7 +53,7 @@ namespace remix::watch {
   inline constinit thread_local Thread *self = nullptr;
 
   inline void step(const char *name) {
-    if (auto *thread = self) {
+    if (auto *thread = self; thread && perf::on()) {
       thread->stepAt.store(ticks(), std::memory_order_relaxed);
       thread->step.store(name, std::memory_order_relaxed);
     }
@@ -67,8 +71,9 @@ namespace remix::watch {
       thread.role.store(role, std::memory_order_relaxed);
       thread.waits.store(nullptr, std::memory_order_relaxed);
       thread.generation.fetch_add(1, std::memory_order_relaxed);
+      thread.stepAt.store(ticks(), std::memory_order_relaxed);
+      thread.step.store("started, or before the log was switched on", std::memory_order_relaxed);
       self = &thread;
-      step("started");
       thread.state.store(Thread::Live, std::memory_order_release);
       return;
     }
@@ -95,7 +100,7 @@ namespace remix::watch {
   // Around anything that can block: what the thread waits for.
   class Wait {
   public:
-    explicit Wait(const char *what) : m_thread(self) {
+    explicit Wait(const char *what) : m_thread(perf::on() ? self : nullptr) {
       if (!m_thread)
         return;
       m_before = m_thread->waits.load(std::memory_order_relaxed);
@@ -125,10 +130,15 @@ namespace remix::watch {
   struct Holder {
     std::atomic<uint64_t> thread{0}, since{0}; // 0: free
     void taken() {
+      if (!perf::on())
+        return;
       since.store(ticks(), std::memory_order_relaxed);
       thread.store(threadId(), std::memory_order_relaxed);
     }
-    void released() { thread.store(0, std::memory_order_relaxed); }
+    void released() {
+      if (thread.load(std::memory_order_relaxed)) // (taken while the log was on)
+        thread.store(0, std::memory_order_relaxed);
+    }
   };
   inline Holder holders[size_t(Lock::Count)];
 
@@ -205,7 +215,7 @@ namespace remix::watch {
       presents.begun.fetch_add(1, std::memory_order_release);
     }
     ~Presenting() {
-      step("back in the game");
+      step("back in the host");
       presents.completedAt.store(ticks(), std::memory_order_relaxed);
       presents.completed.fetch_add(1, std::memory_order_release);
     }

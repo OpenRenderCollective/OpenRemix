@@ -11,14 +11,19 @@
 namespace remix::perf {
   struct ZoneTimes; // perf_zones.h
 
-  // Every value counts: slow ones are neither dropped nor averaged away. A
-  // slow value is over 1.5 times the median, and lost is what the slow ones
-  // took beyond the median, together.
+  // A slow frame, for every line of the log: one that took clearly longer than
+  // the usual one before it. One missed refresh is over this at 30 frames a
+  // second as at 240.
+  inline constexpr double slowTimes = 1.4, slowMilliseconds = 1;
+  inline bool isSlow(double milliseconds, double usual) {
+    return milliseconds > slowTimes * usual && milliseconds > usual + slowMilliseconds;
+  }
+
+  // Every value counts: slow ones are neither dropped nor averaged away.
   struct Distribution {
     size_t count = 0; // 0: nothing was measured, the rest means nothing
     double p50 = 0, p95 = 0, p99 = 0, maximum = 0, average = 0;
-    size_t slow = 0;
-    double lost = 0;
+    double slowest1 = 0, slowest5 = 0; // means of the slowest 1 % and 5 %, at least one value
   };
   inline Distribution distribution(std::vector<float> values) {
     Distribution out;
@@ -31,14 +36,16 @@ namespace remix::perf {
     };
     out.p50 = at(.5), out.p95 = at(.95), out.p99 = at(.99);
     out.maximum = values.back();
-    for (const float v : values) {
-      out.average += v;
-      if (v > 1.5 * out.p50) {
-        ++out.slow;
-        out.lost += v - out.p50;
-      }
+    const size_t of1 = std::max<size_t>(1, values.size() / 100), of5 = std::max<size_t>(1, values.size() / 20);
+    double sum = 0;
+    for (size_t i = 0; i < values.size(); ++i) { // the slowest first
+      sum += values[values.size() - 1 - i];
+      if (i + 1 == of1)
+        out.slowest1 = sum / double(of1);
+      if (i + 1 == of5)
+        out.slowest5 = sum / double(of5);
     }
-    out.average /= double(values.size());
+    out.average = sum / double(values.size());
     return out;
   }
 
@@ -136,7 +143,8 @@ namespace remix::perf {
     uint32_t bounces = 0, lights = 0, activeLights = 0;
     uint64_t instances = 0;
     const char *unit = "instances"; // of instances: "draws" without ray tracing
-    bool vsync = false;
+    bool vsync = false, lowLatency = false;
+    uint32_t generated = 0; // pictures that frame generation puts after each rendered one
     bool operator==(const Work &) const = default;
   };
   // The card's memory as the driver counts it for this process.

@@ -1,7 +1,5 @@
 #include "platform/perf_spikes.h"
-#include "platform/perf_text.h"
 #include <algorithm>
-#include <numeric>
 #include <utility>
 
 namespace remix::perf {
@@ -12,7 +10,7 @@ namespace remix::perf {
       case Part::Requests:
       case Part::Sleep:
       case Part::After:
-      case Part::Game:
+      case Part::Host:
       case Part::Scene:
       case Part::Fence:
         return false;
@@ -23,7 +21,8 @@ namespace remix::perf {
     const char *nameOf(Cause cause) {
       static constexpr const char *names[causeCount] = {"shader compile",     "memory allocation",
                                                         "memory being freed", "a mod being loaded",
-                                                        "a present",          "the swapchain being made again"};
+                                                        "a present",          "the swapchain being made again",
+                                                        "the host's own work"};
       return names[size_t(cause)];
     }
     double milliseconds(int64_t from, int64_t to) { return double(to - from) / 1e6; }
@@ -31,19 +30,11 @@ namespace remix::perf {
 
   } // namespace
 
-  void Spikes::Counts::add(const std::string &cause, double lost) {
-    auto &c = causes[cause];
-    ++c.count;
-    c.lost += lost;
-  }
-  std::string Spikes::Counts::text() const {
-    std::string out = format("spikes=%llu logged=%llu", (unsigned long long)spikes, (unsigned long long)logged);
+  void Spikes::Counts::rows(std::vector<std::string> &lines, const char *tag) const {
     std::vector<std::pair<std::string, Cause>> sorted(causes.begin(), causes.end());
-    std::sort(sorted.begin(), sorted.end(), [](auto &a, auto &b) { return a.second.lost > b.second.lost; });
-    for (size_t i = 0; i < sorted.size(); ++i)
-      out += format("%s%llu x %s, %.0f ms lost", i ? "; " : " (", (unsigned long long)sorted[i].second.count,
-                    sorted[i].first.c_str(), sorted[i].second.lost);
-    return out + (sorted.empty() ? "" : ")");
+    std::stable_sort(sorted.begin(), sorted.end(), [](auto &a, auto &b) { return a.second.lost > b.second.lost; });
+    for (const auto &[cause, sum] : sorted)
+      lines.push_back(Row(tag).text("cause", cause).count("frames", sum.count).number("lostMs", sum.lost, 1));
   }
 
   double Spikes::median() const {
@@ -58,8 +49,14 @@ namespace remix::perf {
   void Spikes::addPicture(const Picture &picture, double interval) {
     const uint32_t repeated = std::exchange(m_repeated, 0);
     const double usual = median();
-    // Until there is a usual time: anything the eye sees as a stop.
-    const bool slow = m_recentCount < 30 ? interval > 50 : interval > 2 * usual && interval > usual + 5;
+    // A start has nothing to be held against. One that waited for shaders, with
+    // the last picture shown again meanwhile, is always slow.
+    const bool slow = repeated || (m_recentCount >= 8 && isSlow(interval, usual));
+    if (slow)
+      for (auto *counts : {&m_window, &m_all}) {
+        ++counts->slow;
+        counts->lost += interval - usual;
+      }
     m_pending.push_back(
         {picture.frame, picture.at - nanoseconds(interval), picture.at, interval, usual, slow, repeated});
     // One that waited for shaders is a start, not a frame like the others.
@@ -73,7 +70,9 @@ namespace remix::perf {
     m_renderedFrame = std::max(m_renderedFrame, frame.waited.frame);
     if (frame.waited.card.measured)
       m_cardFrame = std::max(m_cardFrame, frame.waited.card.frame);
-    if (m_frames.size() > 256)
+    // As long as a slow frame may wait for what belongs to it, whatever the frame rate.
+    while (m_frames.size() > 16 &&
+           (m_frames.front().host.entered < frame.entered - 4'000'000'000 || m_frames.size() > 8192))
       m_frames.pop_front();
   }
 
@@ -90,12 +89,12 @@ namespace remix::perf {
     };
     for (const auto &pass : timings.passes)
       put(pass.name, pass.selfMilliseconds);
-    put("no pass", timings.untimedMilliseconds);
+    put("between the passes", timings.untimedMilliseconds);
     ++m_learnedPasses;
     for (size_t i = 0; i < m_usualPasses.size(); ++i)
       m_usualPasses[i] = Usual::follow(m_usualPasses[i], frame.milliseconds[i], m_learnedPasses);
     m_timed.push_back(std::move(frame));
-    if (m_timed.size() > 256)
+    if (m_timed.size() > 1024)
       m_timed.pop_front();
   }
 
@@ -189,7 +188,7 @@ namespace remix::perf {
   }
 
   // The render thread while the host's was busy with a piece.
-  std::string Spikes::meanwhileText(const Piece &piece) const {
+  void Spikes::meanwhileRows(const Shown &slow, const Piece &piece, std::vector<std::string> &lines) const {
     std::array<double, partCount> sums{};
     for (const auto &f : m_frames)
       if (f.host.renderThread && f.host.waited.ended)
@@ -198,19 +197,21 @@ namespace remix::perf {
           if (shared > 0)
             sums[size_t(part)] += shared;
         });
-    std::string text;
+    const double least = .02 * slow.median, whole = milliseconds(piece.from, piece.to);
+    double rest = whole;
+    const auto put = [&](const char *path, double ms) {
+      lines.push_back(
+          Row("SlowMeanwhile").count("frame", slow.frame).text("thread", "render").text("path", path).number("ms", ms));
+    };
     for (size_t i = 0; i < partCount; ++i)
-      if (sums[i] >= .5)
-        text += format("%s %.1f, ", partNames[i], sums[i]);
-    return "the render thread meanwhile: " + text +
-           format("nothing to do or less than 0.5 each %.1f",
-                  std::max(0.0, milliseconds(piece.from, piece.to) -
-                                    std::accumulate(sums.begin(), sums.end(), 0.0, [](double sum, double value) {
-                                      return value >= .5 ? sum + value : sum;
-                                    })));
+      if (sums[i] > least) {
+        put(partNames[i], sums[i]);
+        rest -= sums[i];
+      }
+    put("nothing to do, or smaller parts", std::max(0.0, rest));
   }
 
-  std::string Spikes::processorText(const Shown &slow) const {
+  void Spikes::processorRows(const Shown &slow, std::vector<std::string> &lines) const {
     // Between the last sample before the picture and the first one after it.
     const ProcessorSample *a = nullptr, *b = nullptr;
     for (const auto &sample : m_samples) {
@@ -220,8 +221,7 @@ namespace remix::perf {
         b = &sample;
     }
     if (!a || !b)
-      return "processor time n/a: no reading before and after this frame";
-    const double window = milliseconds(a->at, b->at);
+      return; // no reading before and after this frame
     // Of each thread: the time it had something to do and was in no wait we know of, and what it ran.
     double due[MainThreadCount] = {}, exactDue[MainThreadCount] = {}, exact[MainThreadCount] = {};
     bool exactly[MainThreadCount] = {true, true};
@@ -246,10 +246,9 @@ namespace remix::perf {
         put(RenderingThread, r.began, milliseconds(r.began, r.ended),
             std::max(0.0, milliseconds(r.began, r.ended) - waits), r.processor);
     }
-    std::string text = format("processor time, read %.0f ms apart around this frame in steps of 10 to 16 ms (not "
-                              "running: in a wait of its own that we do not know, or without a processor): ",
-                              window);
-    static constexpr const char *names[] = {"the game's thread", "the render thread"};
+    // exact: of the frames it touches, whole. Else between two readings around it,
+    // which some systems give in steps of 10 to 16 ms.
+    static constexpr const char *names[] = {"host", "render"};
     double both = 0;
     bool known = true;
     for (int i = 0; i < MainThreadCount; ++i) {
@@ -259,50 +258,61 @@ namespace remix::perf {
         both += ran;
       else if (b->ids[i])
         known = false;
-      if (exactly[i] && exactDue[i] > 0)
-        text += format("%s ran %.1f of the %.1f ms it had work in this frame and those it touches (exact), not "
-                       "running %.1f; ",
-                       names[i], exact[i], exactDue[i], std::max(0.0, exactDue[i] - exact[i]));
-      else if (!b->ids[i])
+      const bool exactOne = exactly[i] && exactDue[i] > 0;
+      if (!exactOne && !b->ids[i])
         continue;
-      else if (!sampled)
-        text += format("%s n/a; ", names[i]);
-      else
-        text += format("%s ran %.0f of the %.0f ms it had work, not running %.0f; ", names[i], ran, due[i],
-                       std::max(0.0, due[i] - ran));
+      const double work = exactOne ? exactDue[i] : due[i], had = exactOne ? exact[i] : knownIf(sampled, ran);
+      Row row("SlowThread");
+      row.count("frame", slow.frame)
+          .text("thread", names[i])
+          .number("workMs", work)
+          .number("ranMs", had)
+          .number("notRunningMs", had <= work  ? work - had
+                                  : had > work ? 0
+                                               : notKnown)
+          .yes("exact", exactOne);
+      if (!exactOne)
+        row.number("inMs", milliseconds(a->at, b->at));
+      lines.push_back(row);
     }
-    text += known && a->process >= 0 && b->process >= 0
-                ? format("all other threads together %.0f; ", std::max(0.0, b->process - a->process - both))
-                : "all other threads n/a; ";
-    return text + (a->faults >= 0 && b->faults >= 0
-                       ? format("page faults of the whole program %lld", (long long)(b->faults - a->faults))
-                       : "page faults n/a (this system does not count them)");
+    const bool all = known && a->process >= 0 && b->process >= 0;
+    lines.push_back(
+        Row("SlowThread")
+            .count("frame", slow.frame)
+            .text("thread", "all others")
+            .number("ranMs", knownIf(all, std::max(0.0, b->process - a->process - both)))
+            .number("pageFaults", knownIf(a->faults >= 0 && b->faults >= 0, double(b->faults - a->faults)), 0)
+            .number("inMs", milliseconds(a->at, b->at)));
   }
 
-  std::string Spikes::passesText(const Shown &slow) const {
+  bool Spikes::passRows(const Shown &slow, std::vector<std::string> &lines) const {
     for (const auto &timed : m_timed) {
       if (timed.frame != slow.frame)
         continue;
-      std::vector<std::pair<double, std::string>> longer;
+      struct Longer {
+        const std::string *name;
+        double here, usually;
+      };
+      std::vector<Longer> longer;
       for (const auto &[name, i] : m_passes) {
         const double here = i < timed.milliseconds.size() ? timed.milliseconds[i] : 0, usually = m_usualPasses[i];
-        if (here > 1.5 * usually && here > usually + .3)
-          longer.emplace_back(here - usually, format("%s %.2f (usually %.2f)", name.c_str(), here, usually));
+        if (here > slowTimes * usually && here > usually + .02 * slow.median)
+          longer.push_back({&name, here, usually});
       }
-      std::sort(longer.begin(), longer.end(), [](auto &a, auto &b) { return a.first > b.first; });
-      std::string text;
-      for (size_t i = 0; i < std::min<size_t>(longer.size(), 6); ++i)
-        text += (i ? ", " : "") + longer[i].second;
-      if (longer.size() > 6)
-        text += format(" and %zu more", longer.size() - 6);
-      return longer.empty() ? "the card's passes of this frame: none took clearly longer than usual"
-                            : "the card's passes of this frame that took longer: " + text;
+      std::sort(longer.begin(), longer.end(), [](auto &a, auto &b) { return a.here - a.usually > b.here - b.usually; });
+      for (const auto &pass : longer)
+        lines.push_back(Row("SlowPass")
+                            .count("frame", slow.frame)
+                            .text("pass", *pass.name)
+                            .number("ms", pass.here)
+                            .number("usualMs", pass.usually));
+      return true;
     }
-    return "the card's passes of this frame n/a (it carried no pass timers, or they did not come back)";
+    return false;
   }
 
-  std::string Spikes::explain(const Shown &slow, const std::vector<Piece> &pieces, const LaidOut &laid,
-                              std::string &cause) const {
+  std::vector<std::string> Spikes::explain(const Shown &slow, const std::vector<Piece> &pieces, const LaidOut &laid,
+                                           std::string &cause) const {
     const auto &parts = laid.parts;
     const auto &usual = m_usual.parts();
     const double rest = std::max(0.0, laid.unknown);
@@ -311,6 +321,8 @@ namespace remix::perf {
       if (parts.at(i) - usual.at(i) > parts.at(worst) - usual.at(worst))
         worst = i;
     std::string evidence;
+    const char *longestCall = nullptr;
+    double longestCallMs = 0;
     const Piece *longest = nullptr;
     if (slow.repeated)
       cause = "shaders being prepared";
@@ -323,12 +335,13 @@ namespace remix::perf {
           longest = &piece;
       // Our own work inside it, then on other threads; what is narrowest first.
       const auto within = [&](bool sameThread) {
-        for (const auto step : {Cause::Swapchain, Cause::Free, Cause::Allocate, Cause::Compile, Cause::ModLoad}) {
+        for (const auto step :
+             {Cause::Swapchain, Cause::Free, Cause::Allocate, Cause::Compile, Cause::ModLoad, Cause::Host}) {
           const double share = covered(*longest, step, sameThread);
           if (share < .5)
             continue;
-          evidence = format("%s for %.0f%% of it, %s", nameOf(step), 100 * share,
-                            sameThread ? "on the same thread" : "at the same time on another thread");
+          evidence = std::string(nameOf(step)) + " for " + std::to_string(int(100 * std::min(share, 1.0) + .5)) +
+                     " % of it, " + (sameThread ? "on the same thread" : "at the same time on another thread");
           cause += std::string(sameThread ? ": " : ", with ") + nameOf(step) + (sameThread ? "" : " on another thread");
           return true;
         }
@@ -336,58 +349,53 @@ namespace remix::perf {
       };
       if (!within(true) && driver(Part(worst)))
         within(false);
-      if (Part(worst) == Part::Calls || Part(worst) == Part::Game)
+      if (Part(worst) == Part::Calls || Part(worst) == Part::Host)
         for (const auto &[f, inside] : m_frames)
           if (f.entered <= longest->from && f.entered + nanoseconds(f.interval) >= longest->to &&
-              f.apiLongest > .1 * longest->milliseconds)
-            evidence += format("%slongest single call %s %.1f ms", evidence.empty() ? "" : "; ", f.apiLongestName,
-                               f.apiLongest);
+              f.apiLongest > .1 * longest->milliseconds) {
+            longestCall = f.apiLongestName;
+            longestCallMs = f.apiLongest;
+          }
     }
 
-    double busy = -1;
+    double card = notKnown;
     for (const auto &f : m_frames)
       if (f.host.waited.card.measured && f.host.waited.card.frame == slow.frame)
-        busy = f.host.waited.card.busy;
-    std::string text = format("[Spike] frame=%llu ms=%.2f median=%.2f gpuBusyEst=", (unsigned long long)slow.frame,
-                              slow.interval, slow.median);
-    text += busy >= 0 ? format("%.2f", busy) : "n/a";
-    text += " cause=\"" + cause + "\"";
+        card = f.host.waited.card.busy;
+    std::vector<std::string> passes, lines;
+    const bool timed = passRows(slow, passes);
+    Row head("Slow");
+    head.count("frame", slow.frame).number("ms", slow.interval).number("usualMs", slow.median).number("cardMs", card);
+    head.text("cause", cause);
     if (!evidence.empty())
-      text += " (" + evidence + ")";
+      head.text("evidence", evidence);
+    if (longestCall)
+      head.text("longestCall", longestCall).number("longestCallMs", longestCallMs);
     if (slow.repeated)
-      text += format(" | the last picture was repeated %u times", slow.repeated);
-    // The parts that matter, longest first; they add up to the frame with the
-    // rest, and what is inside one adds up to it.
-    std::vector<uint32_t> order;
-    double smaller = 0;
-    for (uint32_t i = 0; i < partCount; ++i)
-      if (parts.at(i) >= .5)
-        order.push_back(i);
-      else
-        smaller += parts.at(i);
-    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return parts.at(a) > parts.at(b); });
-    text += " | wall ms: ";
-    for (const uint32_t i : order)
-      text += m_table.text(parts, &usual, i, .5) + ", ";
-    text += format("smaller parts %.1f, not accounted for %.1f", smaller, rest);
+      head.count("lastPictureRepeated", slow.repeated);
+    head.yes("passesTimed", timed);
     if (parts.dropped)
-      text += format(" (%u parts NOT RECORDED for want of room)", parts.dropped);
-    text += " | to do in it: ";
-    bool any = false;
+      head.count("partsNotRecorded", parts.dropped);
+    lines.push_back(head);
+    // The parts, longest first. With what no part covers they add up to the frame.
+    const auto row = [&](const char *tag) { return Row(tag).count("frame", slow.frame); };
+    std::vector<uint32_t> tops(partCount);
+    for (uint32_t i = 0; i < partCount; ++i)
+      tops[i] = i;
+    m_table.rows(lines, [&] { return row("SlowPart"); }, parts, &usual, tops, .02 * slow.median);
+    lines.push_back(row("SlowPart").text("path", "not accounted for").number("ms", rest));
     for (size_t i = 0; i < m_table.counts().size(); ++i)
-      if (parts.countAt(i) > 0) {
-        const auto &name = m_table.counts()[i];
-        text += (any ? ", " : "") + name + " " + amountText(name, parts.countAt(i)) + " (usually " +
-                amountText(name, usual.countAt(i)) + ")";
-        any = true;
-      }
-    if (!any)
-      text += "n/a";
-    text += " | " + passesText(slow) + " | " + processorText(slow);
-    if (longest && (Part(worst) == Part::Calls || Part(worst) == Part::Game))
-      text += " | " + meanwhileText(*longest);
-    // Everything of ours that ran meanwhile, on whichever thread.
-    std::string meanwhile;
+      if (parts.countAt(i) > 0)
+        lines.push_back(row("SlowCount")
+                            .text("name", m_table.counts()[i])
+                            .number("value", parts.countAt(i))
+                            .number("usual", usual.countAt(i)));
+    lines.insert(lines.end(), passes.begin(), passes.end());
+    processorRows(slow, lines);
+    if (longest && (Part(worst) == Part::Calls || Part(worst) == Part::Host))
+      meanwhileRows(slow, *longest, lines);
+    // Everything of ours and the host's that ran meanwhile, on whichever thread:
+    // the whole length, summed over the threads.
     for (size_t c = 0; c < causeCount; ++c) {
       uint32_t count = 0;
       double sum = 0;
@@ -404,45 +412,44 @@ namespace remix::perf {
       }
       if (!count || Cause(c) == Cause::Present)
         continue;
-      meanwhile += format("%s%s x%u %.1f ms", meanwhile.empty() ? "" : ", ", nameOf(Cause(c)), count, sum);
+      Row beside = row("SlowBeside").text("kind", nameOf(Cause(c))).count("times", count).number("ms", sum);
       if (bytes)
-        meanwhile += format(" (%.1f MiB)", double(bytes) / 1048576);
+        beside.number("MiB", double(bytes) / 1048576, 1);
       if (longest->detail[0])
-        meanwhile += format(" (longest: %s %.1f)", longest->detail, milliseconds(longest->began, longest->ended));
+        beside.text("longest", longest->detail).number("longestMs", milliseconds(longest->began, longest->ended));
+      lines.push_back(beside);
     }
-    return text +
-           " | ran meanwhile, whole length, summed over threads: " + (meanwhile.empty() ? "nothing timed" : meanwhile);
+    return lines;
   }
 
-  void Spikes::advance(int64_t now, bool detailed, std::vector<Line> &lines) {
+  void Spikes::advance(int64_t now, uint64_t most, std::vector<std::string> &lines, bool atOnce) {
     while (!m_pending.empty()) {
       const auto &slow = m_pending.front();
       // The frame's own record comes with the next call of Present but one,
       // the card's time for it two frames later. Not for ever.
       const bool card = !slow.slow || m_cardFrame >= slow.frame || (!m_cardFrame && m_renderedFrame >= slow.frame);
       const bool sampled = !slow.slow || m_samples.empty() || m_samples.back().at >= slow.to;
-      if (!(m_renderedFrame >= slow.frame && card && sampled) && milliseconds(slow.to, now) < 2000)
+      if (!atOnce && !(m_renderedFrame >= slow.frame && card && sampled) && milliseconds(slow.to, now) < 2000)
         return;
       const auto pieces = layOut(slow);
       m_laidOut.push_back(add(slow, pieces));
       m_laidOut.back().waited = slow.repeated != 0;
-      if (!slow.slow) {
-        m_pending.pop_front();
-        continue;
-      }
-      std::string cause;
-      const std::string text = explain(slow, pieces, m_laidOut.back(), cause);
-      const double lost = slow.interval - slow.median;
-      for (auto *counts : {&m_window, &m_all}) {
-        ++counts->spikes;
-        counts->add(cause, lost);
-      }
-      if (m_window.logged < (detailed ? linesPerWindowDetailed : linesPerWindow) ||
-          slow.interval > m_window.longestLogged) {
-        ++m_window.logged;
-        ++m_all.logged;
-        m_window.longestLogged = std::max(m_window.longestLogged, slow.interval);
-        lines.push_back({text, true});
+      m_laidOut.back().slow = slow.slow;
+      if (slow.slow) {
+        std::string cause;
+        const auto rows = explain(slow, pieces, m_laidOut.back(), cause);
+        for (auto *counts : {&m_window, &m_all}) {
+          ++counts->explained;
+          auto &sum = counts->causes[cause];
+          ++sum.count;
+          sum.lost += slow.interval - slow.median;
+        }
+        if (m_window.logged < most || slow.interval > m_window.longestLogged) {
+          ++m_window.logged;
+          ++m_all.logged;
+          m_window.longestLogged = std::max(m_window.longestLogged, slow.interval);
+          lines.insert(lines.end(), rows.begin(), rows.end());
+        }
       }
       m_pending.pop_front();
     }

@@ -22,6 +22,7 @@ namespace remix::perf {
     uint64_t ids[MainThreadCount] = {};
     double process = -1;
     int64_t faults = -1; // page faults, those without the disk too
+    int64_t memory = -1; // bytes of main memory the process has in use
   };
   // On the log's thread.
   class ProcessorSampler {

@@ -50,6 +50,7 @@ namespace remix::api {
   // thread that calls Present; other threads' calls run beside its frame.
   inline std::atomic<uint64_t> g_apiCallNanoseconds{0}, g_apiLongestNanoseconds{0}, g_apiElsewhereNanoseconds{0};
   inline std::atomic<const char *> g_apiLongestName{""};
+  inline constinit thread_local bool g_makesFrames = false; // this thread calls Present
   // DrawSceneInstancesEXT's parts since the last timings dump: offering the
   // instances to the mods, and the replay (under the API mutex).
   inline uint64_t g_sceneDrawNanoseconds[2] = {};
@@ -64,7 +65,7 @@ namespace remix::api {
         zone.close(end);
         const uint64_t elapsed = uint64_t(tickMilliseconds(end - begin) * 1e6);
         perf::addCall(name, elapsed);
-        if (!perf::zoneRecorder) {
+        if (!g_makesFrames) {
           g_apiElsewhereNanoseconds.fetch_add(elapsed, std::memory_order_relaxed);
           return;
         }

@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/perf_row.h"
 #include "platform/perf_stats.h"
 #include "platform/perf_zones.h"
 #include <algorithm>
@@ -12,7 +13,10 @@
 // A frame's time by name: the consecutive parts every frame has, and inside
 // them what the zones (perf_zones.h) recorded, as deep as those nest. The
 // parts inside another one never add up to more than it; what they leave is
-// "not named".
+// selfMs.
+//
+// The host's parts (perf_host.h) lie in Part::Host. What it calls within one of
+// them is not in it, but with its other calls.
 namespace remix::perf {
   // A frame's consecutive parts, in the order they are laid out.
   enum class Part : uint8_t {
@@ -23,8 +27,8 @@ namespace remix::perf {
     Sleep,
     Mods,
     After, // the host's own present callback
-    Calls, // the game's other calls into OpenRemix
-    Game,
+    Calls, // the host's other calls into OpenRemix
+    Host,  // its own work, with the parts it names itself
     Scene,
     Fence,
     Rest, // the rest of the render thread's work
@@ -46,8 +50,8 @@ namespace remix::perf {
       "the low latency wait",
       "mods in Present",
       "the host's present callback",
-      "the game's calls into OpenRemix",
-      "the game itself",
+      "the host's calls into OpenRemix",
+      "the host itself",
       "scene preparation",
       "waiting for the card to finish an earlier frame",
       "the render thread between its steps",
@@ -59,11 +63,6 @@ namespace remix::perf {
       "frame generation's pacing",
   };
   inline constexpr const char *partName(Part part) { return partNames[size_t(part)]; }
-
-  // "Trace opaque: direct, sun" -> "TraceOpaqueDirectSun".
-  std::string shortName(std::string_view pass);
-  // A count's value: "1066", "0.17"; of a name that begins with "bytes": "12.3 MB".
-  std::string amountText(std::string_view name, double value);
 
   // Milliseconds and calls by the numbers of PartTable, counts by its count
   // numbers. A number past the end had nothing.
@@ -95,9 +94,42 @@ namespace remix::perf {
 
     // Without the parts inside it.
     double self(const FrameParts &parts, uint32_t id) const;
-    // "surfaces 17.6 (usually 0.9) [materials x3 3.1 (usually 0.2), smaller 0.1, not named 0.3]".
-    // Parts inside below `least` ms are added up as smaller; usual may be null.
-    std::string text(const FrameParts &parts, const FrameParts *usual, uint32_t id, double least) const;
+    // A row for each of these parts and the parts inside them, each followed by
+    // its own. What took less than `least` ms is added up under "smaller parts".
+    // selfMs: what a part's own parts leave. usual may be null. row: begins one.
+    template <class Begin>
+    void rows(std::vector<std::string> &lines, const Begin &begin, const FrameParts &parts, const FrameParts *usual,
+              std::vector<uint32_t> ids, double least, const std::string &around = {}) const {
+      std::stable_sort(ids.begin(), ids.end(), [&](uint32_t a, uint32_t b) { return parts.at(a) > parts.at(b); });
+      double smaller = 0, smallerUsual = 0;
+      for (const uint32_t id : ids) {
+        const auto before = usual ? usual->at(id) : 0;
+        if (parts.at(id) < least) {
+          smaller += parts.at(id), smallerUsual += before;
+          continue;
+        }
+        Row row = begin();
+        row.text("path", path(id)).number("ms", parts.at(id));
+        if (usual)
+          row.number("usualMs", before);
+        if (const double calls = parts.callsAt(id); calls > 0)
+          row.number("calls", calls);
+        const auto &inside = children(id);
+        const bool any = std::any_of(inside.begin(), inside.end(), [&](uint32_t part) { return parts.at(part) > 0; });
+        if (any)
+          row.number("selfMs", self(parts, id));
+        lines.push_back(row);
+        if (any)
+          rows(lines, begin, parts, usual, inside, least, path(id) + " > ");
+      }
+      if (smaller >= .005 || smallerUsual >= .005) {
+        Row row = begin();
+        row.text("path", around + "smaller parts").number("ms", smaller);
+        if (usual)
+          row.number("usualMs", smallerUsual);
+        lines.push_back(row);
+      }
+    }
     // Where the time beyond the usual lies: the part itself, or one inside it
     // that has at least half of it.
     uint32_t deepest(const FrameParts &parts, const FrameParts &usual, uint32_t id) const;
@@ -139,12 +171,12 @@ namespace remix::perf {
     FrameParts parts;    // on the way to this picture, they add up to it
     double unknown = 0;  // with this
     bool waited = false; // for shaders, while the one before it was shown again and again
+    bool slow = false;   // by isSlow, against the pictures before it
   };
-  // The slow pictures of a stretch against its usual ones (the middle half),
-  // the part that lost the most first.
-  std::string slowText(const PartTable &table, const std::vector<LaidOut> &pictures);
-  // The mean of everything a frame did on both threads.
-  std::string partsText(const PartTable &table, const FrameParts &sum, uint64_t frames);
+  // The slow pictures of a stretch (isSlow), its slowest 5 % and 1 % against its
+  // usual ones (the middle half): [Group], and [GroupPart] with the part that
+  // lost the most first.
+  void groupRows(std::vector<std::string> &lines, const PartTable &table, const std::vector<LaidOut> &pictures);
 
   // The parts of a call of Present and the host's frame after it: take(part,
   // from, to, milliseconds).
@@ -162,12 +194,12 @@ namespace remix::perf {
     next(Part::Sleep, f.sleep);
     next(Part::Mods, f.mods);
     next(Part::After, f.after);
-    // The game's own time and its calls alternate: one stretch, two amounts.
+    // The host's own time and its calls alternate: one stretch, two amounts.
     const int64_t from = at;
     const double host = std::max(0.0, f.interval - f.total);
     next(Part::Calls, host, std::min(f.api, host));
     at = from;
-    next(Part::Game, host, std::max(0.0, host - f.api));
+    next(Part::Host, host, std::max(0.0, host - f.api));
   }
   template <class Take> void renderParts(const RenderedFrame &r, Take &&take) {
     const double known = r.scene + r.fence + r.acquire + r.queueLock + r.record + r.submit + r.queuePresent;

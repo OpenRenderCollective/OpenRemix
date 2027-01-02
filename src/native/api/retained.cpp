@@ -146,7 +146,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_AddSceneInstancesEXT(const re
     for (uint32_t i = 0; i < count; ++i)
       if (infos[i].sType != REMIXAPI_STRUCT_TYPE_INSTANCE_INFO)
         throw REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-    remix::perf::count("kept instances added by the game", count);
+    remix::perf::count("kept instances added by the host", count);
     uint32_t added = 0;
     try {
       for (; added < count; ++added) {
@@ -195,7 +195,7 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_SetSceneInstanceEXT(uint64_t 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL
 remixapi_ChangeSceneInstancesEXT(const remixapi_SceneInstanceChangeEXT *changes, uint32_t count) {
   return resourceCall([&](auto &resources) {
-    remix::perf::count("kept instances changed by the game", count);
+    remix::perf::count("kept instances changed by the host", count);
 #if REMIX_HAS_USD
     // A replaced instance takes the change and stays hidden.
     if (changes && !g_replaceable.empty()) {
@@ -223,7 +223,7 @@ remixapi_ChangeSceneInstancesEXT(const remixapi_SceneInstanceChangeEXT *changes,
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_RemoveSceneInstancesEXT(const uint64_t *instances, uint32_t count) {
   return resourceCall([&](auto &resources) {
-    remix::perf::count("kept instances removed by the game", count);
+    remix::perf::count("kept instances removed by the host", count);
     resources.destroyRetained(instances, count);
 #if REMIX_HAS_USD
     for (uint32_t i = 0; instances && i < count; ++i)

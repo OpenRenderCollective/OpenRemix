@@ -59,7 +59,7 @@ namespace remix::api {
         std::strcmp(key, "rtx.native.frameGeneration") == 0 ||
         std::strcmp(key, "rtx.native.frameGenerationBackend") == 0 ||
         std::strcmp(key, "rtx.native.frameGenerationFrames") == 0 || std::strcmp(key, "rtx.native.lowLatency") == 0 ||
-        std::strcmp(key, "rtx.profile.detailedLogging") == 0 ||
+        std::strcmp(key, "rtx.native.performanceLog") == 0 ||
         std::strcmp(key, "rtx.native.gpuPassTimerParts") == 0 ||
         std::strcmp(key, "rtx.native.gpuPassTimers") == 0 || std::strcmp(key, "rtx.native.xr.resolution") == 0 ||
         std::strcmp(key, "rtx.native.xr.forwardStereo") == 0 || std::strncmp(key, "rtx.native.sky.", 15) == 0 ||

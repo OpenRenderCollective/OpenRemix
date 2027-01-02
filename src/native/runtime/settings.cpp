@@ -722,7 +722,8 @@ namespace remix::config {
         result.push_back(scalar("rtx.native.lowLatency", FIELD(lowLatency), 0, 1));
         result.push_back(scalar("rtx.native.gpuPassTimers", FIELD(gpuPassTimers), 0, 1));
         result.push_back(scalar("rtx.native.gpuPassTimerParts", FIELD(gpuPassTimerParts), 0, 1));
-        result.push_back(scalar("rtx.profile.detailedLogging", FIELD(detailedLogging), 0, 1));
+        result.push_back(
+            choices("rtx.native.performanceLog", FIELD(performanceLog), {"off", "summary", "passes", "detail"}));
         result.push_back(scalar("rtx.native.sky.enabled", FIELD(sky.enabled), 0, 1));
         result.push_back(choices("rtx.native.sky.gameSky", FIELD(sky.gameSky), {"hide", "under", "over"}));
         result.push_back(scalar("rtx.native.sky.radianceScale", FIELD(sky.radianceScale), 1e-6, 1e6));
@@ -830,11 +831,11 @@ namespace remix::config {
     return {};
   }
 
-  std::string changedSettings(const Settings &settings) {
-    std::string text;
+  std::map<std::string, std::string> changedSettings(const Settings &settings) {
+    std::map<std::string, std::string> changed;
     const auto add = [&](const std::string &key, const std::string &value) {
       const bool path = value.find_first_of("/\\:") != value.npos || value.size() > 80;
-      text += (text.empty() ? "" : ", ") + key + "=" + (path ? "(set, not shown)" : value);
+      changed[key] = path ? "(set, not shown)" : value;
     };
     const Settings defaults;
     for (const auto &entry : registry())
@@ -842,7 +843,7 @@ namespace remix::config {
         add(entry.key, value);
     for (const auto &[key, value] : settings.sky.atmosphere)
       add(key, value);
-    return text;
+    return changed;
   }
 
   std::string serialize(const Settings &settings, const UnknownSettings &unknown) {

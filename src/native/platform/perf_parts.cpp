@@ -1,9 +1,6 @@
 #include "platform/perf_parts.h"
-#include "platform/perf_text.h"
+#include "platform/perf_host.h"
 #include <algorithm>
-#include <cctype>
-#include <cmath>
-#include <numeric>
 
 namespace remix::perf {
   namespace {
@@ -16,26 +13,7 @@ namespace remix::perf {
       for (size_t i = 0; i < from.size(); ++i)
         to[i] += float(from[i] * share);
     }
-    // "x12 ", for what was done more than once a frame.
-    std::string times(double calls) {
-      return calls >= 9.5 ? format(" x%.0f", calls) : calls >= 1.05 ? format(" x%.3g", calls) : "";
-    }
   } // namespace
-
-  std::string shortName(std::string_view pass) {
-    // The tracer's own range around its passes: its self time is what lies between them.
-    if (pass == "Path tracer: barriers, copies, other")
-      return "PathTracerBetweenPasses";
-    std::string out;
-    bool start = true;
-    for (const char c : pass) {
-      const bool letter = std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-      if (letter)
-        out += start ? char(std::toupper(static_cast<unsigned char>(c))) : c;
-      start = !letter;
-    }
-    return out.empty() ? "Unnamed" : out;
-  }
 
   void FrameParts::add(const FrameParts &from, double share) {
     perf::add(milliseconds, from.milliseconds, share);
@@ -58,11 +36,14 @@ namespace remix::perf {
       if (text == partNames[i])
         return place->second = i;
     std::string name;
-    if (parent == uint32_t(Part::Calls) && text.find(' ') == text.npos) {
+    if (parent == uint32_t(Part::Calls) && !text.empty() && text.find(' ') == text.npos) {
       // A call by its function's name.
       if (text.starts_with("remixapi_"))
         text.remove_prefix(9);
-      name = shortName(text);
+      {
+        name = text;
+        name[0] = name[0] >= 'a' && name[0] <= 'z' ? char(name[0] - 'a' + 'A') : name[0];
+      }
     } else
       name = text == "Path tracer: barriers, copies, other" ? "path tracer" : std::string(text);
     for (const uint32_t id : m_entries[parent].children)
@@ -78,14 +59,25 @@ namespace remix::perf {
     std::vector<uint32_t> ids(times.zones.size());
     for (size_t i = 0; i < times.zones.size(); ++i) {
       const auto &zone = times.zones[i];
-      const uint32_t id = ids[i] =
-          child(zone.parent == ZoneTimes::none ? uint32_t(otherwise) : ids[zone.parent], zone.name);
+      const bool top = zone.parent == ZoneTimes::none, own = host::isKept(zone.name);
+      const bool inHosts = !top && host::isKept(times.zones[zone.parent].name);
+      const auto ms = float(tickMilliseconds(zone.ticks));
+      // The host's own parts lie in its own time. A call that it makes within
+      // one goes to the calls, and is taken out of the parts around it.
+      const auto around = own && top                 ? uint32_t(Part::Host)
+                          : top || (inHosts && !own) ? uint32_t(otherwise)
+                                                     : ids[zone.parent];
+      const uint32_t id = ids[i] = child(around, zone.name);
       grow(out.calls, id + 1);
       grow(out.milliseconds, id + 1);
+      if (inHosts && !own)
+        for (auto at = zone.parent; at != ZoneTimes::none && host::isKept(times.zones[at].name);
+             at = times.zones[at].parent)
+          out.milliseconds[ids[at]] -= ms;
       if (id < partCount)
         continue; // measured as a part
       out.calls[id] += float(zone.calls);
-      out.milliseconds[id] += float(tickMilliseconds(zone.ticks));
+      out.milliseconds[id] += ms;
     }
     for (const auto &count : times.counts) {
       const auto [place, added] = m_knownCounts.try_emplace(count.name, 0);
@@ -99,12 +91,6 @@ namespace remix::perf {
       out.counts[place->second] += float(count.value);
     }
     out.dropped += times.dropped;
-  }
-
-  std::string amountText(std::string_view name, double value) {
-    if (name.starts_with("bytes"))
-      return value >= 1048576 ? format("%.1f MB", value / 1048576) : format("%.1f KB", value / 1024);
-    return value >= 100 || std::abs(value - std::round(value)) < .005 ? format("%.0f", value) : format("%.2f", value);
   }
 
   FrameParts PartTable::read(const HostFrame &frame) {
@@ -137,38 +123,10 @@ namespace remix::perf {
     return left;
   }
 
-  std::string PartTable::text(const FrameParts &parts, const FrameParts *usual, uint32_t id, double least) const {
-    std::string text = name(id) + times(parts.callsAt(id)) + format(" %.*f", least < .1 ? 2 : 1, parts.at(id));
-    if (usual)
-      text += format(" (usually %.1f)", usual->at(id));
-    std::vector<uint32_t> inside;
-    double smaller = 0;
-    bool any = false;
-    for (const uint32_t part : children(id)) {
-      any = any || parts.at(part) > 0;
-      if (parts.at(part) >= least)
-        inside.push_back(part);
-      else
-        smaller += parts.at(part);
-    }
-    if (!any || parts.at(id) < least)
-      return text;
-    std::stable_sort(inside.begin(), inside.end(), [&](uint32_t a, uint32_t b) { return parts.at(a) > parts.at(b); });
-    text += " [";
-    for (const uint32_t part : inside)
-      text += this->text(parts, usual, part, least) + ", ";
-    const int digits = least < .1 ? 2 : 1;
-    if (smaller >= least / 10)
-      text += format("smaller %.*f, ", digits, smaller);
-    // (Below zero, beyond the clocks' rounding: said as it is.)
-    const double left = self(parts, id);
-    return text + format("not named %.*f]", digits, left > -.1 ? std::max(0.0, left) : left);
-  }
-
   uint32_t PartTable::deepest(const FrameParts &parts, const FrameParts &usual, uint32_t id) const {
     const double beyond = parts.at(id) - usual.at(id);
     for (const uint32_t inside : children(id))
-      if (const double here = parts.at(inside) - usual.at(inside); here > .5 && here >= .5 * beyond)
+      if (const double here = parts.at(inside) - usual.at(inside); here > 0 && here >= .5 * beyond)
         return deepest(parts, usual, inside);
     return id;
   }
@@ -198,114 +156,94 @@ namespace remix::perf {
     }
   } // namespace
 
-  std::string slowText(const PartTable &table, const std::vector<LaidOut> &pictures) {
-    std::vector<const LaidOut *> sorted;
+  void groupRows(std::vector<std::string> &lines, const PartTable &table, const std::vector<LaidOut> &pictures) {
+    std::vector<const LaidOut *> sorted, slow;
     double waited = 0;
     for (const auto &picture : pictures)
       if (picture.waited)
         waited += picture.interval;
-      else
+      else {
         sorted.push_back(&picture);
-    if (sorted.size() < 40)
-      return format("[PerfSlow] n/a: only %zu pictures in this stretch", sorted.size());
-    std::stable_sort(sorted.begin(), sorted.end(), [](auto *a, auto *b) { return a->interval < b->interval; });
+        if (picture.slow)
+          slow.push_back(&picture);
+      }
     const size_t count = sorted.size();
+    if (count < 40) {
+      lines.push_back(Row("Group").text("group", "n/a: too few pictures").count("pictures", count));
+      return;
+    }
+    std::stable_sort(sorted.begin(), sorted.end(), [](auto *a, auto *b) { return a->interval < b->interval; });
     double usualInterval, usualUnknown;
     const auto usual = meanOf({sorted.begin() + ptrdiff_t(count / 4), sorted.begin() + ptrdiff_t(count - count / 4)},
                               usualInterval, usualUnknown);
-    std::string text =
-        format("[PerfSlow] %zu pictures, the usual one (mean of the middle half) %.2f ms", count, usualInterval);
-    const auto group = [&](const std::string &name, size_t first) {
-      const std::vector<const LaidOut *> slow(sorted.begin() + ptrdiff_t(first), sorted.end());
+    {
+      Row row("Group");
+      row.text("group", "usual").count("pictures", count - 2 * (count / 4)).number("ms", usualInterval);
+      if (count < pictures.size())
+        row.count("withoutThoseThatWaitedForShaders", pictures.size() - count).number("theirMs", waited, 0);
+      lines.push_back(row);
+    }
+    const auto group = [&](const char *name, const std::vector<const LaidOut *> &slow) {
       if (slow.empty()) {
-        text += " | " + name + ": none";
+        lines.push_back(Row("Group").text("group", name).count("pictures", 0));
         return;
       }
       double interval, unknown;
       const auto mean = meanOf(slow, interval, unknown);
       const double beyond = interval - usualInterval;
-      text += " | " + name +
-              format(": %zu, mean %.2f ms, longer than the usual by %.0f ms together; a picture: ", slow.size(),
-                     interval, beyond * double(slow.size()));
-      struct Row {
-        std::string name;
+      lines.push_back(Row("Group")
+                          .text("group", name)
+                          .count("pictures", slow.size())
+                          .number("ms", interval)
+                          .number("moreMs", beyond)
+                          .number("moreTogetherMs", beyond * double(slow.size()), 0));
+      struct Lost {
+        std::string path;
         double here, usually;
       };
-      std::vector<Row> rows;
+      std::vector<Lost> rows;
       for (uint32_t id = 0; id < table.size(); ++id) {
         const double here = table.self(mean, id), usually = table.self(usual, id);
-        if (here < .005 && usually < .005 && here > -.005 && usually > -.005)
-          continue;
         const bool more = std::any_of(table.children(id).begin(), table.children(id).end(),
                                       [&](uint32_t inside) { return mean.at(inside) > 0 || usual.at(inside) > 0; });
-        rows.push_back({table.path(id) + (more ? ", not named" : ""), here, usually});
+        if (here != 0 || usually != 0)
+          rows.push_back({table.path(id) + (more ? " > not named" : ""), here, usually});
       }
       rows.push_back({"not accounted for", unknown, usualUnknown});
       std::stable_sort(rows.begin(), rows.end(),
-                       [](const Row &a, const Row &b) { return a.here - a.usually > b.here - b.usually; });
-      double left = beyond;
+                       [](const Lost &a, const Lost &b) { return a.here - a.usually > b.here - b.usually; });
+      const auto put = [&](const std::string &path, double here, double usually) {
+        lines.push_back(Row("GroupPart")
+                            .text("group", name)
+                            .text("path", path)
+                            .number("ms", here)
+                            .number("usualMs", usually)
+                            .number("moreMs", here - usually));
+      };
+      double here = 0, usually = 0;
       size_t shown = 0;
-      for (const auto &row : rows) {
-        const double lost = row.here - row.usually;
-        if (shown == 12 || lost < .05)
-          break;
-        ++shown;
-        left -= lost;
-        text += format("%s %+.2f (%.2f, usually %.2f); ", row.name.c_str(), lost, row.here, row.usually);
-      }
-      text += format("everything else %+.2f", left);
+      for (const auto &row : rows)
+        if (shown < 12 && row.here - row.usually >= .02 * beyond && row.here > row.usually) {
+          put(row.path, row.here, row.usually);
+          ++shown;
+        } else
+          here += row.here, usually += row.usually;
+      put("everything else", here, usually);
       // What there was more of.
-      std::vector<std::pair<double, std::string>> more;
-      for (size_t i = 0; i < table.counts().size(); ++i) {
-        const double here = mean.countAt(i), usually = usual.countAt(i);
-        if (here >= 1 && here > 1.5 * usually)
-          more.emplace_back(here / (usually + 1), table.counts()[i] + " " + amountText(table.counts()[i], here) +
-                                                      " (usually " + amountText(table.counts()[i], usually) + ")");
-      }
+      std::vector<std::pair<double, size_t>> more;
+      for (size_t i = 0; i < table.counts().size(); ++i)
+        if (const double here = mean.countAt(i), usually = usual.countAt(i); here >= 1 && here > 1.5 * usually)
+          more.emplace_back(here / (usually + 1), i);
       std::stable_sort(more.begin(), more.end(), [](auto &a, auto &b) { return a.first > b.first; });
       for (size_t i = 0; i < std::min<size_t>(more.size(), 8); ++i)
-        text += (i ? ", " : "; more to do, a picture: ") + more[i].second;
+        lines.push_back(Row("GroupCount")
+                            .text("group", name)
+                            .text("name", table.counts()[more[i].second])
+                            .number("value", mean.countAt(more[i].second))
+                            .number("usual", usual.countAt(more[i].second)));
     };
-    if (sorted.size() < pictures.size())
-      text += format(" (without %zu that waited %.0f ms for shaders)", pictures.size() - sorted.size(), waited);
-    const double limit = 1000. / 60;
-    group("over 16.7 ms", size_t(std::partition_point(sorted.begin(), sorted.end(),
-                                                      [&](auto *picture) { return picture->interval <= limit; }) -
-                                 sorted.begin()));
-    group("the worst 5 %", count - std::max<size_t>(1, count / 20));
-    return text + " | wall ms on the way to a picture: the host's thread until rendering begins, then the render "
-                  "thread; the differences of a group add up to its mean's";
-  }
-
-  std::string partsText(const PartTable &table, const FrameParts &sum, uint64_t frames) {
-    if (!frames)
-      return "[PerfParts] n/a";
-    FrameParts mean;
-    mean.add(sum, 1 / double(frames));
-    std::string text =
-        format("[PerfParts] mean wall ms a frame over %llu frames | the host's thread: ", (unsigned long long)frames);
-    double smaller = 0;
-    bool first = true;
-    for (uint32_t id = 0; id < partCount; ++id) {
-      if (Part(id) == Part::Scene) {
-        text += format("%ssmaller %.2f | rendering: ", first ? "" : ", ", smaller);
-        smaller = 0;
-        first = true;
-      }
-      if (mean.at(id) < .05) {
-        smaller += mean.at(id);
-        continue;
-      }
-      text += (first ? "" : ", ") + table.text(mean, nullptr, id, .05);
-      first = false;
-    }
-    text += format("%ssmaller %.2f | to do, a frame: ", first ? "" : ", ", smaller);
-    if (table.counts().empty())
-      text += "n/a";
-    for (size_t i = 0; i < table.counts().size(); ++i)
-      text += (i ? ", " : "") + table.counts()[i] + " " + amountText(table.counts()[i], mean.countAt(i));
-    if (sum.dropped)
-      text += format(" | %u parts or counts NOT RECORDED for want of room", sum.dropped);
-    return text + " | the two threads work beside each other: do not add them up";
+    group("slow", slow);
+    group("slowest 5 %", {sorted.end() - ptrdiff_t(std::max<size_t>(1, count / 20)), sorted.end()});
+    group("slowest 1 %", {sorted.end() - ptrdiff_t(std::max<size_t>(1, count / 100)), sorted.end()});
   }
 } // namespace remix::perf

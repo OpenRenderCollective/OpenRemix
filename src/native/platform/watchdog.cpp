@@ -160,7 +160,7 @@ namespace remix::watch {
       report(now, why, out);
     }
     if (m_silent && begun != m_begun) {
-      out << "[Stop] the game asks for pictures again, after ";
+      out << "[Stop] the host asks for pictures again, after ";
       out.seconds(since(m_silentAt, presents.begunAt.load(relaxed))) << "\n";
       m_silent = 0;
     }
@@ -169,7 +169,7 @@ namespace remix::watch {
       m_silent = now;
       m_silentAt = last;
       m_begun = begun;
-      out << "[Stop] the game has not asked for a picture for ";
+      out << "[Stop] the host has not asked for a picture for ";
       out.seconds(since(last, now)) << (begun ? " (paused, minimised, loading or stuck in itself): nothing of "
                                                 "OpenRemix is waited for\n"
                                               : " since this log began, it may still be loading\n");

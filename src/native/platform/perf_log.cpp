@@ -24,7 +24,9 @@ namespace remix::perf {
     std::atomic<uint64_t> end{0}, longest{0}; // of the finished lines, and of the file
     int64_t zone = 0;                         // local time less universal time, seconds
     std::thread thread, watcher;
-    std::mutex mutex; // the threads' sleep, stop and flush; not taken by push
+    std::filesystem::path path;
+    uint32_t part = 0; // of this recording
+    std::mutex mutex;  // the threads' sleep, stop and flush; not taken by push
     std::condition_variable wake, flushed;
     watch::Watchdog watchdog;
     watch::Text said, stampedText; // the watchdog's
@@ -65,18 +67,35 @@ namespace remix::perf {
       const int days = local.tm_yday - universal.tm_yday; // or a year's end between them
       return seconds + (days == 0 ? 0 : days == 1 || days < -1 ? 86400 : -86400);
     }
-    std::string stamped(const Line &line) const {
+    std::string stamped(const std::string &line) const {
       const auto time = stamp();
-      return std::string(time.text, time.size) + (line.warning ? "warn:  " : "info:  ") + line.text;
+      return std::string(time.text, time.size) + line;
     }
-    // Finished lines in the place of the running one, then a new running line.
+    std::string today() const {
+      const std::time_t time = std::time(nullptr) + zone;
+      std::tm date{};
+#if defined(_WIN32)
+      gmtime_s(&date, &time);
+#else
+      gmtime_r(&time, &date);
+#endif
+      char text[16];
+      std::strftime(text, sizeof(text), "%Y-%m-%d", &date);
+      return text;
+    }
     // Needs no memory; false when the other thread keeps the file.
-    bool put(std::string_view lines, std::string_view last) {
+    bool mayWrite() {
       for (int tries = 0; writing.exchange(true, std::memory_order_acquire); ++tries) {
         if (tries == 500)
           return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
+      return true;
+    }
+    // Finished lines in the place of the running one, then a new running line.
+    bool put(std::string_view lines, std::string_view last) {
+      if (!mayWrite())
+        return false;
       uint64_t at = end;
       file.write(at, lines.data(), lines.size());
       end = at += lines.size();
@@ -98,11 +117,36 @@ namespace remix::perf {
       writing.store(false, std::memory_order_release);
       return true;
     }
-    void write(const std::vector<Line> &lines, const Line &last) {
+    void write(const std::vector<std::string> &lines, const std::string &last) {
       std::string text;
       for (const auto &line : lines)
         text += stamped(line) + "\n";
-      while (!put(text, stamped(last)))
+      while (!put(text, last.empty() ? last : stamped(last)))
+        ;
+    }
+    static constexpr std::string_view title =
+        "# OpenRemix's performance log. What each row means: docs/features/performance-log.md. In plain words: "
+        "scripts/common/performance_log.py explain FILE\n";
+    // A full file is put aside, in the place of the one put aside before.
+    void begin(const Collector &collector, Level level) {
+      ++part;
+      std::string text(title);
+      for (const auto &line : collector.head(today().c_str(), level, part))
+        text += stamped(line) + "\n";
+      if (part > 1) {
+        while (!mayWrite())
+          ;
+        auto earlier = path;
+        earlier.replace_extension(".earlier" + path.extension().string());
+        std::error_code error;
+        file.close();
+        std::filesystem::remove(earlier, error);
+        std::filesystem::rename(path, earlier, error);
+        file.open(path);
+        end = longest = 0;
+        writing.store(false, std::memory_order_release);
+      }
+      while (!put(text, {}))
         ;
     }
     // On a thread of its own: the one above needs the heap for every line, and
@@ -123,7 +167,7 @@ namespace remix::perf {
         const auto time = stamp();
         for (auto rest = said.view(); !rest.empty();) {
           const size_t size = std::min(rest.find('\n'), rest.size() - 1) + 1;
-          stampedText << std::string_view(time.text, time.size) << "warn:  " << rest.substr(0, size);
+          stampedText << std::string_view(time.text, time.size) << rest.substr(0, size);
           rest.remove_prefix(size);
         }
         if (put(stampedText.view(), {}))
@@ -135,6 +179,8 @@ namespace remix::perf {
       Collector collector;
       ProcessorSampler sampler;
       int64_t written = 0;
+      begin(collector, log.m_level.load(std::memory_order_relaxed));
+      collector.advance(now(), Level::Off, 0); // it begins
       for (;;) {
         uint64_t flushes;
         bool stop;
@@ -150,12 +196,19 @@ namespace remix::perf {
         watch::step("putting together and writing its lines");
         const int64_t time = now();
         collector.addSample(sampler.take(time));
-        const auto lines = collector.advance(time, log.m_detailed.load(std::memory_order_relaxed), log.m_lost.load());
-        if (stop)
-          write(lines, {collector.summary(time)});
-        else if (!lines.empty() || flushes != done || time - written >= 2'000'000'000) {
-          write(lines, {collector.soFar(time)});
+        const Level level = log.m_level.load(std::memory_order_relaxed);
+        auto lines = collector.advance(time, level, log.m_lost.load());
+        if (stop) {
+          auto rest = collector.finish(time, level);
+          const auto last = std::move(rest.back());
+          rest.pop_back();
+          lines.insert(lines.end(), rest.begin(), rest.end());
+          write(lines, last);
+        } else if (!lines.empty() || flushes != done || time - written >= 2'000'000'000) {
+          write(lines, collector.soFar(time));
           written = time;
+          if (end > fileLimit)
+            begin(collector, level);
         }
         {
           std::lock_guard lock(mutex);
@@ -168,21 +221,28 @@ namespace remix::perf {
     }
   };
 
-  bool Log::start(const std::filesystem::path &path) {
+  bool Log::start(const std::filesystem::path &path, Level level) {
     stop();
     if (!m_writer)
       m_writer = new Writer;
     auto &w = *m_writer;
     std::error_code error;
     std::filesystem::create_directories(path.parent_path(), error);
-    // The run before this one is kept: after a crash the game is usually started again.
-    auto previous = path;
-    previous.replace_extension(".previous" + path.extension().string());
-    std::filesystem::rename(path, previous, error);
-    if (!w.file.open(path))
+    uint64_t end = 0;
+    const bool goesOn = w.path == path;
+    if (!goesOn) {
+      // The run before this one is kept: after a crash the program is usually started again.
+      auto previous = path;
+      previous.replace_extension(".previous" + path.extension().string());
+      std::filesystem::rename(path, previous, error);
+    }
+    w.path.clear();
+    if (!w.file.open(path, goesOn ? &end : nullptr))
       return false;
+    w.path = path;
     w.zone = Writer::localLessUniversal();
-    w.end = w.longest = 0;
+    w.part = 0;
+    w.end = w.longest = end;
     w.stopping = false;
     w.asked = w.done = 0;
     for (Event event; w.queue.pop(event);) // of a run that has ended
@@ -193,14 +253,16 @@ namespace remix::perf {
     w.said.clear();
     w.thread = std::thread([this, &w] { w.run(*this); });
     w.watcher = std::thread([&w] { w.watch(); });
-    m_running = true;
+    m_level = level;
     stepSink = [](const Step &step) { log().push(step); };
+    recording = true;
     return true;
   }
 
   void Log::stop() {
-    if (!m_running.exchange(false))
+    if (!recording.exchange(false))
       return;
+    m_level = Level::Off;
     stepSink = nullptr;
     {
       std::lock_guard lock(m_writer->mutex);

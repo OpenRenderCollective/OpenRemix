@@ -11,9 +11,9 @@
 // how much there was to do. The performance log (perf_parts.h) makes sentences
 // of it.
 //
-// Always on. A zone costs two readings of the processor's counter and a few
-// steps in memory that is the thread's own; no locks, no allocation. On any
-// other thread it does nothing. Header-only, so that a library with such a
+// While the log is on, a zone costs two readings of the processor's counter and
+// a few steps in memory that is the thread's own; no locks, no allocation. Off,
+// or on any other thread, it is one look at a pointer. Header-only, so that a library with such a
 // place needs nothing else of the log.
 //
 // Names are literals: they are told apart by their address and kept as such.
@@ -134,12 +134,17 @@ namespace remix::perf {
     uint32_t m_serial = 0, m_dropped = 0;
     uint16_t m_used = 1, m_depth = 0, m_countsUsed = 0;
   };
-  // The calling thread's; null on all but the two that make the frame.
+  // The calling thread's; null on all but the two that make the frame, and
+  // while the log is off.
   inline constinit thread_local ZoneRecorder *zoneRecorder = nullptr;
-  inline void recordZones() {
-    if (!zoneRecorder) {
+  // By those two, as each frame begins: records from here on, or no longer.
+  inline void recordZones(bool record = true) {
+    if (!record)
+      zoneRecorder = nullptr;
+    else if (!zoneRecorder) {
       static thread_local std::unique_ptr<ZoneRecorder> mine = std::make_unique<ZoneRecorder>();
       zoneRecorder = mine.get();
+      zoneRecorder->take(); // (of the time before the log was switched off)
     }
   }
   inline std::shared_ptr<const ZoneTimes> takeZones() { return zoneRecorder ? zoneRecorder->take() : nullptr; }

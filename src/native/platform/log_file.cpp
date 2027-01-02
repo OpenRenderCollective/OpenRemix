@@ -14,14 +14,19 @@
 #endif
 
 namespace remix {
-  bool LogFile::open(const std::filesystem::path &path) {
+  bool LogFile::open(const std::filesystem::path &path, uint64_t *end) {
     close();
 #if defined(_WIN32)
     m_file = reinterpret_cast<intptr_t>(CreateFileW(path.c_str(), GENERIC_WRITE,
                                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+                                                    end ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    LARGE_INTEGER size{};
+    if (m_file != -1 && end)
+      *end = GetFileSizeEx(reinterpret_cast<HANDLE>(m_file), &size) ? uint64_t(size.QuadPart) : 0;
 #else
-    m_file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    m_file = ::open(path.c_str(), O_WRONLY | O_CREAT | (end ? 0 : O_TRUNC) | O_CLOEXEC, 0644);
+    if (m_file != -1 && end)
+      *end = uint64_t(std::max<off_t>(0, ::lseek(int(m_file), 0, SEEK_END)));
 #endif
     return m_file != -1;
   }

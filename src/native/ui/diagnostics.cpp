@@ -682,10 +682,16 @@ namespace remix {
       drawGpuPassTimings(settings.gpuPassTimers);
     }
 #if !REMIX_METAL
-    ui::Checkbox("Detailed performance log", &settings.detailedLogging);
+    static constexpr const char *logs[] = {"Off", "Summary: for playing and for reports", "With the GPU passes",
+                                           "With every slow frame"};
+    int log = int(settings.performanceLog);
+    if (ImGui::Combo("Performance log", &log, logs, IM_ARRAYSIZE(logs)))
+      settings.performanceLog = uint32_t(log);
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Adds the lines for measuring to performance.log in the profile folder\n"
-                        "(rtx.profile.detailedLogging). The lines for reports are always written.");
+      ImGui::SetTooltip("Writes performance.log in the profile folder (rtx.native.performanceLog):\n"
+                        "frame times, what holds them back, every part of a frame and the causes of\n"
+                        "slow ones. scripts/common/performance_log.py explains a log in plain words.\n"
+                        "The passes cost a little GPU time, which the log itself states.");
 #endif
     if (ui::Panel panel{"Latency", ImGuiTreeNodeFlags_DefaultOpen})
       drawLatency(uiLatency());

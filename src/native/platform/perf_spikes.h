@@ -9,8 +9,8 @@
 #include <utility>
 #include <vector>
 
-// Slow frames and their cause ([Spike] in the performance log). A picture that
-// took much longer than the usual one is held until everything about it has
+// Slow frames and their cause ([Slow] in the performance log). A picture that
+// took clearly longer than the usual one (isSlow) is held until everything about it has
 // arrived, then its wall time is laid out: first what the host's thread did
 // until the frame began to render, then the render thread's parts. The part
 // that took the most beyond its usual time is the cause. Where that part is a
@@ -19,11 +19,6 @@
 // memory being freed, a mod being loaded), that work is named. Work at the
 // same time is evidence, not proof, so the line gives the share it covers.
 namespace remix::perf {
-  struct Line {
-    std::string text;
-    bool warning = false;
-  };
-
   class Spikes {
   public:
     void addPicture(const Picture &picture, double interval); // rendered ones; interval: since the last, ms
@@ -32,8 +27,9 @@ namespace remix::perf {
     void addStep(const Step &step);
     void addPasses(const gpu::FrameTimings &timings); // of the frame they name
     void addSample(const ProcessorSample &sample);
-    // The lines of the slow frames that can be explained by now.
-    void advance(int64_t now, bool detailed, std::vector<Line> &lines);
+    // The rows of the slow frames that can be explained by now. most: how many
+    // of a window get rows. atOnce: no longer waits for what may still come.
+    void advance(int64_t now, uint64_t most, std::vector<std::string> &lines, bool atOnce = false);
 
     // Every rendered picture since the last call, slow or not, by part.
     std::vector<LaidOut> takeLaidOut() { return std::exchange(m_laidOut, {}); }
@@ -41,24 +37,24 @@ namespace remix::perf {
     // The parts of the frame added last, both threads whole.
     const FrameParts &newest() const { return m_frames.back().parts; }
 
-    // Since the last restart: how many, how many got a line, and per cause
-    // their count and the time they lost.
+    // Since the last restart: how many, what they took beyond the usual together,
+    // how many were explained (the others may be yet), how many got rows, and per
+    // cause their count and the time they lost.
     struct Counts {
-      uint64_t spikes = 0, logged = 0;
-      double longestLogged = 0;
+      uint64_t slow = 0, explained = 0, logged = 0;
+      double lost = 0, longestLogged = 0;
       struct Cause {
         uint64_t count = 0;
         double lost = 0;
       };
       std::map<std::string, Cause> causes;
-      void add(const std::string &cause, double lost);
-      std::string text() const;
+      void rows(std::vector<std::string> &lines, const char *tag) const; // the costliest first
     };
     const Counts &window() const { return m_window; }
     const Counts &all() const { return m_all; }
     void restartWindow() { m_window = {}; }
 
-    static constexpr uint64_t linesPerWindow = 5, linesPerWindowDetailed = 60;
+    double median() const; // of the last 128 pictures
 
   private:
     struct Recorded {
@@ -82,14 +78,14 @@ namespace remix::perf {
     };
     std::vector<Piece> layOut(const Shown &picture) const;
     LaidOut add(const Shown &picture, const std::vector<Piece> &pieces) const;
-    std::string explain(const Shown &slow, const std::vector<Piece> &pieces, const LaidOut &laid,
-                        std::string &cause) const;
-    std::string processorText(const Shown &slow) const;
-    std::string meanwhileText(const Piece &piece) const; // the render thread beside it
-    std::string passesText(const Shown &slow) const;
+    // Its rows; the cause apart.
+    std::vector<std::string> explain(const Shown &slow, const std::vector<Piece> &pieces, const LaidOut &laid,
+                                     std::string &cause) const;
+    void processorRows(const Shown &slow, std::vector<std::string> &lines) const;
+    void meanwhileRows(const Shown &slow, const Piece &piece, std::vector<std::string> &lines) const;
+    bool passRows(const Shown &slow, std::vector<std::string> &lines) const; // false: it carried no timers
     // The share of a piece that steps of one cause cover, on its own thread or on others.
     double covered(const Piece &piece, Cause cause, bool sameThread) const;
-    double median() const;
 
     std::deque<Recorded> m_frames;
     std::deque<Step> m_steps;

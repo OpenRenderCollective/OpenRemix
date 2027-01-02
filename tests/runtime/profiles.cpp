@@ -126,15 +126,14 @@ int main(int argc, char **argv) {
   require(changed == parsed, "Complete nondefault snapshot did not round-trip");
   require(config::serialize(changed).find("sharcReset") == std::string::npos, "One-shot action was serialized");
   {
-    // The performance log's settings line.
+    // The performance log's settings.
     config::Settings logged;
     require(config::changedSettings(logged).empty(), "Defaults are not listed");
-    logged.detailedLogging = true;
+    logged.performanceLog = 2;
     logged.sky.atmosphere["rtx.atmosphere.file"] = "C:\\Users\\someone\\sky";
-    const auto text = config::changedSettings(logged);
-    require(text.find("rtx.profile.detailedLogging=1") != std::string::npos, "A changed setting is listed");
-    require(text.find("someone") == std::string::npos && text.find("(set, not shown)") != std::string::npos,
-            "A path was written into the settings line");
+    const auto changes = config::changedSettings(logged);
+    require(changes.size() == 2 && changes.at("rtx.native.performanceLog") == "passes", "A changed setting is listed");
+    require(changes.at("rtx.atmosphere.file") == "(set, not shown)", "A path was written into the log");
     require(config::read(logged, "rtx.native.pathtrace.dlssQuality") == "performance" &&
                 config::read(logged, "no.such.key").empty(),
             "A setting's value by its key");

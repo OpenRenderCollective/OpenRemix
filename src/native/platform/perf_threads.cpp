@@ -14,6 +14,7 @@
 //
 #include <psapi.h>
 #else
+#include <cstdio>
 #include <ctime>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -53,8 +54,12 @@ namespace remix::perf {
     if (GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user))
       out.process = milliseconds(kernel, user);
     PROCESS_MEMORY_COUNTERS memory{.cb = sizeof(memory)};
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)) && memory.PageFaultCount)
-      out.faults = memory.PageFaultCount;
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory))) {
+      if (memory.PageFaultCount)
+        out.faults = memory.PageFaultCount;
+      if (memory.WorkingSetSize)
+        out.memory = int64_t(memory.WorkingSetSize);
+    }
     return out;
   }
 #else
@@ -73,6 +78,12 @@ namespace remix::perf {
     for (int i = 0; i < MainThreadCount; ++i)
       if ((out.ids[i] = mainThreads[i].load(std::memory_order_relaxed)))
         out.threads[i] = read(clockid_t(~unsigned(out.ids[i]) << 3 | 6));
+    if (auto *file = std::fopen("/proc/self/statm", "r")) {
+      long long all = 0, resident = 0;
+      if (std::fscanf(file, "%lld %lld", &all, &resident) == 2)
+        out.memory = int64_t(resident) * sysconf(_SC_PAGESIZE);
+      std::fclose(file);
+    }
 #endif
     if (rusage use{}; !getrusage(RUSAGE_SELF, &use))
       out.faults = use.ru_minflt + use.ru_majflt;

@@ -182,7 +182,7 @@ namespace remix {
     // Read by the frame's recording (the render thread with asynchronous presentation).
     m_gpuTimersEnabled = settings.gpuPassTimers;
     m_gpuTimerParts = settings.gpuPassTimerParts;
-    perf::log().setDetailed(settings.detailedLogging);
+    updatePerformanceLog();
     // Startup needs the requested presenter settings before there is a target.
     // Tracing settings activate in prepareSettings only after preflight
     // succeeds.
@@ -582,25 +582,30 @@ namespace remix {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
-  bool RemixNativeRuntime::videoMemoryShort() {
-    // Read a few times a second: over 90% of what the driver says this process
-    // may use (RTX Remix's textures start giving way at their own budget).
-    if (!m_memoryBudget || m_memoryShortFrames++ % 30)
-      return m_memoryShort;
+  RemixNativeRuntime::VideoMemory RemixNativeRuntime::videoMemory() const {
+    VideoMemory result;
+    if (!m_memoryBudget)
+      return result;
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
     VkPhysicalDeviceMemoryProperties2 memory = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
                                                 .pNext = &budget};
     vkGetPhysicalDeviceMemoryProperties2(m_physicalDevice, &memory);
-    VkDeviceSize used = 0, allowed = 0;
     for (uint32_t i = 0; i < memory.memoryProperties.memoryHeapCount; ++i)
       if (memory.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-        used += budget.heapUsage[i];
-        allowed += budget.heapBudget[i];
+        result.used += budget.heapUsage[i];
+        result.allowed += budget.heapBudget[i];
       }
-    m_memoryShort = allowed && used > allowed / 10 * 9;
-    if (allowed)
-      m_videoMemory = {used, allowed};
+    return result;
+  }
+
+  bool RemixNativeRuntime::videoMemoryShort() {
+    // Read a few times a second: over 90% of what the driver says this process
+    // may use (RTX Remix's textures start giving way at their own budget).
+    if (!m_memoryBudget || ++m_memoryShortFrames % 30)
+      return m_memoryShort;
+    const auto memory = videoMemory();
+    m_memoryShort = memory.allowed && memory.used > memory.allowed / 10 * 9;
     return m_memoryShort;
   }
 

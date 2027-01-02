@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/perf_switch.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -8,12 +9,12 @@
 #include <string_view>
 
 // Work that can hold up a frame from anywhere, on any thread: one Timed object
-// at each place. Always on. Each costs two clock reads, and only what took half
-// a millisecond or more is handed to the performance log, which holds it
-// against the slow frames ([Spike]). Header-only, so that a library with such a
+// at each place. Two clock reads each while the performance log is on, else
+// nothing. What took a tenth of a millisecond or more is handed to the log, which
+// holds it against the slow frames ([Slow]). Header-only, so that a library with such a
 // place needs nothing else of the log.
 namespace remix::perf {
-  enum class Cause : uint8_t { Compile, Allocate, Free, ModLoad, Present, Swapchain, Count };
+  enum class Cause : uint8_t { Compile, Allocate, Free, ModLoad, Present, Swapchain, Host, Count };
   inline constexpr size_t causeCount = size_t(Cause::Count);
 
   inline int64_t now() {
@@ -34,7 +35,7 @@ namespace remix::perf {
     uint64_t bytes = 0;
     char detail[48] = ""; // what it worked on; never a path
   };
-  // All of them since the start, the short ones too.
+  // All of them while the log was on, the short ones too.
   struct StepTotal {
     std::atomic<uint64_t> count{0}, nanoseconds{0}, bytes{0};
   };
@@ -44,6 +45,8 @@ namespace remix::perf {
   class Timed {
   public:
     explicit Timed(Cause cause, uint64_t bytes = 0, std::string_view detail = {}) {
+      if (!on())
+        return;
       m_step.cause = cause;
       m_step.bytes = bytes;
       std::copy_n(detail.data(), std::min(detail.size(), std::size(m_step.detail) - 1), m_step.detail);
@@ -52,17 +55,23 @@ namespace remix::perf {
     Timed(const Timed &) = delete;
     Timed &operator=(const Timed &) = delete;
     ~Timed() {
+      if (!m_step.began)
+        return;
       m_step.ended = now();
-      const auto took = m_step.ended - m_step.began;
-      auto &total = stepTotals[size_t(m_step.cause)];
+      add(m_step);
+    }
+    // One that was timed elsewhere, on the calling thread.
+    static void add(Step &step) {
+      const auto took = step.ended - step.began;
+      auto &total = stepTotals[size_t(step.cause)];
       total.count.fetch_add(1, std::memory_order_relaxed);
       total.nanoseconds.fetch_add(uint64_t(took), std::memory_order_relaxed);
-      total.bytes.fetch_add(m_step.bytes, std::memory_order_relaxed);
-      if (took < 500'000)
+      total.bytes.fetch_add(step.bytes, std::memory_order_relaxed);
+      if (took < 100'000)
         return;
       if (const auto sink = stepSink.load(std::memory_order_acquire)) {
-        m_step.thread = threadNumber();
-        sink(m_step);
+        step.thread = threadNumber();
+        sink(step);
       }
     }
 

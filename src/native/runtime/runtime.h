@@ -178,12 +178,11 @@ namespace remix {
     RasterRenderer &raster() { return m_raster; }
     // Whether this process is near its share of video memory (USD mods).
     bool videoMemoryShort();
-    // What the driver says this process uses and may use of the card's memory,
-    // as videoMemoryShort last asked; nothing while not known.
+    // What this process uses of the GPU's memory and what the driver lets it use.
     struct VideoMemory {
-      uint64_t used = 0, allowed = 0;
+      uint64_t used = 0, allowed = 0; // bytes; allowed 0: not known
     };
-    std::optional<VideoMemory> videoMemory() const { return m_videoMemory; }
+    VideoMemory videoMemory() const;
     HostPasses &hostPasses() { return m_hostPasses; }
     RemixSdlWindow &window() { return m_window; }
     remixapi_FeatureAvailability getFeatureAvailability() const;
@@ -221,7 +220,8 @@ namespace remix {
     using WaitedFrame = perf::RenderedFrame;
     WaitedFrame waitedFrame() const { return m_waitedFrame; }
     // The performance log (runtime/performance.cpp).
-    void startPerformanceLog();
+    // restart: also when the same level was asked for before (a new start).
+    void updatePerformanceLog(bool restart = false);
     void logPerformance(const perf::HostFrame &host);
     // How long the last Present's low latency sleep held the host.
     double latencySleepMilliseconds() const { return m_latencySleepMilliseconds; }
@@ -637,7 +637,6 @@ namespace remix {
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.
     uint32_t m_memoryShortFrames = 0;
     bool m_memoryShort = false;
-    std::optional<VideoMemory> m_videoMemory;
     remixapi_DenoisingCapabilitiesEXT m_denoiseCapabilities{.structSize = sizeof(remixapi_DenoisingCapabilitiesEXT)};
     std::string m_traceUnavailable;
     // Why the NUMOS sky cannot run on the device, or empty.
@@ -810,9 +809,12 @@ namespace remix {
     } m_renderSpan;
     double m_litShare = -1;
     uint64_t m_performanceCalls = 0;
-    uint64_t m_performanceFrames = 0; // render-owned: recorded at the detailed level
+    uint64_t m_performanceFrames = 0; // render-owned: recorded with passes wanted
     perf::Work m_performanceWork;
-    std::string m_loggedSettings, m_loggedInactive;
+    perf::CardMemory m_performanceMemory;
+    uint32_t m_performanceLog = 0; // the level asked for last
+    std::optional<std::map<std::string, std::string>> m_loggedSettings;
+    std::string m_loggedInactive;
     perf::Work frameWork() const;
     std::string inactiveSettings() const;
     void logPicture(perf::Picture::Kind kind) const {
@@ -917,7 +919,7 @@ namespace remix {
       VkSemaphore generatedAvailable[FrameGeneration::maxGenerated] = {}; // frame generation's images
       VkFence presented = VK_NULL_HANDLE; // signalled when the frame's GPU work is done (the presenter waits for it)
       VkFence fence = VK_NULL_HANDLE;
-      // For [GpuStall] only: signalled when the screen image is really there
+      // For [GpuStall] only, made while the log is on: signalled when the screen image is really there
       // (imageAsked: one is on its way or was there), and when the frame was submitted.
       VkFence imageReady = VK_NULL_HANDLE;
       bool imageAsked = false;

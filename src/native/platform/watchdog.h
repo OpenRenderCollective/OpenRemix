@@ -54,7 +54,7 @@ namespace remix::watch {
     Known m_known[threadCount];
     uint64_t m_started = 0;
     uint64_t m_hung = 0, m_hungAt = 0;                 // when it was reported (0: it is not), and since when it hangs
-    uint64_t m_silent = 0, m_silentAt = 0;             // the same for a game that asks for nothing
+    uint64_t m_silent = 0, m_silentAt = 0;             // the same for a host that asks for nothing
     uint64_t m_begun = 0, m_completed = 0, m_jobs = 0; // when it was reported
   };
 } // namespace remix::watch

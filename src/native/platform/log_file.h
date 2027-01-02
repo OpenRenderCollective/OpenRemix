@@ -12,7 +12,8 @@ namespace remix {
     ~LogFile() { close(); }
     LogFile(const LogFile &) = delete;
     LogFile &operator=(const LogFile &) = delete;
-    bool open(const std::filesystem::path &path); // empties it
+    // Empties it, unless the end is to be kept: then that is where to go on.
+    bool open(const std::filesystem::path &path, uint64_t *end = nullptr);
     bool write(uint64_t at, const char *text, size_t size);
     void close();
 
