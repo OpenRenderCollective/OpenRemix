@@ -704,6 +704,9 @@ namespace remix {
     // queue, bit 1 the paint peel queue), null until compiled.
     VkPipeline selectLightingPipeline(VkPipeline pipeline, bool combinedDirect = false, bool separateIndirect = false,
                                       uint32_t sparse = 0, uint32_t primaryRole = 0, uint32_t queues = 0);
+    // What bindTrace binds for a stage without scene variants: the stage, or
+    // its variant with the displacement or subsurface code it lacks.
+    VkPipeline selectStagePipeline(VkPipeline pipeline);
     void forgetLightingPipeline(VkPipeline pipeline);
     VkShaderModule shaders[3] = {};
     VkQueryPool compaction = VK_NULL_HANDLE, timestamps = VK_NULL_HANDLE;

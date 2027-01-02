@@ -16,6 +16,7 @@ Outlines are not carved: a silhouette keeps the mesh's own outline.
 **Displacement is off by default** (`rtx.displacement.mode = 0`) until it has
 been checked on GPUs. Turn it on with **Height-map displacement** in the
 Materials tab (shell tracing: **Trace relief silhouettes on static meshes**), or `rtx.displacement.mode = SCCR`.
+A host can set every `rtx.displacement.*` option with `SetConfigVariable`.
 
 ## Where it runs
 
@@ -31,6 +32,10 @@ Materials tab (shell tracing: **Trace relief silhouettes on static meshes**), or
 Cutouts (alpha-tested displaced materials) keep the mesh's UV for coverage, in
 the prepass, the stable-depth pass and ray any-hit tests: the cutout's outline
 does not move with the relief.
+
+Displacement can be turned on and off in a running game: the height fields are
+made then, and every tracing stage takes the variant that marches once it has
+compiled (the picture stays flat until then).
 
 ## Material inputs
 
