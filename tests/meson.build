@@ -10,6 +10,8 @@ test('Shader toolchain scratch cleanup and completed publication', python,
 
 test('Sampled reflection influence proposals', python,
   args : [meson.current_source_dir() / 'reflection_regions.py'])
+test('Performance log reader: figures, words, comparison', python,
+  args : [meson.current_source_dir() / 'performance_log.py'])
 test('SCCR displacement depth in world units', python,
   args : [meson.current_source_dir() / 'relief_depth_mapping.py'])
 add_test_setup('isolatedconfig', exe_wrapper : [python, meson.current_source_dir() / 'isolated_config.py'], is_default : true)
