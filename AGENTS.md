@@ -36,9 +36,9 @@ required by Windows builds (`git submodule update --init third_party/xess/xess`;
 OpenXR stereo output (`docs/features/openxr.md`) builds against the headers of the OpenXR SDK 1.1.65
 submodule `third_party/openxr/OpenXR-SDK`, pinned in `third_party/openxr/upstream.json` and required by
 Vulkan builds (`git submodule update --init third_party/openxr/OpenXR-SDK`); the loader is loaded at runtime.
-Raw light output for Direct3D 11 hosts (`docs/features/raw-light.md`) is Windows only (`runtime/raw_light.cpp`);
-`tests/runtime/raw_light_d3d11.cpp` is its test host.
-Texture links for Direct3D 11 hosts (`docs/features/texture-link.md`) are Windows only (`runtime/texture_link.cpp`).
+Raw light output (`docs/features/raw-light.md`, `runtime/raw_light.cpp`; test host `tests/runtime/raw_light_d3d11.cpp`)
+and texture links (`docs/features/texture-link.md`, `runtime/texture_link.cpp`) share textures and fences with a
+Direct3D 11 host, on Windows only; both open them through `runtime/external_image.cpp`.
 Use two-space indentation and attached braces;
 `.clang-format` covers maintained first-party C/C++ only (`.clang-format-ignore` lists the
 vendored, generated and recorded sources it skips). Format with

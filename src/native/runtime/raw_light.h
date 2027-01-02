@@ -2,6 +2,7 @@
 // The raw light output (remix_raw_light_ext.h, docs/features/raw-light.md):
 // a Direct3D 11 host's textures and fence opened in Vulkan, and the pass that
 // draws the frame's linear light and depth into them.
+#include "runtime/external_image.h"
 #include "runtime/raw_light_depth.h"
 
 #include <cstdint>
@@ -26,7 +27,7 @@ namespace remix::raw {
 
   class Output {
   public:
-    Output(VkDevice device, uint32_t queueFamily, uint32_t slots);
+    Output(VkPhysicalDevice physical, VkDevice device, uint32_t queueFamily, uint32_t slots);
     ~Output(); // nothing on the queue may still use it
     Output(const Output &) = delete;
     Output &operator=(const Output &) = delete;
@@ -48,16 +49,14 @@ namespace remix::raw {
     uint64_t acceptedSignal = 0; // the last SetRawLightFrameEXT's (caller's thread)
 
   private:
-    struct Image {
-      VkImage image = VK_NULL_HANDLE;
-      VkDeviceMemory memory = VK_NULL_HANDLE;
+    struct Image : external::Image {
       VkImageView view = VK_NULL_HANDLE;
     };
     void openImage(Image &out, VkFormat format, void *handle, const char *name);
-    void openFence(void *handle);
     void createPass();
     void destroy();
 
+    VkPhysicalDevice m_physical = VK_NULL_HANDLE;
     VkDevice m_device = VK_NULL_HANDLE;
     uint32_t m_family = 0, m_slots = 0;
     VkExtent2D m_extent{};

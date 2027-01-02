@@ -1,10 +1,3 @@
-#if defined(_WIN32)
-#define VK_USE_PLATFORM_WIN32_KHR
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#endif
 #include "runtime/raw_light.h"
 #include "runtime/runtime.h"
 #include "upscale/shaders/embedded.h"
@@ -36,8 +29,8 @@ namespace remix::raw {
     enum : uint32_t { depthInAlpha = 1, viewDistance = 2, noDepth = 4 };
   } // namespace
 
-  Output::Output(VkDevice device, uint32_t queueFamily, uint32_t slots)
-      : m_device(device), m_family(queueFamily), m_slots(slots) {}
+  Output::Output(VkPhysicalDevice physical, VkDevice device, uint32_t queueFamily, uint32_t slots)
+      : m_physical(physical), m_device(device), m_family(queueFamily), m_slots(slots) {}
 
   Output::~Output() { destroy(); }
 
@@ -51,82 +44,20 @@ namespace remix::raw {
     openImage(m_images[0], VK_FORMAT_R16G16B16A16_SFLOAT, output.colorTexture, "the colour texture");
     if (output.depthTexture)
       openImage(m_images[1], VK_FORMAT_R32_SFLOAT, output.depthTexture, "the depth texture");
-    openFence(output.fence);
+    external::openFence(m_device, output.fence, m_fence);
     createPass();
   }
 
   void Output::openImage(Image &out, VkFormat format, void *handle, const char *name) {
-#if defined(_WIN32)
-    const std::string opening = std::string("opening ") + name;
-    VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
-    external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
-    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &external};
-    image.imageType = VK_IMAGE_TYPE_2D;
-    image.format = format;
-    image.extent = {m_extent.width, m_extent.height, 1};
-    image.mipLevels = image.arrayLayers = 1;
-    image.samples = VK_SAMPLE_COUNT_1_BIT;
-    image.tiling = VK_IMAGE_TILING_OPTIMAL;
-    // As the host's bind flags: render target and shader resource.
-    image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    check(vkCreateImage(m_device, &image, nullptr, &out.image), opening + ": the image");
-    VkMemoryRequirements need;
-    vkGetImageMemoryRequirements(m_device, out.image, &need);
-    uint32_t bits = need.memoryTypeBits;
-    const auto properties = reinterpret_cast<PFN_vkGetMemoryWin32HandlePropertiesKHR>(
-        vkGetDeviceProcAddr(m_device, "vkGetMemoryWin32HandlePropertiesKHR"));
-    VkMemoryWin32HandlePropertiesKHR allowed{VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR};
-    // A driver may not answer for a handle it can open: then the image's types.
-    if (properties &&
-        properties(m_device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT, handle, &allowed) == VK_SUCCESS &&
-        (bits & allowed.memoryTypeBits))
-      bits &= allowed.memoryTypeBits;
-    uint32_t type = 0;
-    while (type < 32 && !(bits & (1u << type)))
-      ++type;
-    if (type == 32)
-      throw std::runtime_error(opening + ": no memory type");
-    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
-    dedicated.image = out.image;
-    VkImportMemoryWin32HandleInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR, &dedicated};
-    import.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
-    import.handle = handle;
-    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &import};
-    allocate.allocationSize = need.size;
-    allocate.memoryTypeIndex = type;
-    check(vkAllocateMemory(m_device, &allocate, nullptr, &out.memory),
-          opening + " (is it a shared NT handle of the right format and size, from the same card?)");
-    check(vkBindImageMemory(m_device, out.image, out.memory, 0), opening + ": binding its memory");
+    external::openTexture(m_physical, m_device,
+                          {format, m_extent.width, m_extent.height, VK_IMAGE_USAGE_TRANSFER_DST_BIT, handle, name},
+                          out);
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image = out.image;
     view.viewType = VK_IMAGE_VIEW_TYPE_2D;
     view.format = format;
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    check(vkCreateImageView(m_device, &view, nullptr, &out.view), opening + ": the view");
-#else
-    (void)out, (void)format, (void)handle, (void)name;
-    throw std::runtime_error("Direct3D 11 textures need Windows");
-#endif
-  }
-
-  void Output::openFence(void *handle) {
-#if defined(_WIN32)
-    VkSemaphoreTypeCreateInfo timeline{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-    timeline.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-    const VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &timeline};
-    check(vkCreateSemaphore(m_device, &create, nullptr, &m_fence), "making the fence's semaphore");
-    const auto importFence = reinterpret_cast<PFN_vkImportSemaphoreWin32HandleKHR>(
-        vkGetDeviceProcAddr(m_device, "vkImportSemaphoreWin32HandleKHR"));
-    if (!importFence)
-      throw std::runtime_error("the driver cannot open a shared fence");
-    VkImportSemaphoreWin32HandleInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR};
-    import.semaphore = m_fence;
-    import.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
-    import.handle = handle;
-    check(importFence(m_device, &import), "opening the shared fence");
-#else
-    (void)handle;
-#endif
+    check(vkCreateImageView(m_device, &view, nullptr, &out.view), std::string("opening ") + name + ": the view");
   }
 
   void Output::createPass() {
@@ -338,22 +269,13 @@ namespace remix::raw {
     for (auto &image : m_images) {
       if (image.view)
         vkDestroyImageView(m_device, image.view, nullptr);
-      if (image.image)
-        vkDestroyImage(m_device, image.image, nullptr);
-      if (image.memory)
-        vkFreeMemory(m_device, image.memory, nullptr);
+      external::destroy(m_device, image);
     }
   }
 } // namespace remix::raw
 
 namespace remix {
   namespace {
-    std::string luidText(const uint8_t *luid) {
-      char text[17];
-      for (int i = 0; i < 8; ++i)
-        std::snprintf(text + 2 * i, 3, "%02x", luid[i]);
-      return text;
-    }
     // Looked up: a Vulkan 1.2 function, which older loaders do not export.
     VkResult signalFence(VkDevice device, VkSemaphore fence, uint64_t value) {
       const auto call = reinterpret_cast<PFN_vkSignalSemaphore>(vkGetDeviceProcAddr(device, "vkSignalSemaphore"));
@@ -362,59 +284,7 @@ namespace remix {
       signal.value = value;
       return call ? call(device, &signal) : VK_ERROR_INITIALIZATION_FAILED;
     }
-    bool given(const uint8_t *luid) {
-      return std::any_of(luid, luid + 8, [](uint8_t b) { return b != 0; });
-    }
   } // namespace
-
-  bool RemixNativeRuntime::deviceLuid(VkPhysicalDevice device, uint8_t *luid) const {
-    if (m_instanceApiVersion < VK_API_VERSION_1_1)
-      return false;
-    VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
-    VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &identity};
-    vkGetPhysicalDeviceProperties2(device, &properties);
-    if (!identity.deviceLUIDValid)
-      return false;
-    std::copy_n(identity.deviceLUID, 8, luid);
-    return true;
-  }
-
-  // What the device needs for raw light, added to its extensions. An empty
-  // answer: supported (the caller enables timeline semaphores), else why not.
-  std::string RemixNativeRuntime::enableRawLight(VkPhysicalDevice device, std::vector<const char *> &extensions) const {
-#if defined(_WIN32)
-    if (!m_traceSupported)
-      return "the device cannot run the path tracer";
-    if (m_instanceApiVersion < VK_API_VERSION_1_2)
-      return "it needs Vulkan 1.2";
-    VkPhysicalDeviceTimelineSemaphoreFeatures timeline{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
-    VkPhysicalDeviceFeatures2 available{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &timeline};
-    vkGetPhysicalDeviceFeatures2(device, &available);
-    if (!timeline.timelineSemaphore)
-      return "the driver has no timeline semaphores";
-    const char *needed[] = {VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
-                            VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME};
-    for (const char *extension : needed)
-      if (!supportsDeviceExtension(device, extension))
-        return std::string("the driver lacks ") + extension;
-    VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-    VkPhysicalDeviceExternalSemaphoreInfo fence{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, &type};
-    fence.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
-    VkExternalSemaphoreProperties support{VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
-    vkGetPhysicalDeviceExternalSemaphoreProperties(device, &fence, &support);
-    if (!(support.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT))
-      return "the driver cannot open a Direct3D fence";
-    for (const char *extension : needed)
-      if (std::none_of(extensions.begin(), extensions.end(),
-                       [&](const char *p) { return std::strcmp(p, extension) == 0; }))
-        extensions.push_back(extension);
-    return {};
-#else
-    (void)device, (void)extensions;
-    return "raw light needs Windows (Direct3D 11 textures)";
-#endif
-  }
 
   void RemixNativeRuntime::rawLightMessage(const std::string &message) {
     std::lock_guard lock(m_rawStatus.mutex);
@@ -454,20 +324,16 @@ namespace remix {
       SDL_Log("OpenRemix raw light: off");
       return REMIXAPI_ERROR_CODE_SUCCESS;
     }
-    if (!m_rawLightUnavailable.empty()) {
-      rawLightMessage("unavailable: " + m_rawLightUnavailable);
+    if (!m_externalUnavailable.empty()) {
+      rawLightMessage("unavailable: " + m_externalUnavailable);
       return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
     }
-    uint8_t luid[8];
-    if (given(output->adapterLuid) && deviceLuid(m_physicalDevice, luid) &&
-        !std::equal(luid, luid + 8, output->adapterLuid)) {
-      rawLightMessage(std::string("the host's Direct3D device is on another graphics card (LUID ") +
-                      luidText(output->adapterLuid) + ") than OpenRemix (" + m_properties.deviceName + ", " +
-                      luidText(luid) + "): pass remixapi_RawLightStartupEXT at startup");
+    if (const std::string other = external::otherCard(m_physicalDevice, output->adapterLuid); !other.empty()) {
+      rawLightMessage(other);
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
     try {
-      auto next = std::make_unique<raw::Output>(m_device, m_queueFamily, gpuFrameCount);
+      auto next = std::make_unique<raw::Output>(m_physicalDevice, m_device, m_queueFamily, gpuFrameCount);
       next->open(*output);
       if (m_headless && !m_sharedImage)
         createRawTarget({output->width, output->height});
@@ -508,7 +374,7 @@ namespace remix {
     const uint32_t size = status.structSize;
     status = {};
     status.structSize = size;
-    status.supported = m_rawLightUnavailable.empty();
+    status.supported = m_externalUnavailable.empty();
     status.active = m_rawLight != nullptr;
     status.windowless = m_headless;
     status.sceneLightPerValue = 1;
@@ -522,7 +388,7 @@ namespace remix {
     status.writtenValue = m_rawStatus.written;
     status.exposure = m_rawStatus.exposure;
     const std::string &message =
-        m_rawStatus.message.empty() && !m_rawLight ? m_rawLightUnavailable : m_rawStatus.message;
+        m_rawStatus.message.empty() && !m_rawLight ? m_externalUnavailable : m_rawStatus.message;
     std::snprintf(status.message, sizeof(status.message), "%s", message.c_str());
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }

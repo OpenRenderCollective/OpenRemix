@@ -103,9 +103,10 @@ Shutting down waits a second for it, then goes on and says so in the log.
 
 ## How it runs
 
-`runtime/texture_link.cpp` opens the surface as an image with memory of its own
-(`D3D11_TEXTURE_BIT`) and the fence as a timeline semaphore (`D3D12_FENCE_BIT`).
-A call is one submission to the renderer's queue, between two frames: it waits
+`runtime/external_image.cpp`, which the raw light output (`raw-light.md`) uses
+too, opens the surface as an image with memory of its own (`D3D11_TEXTURE_BIT`)
+and the fence as a timeline semaphore (`D3D12_FENCE_BIT`). The rest is in
+`runtime/texture_link.cpp`. A call is one submission to the renderer's queue, between two frames: it waits
 for `waitValue`, takes the surface from the external queue family, copies it to
 a buffer and from there into the texture's image, hands it back and signals
 `signalValue`. Frames sent before it have finished reading a texture that is

@@ -344,14 +344,11 @@ namespace remix {
     void sharedBarrier(VkCommandBuffer command, bool acquire);
     // Outside a render pass, after the composite wrote the target's depth.
     void copySharedDepth(VkCommandBuffer command);
-    // Raw light output (runtime/raw_light.cpp). enableRawLight: device
-    // creation. submitFrame: the frame's vkQueueSubmit, under m_queueMutex;
-    // adds the host's fence to a frame that has an output. A frame that ends
-    // without it signals the fence on its own (finishRawFrame on the thread
-    // that renders, releasePendingRawFrame for one Present never took up), so
-    // that the host never waits for nothing.
-    bool deviceLuid(VkPhysicalDevice device, uint8_t *luid) const;
-    std::string enableRawLight(VkPhysicalDevice device, std::vector<const char *> &extensions) const;
+    // Raw light output (runtime/raw_light.cpp). submitFrame: the frame's
+    // vkQueueSubmit, under m_queueMutex; adds the host's fence to a frame that
+    // has an output. A frame that ends without it signals the fence on its own
+    // (finishRawFrame on the thread that renders, releasePendingRawFrame for
+    // one Present never took up), so that the host never waits for nothing.
     void rawLightMessage(const std::string &message);
     void recordRawLight(VkCommandBuffer command, const RasterRenderer &raster);
     VkResult submitFrame(const VkSubmitInfo &submit, VkFence fence);
@@ -366,7 +363,8 @@ namespace remix {
     void destroySwapchain();
     void destroyVulkan();
     bool supportsDeviceExtension(VkPhysicalDevice device, const char *name) const;
-    std::string enableTextureLinks(VkPhysicalDevice device, std::vector<const char *> &extensions) const;
+    // Device creation: what raw light and texture links need (runtime/external_image.cpp).
+    std::string enableExternalImages(VkPhysicalDevice device, std::vector<const char *> &extensions) const;
     // Sets m_hdr10Requested and m_hdrStatus.
     VkSurfaceFormatKHR chooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR> &formats);
     // HDR10 output is wanted: the setting is on and Windows has HDR on for the
@@ -660,8 +658,10 @@ namespace remix {
     bool m_forwardRaySupported = false;
     bool m_fragmentAtomics = false;
     bool m_textureCompression = false; // textureCompressionBC enabled on m_device.
-    std::string m_textureLinkUnavailable = "not started"; // empty: supported
-    std::unique_ptr<TextureLinks> m_textureLinks;         // from the first link on
+    // Why no host's texture can be opened (raw light, texture links); empty:
+    // they can. The links are there from the first one on.
+    std::string m_externalUnavailable = "not started";
+    std::unique_ptr<TextureLinks> m_textureLinks;
     bool m_opacityMicromaps = false;   // VK_EXT_opacity_micromap enabled on m_device.
     bool m_deviceFault = false;        // VK_EXT_device_fault enabled.
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.
@@ -882,7 +882,6 @@ namespace remix {
     // m_rawFrame: the one being rendered (render-owned, set while the render
     // thread is idle), empty once submitted. m_rawTarget: the image a
     // windowless frame is composited into. m_rawDrain: drainRawLight.
-    std::string m_rawLightUnavailable = "not started";
     uint8_t m_adapterLuid[8] = {}; // remixapi_RawLightStartupEXT
     bool m_adapterWanted = false;
     std::unique_ptr<raw::Output> m_rawLight;

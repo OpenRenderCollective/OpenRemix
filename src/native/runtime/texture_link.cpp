@@ -1,10 +1,3 @@
-#if defined(_WIN32)
-#define VK_USE_PLATFORM_WIN32_KHR
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#endif
 #include "runtime/texture_link.h"
 #include "runtime/runtime.h"
 
@@ -73,8 +66,7 @@ namespace remix {
   struct TextureLinks::Link {
     VkDevice device = VK_NULL_HANDLE;
     uint32_t width = 0, height = 0, texelBytes = 0;
-    VkImage surface = VK_NULL_HANDLE;
-    VkDeviceMemory surfaceMemory = VK_NULL_HANDLE;
+    external::Image surface;
     VkSemaphore fence = VK_NULL_HANDLE;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory bufferMemory = VK_NULL_HANDLE;
@@ -85,10 +77,7 @@ namespace remix {
         vkDestroyBuffer(device, buffer, nullptr);
       if (bufferMemory)
         vkFreeMemory(device, bufferMemory, nullptr);
-      if (surface)
-        vkDestroyImage(device, surface, nullptr);
-      if (surfaceMemory)
-        vkFreeMemory(device, surfaceMemory, nullptr);
+      external::destroy(device, surface);
       if (fence)
         vkDestroySemaphore(device, fence, nullptr);
     }
@@ -143,15 +132,8 @@ namespace remix {
   }
 
   remixapi_TextureLinkHandle TextureLinks::open(const remixapi_TextureLinkInfoEXT &info) {
-#if defined(_WIN32)
-    if (std::any_of(info.adapterLuid, info.adapterLuid + 8, [](uint8_t b) { return b != 0; })) {
-      VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
-      VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &identity};
-      vkGetPhysicalDeviceProperties2(m_queue.physical, &properties);
-      if (identity.deviceLUIDValid && std::memcmp(identity.deviceLUID, info.adapterLuid, 8))
-        throw std::runtime_error(std::string("the host draws on another graphics card than ") +
-                                 properties.properties.deviceName);
-    }
+    if (const std::string other = external::otherCard(m_queue.physical, info.adapterLuid); !other.empty())
+      throw std::runtime_error(other);
     VkFormat format = VK_FORMAT_UNDEFINED;
     switch (info.surfaceFormat) {
     case REMIXAPI_TEXTURE_LINK_R32G32B32A32_UINT_EXT:
@@ -178,73 +160,10 @@ namespace remix {
     link->height = info.height;
     link->texelBytes = scene::linkSurfaceBytes(info.surfaceFormat);
 
-    VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
-    external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
-    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &external};
-    image.imageType = VK_IMAGE_TYPE_2D;
-    image.format = format;
-    image.extent = {info.width, info.height, 1};
-    image.mipLevels = image.arrayLayers = 1;
-    image.samples = VK_SAMPLE_COUNT_1_BIT;
-    image.tiling = VK_IMAGE_TILING_OPTIMAL;
-    // As the host's bind flags: render target and shader resource.
-    image.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    {
-      VkPhysicalDeviceExternalImageFormatInfo handle{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO};
-      handle.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
-      VkPhysicalDeviceImageFormatInfo2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, &handle};
-      query.format = image.format;
-      query.type = image.imageType;
-      query.tiling = image.tiling;
-      query.usage = image.usage;
-      VkExternalImageFormatProperties support{VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
-      VkImageFormatProperties2 properties{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, &support};
-      if (vkGetPhysicalDeviceImageFormatProperties2(m_queue.physical, &query, &properties) != VK_SUCCESS ||
-          !(support.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT))
-        throw std::runtime_error("the driver cannot open a Direct3D texture of DXGI format " +
-                                 std::to_string(info.surfaceFormat));
-      const auto &most = properties.imageFormatProperties.maxExtent;
-      if (info.width > most.width || info.height > most.height)
-        throw std::runtime_error("the surface is larger than the driver allows");
-    }
-    check(vkCreateImage(m_queue.device, &image, nullptr, &link->surface), "the surface's image");
-    VkMemoryRequirements need;
-    vkGetImageMemoryRequirements(m_queue.device, link->surface, &need);
-    uint32_t bits = need.memoryTypeBits;
-    const auto handleTypes = reinterpret_cast<PFN_vkGetMemoryWin32HandlePropertiesKHR>(
-        vkGetDeviceProcAddr(m_queue.device, "vkGetMemoryWin32HandlePropertiesKHR"));
-    VkMemoryWin32HandlePropertiesKHR allowed{VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR};
-    // A driver may not answer for a handle it can open: then the image's types.
-    if (handleTypes &&
-        handleTypes(m_queue.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT, info.surface, &allowed) ==
-            VK_SUCCESS &&
-        (bits & allowed.memoryTypeBits))
-      bits &= allowed.memoryTypeBits;
-    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
-    dedicated.image = link->surface;
-    VkImportMemoryWin32HandleInfoKHR memory{VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR, &dedicated};
-    memory.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
-    memory.handle = info.surface;
-    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &memory};
-    allocate.allocationSize = need.size;
-    allocate.memoryTypeIndex = memoryType(bits, 0);
-    check(vkAllocateMemory(m_queue.device, &allocate, nullptr, &link->surfaceMemory),
-          "opening the surface (is it a shared NT handle of this format and size, from the same card?)");
-    check(vkBindImageMemory(m_queue.device, link->surface, link->surfaceMemory, 0), "binding the surface's memory");
-
-    VkSemaphoreTypeCreateInfo timeline{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-    timeline.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-    const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &timeline};
-    check(vkCreateSemaphore(m_queue.device, &semaphore, nullptr, &link->fence), "the fence's semaphore");
-    const auto importFence = reinterpret_cast<PFN_vkImportSemaphoreWin32HandleKHR>(
-        vkGetDeviceProcAddr(m_queue.device, "vkImportSemaphoreWin32HandleKHR"));
-    if (!importFence)
-      throw std::runtime_error("the driver cannot open a shared fence");
-    VkImportSemaphoreWin32HandleInfoKHR fence{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR};
-    fence.semaphore = link->fence;
-    fence.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
-    fence.handle = info.fence;
-    check(importFence(m_queue.device, &fence), "opening the shared fence");
+    external::openTexture(
+        m_queue.physical, m_queue.device,
+        {format, info.width, info.height, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, info.surface, "the surface"}, link->surface);
+    external::openFence(m_queue.device, info.fence, link->fence);
 
     // Every texel of the surface, and room for each mip's rounded start.
     link->bufferBytes = VkDeviceSize(info.width) * info.height * link->texelBytes + 32 * 16;
@@ -252,6 +171,7 @@ namespace remix {
     buffer.size = link->bufferBytes;
     buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     check(vkCreateBuffer(m_queue.device, &buffer, nullptr, &link->buffer), "the link's buffer");
+    VkMemoryRequirements need;
     vkGetBufferMemoryRequirements(m_queue.device, link->buffer, &need);
     VkMemoryAllocateInfo plain{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     plain.allocationSize = need.size;
@@ -262,10 +182,6 @@ namespace remix {
     const uint64_t id = ++m_nextLink;
     m_links.emplace(id, std::move(link));
     return reinterpret_cast<remixapi_TextureLinkHandle>(uintptr_t(id));
-#else
-    (void)info;
-    throw std::runtime_error("Direct3D 11 textures need Windows");
-#endif
   }
 
   bool TextureLinks::close(remixapi_TextureLinkHandle link) {
@@ -421,7 +337,7 @@ namespace remix {
     surface.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     surface.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
     surface.dstQueueFamilyIndex = m_queue.family;
-    surface.image = link->surface;
+    surface.image = link->surface.image;
     surface.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkMemoryBarrier buffer{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     buffer.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -441,7 +357,7 @@ namespace remix {
       region.imageExtent = {c.width, c.height, 1}; // tight rows of whole blocks, as written
       to.push_back(region);
     }
-    vkCmdCopyImageToBuffer(command, link->surface, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, link->buffer,
+    vkCmdCopyImageToBuffer(command, link->surface.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, link->buffer,
                            uint32_t(from.size()), from.data());
 
     // The surface back to the host, and the texture, which frames sent before
@@ -508,47 +424,11 @@ namespace remix {
                 sameNumber(VK_FORMAT_BC6H_SFLOAT_BLOCK, REMIXAPI_FORMAT_BC6H_SFLOAT_EXT) &&
                 sameNumber(VK_FORMAT_BC7_UNORM_BLOCK, REMIXAPI_FORMAT_BC7_UNORM));
 
-  // What the device needs for texture links, added to its extensions. An empty
-  // answer: supported (the caller enables timeline semaphores), else why not.
-  std::string RemixNativeRuntime::enableTextureLinks(VkPhysicalDevice device,
-                                                     std::vector<const char *> &extensions) const {
-#if defined(_WIN32)
-    if (!m_traceSupported)
-      return "the device cannot run the path tracer";
-    VkPhysicalDeviceTimelineSemaphoreFeatures timeline{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
-    VkPhysicalDeviceFeatures2 available{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &timeline};
-    vkGetPhysicalDeviceFeatures2(device, &available);
-    if (!timeline.timelineSemaphore)
-      return "the driver has no timeline semaphores";
-    const char *needed[] = {VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
-                            VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME};
-    for (const char *extension : needed)
-      if (!supportsDeviceExtension(device, extension))
-        return std::string("the driver lacks ") + extension;
-    VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-    VkPhysicalDeviceExternalSemaphoreInfo fence{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, &type};
-    fence.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
-    VkExternalSemaphoreProperties support{VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
-    vkGetPhysicalDeviceExternalSemaphoreProperties(device, &fence, &support);
-    if (!(support.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT))
-      return "the driver cannot open a Direct3D fence";
-    for (const char *extension : needed)
-      if (std::none_of(extensions.begin(), extensions.end(),
-                       [&](const char *p) { return std::strcmp(p, extension) == 0; }))
-        extensions.push_back(extension);
-    return {};
-#else
-    (void)device, (void)extensions;
-    return "texture links need Windows (Direct3D 11 textures)";
-#endif
-  }
-
   remixapi_ErrorCode RemixNativeRuntime::openTextureLink(const remixapi_TextureLinkInfoEXT &info,
                                                          remixapi_TextureLinkHandle &out) {
     try {
-      if (!m_textureLinkUnavailable.empty())
-        throw std::runtime_error(m_textureLinkUnavailable);
+      if (!m_externalUnavailable.empty())
+        throw std::runtime_error(m_externalUnavailable);
       if (!m_textureLinks)
         m_textureLinks = std::make_unique<TextureLinks>(
             TextureLinks::Queue{m_physicalDevice, m_device, m_queue, m_queueFamily, &m_queueMutex});

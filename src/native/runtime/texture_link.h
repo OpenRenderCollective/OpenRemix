@@ -72,7 +72,7 @@ namespace remix {
     std::shared_ptr<LinkedImages> m_images;
     std::weak_ptr<LinkedMemory> m_block; // the shared block being filled
     std::unordered_map<uint64_t, std::shared_ptr<Link>> m_links;
-    [[maybe_unused]] uint64_t m_nextLink = 0; // (only Windows opens any)
+    uint64_t m_nextLink = 0;
     std::vector<std::unique_ptr<Submission>> m_submissions;
   };
 } // namespace remix

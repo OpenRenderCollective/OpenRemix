@@ -103,9 +103,10 @@ says so in the log.
 
 ## How it runs
 
-`runtime/raw_light.cpp` opens the textures as Vulkan images with memory of their
-own (`D3D11_TEXTURE_BIT`) and the fence as a timeline semaphore
-(`D3D12_FENCE_BIT`). A frame takes both images from the external queue family,
+`runtime/external_image.cpp`, which the texture link (`texture-link.md`) uses
+too, opens the textures as Vulkan images with memory of their own
+(`D3D11_TEXTURE_BIT`) and the fence as a timeline semaphore (`D3D12_FENCE_BIT`).
+The rest is in `runtime/raw_light.cpp`. A frame takes both images from the external queue family,
 draws `upscale/shaders/raw_light.frag` into them, and hands them back in the
 general layout; the frame's one submission waits for the game's value and
 signals its own.
