@@ -1245,10 +1245,11 @@ namespace remix {
     // Bit 0: mirrors replace their pixels; bit 1: the pass ran (its screen and
     // portal records in psrMirror are this frame's); bit 2: optical glass and
     // water replace their pixels deterministically (primary transmission +
-    // secondary reflection/fog).
+    // secondary reflection/fog). Bit 3: the G-buffer's displacement record can
+    // name the triangle of a surface put in a pixel (pathtrace.comp replacedRecord).
     viewEffectsValid = denoiser && psrCompute && options.rasterPrimary;
     temporalFrame.translucency[2] = denoiser && psrCompute && options.rasterPrimary
-                                        ? (options.primarySurfaceReplacement ? 1u : 0u) | 2u |
+                                        ? (options.primarySurfaceReplacement ? 1u : 0u) | 2u | 8u |
                                               (options.translucentPsr && !options.accumulate ? 4u : 0u)
                                         : 0u;
     temporalFrame.local[0] = denoiser && postLocalDenoise;
