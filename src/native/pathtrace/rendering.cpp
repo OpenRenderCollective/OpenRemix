@@ -1196,7 +1196,16 @@ namespace remix {
     // An unchanged world can reuse its cached output once both histories are warm.
     // The host's paint is no part of the signature: it is drawn while there is
     // any, and the first frame without it is traced.
-    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !profileEveryFrame &&
+    // The NUMOS sky moves on its own (wind, the clock, weather, lightning), takes
+    // its settings and compiles its shaders only where it is recorded, below; none
+    // of that is in the signature. While it is on, and for the frame after it was
+    // turned off, the frame is traced.
+#if REMIX_HAS_NUMOS
+    const bool skyRuns = skyActive || (skySettings.enabled && skyUnavailable.empty() && skyFailure.empty());
+#else
+    const bool skyRuns = false;
+#endif
+    if (!sceneChanged && !skyRuns && !surfacePaint.view && !surfacePainted && !profileEveryFrame &&
         !std::getenv("REMIX_PATH_LINEAR_CAPTURE") && !options.accumulate && !debugView &&
         !postProcessing->needsGuide() && denoiser && !denoiser->statistics().redrawRequested && !history.reset() &&
         !((upscaler || options.neuralUplift) && reconstructionWarmFrames < 128) &&
