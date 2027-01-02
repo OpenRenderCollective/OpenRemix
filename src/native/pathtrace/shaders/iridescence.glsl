@@ -50,7 +50,9 @@ vec3 filmFresnel(float cosine,float eta,float thickness,vec3 f0) {
     c*=root123;
     reflectance+=c*2*filmSensitivity(float(m)*opd,float(m)*phase);
   }
-  return max(reflectance,vec3(0));
+  // The fit to the eye's response overshoots on bright metals (1.24 at most in
+  // the cases tried).
+  return clamp(reflectance,vec3(0),vec3(1));
 }
 // Gradient noise in -1..1 for the film's flow.
 vec3 filmHash(vec3 p) {
