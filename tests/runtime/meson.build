@@ -30,8 +30,6 @@ profile_test = executable('remix-profiles-test', 'profiles.cpp',
   '../../src/native/ui/profile_actions.cpp', include_directories : [remix_public_include, native_include],
   dependencies : filesystem_dep)
 test('Configuration profiles and unsaved actions', profile_test, args : ['@CONFIG_DIR@'])
-test('Recorded camera paths', executable('remix-camera-path-test', 'camera_path.cpp',
-  include_directories : test_includes, link_with : scene_library))
 particle_settings_test = executable('remix-particle-settings-test', 'particle_settings.cpp',
   '../../src/native/runtime/settings.cpp', include_directories : native_include)
 test('Particle settings in profiles', particle_settings_test)

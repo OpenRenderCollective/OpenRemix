@@ -28,7 +28,6 @@
 #include "usd/mods.h"
 #endif
 #include "api/entrypoints.h"
-#include "api/camera_path.h"
 #include "scene/images.h"
 #include <remix/remix_native_ext.h>
 #include <algorithm>
@@ -73,10 +72,7 @@ namespace remix::api {
     if (!info || info->sType != REMIXAPI_STRUCT_TYPE_CAMERA_INFO) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
-    return resourceCall([&](auto &raster) {
-      remixapi_CameraInfo followed;
-      raster.setupCamera(*g_cameraPath.camera(info, followed));
-    });
+    return resourceCall([&](auto &raster) { raster.setupCamera(*info); });
   }
 
   remixapi_ErrorCode REMIXAPI_CALL drawInstance(const remixapi_InstanceInfo *info) {

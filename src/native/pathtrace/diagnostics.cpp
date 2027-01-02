@@ -1,37 +1,14 @@
 #include "pathtrace/gpu.h"
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <limits>
-#include <string>
-#include <vector>
 
 namespace remix {
   using namespace trace::detail;
   void PathTracer::Gpu::captureLinear(VkCommandBuffer command) {
     // Explicit diagnostic capture: linear floating-point transport before the
     // display transform, independent of the swapchain screenshot/JNI protocol.
-    if (const char *base = std::getenv("REMIX_PATH_LINEAR_CAPTURE")) {
-      // REMIX_PATH_LINEAR_ON_REQUEST=1: nothing until the file <path>.request
-      // holds a number; then that many frames in a row, <path>-0.pfm and on.
-      std::string path = base;
-      static const bool onRequest = std::getenv("REMIX_PATH_LINEAR_ON_REQUEST") != nullptr;
-      if (onRequest) {
-        static unsigned wanted = 0, taken = 0;
-        if (taken >= wanted) {
-          const std::string request = path + ".request";
-          auto *file = std::fopen(request.c_str(), "rb");
-          if (!file)
-            return;
-          wanted = taken = 0;
-          const bool read = std::fscanf(file, "%u", &wanted) == 1;
-          std::fclose(file);
-          std::remove(request.c_str());
-          if (!read || !wanted)
-            return;
-        }
-        path += "-" + std::to_string(taken++) + ".pfm";
-      }
+    if (const char *path = std::getenv("REMIX_PATH_LINEAR_CAPTURE")) {
       auto source = world->handle;
       linearCapture.packedPbr = false;
       linearCapture.hitDistance = false;
@@ -89,33 +66,25 @@ namespace remix {
                     : std::ldexp(float(mantissa + (exponent ? 1024 : 0)), exponent ? int(exponent) - 25 : -24);
             return bits & 0x8000 ? -value : value;
           };
-          // Gathered first: reading the mapping and writing the file by the
-          // pixel took a tenth of a second.
-          std::vector<uint8_t> pixelsCopy(size_t(linearCapture.readback->size));
-          std::memcpy(pixelsCopy.data(), mapped, pixelsCopy.size());
-          std::vector<float> out;
-          out.reserve(size_t(linearCapture.extent.width) * linearCapture.extent.height * 3);
           for (uint32_t y = linearCapture.extent.height; y-- > 0;)
             for (uint32_t x = 0; x < linearCapture.extent.width; ++x) {
               const auto offset = (VkDeviceSize(y) * linearCapture.extent.width + x) * 4;
               if (linearCapture.packedPbr) {
-                const auto *pixels = reinterpret_cast<const uint16_t *>(pixelsCopy.data()) + offset;
+                const auto *pixels = static_cast<const uint16_t *>(mapped) + offset;
                 if (linearCapture.hitDistance) {
                   const float distance = half(pixels[3]);
                   const float rgb[] = {distance, distance, distance};
-                  out.insert(out.end(), rgb, rgb + 3);
+                  std::fwrite(rgb, sizeof(float), 3, file);
                   continue;
                 }
                 const float Y = half(pixels[0]), Co = half(pixels[1]), Cg = half(pixels[2]);
                 // NRD packed radiance uses YCoCg, and each lobe has its own material factor.
                 const float rgb[] = {std::max(0.f, Y - Cg + Co), std::max(0.f, Y + Cg), std::max(0.f, Y - Cg - Co)};
-                out.insert(out.end(), rgb, rgb + 3);
+                std::fwrite(rgb, sizeof(float), 3, file);
               } else {
-                const auto *pixels = reinterpret_cast<const float *>(pixelsCopy.data()) + offset;
-                out.insert(out.end(), pixels, pixels + 3);
+                std::fwrite(static_cast<const float *>(mapped) + offset, sizeof(float), 3, file);
               }
             }
-          std::fwrite(out.data(), sizeof(float), out.size(), file);
           std::fclose(file);
         }
       vkUnmapMemory(device, linearCapture.readback->memory);
