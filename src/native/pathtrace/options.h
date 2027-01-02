@@ -581,16 +581,17 @@ namespace remix {
     // its first hit is not the partner portal.
     float rayPortalExitOffset = .25f;
     bool waterIndirectReuse = true;
-    // Caustics: light through translucent surfaces with normal maps (water,
-    // bumpy glass) focused by their waves or bumps. Strength scales the
-    // bending (.4: as the material bends it); contrast raises the result to a
-    // power (past 1, brighter lines and darker gaps).
+    // Caustics (caustics.cpp): the sun's light that glass and water bend and
+    // smooth metal and glass reflect, by rays traced from the sun each frame.
+    // Brightness 1: as it is. Quality 0-2: how many rays. Mirrors: reflected
+    // light too. Dispersion spreads the light's colours (0: only materials that
+    // disperse; 1: far more than any glass).
     bool caustics = true;
-    float causticsStrength = .4f, causticsContrast = 1;
-    // Caustics fade in over this depth (meters, see sceneScale) behind the
-    // surface: shallow water and thin glass have none, as light has not yet
-    // been focused. 0: at once.
-    float causticsDepth = .5f;
+    float causticsBrightness = 1;
+    uint32_t causticsQuality = 1;
+    bool causticsMirrors = true;
+    bool causticsLocalLights = true; // lamps' and flashlights' light too, not the sun's alone
+    float causticsDispersion = 0;
     // Waves on the water near the camera (water.cpp): what moves in it and
     // explosions at its surface disturb it. The finest cells' size (metres; that
     // window is 1024 cells wide, the coarsest 32 times that), how strongly things

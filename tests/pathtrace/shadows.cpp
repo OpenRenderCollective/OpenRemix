@@ -56,6 +56,16 @@ int main(int argc, char **argv) {
     SDL_SetWindowSize(windows[0], 256, 128);
     SDL_free(windows);
   }
+#ifdef _WIN32
+  else if (!std::getenv("REMIX_TEST_SHADOW_BENCHMARK")) {
+    // The startup size is not the window's on Windows.
+    int windowCount = 0;
+    SDL_Window **windows = SDL_GetWindows(&windowCount);
+    require(windowCount > 0 && windows, "Shadow test window");
+    SDL_SetWindowSize(windows[0], 256, 128);
+    SDL_free(windows);
+  }
+#endif
   // These fixtures measure the unexposed lighting/display contract.
   ok(api.SetConfigVariable("rtx.native.pathtrace.autoExposure", "0"));
   ok(api.SetConfigVariable("rtx.native.pathtrace.bloom", "0"));
@@ -301,6 +311,8 @@ int main(int argc, char **argv) {
     for (bool local : {false, true})
       for (const char *primary : {"ray", "raster"}) {
         sun = local ? pointLight : directional;
+        // A lamp's light refracts into a body, which brings it closer: straight shadow rays alone here.
+        configure("caustics", local ? "0" : "1");
         const auto prefix = std::string(local ? "point-" : "sun-") + primary;
         configure("primaryVisibility", primary);
         for (unsigned early : {0u, 1u}) {

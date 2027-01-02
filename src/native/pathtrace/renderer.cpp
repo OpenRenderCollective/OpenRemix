@@ -234,7 +234,7 @@ namespace remix {
     if (xrEyes.layout)
       pipeline::destroyPipelineLayout(device, xrEyes.layout, nullptr);
     xrEyes.texels.reset();
-    for (auto pipeline : {sparse.compact, sparse.arguments, volume.update, water.simulate, blood.simulate, sheetTiles.classify, sheetTiles.plain,
+    for (auto pipeline : {caustics.trace, caustics.receive, caustics.splat, caustics.merge, sparse.compact, sparse.arguments, volume.update, water.simulate, blood.simulate, sheetTiles.classify, sheetTiles.plain,
                           sheetTiles.plainTemporal, sheetTiles.front, sheetTiles.frontTemporal}) {
       forgetLightingPipeline(pipeline);
       if (pipeline)

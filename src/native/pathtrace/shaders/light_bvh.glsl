@@ -235,7 +235,8 @@ bool localOccluder(accelerationStructureEXT scene,vec3 origin,vec3 direction,ino
   // With no blended layer these rays can meet (none, or only wholly blended
   // instances, which skipBlendedSecondaryRays leaves out), any hit blocks the
   // segment. Transmitting layers in reach keep ordered closest-hit traversal.
-  uint flags=(firstOpaqueHit?gl_RayFlagsTerminateOnFirstHitEXT:gl_RayFlagsNoneEXT)|shadowFlags();
+  // (Nor do they end at glass that is there only for the light traced through it.)
+  uint flags=(firstOpaqueHit&&!causticShadows?gl_RayFlagsTerminateOnFirstHitEXT:gl_RayFlagsNoneEXT)|shadowFlags();
   rayQueryInitializeEXT(query,scene,flags,shadowMask(),origin,contactGap(hit.t),direction,hit.t);
   while(rayQueryProceedEXT(query)) {
     if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
@@ -243,7 +244,7 @@ bool localOccluder(accelerationStructureEXT scene,vec3 origin,vec3 direction,ino
     Surface s=surfaces[rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)+rayQueryGetIntersectionGeometryIndexEXT(query,false)];
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue; // Paint does not cast a separate sheet shadow.
-    if(additiveSurface(s))continue; // Added light casts no shadow.
+    if(additiveSurface(s)||causticUnseen(s))continue; // Added light casts no shadow.
     if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(20);continue;}
     profileAlpha(s,16);
     if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false)){profileRay(19);continue;}
@@ -268,11 +269,10 @@ bool localOccluder(accelerationStructureEXT scene,vec3 origin,vec3 direction,ino
   hit.n=normalize(cross(model*vec4(b-a,0),model*vec4(c-a,0)));
   if(dot(hit.n,direction)>0)hit.n=-hit.n;
   hit.transmission=sheetTransmission(s,color,tri/3,bary,abs(dot(hit.n,direction)),hit.t);
-  if((s.state.w&2048u)!=0)hit.transmission*=causticTint(s,tri/3,bary,hit.t);
-
+  hit.transmission*=causticPassed(s,hit.p,abs(dot(hit.n,direction)));
   return false;
 }
-vec3 localVisibility(vec3 origin,vec3 endpoint) {
+vec3 localVisibilityLayers(vec3 origin,vec3 endpoint) {
   vec3 transmission=vec3(1);
   for(uint layer=0;layer<32;++layer) {
     vec3 delta=endpoint-origin;float distance=length(delta);
@@ -300,6 +300,24 @@ vec3 localVisibility(vec3 origin,vec3 endpoint) {
     origin=offsetRay(hit.p,-hit.n);
   }
   return vec3(0);
+}
+// What glass leaves of a lamp whose light through it is traced is what the traced
+// rays do not bring (caustics.glsl).
+// Only the passes that light the pixels' own surfaces have such rays.
+#if !defined(TRANSPARENCY_PASS)&&!defined(INDIRECT_PASS)&&!defined(SHARC_UPDATE_PASS)&&!defined(SHEET_LIGHTING_PASS)&& \
+    !defined(VOLUME_UPDATE_PASS)&&!defined(PSR_SHADE_PASS)&&!defined(ORCA_SPARSE_PASS)&&!defined(XR_EYE_PASS)&& \
+    !defined(CAUSTIC_TRACE_PASS)&&!defined(CAUSTIC_RECEIVE_PASS)&&WAVEFRONT_PASS==0
+#define CAUSTIC_LAMP_SHADOWS
+#endif
+vec3 localVisibility(vec3 origin,vec3 endpoint) {
+#ifndef CAUSTIC_LAMP_SHADOWS
+  return localVisibilityLayers(origin,endpoint);
+#endif
+  causticLamp=causticFindLamp(endpoint);
+  causticShadows=causticLamp>=0;
+  vec3 transmission=localVisibilityLayers(origin,endpoint);
+  causticLamp=-1;causticShadows=false;
+  return transmission;
 }
 // carried: the ray to a carriedLight.
 vec3 localVisibility(vec3 origin,vec3 endpoint,bool carried) {

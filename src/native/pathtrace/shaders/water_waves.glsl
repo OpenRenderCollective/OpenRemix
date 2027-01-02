@@ -165,6 +165,13 @@ bool waterCrossed(Surface s,vec3 origin,bool upward) {
   float wave=waterWave(field,waterPlaneAxes(origin,field.config.y),0u).z,near=.01+.25*abs(wave);
   return upward?height<wave-near:height>wave+near;
 }
+// A normal of the water, tilted by waves of that slope.
+vec3 waterTilted(WaterField field,vec3 n,vec2 wave) {
+  uint up=field.config.y;
+  float side=n[up]<0?-1:1;
+  vec2 slope=waterPlaneAxes(n,up)/max(abs(n[up]),.05)*side-wave;
+  return normalize(up==2u?vec3(slope,1):up==1u?vec3(slope.x,1,slope.y):vec3(1,slope))*side;
+}
 // A water surface's normal with its waves. n: its normal map's, on wo's side.
 vec3 waterNormal(Surface s,vec3 p,vec3 n,vec3 wo) {
   WaterField field;
@@ -178,10 +185,7 @@ vec3 waterNormal(Surface s,vec3 p,vec3 n,vec3 wo) {
     wave=waterWave(field,place+waterPlaneAxes(wo,up)*wave.z/(field.motion.w*(rise<0?min(rise,-.2):max(rise,.2))),0u);
   }
   if(wave==vec3(0))return n;
-  float side=n[up]<0?-1:1;
-  vec2 slope=waterPlaneAxes(n,up)/max(abs(n[up]),.05)*side-wave.xy;
-  vec3 bent=up==2u?vec3(slope,1):up==1u?vec3(slope.x,1,slope.y):vec3(1,slope);
-  bent=normalize(bent)*side;
+  vec3 bent=waterTilted(field,n,wave.xy);
   return dot(bent,wo)>1e-3?bent:n;
 }
 #if !defined(INDIRECT_PASS) && !defined(SHARC_UPDATE_PASS) && !defined(ORCA_SPARSE_PASS)
@@ -278,30 +282,4 @@ void waterWetten(vec2 wet,vec3 flat_,inout vec3 color,inout float rough,inout ve
   n=normalize(mix(n,flat_,.75*wet.y));
 }
 #endif
-// How the waves gather light passing at p onto what lies `depth` world units
-// behind the surface (visibility.glsl causticTint, whose bending this is).
-float waterCaustic(Surface s,vec3 p,float depth) {
-  WaterField field;
-  if((uint(frame.caustics)&255u)==0u||frame.waterField==0ul||!waterAt(s,p,field))return 1;
-  vec2 place=waterPlaneAxes(p,field.config.y);
-  float cell=field.cells.x*2,strength=float(uint(frame.caustics)&255u)/255;
-  vec2 slope[3];
-#if defined(INDIRECT_PASS) || defined(SHARC_UPDATE_PASS) || defined(ORCA_SPARSE_PASS)
-  // (Every shadow ray of a bounce holds this code: without the foam.)
-  const float shade=1;
-  [[dont_unroll]] for(int i=0;i<3;++i)
-    slope[i]=waterWave(field,place+vec2(i==1?cell:0,i==2?cell:0),0u).xy;
-#else
-  // Foam shades what lies below.
-  float shade=1;
-  [[dont_unroll]] for(int i=0;i<3;++i) {
-    vec4 wave=waterSample(field,place+vec2(i==1?cell:0,i==2?cell:0),0u);
-    slope[i]=wave.xy;
-    if(i==0)shade=1-.7*min(wave.w*field.uvAxes[0].w,1.);
-  }
-#endif
-  float bend=min(depth,2/field.motion.w)*.25*strength*2.5/cell;
-  mat2 stretch=mat2(1)-bend*mat2(slope[1]-slope[0],slope[2]-slope[0]);
-  return clamp(1/max(abs(determinant(stretch)),1e-3),1-strength,4.)*shade;
-}
 #endif

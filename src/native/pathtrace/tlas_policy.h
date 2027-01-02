@@ -30,6 +30,16 @@ namespace remix::trace {
     // opening (Material::rayPortal without rayPortalOverOpaque) or its draw is
     // camera-only (remixapi_InstanceInfoCameraOnlyEXT). cameraOnlyInstanceMask.
     bool cameraOnly = false;
+    // A body whose light of the sun is traced (caustics_policy.h): its surfaces
+    // in the table from customIndex on (0: none), its bounds (low, high) and
+    // radius about their centre, in mesh units, and what it does: bends the
+    // light, reflects it, reflects it where a ray first meets it alone (metal, a
+    // flat pane; a hollow body also from its inside).
+    static constexpr uint8_t causticBends = 1, causticReflects = 2, causticOnce = 4;
+    uint32_t causticSurfaces = 0;
+    std::array<float, 6> causticBounds{};
+    float causticRadius = 0;
+    uint8_t causticKinds = 0;
     // No ray meets it, the raster primary pass alone draws it (the water's
     // spray, Draw::waterSpray: its drops fly apart, and rays through a
     // refitted structure of thousands would test nearly every one).

@@ -463,8 +463,9 @@ namespace remix {
       // replace the draw call's, and the draw blends (instances.cpp).
       bool blendOverride = false;
       uint32_t blendSrc = 6, blendDst = 7;
-      // Light through it draws caustics: translucent, with a normal map.
-      bool caustics = false;
+      // A transmissive material's solid meshes focus light by their shape
+      // (scene/caustic_body.h); cleared by a material override without caustics.
+      bool causticBody = true;
       // remixapi_MaterialInfoPaintFinishEXT: as multiplicative paint, its
       // roughness and metalness replace its receiver's where it covers.
       bool paintFinish = false;
@@ -554,6 +555,19 @@ namespace remix {
       mutable bool boundsValid = false;
       mutable std::array<float, 3> boundsMin = {};
       mutable std::array<float, 3> boundsMax = {};
+      // scene/caustic_body.h: 0 not worked out, else 1, 2 for a solid, 4 for a pane.
+      struct CausticBodyCache {
+        std::atomic<uint8_t> state{0};
+        std::atomic<float> radius{0};
+        CausticBodyCache() = default;
+        // (A copy may be edited: it is worked out anew.)
+        CausticBodyCache(const CausticBodyCache &) {}
+        CausticBodyCache &operator=(const CausticBodyCache &) {
+          state = 0;
+          return *this;
+        }
+      };
+      mutable CausticBodyCache causticBody;
     };
     struct MeshUpdateStream {};
     // Counts destroyed Mesh objects: a consumer holding weak references to

@@ -53,8 +53,8 @@ waterWet). Bounce rays see neither the foam nor the wet sand's shine.
   the simulation's cells beside the height, and is drawn as an opaque white
   surface with a procedural pattern (`water_waves.glsl` waterFoam), for camera
   rays, the raster primary pass and mirror reflections. The bounce passes leave
-  foam out altogether, also from their shadow rays (waterCaustic): its code there
-  cost 1 to 2 ms a frame. It shades what lies below.
+  foam out altogether: its code there cost 1 to 2 ms a frame. It shades what lies
+  below, in the light the caustics' rays bring there (caustics.md).
 - Drops fly up from the same places: 8192 a body, the oldest reused, simulated by
   `water.comp` (fly) and placed by `vertex-skin.comp` as small octahedra drawn out
   along their way. The raster primary pass alone draws them (`rasterPrimary`); no

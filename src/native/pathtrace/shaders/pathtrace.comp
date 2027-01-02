@@ -7,7 +7,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
-#extension GL_EXT_control_flow_attributes : require // [[dont_unroll]] (visibility.glsl causticTint)
+#extension GL_EXT_control_flow_attributes : require // [[dont_unroll]]
 #ifdef RESTIR_INITIAL
 #extension GL_KHR_shader_subgroup_arithmetic : require // restir.glsl boiling filter
 #extension GL_KHR_shader_subgroup_ballot : require
@@ -324,13 +324,29 @@ vec3 glassUnder(Hit hit) { return glassLayers(hit)?hit.under:vec3(1); }
 // alone, threefold (only): a camera ray's by its pixel and the frame in turn
 // (dispersedColour), the frames' mean the three colours each bent its way; a
 // path's by chance, the same at each body it passes.
+// Each colour is a band of the spectrum, not one wavelength: band (0 to 1)
+// picks one from what the colour responds to, evenly by its response, so that
+// the rays' mean is a continuous spectrum.
 uint dispersedColour(ivec2 pixel) { return uint(pixel.x+2*pixel.y+int(frame.config.z&0xffffu))%3u; }
-float dispersedIndex(float ior,float spread,uint colour,out vec3 only) {
+// The band of a pixel's rays: the same for each surface they pass in a frame,
+// evenly spread over the neighbours (interleaved gradient noise) and the
+// frames that take the same colour.
+float dispersedBand(ivec2 pixel) {
+  return fract(52.9829189*fract(dot(vec2(pixel),vec2(.06711056,.00583715)))+float((frame.config.z&0xffffu)/3u)*.6180339887);
+}
+// Cauchy's curve through the d, F and C lines, where a ninth each of red's,
+// green's and blue's response lies between: the CIE 1931 observer in linear
+// sRGB, without its negative parts. (Red has a little violet of its own.)
+const float dispersionBands[27]=float[27](
+  1.511,.072,.001,-.048,-.091,-.133,-.177,-.234,-.388,
+  .801,.518,.414,.340,.275,.212,.147,.072,-.069,
+  1.745,1.345,1.233,1.143,1.058,.976,.891,.784,.522);
+float dispersedIndex(float ior,float spread,uint colour,float band,out vec3 only) {
   only=vec3(1);
   if(spread<=0)return ior;
   only=vec3(0);only[colour]=3;
-  // (Cauchy's curve through the d, F and C lines, at 610, 550 and 465 nm.)
-  return max(ior+spread*vec3(-.109,.215,.905)[colour],1.0001);
+  float at=clamp(band,0.,.9999)*8;uint i=colour*9u+uint(at);
+  return max(ior+spread*mix(dispersionBands[i],dispersionBands[i+1u],fract(at)),1.0001);
 }
 // Every query rejects back faces of one-sided surfaces ((state.w&4)==0 below).
 // With hardware face culling (target.z bit 2) one-sided instances enable
@@ -1504,8 +1520,10 @@ Hit rasterPrimary(ivec2 pixel, vec3 origin) {
 // Geometry diagnostics show the first visible sheet. Lighting and temporal
 // guides belong to the opaque receiver behind transparent sheets.
 vec3 reliefDebug(Hit hit,uint view);
+vec3 causticDebug(Hit hit,ivec2 pixel);
 vec3 debugGeometry(Hit hit,ivec2 pixel) {
   uint view=frame.splitLocal.w;
+  if(view==24u)return hit.t==1e30?vec3(0):causticDebug(hit,pixel);
   if(view>=16u)return hit.t==1e30?vec3(0):reliefDebug(hit,view);
   if(view>=8&&view!=12&&view!=14&&view!=15)return debugUnavailable(pixel); // filled by temporal composition when available
   if(hit.t==1e30)return vec3(0);
@@ -1786,7 +1804,7 @@ bool loadSheetBody(ivec2 pixel,out vec2 body,out int surface,out float behind) {
 // remixapi_CameraMediumEXT); total internal reflection keeps it as it was.
 vec3 bodyDirection(Hit hit,vec3 direction,float ior,int surface,ivec2 pixel) {
   vec3 only;
-  ior=dispersedIndex(ior,hit.optic.x,dispersedColour(pixel),only);
+  ior=dispersedIndex(ior,hit.optic.x,dispersedColour(pixel),dispersedBand(pixel),only);
   vec3 n=dot(hit.n,direction)<0?hit.n:-hit.n;
   vec3 r=refract(direction,n,frame.cameraMedium.w>0?ior:1/ior);
   return dot(r,r)>0?normalize(r):direction;
@@ -2014,6 +2032,7 @@ vec3 diffuseDirection(vec3 n) {
 }
 #include "brdf.glsl"
 #include "fireflies.glsl"
+#include "caustics.glsl"
 #include "visibility.glsl"
 // The sun and sky through ray portals (frame.rayPortalConfig.w: some pair is
 // open; z: rayPortalLightTeleports): when the first surface toward the sun or
@@ -2197,6 +2216,45 @@ vec3 wavefrontSun=vec3(0),wavefrontSky=vec3(0),wavefrontLocal=vec3(0),wavefrontS
      wavefrontSkyDirection=vec3(0);
 #endif
 #include "subsurface.glsl"
+// The share of the sun's reflection at hit that the traced rays bring.
+float causticTraced(Hit hit) {
+  if(!causticActive()||!hit.pbr||hit.surface<0||(CausticFrame(frame.causticMap).counts.z&1u)==0u||
+     (surfaces[hit.surface].state.w&causticReflects)==0u)return 0;
+  return (hit.blended?causticSmooth(hit.rm.x):causticMetal(hit.rm))*causticWindow(hit.p);
+}
+// The same of the lamps'.
+float causticLampsTraced(Hit hit) {
+  if(!causticActive()||!hit.pbr||hit.surface<0||(surfaces[hit.surface].state.w&causticReflects)==0u)return 0;
+  CausticFrame c=CausticFrame(frame.causticMap);
+  if((c.counts.z&1u)==0u||c.unit.z==0)return 0;
+  return (hit.blended?causticSmooth(hit.rm.x):causticMetal(hit.rm))*(1-smoothstep(.85,1.,distance(hit.p,frame.eye.xyz)/(40*c.window.x)));
+}
+// The light the rays brought to the pixel (causticSplat), as its surface sends it on.
+vec3 causticPixelIrradiance(ivec2 pixel) {
+  CausticFrame c=CausticFrame(frame.causticMap);
+  uint at=(uint(pixel.x)+uint(pixel.y)*frame.target.x)*3u;
+  CausticLight l=CausticLight(c.light);
+  return vec3(l.data[at],l.data[at+1u],l.data[at+2u])*(1/causticLightUnit)*float(uint(frame.caustics)&0xffffu)/4096;
+}
+vec3 causticPixelLight(ivec2 pixel,Hit hit) {
+  vec3 light=causticPixelIrradiance(pixel);
+  if(all(equal(light,vec3(0))))return vec3(0);
+  // (From about where the sun is, as most of it is bent little, if that is in front of the surface.)
+  CausticFrame c=CausticFrame(frame.causticMap);
+  vec3 from=-frame.lightDirection.xyz,diffuse,specular;
+  materialLobes(hit,c.unit.w>0&&dot(hit.n,from)>.1?from:hit.n,diffuse,specular);
+  // A rough surface's gloss spreads it as widely; a smooth one's would need each ray's own direction.
+  return (diffuse+specular*smoothstep(.4,.7,hit.rm.x))*light*c.unit.x;
+}
+vec3 causticDebug(Hit hit,ivec2 pixel) {
+  if(!causticActive())return vec3(0);
+  CausticFrame c=CausticFrame(frame.causticMap);
+  if(hit.surface>=0)for(uint i=0u;i<c.counts.x;++i) {
+    uvec4 range=CausticCasters(c.casters).data[i].range;
+    if(uint(hit.surface)-range.x<range.y)return debugPalette(float(range.x+1u));
+  }
+  return causticPixelIrradiance(pixel)*.25;
+}
 vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
   // SCCR self-shadows: full detail on primaries, coarse elsewhere.
   bool reliefCoarseBefore=reliefCoarse;reliefCoarse=!primary;
@@ -2236,6 +2294,7 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
     regirLookup=true;
 #endif
     specular*=materialFactor(hit);
+    if(causticDiffusePath){vec3 traced=specular*causticLampsTraced(hit);local-=traced;specular-=traced;}
 #ifdef WAVEFRONT_DEFER_SHADOWS
     wavefrontLocal=materialFactor(hit)*wavefrontLocalEstimate;
 #endif
@@ -2257,6 +2316,8 @@ vec3 direct(Hit hit,bool primary,out vec3 specular,out float distance) {
     float relief=reliefShellShadow(hit,direction,reliefCoarse);
     if(relief>.001)relief*=flowShadow(hit.p,direction);
     weight*=relief;lobeSpecular*=relief;
+    // A smooth body's reflection of the sun that a diffuse bounce meets: its rays bring that light (caustics.glsl).
+    if(source==0&&causticDiffusePath){vec3 mapped=lobeSpecular*causticTraced(hit);weight-=mapped;lobeSpecular-=mapped;}
 #ifdef WAVEFRONT_DEFER_SHADOWS
     if(source==0)wavefrontSun=weight*cloudShadow(hit.p);
     else{wavefrontSky=weight*environmentRadiance(direction);wavefrontSkyDirection=direction;}
@@ -2694,7 +2755,7 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
       if(hit.optic.x>0&&hit.thick.x>=1&&hit.thick.y>0) {
         uint colour=!s.dispersed?min(uint(random()*3),2u):
                     s.throughput.g>=max(s.throughput.r,s.throughput.b)?1u:s.throughput.r>=s.throughput.b?0u:2u;
-        vec3 only;float index=dispersedIndex(hit.thick.x,hit.optic.x,colour,only);
+        vec3 only;float index=dispersedIndex(hit.thick.x,hit.optic.x,colour,dispersedBand(shadingPixel),only);
         if(!s.dispersed){s.dispersed=true;s.throughput*=only;s.emissiveWeight*=only;}
         vec3 inward=dot(hit.n,s.direction)<0?hit.n:-hit.n;
         vec3 bent=refract(s.direction,inward,1/index);
@@ -2757,7 +2818,9 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
     const bool savedFromPaths=emissiveSpecularFromPaths;
     emissiveSpecularFromPaths=s.atPrimary?maxBounces>0:s.bounce+1<maxBounces&&!shortEnds;
     pathDebugVertex=!s.atPrimary;
+    causticDiffusePath=!s.atPrimary&&s.diffuseMotion>=.5;
     vec3 vertexLight=direct(hit,s.atPrimary,vertexSpecular,vertexDistance);
+    causticDiffusePath=false;
     pathDebugVertex=false;
     emissiveSpecularFromPaths=savedFromPaths;
     if(s.atPrimary) {
@@ -5205,7 +5268,7 @@ uvec4 replaceTranslucent(ivec2 pixel,vec3 origin,vec3 direction,float rawKind) {
       float f0=(body.x-1)/(body.x+1);f0*=f0;
       vec3 fresnel=hit.film.x>0?sheetFilm(hit,body.x):vec3(f0+(1-f0)*pow(1-cosTheta,5));
       vec3 only;
-      float ior=dispersedIndex(body.x,hit.optic.x,dispersedColour(pixel),only);
+      float ior=dispersedIndex(body.x,hit.optic.x,dispersedColour(pixel),dispersedBand(pixel),only);
       bool leaving=inBody;
       float eta=leaving?ior:1/ior;
       vec3 bent=refract(qDir,n,eta);
@@ -5434,6 +5497,9 @@ void replaceMirror(ivec2 pixel) {
   imageStore(psrMirror,pixel,packed);
 }
 #endif
+#if defined(CAUSTIC_TRACE_PASS) || defined(CAUSTIC_RECEIVE_PASS) || defined(CAUSTIC_SPLAT_PASS) || defined(CAUSTIC_MERGE_PASS)
+#include "caustic_trace.glsl"
+#endif
 #include "volume.glsl"
 #if defined(TRANSPARENCY_PASS) || defined(CAMERA_FOG_PASS)
 // The light layer reuse (rtx.native.pathtrace.layerReuse) hands to the layers
@@ -5487,7 +5553,7 @@ bool thickSheet(Hit hit,inout vec3 direction,inout float alpha,inout vec3 throug
   vec3 fresnel=hit.film.x>0?sheetFilm(hit,body.x):vec3(f0+(1-f0)*pow(1-clamp(abs(dot(hit.n,hit.wo)),0,1),5));
   vec3 n=dot(hit.n,direction)<0?hit.n:-hit.n;
   vec3 only;
-  float index=dispersedIndex(known?1+(body.x-1)*hit.optic.y:body.x,hit.optic.x,dispersedColour(bodyPixel),only);
+  float index=dispersedIndex(known?1+(body.x-1)*hit.optic.y:body.x,hit.optic.x,dispersedColour(bodyPixel),dispersedBand(bodyPixel),only);
   vec3 bent=refract(direction,n,inside?index:1/index);
   if(dot(bent,bent)==0){fresnel=vec3(1);bent=direction;}
   else bent=normalize(bent);
@@ -6161,6 +6227,7 @@ void opaqueLocal(Hit lit,bool sssMoved,vec3 sssTint,float sssSpecular,out vec3 l
   vec3 emissive=vec3(0),emissiveSpecular=vec3(0);
   // The primary's paths (traceIndirect) follow whenever bounces are on.
   emissiveSpecularFromPaths=frame.config.y>0u;
+  causticLocal=true;
 #ifdef SPLIT_LOCAL_PASS
   // Split direct lighting runs separately to keep its reservoirs out of the
   // opaque/indirect kernel's register footprint.
@@ -6173,7 +6240,7 @@ void opaqueLocal(Hit lit,bool sssMoved,vec3 sssTint,float sssSpecular,out vec3 l
     local=localLighting(lit,rng,frame.localConfig.y,localDistance,true,localSpecular);
   local+=emissive;localSpecular+=emissiveSpecular;
 #endif
-  emissiveSpecularFromPaths=false;
+  emissiveSpecularFromPaths=false;causticLocal=false;
   if(sssMoved) {
     vec3 diffuse=sssTint*max(local-localSpecular,vec3(0));
     localSpecular*=sssSpecular;
@@ -6415,6 +6482,20 @@ void main() {
   return;
 #elif defined(REGIR_PRESAMPLE_PASS)
   regirPresample(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);
+  return;
+#elif defined(CAUSTIC_TRACE_PASS)
+#ifndef SOFTWARE_RAY_QUERY // (caustics.cpp: hardware ray queries only)
+  causticTrace(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);
+#endif
+  return;
+#elif defined(CAUSTIC_RECEIVE_PASS)
+  causticReceive(ivec2(gl_GlobalInvocationID.xy));
+  return;
+#elif defined(CAUSTIC_MERGE_PASS)
+  causticMerge(ivec2(gl_GlobalInvocationID.xy));
+  return;
+#elif defined(CAUSTIC_SPLAT_PASS)
+  causticSplat(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);
   return;
 #elif defined(VOLUME_UPDATE_PASS)
   // Rows of 32768 groups (volume.cpp recordVolume): one row of 65535 at most
@@ -6943,6 +7024,7 @@ void main() {
     ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
     uint passed;Hit hit=primarySurface(pixel,origin,direction,true,passed);
     uint state=hash(uint(pixel.x)+uint(pixel.y)*frame.target.x+hash(frame.config.z^0x52455354u));
+    causticLocal=true;
     initial=restirInitial(hit,state,imageLoad(guideDepth,pixel).x,pixel);
   }
   Reservoirs(frame.restirCurrent).data[uint(pixel.x)+uint(pixel.y)*frame.target.x]=initial;
@@ -6971,8 +7053,10 @@ void main() {
     // The runtime check also keeps the unspecialized fallback correct if the
     // dedicated combined pipeline cannot be created.
 #ifdef RESTIR_SPATIAL
+    causticLocal=true;
     torch=restirShade(lit,pixel,hash(state^0x53504154u),imageLoad(guideDepth,pixel).x,torchDistance,torchSpecular);
 #else
+    causticLocal=true;
     localProbing=frame.localProbeWrite!=0;
     if(!enableSplitLighting||frame.splitLocal.x==3)
       torch=localLighting(lit,state,frame.localConfig.y,torchDistance,true,torchSpecular);
@@ -7238,7 +7322,7 @@ void main() {
     NRD_MaterialFactors(primary.n,primary.wo,materialDiffuseAlbedo(primary),
       materialF0(primary),primary.rm.x,diffuseFactor,specularFactor);
 #endif
-  vec3 sunTransmittance=vec3(1),unshadowedDirect=vec3(0);float blockerDistance=65504;
+  vec3 sunTransmittance=vec3(1),unshadowedDirect=vec3(0),causticDirect=vec3(0);float blockerDistance=65504;
   if(primary.t<1e30&&!primary.blended&&sparseLaunch!=2u) {
     // Subsurface scattering (subsurface.glsl): for the share its weight gives,
     // the sun and the local lights are gathered where the diffusion profile
@@ -7247,14 +7331,19 @@ void main() {
     // side (which also takes its own sun shadow).
     Hit lit=primary;vec3 sssTint=vec3(1);float sssSpecular=1;bool sssMoved=false;
     if(subsurfaceCapable&&primary.sss.w!=0&&random()<abs(primary.sss.w))sssMoved=subsurfaceMove(lit,sssTint,sssSpecular);
+    causticShadows=true;
     sunTransmittance=sunVisibility(primary,pixel,blockerDistance);
     // Through to the far side (no reflection): that side's own sun shadow.
     if(sssSpecular==0)sunTransmittance=shadow(offsetRay(lit.p,lit.ng),-frame.lightDirection.xyz);
+    causticShadows=false;
     {
       vec3 diffuse,specular;materialLobes(lit,-frame.lightDirection.xyz,diffuse,specular);
       // A point the profile moved to has no terminator of its own to soften.
       unshadowedDirect=(sssTint*diffuse*(sssMoved?1.:terminatorSoften(lit,-frame.lightDirection.xyz))+sssSpecular*specular)*
                        max(0,dot(lit.n,-frame.lightDirection.xyz))*frame.lightRadiance.rgb;
+      // The sun that glass, water and metal throw here (caustics.glsl), past
+      // the shadow filter, which holds no more than the sun's own light.
+      if(causticActive())causticDirect=sssTint*causticPixelLight(pixel,lit);
     }
     primaryDirect=unshadowedDirect*sunTransmittance;
     if(primaryConsumer) {
@@ -7290,6 +7379,7 @@ void main() {
   // A selected pixel stands for the unlit ones around it: its lighting counts
   // once per pixel it represents. Emission and sky are exact at every pixel.
   float sparseScale=sparseLaunch==1u?256.0/float(frame.sparseConfig.y):1.0;
+  emission+=sparseScale*causticDirect;
   vec3 color=opaque?emission+sparseScale*(primaryDirect+materialFactor(primary)*(indirect+local)):imageLoad(rawSky,pixel).rgb;
   pathDebugRecord(0,primary.p,primary.t,vec4(primary.n,primary.pbr?primary.rm.x:-1),
                   vec4(primary.color.rgb,dot(emission,vec3(.2126,.7152,.0722))),vec4(color,0));

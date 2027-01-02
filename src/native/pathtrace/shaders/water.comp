@@ -114,7 +114,7 @@ void meet(accelerationStructureEXT scene,vec3 origin,vec3 direction,inout Met me
   met.t=rayQueryGetIntersectionTEXT(query,true);
   met.behind=!rayQueryGetIntersectionFrontFaceEXT(query,true);
   met.still=(s.state.w&16u)!=0u;
-  met.terrain=(s.state.w>>31)!=0u;
+  met.terrain=(s.relief.w&4u)!=0u;
 }
 Met look(vec3 origin,vec3 direction,float maximum) {
   Met met;met.t=maximum;met.behind=false;met.still=false;met.terrain=false;

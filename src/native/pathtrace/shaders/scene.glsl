@@ -51,7 +51,7 @@ struct Surface {
   vec4 pbrSurface;
   // SCCR displacement (frame_tables.h reliefFields): x the relief field's
   // slot + 1 (bits 0-15) | cones in G (bit 16) | shell eligible (bit 17)
-  // (0: not displaced); y, z float bits of displace in and out; w reserved.
+  // (0: not displaced); y, z float bits of displace in and out; w: bits 0, 1 causticUnseen, 2 terrain.
   // shell: the mesh's shell data (relief_shell.glsl; 0: none).
   uvec4 relief;
   uint64_t shell, shellReserved; // shellReserved: 1 + its body of water where the surface is that one's moving mesh
@@ -111,7 +111,7 @@ layout(set=0,binding=3,std140) uniform Frame {
   uvec4 restirConfig; // candidates, spatial samples (bits 8-15: after a disocclusion), temporal M cap, flags (1 initial visibility)
   vec4 restirParams; // spatial radius (pixels), emitter count, boiling filter strength, contact gap (world units)
   uint64_t regirRead, regirWrite, regirSlots;
-  uint64_t caustics; // caustics: strength, contrast (visibility.glsl causticTint)
+  uint64_t caustics; // how bright caustics are (16 bits, in 4096ths)
   uvec4 regirConfig; // cell capacity, slots per cell, cells per world unit (float bits), active
   uint64_t orcaTable, lightCookies; // lightCookies: each cookie slot's texture + 1
   uvec4 orcaConfig; // entry capacity, sparse tile size, voxel levels, active
@@ -170,6 +170,8 @@ layout(set=0,binding=3,std140) uniform Frame {
   // Compacted fallback pixel list written by INDIRECT_FAST_PASS and
   // indirect-dispatched by INDIRECT_PASS (0: single-launch indirect pass).
   uint64_t indirectFallback; uint indirectFallbackPad0, indirectFallbackPad1;
+  uint64_t causticMap; // this frame's traced light of the sun (caustics.glsl CausticFrame; 0: none)
+  uint causticPad0,causticPad1;
   uint64_t flowCells, flowLight; // Flow's fire and smoke (flow_volume.glsl): every box's brick map and bricks; the volumetrics' cells that light the smoke (0: none)
   uvec4 flowConfig; // boxes (0: none), march steps, the emission table's top temperature, metres per world unit (floats as bits)
   vec4 flowMedium; // the first box's of flowMedia
@@ -208,7 +210,11 @@ const uint decalInstanceMask=32u;
 // Nor does it shadow a light it carries (light_bvh.glsl carriedLight): set for
 // the ray to one.
 bool shadowWithoutPlayer=false;
-uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath&&!shadowWithoutPlayer?reflectionOnlySecondaryMask():0u);}
+// Set around the rays to the sun of what the camera sees, whose light through
+// glass is traced (caustics.glsl): they meet the glass that shades the sun by
+// its shape even where shadow rays leave blended layers out.
+bool causticShadows=false;
+uint shadowMask(){return (secondaryMask()&~decalInstanceMask)|(causticShadows?blendedInstanceMask:0u)|((frame.pathConfig.w&0x10000u)!=0u&&!viewModelPath&&!shadowWithoutPlayer?reflectionOnlySecondaryMask():0u);}
 layout(set=0,binding=6) uniform sampler2D textures[4096];
 // remixapi_InstanceInfoMaskEXT CUT: the camera does not see a surface where
 // its mask group's coverage is set (state.w bits 16-21: the group). Coverage

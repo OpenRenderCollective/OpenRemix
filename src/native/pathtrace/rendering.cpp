@@ -1041,12 +1041,8 @@ namespace remix {
       const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - animationStart).count();
       frame.animationTime = float(std::fmod(seconds, 4096.0));
     }
-    if (options.caustics && options.causticsStrength > 0) {
-      const uint64_t strength = uint64_t(std::lround(std::clamp(options.causticsStrength, 0.f, 1.f) * 255));
-      const uint64_t contrast = uint64_t(std::lround(std::clamp(options.causticsContrast, 0.f, 7.96875f) * 32));
-      const uint64_t depth = uint64_t(trace::detail::halfBits(options.causticsDepth / options.sceneScale));
-      frame.caustics = strength | contrast << 8 | depth << 16;
-    }
+    if (options.caustics)
+      frame.caustics = uint64_t(std::lround(std::clamp(options.causticsBrightness, 0.f, 15.f) * 4096));
     frame.config[1] = options.bounces;
     frame.target[0] = extent.width;
     frame.target[1] = extent.height;
@@ -1145,6 +1141,11 @@ namespace remix {
     append(&lightBvh.generation, sizeof(lightBvh.generation));
     append(&integrator, sizeof(integrator));
     append(&options.validation, sizeof(options.validation));
+    // (Their place in the frame is filled only once it is traced: configureCaustics.)
+    append(&options.causticsQuality, sizeof(options.causticsQuality));
+    append(&options.causticsDispersion, sizeof(options.causticsDispersion));
+    append(&options.causticsMirrors, sizeof(options.causticsMirrors));
+    append(&options.causticsLocalLights, sizeof(options.causticsLocalLights));
     append(&options.localGuiding, sizeof(options.localGuiding));
     append(&options.shadowEarlyOut, sizeof(options.shadowEarlyOut));
     append(&options.emissiveSolidAngleSampling, sizeof(options.emissiveSolidAngleSampling));
@@ -1185,7 +1186,7 @@ namespace remix {
     // An unchanged world can reuse its cached output once both histories are warm.
     // The host's paint is no part of the signature: it is drawn while there is
     // any, and the first frame without it is traced.
-    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !profileEveryFrame &&
+    if (!sceneChanged && !surfacePaint.view && !surfacePainted && !profileEveryFrame && !caustics.pending &&
         !std::getenv("REMIX_PATH_LINEAR_CAPTURE") && !options.accumulate && !debugView &&
         !postProcessing->needsGuide() && denoiser && !denoiser->statistics().redrawRequested && !history.reset() &&
         !((upscaler || options.neuralUplift) && reconstructionWarmFrames < 128) &&
@@ -1463,6 +1464,7 @@ namespace remix {
     configureRestir(frame, options, extent);
     configureLocalProbes(frame, options, extent);
     configureRegir(frame, options);
+    configureCaustics(frame, options, extent);
     configureOrca(frame, options);
     if (options.pbrLocalReuse) {
       const uint32_t settings[] = {options.localSamples,
@@ -1722,6 +1724,7 @@ namespace remix {
     recordWater(command);
     recordBlood(command, options, resources);
     recordRegir(command);
+    recordCaustics(command);
     recordVolume(command);
     recordSharc(command);
     recordXrEyes(command);
@@ -2139,6 +2142,16 @@ namespace remix {
       }
       barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    if (caustics.rays) {
+      // (After the kernels that note what is behind the pixels' sheets.)
+      recordCausticLight(command);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, denoiser ? temporalLayout : layout, 0, 1, &set, 0,
+                              nullptr);
+      if (denoiser) {
+        auto inputs = denoiser->inputs();
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporalLayout, 1, 1, &inputs, 0, nullptr);
+      }
     }
     {
       // One dispatch: surface shading, sun and local-light shadow rays,

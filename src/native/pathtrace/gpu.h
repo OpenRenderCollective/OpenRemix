@@ -4,6 +4,7 @@
 #include "platform/memory_release.h"
 #include <future>
 #include "pathtrace/buffer_cache.h"
+#include "pathtrace/caustics_policy.h"
 #include "pathtrace/frame_tables.h"
 #include "pathtrace/renderer.h"
 #include "pathtrace/shader_code.h"
@@ -196,9 +197,7 @@ namespace remix::trace::detail {
     float restirParams[4] =
         {}; // spatial radius (pixels), emitter count, boiling filter strength, contact gap (world units)
     uint64_t regirRead = 0, regirWrite = 0, regirSlots = 0;
-    // Caustics (visibility.glsl causticTint): strength (8 bits) and contrast
-    // (8 bits, in 32nds), then the half float focus depth in world units
-    // (bits 16-31); 0 off.
+    // Caustics: how bright (16 bits, in 4096ths).
     uint64_t caustics = 0;
     uint32_t regirConfig[4] = {}; // cell capacity, slots per cell, cells per world unit (float bits), active
     // lightCookies: each light cookie slot's texture in this frame's table + 1.
@@ -343,6 +342,9 @@ namespace remix::trace::detail {
     // indirect-dispatched by sharcIndirectTemporal (0: single-launch).
     uint64_t indirectFallback = 0;
     uint32_t indirectFallbackPad[2] = {};
+    // This frame's traced light of the sun (caustics.cpp, caustics.glsl CausticFrame; 0: none).
+    uint64_t causticMap = 0;
+    uint32_t causticPad[2] = {};
     // Physics effects (scene::FlowRender, flow_volume.glsl): Flow's fire and
     // smoke. flowCells: every box's brick map and bricks (scene::FlowVolumeBox).
     // flowConfig: boxes (0: none), most march steps, the emission table's
@@ -371,8 +373,9 @@ namespace remix::trace::detail {
                 offsetof(Frame, volumeNoise) == 3456 + volumeShaftSlots * 80 + 16 &&
                 offsetof(Frame, reliefConfig) == 3456 + volumeShaftSlots * 80 + 80 &&
                 offsetof(Frame, indirectFallback) == 3456 + volumeShaftSlots * 80 + 144 &&
-                offsetof(Frame, flowCells) == 3456 + volumeShaftSlots * 80 + 160 &&
-                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 160 + 16 + 32 + scene::flowVolumeSlots * 80 +
+                offsetof(Frame, causticMap) == 3456 + volumeShaftSlots * 80 + 160 &&
+                offsetof(Frame, flowCells) == 3456 + volumeShaftSlots * 80 + 176 &&
+                sizeof(Frame) == 3456 + volumeShaftSlots * 80 + 176 + 16 + 32 + scene::flowVolumeSlots * 80 +
                                      scene::flowEmissionEntries * 16 + scene::flowVolumeSlots * 16);
   static_assert(offsetof(Frame, sheetMaterials) == 2320 && offsetof(Frame, woundVertices) == 2328 &&
                 offsetof(Frame, subsurfaceUnits) == 2336 && offsetof(Frame, waterField) == 2344 &&
@@ -1023,6 +1026,24 @@ namespace remix {
       bool valid = false, active = false, pipelineFailed = false;
     } regir;
     void configureRegir(Frame &frame, const TraceOptions &options);
+    // The sun's light through and off glass, water and metal (caustics.cpp, caustics.glsl).
+    struct Caustics {
+      VkPipeline trace = VK_NULL_HANDLE, receive = VK_NULL_HANDLE, splat = VK_NULL_HANDLE, merge = VK_NULL_HANDLE;
+      std::unique_ptr<Buffer> frame, landings, receivers, light, cells;
+      std::vector<trace::InstanceInput> statics; // the static set's bodies
+      std::vector<trace::CausticBody> bodies;
+      std::vector<trace::CausticCaster> casters;
+      std::vector<trace::CausticLamp> lamps;
+      trace::CausticDetails details, lampDetails;
+      std::vector<uint8_t> upload; // the frame's header and casters
+      uint32_t rays = 0, pixels[2] = {};
+      uint64_t staticGeneration = 0;
+      bool pending = false; // its pipelines compile: a view that stands still is drawn until then
+      bool pipelineFailed = false;
+    } caustics;
+    void configureCaustics(Frame &frame, const TraceOptions &options, VkExtent2D extent);
+    void recordCausticLight(VkCommandBuffer command);
+    void recordCaustics(VkCommandBuffer command);
     // OpenXR eye visibility (xr_eyes.cpp): a camera ray per eye pixel after
     // the cache's update, for the eye resolve's disocclusions.
     struct XrEyePass {

@@ -529,7 +529,7 @@ namespace remix {
                     "Translucent layer count\0Shadow terminator offset\0Displacement cone ratio\0"
                     "Displacement cone error\0Displacement depth scale\0Relief silhouette edges\0"
                     "Relief silhouette steps\0Relief silhouette triangles crossed\0Relief silhouette result\0"
-                    "Relief silhouette shadow steps\0"))
+                    "Relief silhouette shadow steps\0Object caustics\0"))
         options.debugView = uint32_t(view);
       static const char *help[] = {
           "Start with Triangle IDs and Shading normals at the problem angle, then compare Raw local "
@@ -594,7 +594,10 @@ namespace remix {
           "the simple displacement. Needs Primary visibility set to Rasterized G-buffer.",
           "Relief silhouettes: the sun's shadow march per pixel, green (little work) to red (the whole budget), "
           "darker where the relief shadows it. Blue: the sun does not reach the texel; grey: no relief point "
-          "found; black: not a relief silhouette pixel, or their shadows are off."};
+          "found; black: not a relief silhouette pixel, or their shadows are off.",
+          "What bends or reflects the sun, each in a colour of its own, and the light it throws on what is around it "
+          "(white: four times the bare sun). Glass that stays black is no closed or curved shape, has caustics turned off "
+          "in its material, or is more than 40 m away."};
       ImGui::TextWrapped("%s", help[options.debugView]);
       if (options.debugView) {
         ImGui::TextWrapped(
