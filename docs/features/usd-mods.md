@@ -51,6 +51,12 @@ over "mesh_0123456789ABCDEF" {
 The 12 emitters nearest the camera work at once. Scenes loaded through `remix_usd_ext.h` have them too.
 The developer panel's Mods tab turns a mod's off.
 
+## Painted point colours
+
+A mesh's `displayColor` is linear. It is encoded for display once as it is packed, because the
+renderers read a vertex colour as display encoded. A mesh with painted colours has its texture
+multiplied by them, unless its file sets a `textureColorArg2Source` other than none.
+
 ## Height maps
 
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and

@@ -114,8 +114,13 @@ namespace remix::usd {
       auto byte = [](float value) {
         return uint32_t(std::lround(std::clamp(std::isfinite(value) ? value : 1.f, 0.f, 1.f) * 255.f));
       };
+      // displayColor is linear (as RTX Remix reads it); the renderers take a
+      // vertex colour as display encoded (scene.glsl linearColor).
+      auto encoded = [&](float value) {
+        return byte(std::isfinite(value) ? std::pow(std::max(value, 0.f), 1 / 2.2f) : 1.f);
+      };
       // HardcodedVertex's color is VK_FORMAT_B8G8R8A8_UNORM.
-      return byte(color[2]) | (byte(color[1]) << 8) | (byte(color[0]) << 16) | (byte(alpha) << 24);
+      return encoded(color[2]) | (encoded(color[1]) << 8) | (encoded(color[0]) << 16) | (byte(alpha) << 24);
     }
     std::string texture(const UsdPrim &shader, const char *name, Json &warnings) {
       if (!shader)
