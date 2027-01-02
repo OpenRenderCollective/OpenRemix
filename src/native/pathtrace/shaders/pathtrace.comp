@@ -6291,7 +6291,18 @@ float mediumFar(ivec2 pixel,vec3 origin,float depth) {
   if(kind>=32)kind-=32; // a screen camera's surface
   if(kind>=16)kind-=16; // a thin film
   if(kind>=8)kind-=8; // a view model
-  if(kind>0&&kind<2)far=length(imageLoad(primaryPosition,pixel).xyz-origin);
+  if(kind>0&&kind<2) {
+    vec3 p=imageLoad(primaryPosition,pixel).xyz;
+    far=length(p-origin);
+#ifdef TEMPORAL
+    // One seen in a mirror, through glass, past a portal or on a screen: the
+    // way the light took to the eye, and for a screen's picture the screen.
+    const Mirror mirror=loadMirror(pixel);const Screen screen=loadScreen(pixel);
+    if(mirror.replaced)far=mirror.planar?length(mirrorPoint(mirror,p)-origin):mirror.d;
+    else if(portalView(screen))far=length(portalVirtualPoint(screen,p)-origin);
+    else if(screen.shown)far=screen.distance;
+#endif
+  }
   else if(kind!=0&&depth<1) {
     vec4 surface=frame.inverseCamera*vec4((vec2(pixel)+.5)/vec2(frame.target.xy)*2-1,depth,1);
     far=length(surface.xyz/surface.w-origin);
@@ -6336,7 +6347,9 @@ float cameraFogJitter(ivec2 noise,bool moving) {
   return fract(52.9829189*fract(dot(noisePixel,vec2(.06711056,.00583715))));
 }
 #include "flow_volume.glsl"
-void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
+// `smokeFar`: where fire and smoke end on this straight line (at a mirror; `far` is
+// the whole way of the light it shows).
+void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,float smokeFar,out vec3 light,out float transmittance) {
   light=vec3(0);transmittance=1;
   if((frame.volumeConfig.x&1u)!=0u) {
     volumeMarch(origin,direction,far,light,transmittance);
@@ -6349,7 +6362,7 @@ void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 
   // over the fog as if in front of it, which their size makes near enough.
   if(frame.flowConfig.x!=0u) {
     vec3 flowLight=vec3(0);float flowTransmittance=1;
-    flowMarch(origin,direction,far,noise,cameraFogJitter(noise,true),flowLight,flowTransmittance);
+    flowMarch(origin,direction,smokeFar,noise,cameraFogJitter(noise,true),flowLight,flowTransmittance);
     light=flowLight+flowTransmittance*light;
     transmittance*=flowTransmittance;
   }
@@ -6358,7 +6371,7 @@ void cameraFogScatter(ivec2 noise,vec3 origin,vec3 direction,float far,out vec3 
 void cameraFog(ivec2 pixel,vec3 origin,vec3 direction,float far,out vec3 light,out float transmittance) {
   vec3 flatLight;float flatTransmittance;
   rasterFogFlat(origin,direction,far,flatLight,flatTransmittance);
-  cameraFogScatter(pixel,origin,direction,far,light,transmittance);
+  cameraFogScatter(pixel,origin,direction,far,far,light,transmittance);
   light+=flatLight;transmittance*=flatTransmittance;
 }
 // The camera fog pass (Vulkan): the scattered part for the composition
@@ -7415,8 +7428,9 @@ void main() {
   ray((vec2(at)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
   float far=mediumFar(at,origin,compositionDepth(at));
   // Behind a mirror (or water) the PSR pass put the surface it shows: the media
-  // up to the mirror, then the fire and smoke on the way from there to that
-  // surface, straight on (what a mirror shows is one bounce away).
+  // take the whole way (mediumFar), the fire and smoke the way up to the mirror,
+  // then the one from there to that surface, straight on (what a mirror shows is
+  // one bounce away).
   float reach=far;vec3 mirrored=vec3(0);
   if(frame.target.w!=0&&frame.flowConfig.x!=0u) {
     float kind=imageLoad(primaryNormal,at).w;
@@ -7432,7 +7446,7 @@ void main() {
   }
   vec3 light;float transmittance;
   flowTaken=vec3(0);
-  cameraFogScatter(pixel,origin,direction,reach,light,transmittance);
+  cameraFogScatter(pixel,origin,direction,far,reach,light,transmittance);
   uint smoke=packSmoke(flowTaken,direction);
   float away=length(mirrored);
   if(away>0&&transmittance>1e-3) {
