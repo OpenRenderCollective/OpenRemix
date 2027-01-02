@@ -7,7 +7,9 @@ memory, a wait and a second upload. The texture link copies them on the card.
 
 Windows (Wine and Proton included), Vulkan. The API is
 `public/include/remix/remix_texture_link_ext.h`; its functions are looked up with
-`GetProcAddress`. Elsewhere they answer `FEATURE_UNAVAILABLE`.
+`GetProcAddress`. Elsewhere they answer `FEATURE_UNAVAILABLE`. Direct3D 11 is the
+only host API so far; `handleType` leaves room for others (see "Other graphics
+APIs" in `raw-light.md`).
 
 ## When to use it
 

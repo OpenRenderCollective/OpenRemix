@@ -132,6 +132,8 @@ namespace remix {
   }
 
   remixapi_TextureLinkHandle TextureLinks::open(const remixapi_TextureLinkInfoEXT &info) {
+    if (const std::string problem = external::handleProblem(info.handleType); !problem.empty())
+      throw std::runtime_error(problem);
     if (const std::string other = external::otherCard(m_queue.physical, info.adapterLuid); !other.empty())
       throw std::runtime_error(other);
     VkFormat format = VK_FORMAT_UNDEFINED;

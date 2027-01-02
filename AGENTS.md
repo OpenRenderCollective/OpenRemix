@@ -39,6 +39,7 @@ Vulkan builds (`git submodule update --init third_party/openxr/OpenXR-SDK`); the
 Raw light output (`docs/features/raw-light.md`, `runtime/raw_light.cpp`; test host `tests/runtime/raw_light_d3d11.cpp`)
 and texture links (`docs/features/texture-link.md`, `runtime/texture_link.cpp`) share textures and fences with a
 Direct3D 11 host, on Windows only; both open them through `runtime/external_image.cpp`.
+Another graphics API gets a value of `remixapi_ExternalHandleTypeEXT` (`remix_external_ext.h`), not functions of its own.
 Use two-space indentation and attached braces;
 `.clang-format` covers maintained first-party C/C++ only (`.clang-format-ignore` lists the
 vendored, generated and recorded sources it skips). Format with

@@ -1,5 +1,7 @@
 // remix_raw_light_ext.h without a device: the calls before startup, and the
-// depth conversions of runtime/raw_light_depth.h.
+// depth conversions of runtime/raw_light_depth.h and the handle types of
+// runtime/external_handle.h.
+#include "runtime/external_handle.h"
 #include "runtime/raw_light_depth.h"
 
 #include <algorithm>
@@ -78,11 +80,19 @@ namespace {
     depth.projection[0][0] = depth.projection[1][1] = depth.projection[2][2] = depth.projection[3][3] = 1;
     require(depthTarget(depth, target), "Orthographic projection");
   }
+
+  void handles() {
+    using remix::external::handleProblem;
+    require(handleProblem(0).empty(), "Direct3D 11 handles");
+    require(handleProblem(1).find("type 1 ") != std::string::npos && !handleProblem(0xffffffff).empty(),
+            "Unknown handles are refused by name");
+  }
 } // namespace
 
 int main(int argc, char **argv) {
   depths();
-  if (argc < 2) // the conversions alone
+  handles();
+  if (argc < 2) // what needs no library
     return 0;
   remixapi_Interface api = {};
   remixapi_HMODULE library = nullptr;

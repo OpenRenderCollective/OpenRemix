@@ -328,6 +328,10 @@ namespace remix {
       rawLightMessage("unavailable: " + m_externalUnavailable);
       return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
     }
+    if (const std::string problem = external::handleProblem(output->handleType); !problem.empty()) {
+      rawLightMessage(problem);
+      return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
+    }
     if (const std::string other = external::otherCard(m_physicalDevice, output->adapterLuid); !other.empty()) {
       rawLightMessage(other);
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;

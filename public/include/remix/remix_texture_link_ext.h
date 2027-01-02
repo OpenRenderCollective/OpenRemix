@@ -38,7 +38,7 @@
  * signalled, and the surface is free at once.
  */
 #pragma once
-#include "remix_c.h"
+#include "remix_external_ext.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,6 +65,7 @@ typedef struct remixapi_TextureLinkInfoEXT {
   // DXGI_ADAPTER_DESC::AdapterLuid of the host's card, or zero. Textures can
   // only be shared on one card: another one is refused with a clear message.
   uint8_t adapterLuid[8];
+  uint32_t handleType; // remixapi_ExternalHandleTypeEXT, of both handles
 } remixapi_TextureLinkInfoEXT;
 
 // A whole mip level, and where its first texel or block lies on the surface.
@@ -95,7 +96,8 @@ typedef struct remixapi_LinkedTextureInfoEXT {
 } remixapi_LinkedTextureInfoEXT;
 
 // Opens a surface and a fence. FEATURE_UNAVAILABLE: not on this system or
-// driver, or from another card (the log says which); use CreateTexture.
+// driver, not this type of handle, or from another card (the log says which);
+// use CreateTexture.
 typedef remixapi_ErrorCode(REMIXAPI_PTR *PFN_remixapi_OpenTextureLinkEXT)(const remixapi_TextureLinkInfoEXT *info,
                                                                           remixapi_TextureLinkHandle *out_link);
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_OpenTextureLinkEXT(const remixapi_TextureLinkInfoEXT *info,

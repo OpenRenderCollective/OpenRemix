@@ -10,6 +10,18 @@ Windows (Wine and Proton included), Vulkan, path tracing backend. The API is
 `public/include/remix/remix_raw_light_ext.h`; its functions are looked up with
 `GetProcAddress`. Elsewhere they answer `FEATURE_UNAVAILABLE`.
 
+## Other graphics APIs
+
+Direct3D 11 is the only one so far. Every structure with handles has a
+`handleType` (`remix_external_ext.h`); 0 is Direct3D 11, and any other value is
+refused with `FEATURE_UNAVAILABLE` and a message. Direct3D 12 and Vulkan hosts
+are not supported yet; they would get values of their own, without a change to
+hosts that exist. The same holds for the texture link (`texture-link.md`).
+
+A Vulkan or OpenGL host can have OpenRemix's finished picture today, with its
+tone mapping: `remixapi_EditorConfigureSharedFrame` (`remix_editor_ext.h`).
+There OpenRemix makes the image and hands out its handle.
+
 ## How a host uses it
 
 1. **Startup.** Chain `remixapi_RawLightStartupEXT` with the LUID of the game's

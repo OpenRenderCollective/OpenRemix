@@ -2,11 +2,15 @@
 // A host's shared textures and fences, opened in Vulkan: what the raw light
 // output (runtime/raw_light.h) and the texture links (runtime/texture_link.h)
 // have in common. Whether the device can is RemixNativeRuntime::enableExternalImages.
+#include "runtime/external_handle.h"
+
 #include <cstdint>
 #include <string>
 #include <vulkan/vulkan.h>
 
 namespace remix::external {
+  // Handles are of the one type handleProblem accepts: another one needs its
+  // VkExternalMemoryHandleTypeFlagBits here and in enableExternalImages.
   struct Texture {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0; // one mip, one layer, one sample

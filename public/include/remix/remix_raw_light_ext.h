@@ -31,7 +31,7 @@
  * waiting once Present fails.
  */
 #pragma once
-#include "remix_c.h"
+#include "remix_external_ext.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,6 +80,7 @@ typedef struct remixapi_RawLightOutputEXT {
   // The colour is multiplied by this before it is stored (0: 1). For scenes
   // whose light passes 65504, the largest 16-bit float.
   float colorScale;
+  uint32_t handleType; // remixapi_ExternalHandleTypeEXT, of all three handles
 } remixapi_RawLightOutputEXT;
 
 typedef struct remixapi_RawLightFrameEXT {
