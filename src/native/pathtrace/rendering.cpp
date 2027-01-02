@@ -2440,9 +2440,21 @@ namespace remix {
     if (prewarmPending) {
       // Behind this frame's own requests: those get the workers first.
       prewarmPending = false;
+      prewarmQueue.clear();
       for (auto &[source, entry] : lightingPipelines)
         if (entry.variants)
-          prewarmLightingVariants(entry);
+          prewarmQueue.push_back(source);
+    }
+    // A request costs this thread time (a shader module, a key), and a scene
+    // asks for some 25 at once: one source at least and about 2 ms a frame.
+    // Nothing waits for them; what a frame needs it has asked for above.
+    for (const auto start = std::chrono::steady_clock::now(); !prewarmQueue.empty();) {
+      const auto entry = lightingPipelines.find(prewarmQueue.back());
+      prewarmQueue.pop_back();
+      if (entry != lightingPipelines.end())
+        prewarmLightingVariants(entry->second);
+      if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(2))
+        break;
     }
     if (prewarmConfigurationsPending && denoiser) {
       prewarmConfigurationsPending = false;
