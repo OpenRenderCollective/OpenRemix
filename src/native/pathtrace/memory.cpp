@@ -1,4 +1,5 @@
 #include "pathtrace/gpu.h"
+#include "platform/watch.h"
 
 namespace remix {
   using namespace scene;
@@ -181,6 +182,7 @@ namespace remix {
 
   std::shared_ptr<BufferMemory> PathTracer::Gpu::allocateBufferMemory(VkDevice device, VkDeviceSize size, uint32_t type,
                                                                       bool host, bool warm) {
+    const watch::Enter here("the allocation of card memory ahead"); // (a thread with a name keeps it)
     auto block = std::make_shared<BufferMemory>();
     block->device = device;
     block->type = type;

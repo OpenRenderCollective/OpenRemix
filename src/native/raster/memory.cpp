@@ -1,4 +1,5 @@
 #include "raster/gpu.h"
+#include "platform/watch.h"
 
 namespace remix {
   using namespace scene;
@@ -133,6 +134,7 @@ namespace remix {
 
   std::shared_ptr<MemoryBlock> RasterRenderer::Gpu::allocateBlock(VkDevice device, VkDeviceSize size, uint32_t type,
                                                                   bool warm) {
+    const watch::Enter here("the allocation of card memory ahead"); // (a thread with a name keeps it)
     auto block = std::make_shared<MemoryBlock>();
     block->device = device;
     block->size = size;

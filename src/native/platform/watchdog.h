@@ -25,6 +25,33 @@ namespace remix::watch {
     size_t m_size = 0;
   };
 
+  // Where the threads stand: of each the calls on its stack, as library and
+  // offset, also of those that are not in watch.h (the host's, the driver's, a
+  // library's). Windows only; elsewhere there is nothing to say.
+  // One thread a call, so that what is known is in the file before the next
+  // one is looked at: should that hang, the last line says with which.
+  // A thread is stopped only while its registers are read. Nothing here asks
+  // for memory or for the list of libraries, whose locks may be what hangs.
+  class Stacks {
+  public:
+    ~Stacks() { end(); }
+    void prepare(); // finds what begin() needs, while nothing hangs yet
+    void begin();
+    void end();
+    bool active() const { return m_part != Part::None; }
+    void next(Text &out);
+
+  private:
+    enum class Part : uint8_t { None, Ours, AnnounceOthers, Others };
+    void calls(uint64_t thread, void *handle, Text &out);
+
+    Part m_part = Part::None;
+    uint32_t m_place = 0;        // in threads
+    void *m_other = nullptr;     // the last of the others that was looked at
+    void *m_following = nullptr; // NtGetNextThread
+    uint64_t m_stack[8192];
+  };
+
   class Watchdog {
   public:
     // Forgets the run before. now: ticks().
@@ -52,6 +79,7 @@ namespace remix::watch {
     static double since(uint64_t then, uint64_t now) { return now > then ? tickMilliseconds(now - then) / 1000 : 0; }
 
     Known m_known[threadCount];
+    Stacks m_stacks;
     uint64_t m_started = 0;
     uint64_t m_hung = 0, m_hungAt = 0;                 // when it was reported (0: it is not), and since when it hangs
     uint64_t m_silent = 0, m_silentAt = 0;             // the same for a host that asks for nothing

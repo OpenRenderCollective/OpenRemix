@@ -44,9 +44,11 @@ namespace remix::watch {
     stop();
     m_started = now;
     m_hung = m_silent = 0;
+    m_stacks.prepare();
     lookAtThreads(now);
   }
   void Watchdog::stop() {
+    m_stacks.end();
     for (auto &known : m_known) {
 #if defined(_WIN32)
       if (known.handle)
@@ -158,6 +160,13 @@ namespace remix::watch {
       m_completed = completed;
       m_jobs = jobs;
       report(now, why, out);
+      m_stacks.begin();
+    } else if (m_stacks.active()) {
+      // One thread each time, after the report is written. Not once it is over.
+      if (m_hung || (m_silent && begun == m_begun))
+        m_stacks.next(out);
+      else
+        m_stacks.end();
     }
     if (m_silent && begun != m_begun) {
       out << "[Stop] the host asks for pictures again, after ";
@@ -173,6 +182,9 @@ namespace remix::watch {
       out.seconds(since(last, now)) << (begun ? " (paused, minimised, loading or stuck in itself): nothing of "
                                                 "OpenRemix is waited for\n"
                                               : " since this log began, it may still be loading\n");
+      // A start that never gets to its first picture; a pause is no fault.
+      if (!begun)
+        m_stacks.begin();
     }
   }
 

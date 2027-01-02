@@ -62,6 +62,18 @@ namespace {
     dog.look(ticks() + seconds(later), text);
     require(allocations == before, "It allocates");
   }
+  // The calls of every thread, one thread a look. Only Windows has them.
+  std::string calls(double later) {
+    std::string all;
+    for (int i = 0; i < 1000; ++i) {
+      look(later);
+      if (text.view().empty())
+        return all;
+      all += text.view();
+    }
+    require(false, "The calls come to an end");
+    return all;
+  }
   void show(const char *title) { std::printf("--- %s\n%.*s", title, int(text.view().size()), text.view().data()); }
   [[noreturn]] void endThisThread() {
 #if defined(_WIN32)
@@ -123,6 +135,13 @@ namespace {
                 has("waits for the render thread to finish its frame, for 11."),
             "Who waits for it");
     require(has("the API lock free") && !has("FOUND"), "Nothing made up");
+    const auto stands = calls(20);
+    std::printf("--- where they stand\n%s", stands.c_str());
+#if defined(_WIN32)
+    require(stands.find("[Stop] calls of thread ") != stands.npos && stands.find(" < the program+0x") != stands.npos,
+            "The calls of the thread that sleeps");
+    require(stands.find("[Stop] these were the calls of all threads") != stands.npos, "Also of those not in the list");
+#endif
     look(20);
     require(text.view().empty(), "Said once");
     go = true;
