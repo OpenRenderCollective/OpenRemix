@@ -394,7 +394,7 @@ namespace remix {
                                           .allocationSize = requirements.size,
                                           .memoryTypeIndex = memoryType(requirements.memoryTypeBits, flags)};
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    const perf::Timed step(perf::Cause::Allocate, requirements.size, "host passes"); // in [VramGrowth] and [Spike]
+    const perf::Timed step(perf::Cause::Allocate, requirements.size, "host passes"); // in [MemoryGrowth] and [Slow]
     check(vkAllocateMemory(m_device, &allocation, nullptr, &memory));
     return memory;
   }
