@@ -529,7 +529,7 @@ namespace remix {
                     "Translucent layer count\0Shadow terminator offset\0SCCR cone ratio\0"
                     "SCCR cone error\0SCCR depth scale\0SCCR shell edges\0"
                     "SCCR shell steps\0SCCR shell triangles crossed\0SCCR shell result\0"
-                    "SCCR shell shadow steps\0"))
+                    "SCCR shell shadow steps\0Traced scene against raster\0"))
         options.debugView = uint32_t(view);
       static const char *help[] = {
           "Start with Triangle IDs and Shading normals at the problem angle, then compare Raw local "
@@ -596,7 +596,12 @@ namespace remix {
           "the simple displacement. Needs Primary visibility set to Rasterized G-buffer.",
           "SCCR shell tracing: the sun's shadow march per pixel, green (little work) to red (the whole budget), "
           "darker where the relief shadows it. Blue: the sun does not reach the texel; grey: no relief point "
-          "found; black: not a shell tracing pixel, or their shadows are off."};
+          "found; black: not a shell tracing pixel, or their shadows are off.",
+          "Whether the traced scene holds what was rasterized. Grey: the same surface. Red: the traced scene has "
+          "nothing there, so it has no shadow and no reflection. Yellow: the traced scene has another surface in "
+          "front of it. Blue: reflections and bounce light do not see it. Green: it casts no shadow. Blue-green: "
+          "neither. Black: sky in both. Needs Primary visibility set to Rasterized G-buffer; not available with "
+          "Metal."};
       ImGui::TextWrapped("%s", help[options.debugView]);
       if (options.debugView) {
         ImGui::TextWrapped(

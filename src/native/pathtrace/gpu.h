@@ -65,6 +65,8 @@ namespace remix::trace::detail {
     // The confidence pass repeats a path of the separate indirect pass (pathtrace.comp indirectSequence).
     featureIndirectSequence = 524288,
   };
+  // TraceOptions::debugView: the traced scene against the raster G-buffer, a stage of its own.
+  constexpr uint32_t sceneAgainstRasterView = 24;
   // What a stage outside the lighting selection sees: decals, local lights
   // and guiding on (as their constants' defaults were), the rest off.
   inline constexpr uint32_t defaultFeatures = featureDecals | featureLocalLights | featureLocalGuiding;
@@ -508,6 +510,7 @@ namespace remix {
     // fog pass's (CAMERA_FOG_PASS: the media and depth for every composition
     // stage, 16 bytes a pixel).
     VkPipeline sheetCompute{}, sheetTemporalCompute{}, cameraFogCompute{}, cameraFogTemporalCompute{};
+    VkPipeline sceneAgainstRasterCompute{}; // debug view 24, compiled when first chosen
     bool multiSheetFailed = false; // the multi-sheet pass's compile failed: the composition pass composes layers
     std::unique_ptr<Buffer> sheetResults;
     // Compacted reflection-shading work queue written by PSR_PASS and

@@ -7422,6 +7422,38 @@ void main() {
   }
   imageStore(movingA,pixel,movingDelta);
   imageStore(gradientA,pixel,vec4(delta,encodeNormal(normal),min(z,65000)));return;
+#elif defined(SCENE_RASTER_PASS)
+  // Debug view "Traced scene against raster" (rtx.native.pathtrace.debugView
+  // 24; no surface is replaced while it is on): each raster pixel's surface
+  // looked up in the traced scene, by the camera's rays, then around the same
+  // distance by what bounce and shadow rays see. Over the finished frame.
+  if(any(greaterThanEqual(pixel,ivec2(frame.target.xy))))return;
+  vec3 shown=(((pixel.x/16)^(pixel.y/16))&1)==0?vec3(.3,0,.3):vec3(.1,0,.1); // no raster G-buffer
+  if(frame.target.w!=0) {
+    vec3 origin,direction;
+    ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
+    float kind=imageLoad(primaryNormal,pixel).w; // gbuffer.frag: plus 32 a screen, 16 traced again, 8 a view model
+    if(kind>=32)kind-=32;
+    if(kind>=16)kind-=16;
+    const bool viewModel=kind>=8,drawn=kind!=0;
+    const float t=drawn?length(imageLoad(primaryPosition,pixel).xyz-origin):1e30,band=drawn?.005*t+1e-3:0;
+    const uint masks[3]=uint[3](viewModel?viewModelInstanceMask:cameraMask,bounceMask(),shadowMask());
+    uint found=0u;float first=1e30;
+    for(uint i=0u;i<(drawn&&!viewModel?3u:1u);++i) {
+      traceMask=masks[i];
+      const Intersection x=nearest(origin,direction,i==0u?1e30:t+band,i==0u?0:max(t-band,0));
+      if(x.surface==~0u)continue;
+      if(i==0u)first=x.t;
+      if(drawn&&abs(x.t-t)<=band)found|=1u<<i;
+    }
+    traceMask=cameraMask;
+    shown=!drawn&&first>=1e30?vec3(0):      // sky in both
+          (found&1u)==0u?(first<t-band?vec3(1,.8,0):vec3(1,0,0)): // something else in front; missing
+          viewModel||found==7u?vec3(.35):
+          vec3(0,(found&4u)==0u?.7:0,(found&2u)==0u?1:0); // no shadow green, not in bounces blue
+  }
+  imageStore(worldColor,pixel,vec4(shown,imageLoad(worldColor,pixel).a));
+  return;
 #elif defined(CAMERA_FOG_PASS)
   // What the media scatter in front of the first surface that is not a
   // blended sheet, for the composition stages (cameraFogScatter): a sample a
