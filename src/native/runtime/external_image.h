@@ -29,9 +29,8 @@ namespace remix::external {
   void openFence(VkDevice device, void *handle, VkSemaphore &out); // a timeline semaphore
   void destroy(VkDevice device, Image &image);
 
-  // The card's LUID; false where the driver has none (only Windows does).
-  // Needs a Vulkan 1.1 instance.
-  bool cardLuid(VkPhysicalDevice device, uint8_t *luid);
+  // The card's LUID (only Windows has one) and UUID. Needs a Vulkan 1.1 instance.
+  Card card(VkPhysicalDevice device);
   // Textures are shared on one card only: says which two there are if `luid`
   // (all zero: not given) is another card than the renderer's, else empty.
   std::string otherCard(VkPhysicalDevice device, const uint8_t *luid);

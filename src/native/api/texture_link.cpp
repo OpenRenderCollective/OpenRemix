@@ -1,12 +1,14 @@
 // Textures from a Direct3D 11 host's own (remix_texture_link_ext.h, runtime/texture_link.h).
+#include "api/sized.h"
 #include "api/state.h"
 #include <remix/remix_texture_link_ext.h>
 
 using namespace remix::api;
 
 namespace {
-  bool valid(const remixapi_TextureLinkCopyEXT *copy) {
-    return copy && copy->structSize >= sizeof(*copy) && copy->regions && copy->regionCount;
+  bool readCopy(const remixapi_TextureLinkCopyEXT *copy, remixapi_TextureLinkCopyEXT &out) {
+    return readSized(copy, REMIX_FIRST_SIZE(remixapi_TextureLinkCopyEXT, average), out) && out.regions &&
+           out.regionCount;
   }
   // The checks every call shares, then the call.
   template <typename Call> remixapi_ErrorCode linkCall(Call &&call) {
@@ -30,10 +32,11 @@ extern "C" {
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_OpenTextureLinkEXT(const remixapi_TextureLinkInfoEXT *info,
                                                                       remixapi_TextureLinkHandle *out_link) {
-  if (!info || !out_link || info->structSize < sizeof(*info) || !info->surface || !info->fence || !info->width ||
-      !info->height || info->width > 16384 || info->height > 16384)
+  remixapi_TextureLinkInfoEXT given;
+  if (!readSized(info, REMIX_FIRST_SIZE(remixapi_TextureLinkInfoEXT, adapterLuid), given) || !out_link ||
+      !given.surface || !given.fence || !given.width || !given.height || given.width > 16384 || given.height > 16384)
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-  return linkCall([&](auto &runtime) { return runtime.openTextureLink(*info, *out_link); });
+  return linkCall([&](auto &runtime) { return runtime.openTextureLink(given, *out_link); });
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_CloseTextureLinkEXT(remixapi_TextureLinkHandle link) {
@@ -47,18 +50,21 @@ REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateLinkedTextureEXT(remixa
                                                                           const remixapi_TextureLinkCopyEXT *copy,
                                                                           remixapi_TextureHandle *out_handle) {
   // (The hash before anything is sent to the card.)
-  if (!link || !info || !out_handle || info->structSize < sizeof(*info) || !info->hash || !valid(copy) ||
-      info->width > 16384 || info->height > 16384)
+  remixapi_LinkedTextureInfoEXT texture;
+  remixapi_TextureLinkCopyEXT values;
+  if (!link || !out_handle || !readSized(info, REMIX_FIRST_SIZE(remixapi_LinkedTextureInfoEXT, opaque), texture) ||
+      !texture.hash || !readCopy(copy, values) || texture.width > 16384 || texture.height > 16384)
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-  return linkCall([&](auto &runtime) { return runtime.createLinkedTexture(link, *info, *copy, *out_handle); });
+  return linkCall([&](auto &runtime) { return runtime.createLinkedTexture(link, texture, values, *out_handle); });
 }
 
 REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_UpdateLinkedTextureEXT(remixapi_TextureLinkHandle link,
                                                                           remixapi_TextureHandle handle,
                                                                           const remixapi_TextureLinkCopyEXT *copy) {
-  if (!link || !handle || !valid(copy))
+  remixapi_TextureLinkCopyEXT values;
+  if (!link || !handle || !readCopy(copy, values))
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-  return linkCall([&](auto &runtime) { return runtime.updateLinkedTexture(link, handle, *copy); });
+  return linkCall([&](auto &runtime) { return runtime.updateLinkedTexture(link, handle, values); });
 }
 
 } // extern "C"

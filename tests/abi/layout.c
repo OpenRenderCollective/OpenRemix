@@ -3,6 +3,8 @@
 #include <remix/remix_editor_ext.h>
 #include <remix/remix_usd_ext.h>
 #include <remix/remix_particles_ext.h>
+#include <remix/remix_raw_light_ext.h>
+#include <remix/remix_texture_link_ext.h>
 #if defined(_WIN32)
 #include "windows_layout.h"
 #else
@@ -105,4 +107,16 @@ _Static_assert(offsetof(remixapi_ParticleEmitterInfoEXT, transform) == 40, "Part
 _Static_assert(offsetof(remixapi_ParticleEmitterInfoEXT, colorStart) == 168, "Particle emitter colours");
 _Static_assert(offsetof(remixapi_ParticleEmitterInfoEXT, texture) == 216, "Particle emitter texture");
 _Static_assert(sizeof(remixapi_ParticleStatisticsEXT) == 56, "Particle statistics ABI");
+#if UINTPTR_MAX > 0xffffffffu
+_Static_assert(sizeof(remixapi_StartupAdapterEXT) == 40, "Startup adapter ABI");
+_Static_assert(offsetof(remixapi_StartupAdapterEXT, uuid) == 24, "Startup adapter UUID");
+_Static_assert(sizeof(remixapi_RawLightOutputEXT) == 136, "Raw light output ABI");
+_Static_assert(offsetof(remixapi_RawLightOutputEXT, handleType) == 132, "Raw light output version 1 size");
+_Static_assert(sizeof(remixapi_RawLightFrameEXT) == 32, "Raw light frame ABI");
+_Static_assert(sizeof(remixapi_RawLightStatusEXT) == 304, "Raw light status ABI");
+_Static_assert(sizeof(remixapi_TextureLinkInfoEXT) == 48, "Texture link ABI");
+_Static_assert(offsetof(remixapi_TextureLinkInfoEXT, handleType) == 40, "Texture link version 1 size");
+_Static_assert(sizeof(remixapi_TextureLinkCopyEXT) == 48, "Texture link copy ABI");
+_Static_assert(sizeof(remixapi_LinkedTextureInfoEXT) == 40, "Linked texture ABI");
+#endif
 int main(void) { return 0; }

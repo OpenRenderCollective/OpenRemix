@@ -126,7 +126,8 @@ namespace remix {
     // OpenXR: the headset's GPU only.
     const VkPhysicalDevice xrDevice = m_xr && m_xr->hasInstance() ? m_xr->physicalDevice(m_instance) : VK_NULL_HANDLE;
     int bestScore = std::numeric_limits<int>::min();
-    bool adapterFound = !m_adapterWanted;
+    const bool cardWanted = external::given(m_hostCard);
+    bool cardFound = !cardWanted;
     for (VkPhysicalDevice device : devices) {
       if (!m_headless && !supportsDeviceExtension(device, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
         continue;
@@ -152,10 +153,10 @@ namespace remix {
         vkGetPhysicalDeviceProperties(device, &properties);
         int score = (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 100 : 0) +
                     ((families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ? 1 : 0);
-        // The host's card (remixapi_RawLightStartupEXT) before any other.
-        if (uint8_t luid[8]; m_adapterWanted && m_instanceApiVersion >= VK_API_VERSION_1_1 &&
-                             external::cardLuid(device, luid) && std::equal(luid, luid + 8, m_adapterLuid)) {
-          adapterFound = true;
+        // The host's card (remixapi_StartupAdapterEXT) before any other.
+        if (cardWanted && m_instanceApiVersion >= VK_API_VERSION_1_1 &&
+            external::same(m_hostCard, external::card(device))) {
+          cardFound = true;
           score += 1000;
         }
         if (score > bestScore) {
@@ -166,7 +167,7 @@ namespace remix {
       }
     }
 
-    if (!adapterFound)
+    if (!cardFound)
       SDL_Log("OpenRemix: the host's graphics card was not found among the usable ones; the best is used");
     return selection.physicalDevice != VK_NULL_HANDLE ? REMIXAPI_ERROR_CODE_SUCCESS
                                                       : REMIXAPI_ERROR_CODE_HRESULT_GRAPHICS_QUEUE_FAMILY_MISSING;

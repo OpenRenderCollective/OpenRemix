@@ -350,9 +350,9 @@ int main(int argc, char **argv) {
     fail("this OpenRemix has no raw light output", 0);
 
   // Startup: on the game's card, and without a window unless asked for one.
-  remixapi_RawLightStartupEXT card = {};
-  card.sType = REMIXAPI_STRUCT_TYPE_RAW_LIGHT_STARTUP_EXT;
-  std::memcpy(card.adapterLuid, &game.luid, sizeof(card.adapterLuid));
+  remixapi_StartupAdapterEXT card = {};
+  card.sType = REMIXAPI_STRUCT_TYPE_STARTUP_ADAPTER_EXT;
+  std::memcpy(card.luid, &game.luid, sizeof(card.luid));
   remixapi_EditorStartupEXT editor = {};
   editor.sType = REMIXAPI_STRUCT_TYPE_EDITOR_STARTUP_EXT;
   editor.pNext = &card;

@@ -882,8 +882,7 @@ namespace remix {
     // m_rawFrame: the one being rendered (render-owned, set while the render
     // thread is idle), empty once submitted. m_rawTarget: the image a
     // windowless frame is composited into. m_rawDrain: drainRawLight.
-    uint8_t m_adapterLuid[8] = {}; // remixapi_RawLightStartupEXT
-    bool m_adapterWanted = false;
+    external::Card m_hostCard; // remixapi_StartupAdapterEXT
     std::unique_ptr<raw::Output> m_rawLight;
     std::optional<raw::Frame> m_rawPending, m_rawFrame;
     raw::Status m_rawStatus;

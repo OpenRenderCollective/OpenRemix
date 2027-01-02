@@ -40,6 +40,7 @@ Raw light output (`docs/features/raw-light.md`, `runtime/raw_light.cpp`; test ho
 and texture links (`docs/features/texture-link.md`, `runtime/texture_link.cpp`) share textures and fences with a
 Direct3D 11 host, on Windows only; both open them through `runtime/external_image.cpp`.
 Another graphics API gets a value of `remixapi_ExternalHandleTypeEXT` (`remix_external_ext.h`), not functions of its own.
+Their structures grow at the end only and are read and written with `api/sized.h`, so that older hosts keep working.
 Use two-space indentation and attached braces;
 `.clang-format` covers maintained first-party C/C++ only (`.clang-format-ignore` lists the
 vendored, generated and recorded sources it skips). Format with

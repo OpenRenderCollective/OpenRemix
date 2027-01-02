@@ -9,7 +9,7 @@ Windows (Wine and Proton included), Vulkan. The API is
 `public/include/remix/remix_texture_link_ext.h`; its functions are looked up with
 `GetProcAddress`. Elsewhere they answer `FEATURE_UNAVAILABLE`. Direct3D 11 is the
 only host API so far; `handleType` leaves room for others (see "Other graphics
-APIs" in `raw-light.md`).
+APIs" in `raw-light.md`, and "Versions of the structures" there).
 
 ## When to use it
 
@@ -37,6 +37,8 @@ A 2048 x 2048 BC7 texture needs 512 x 512 texels, and its smaller mips a column
 of 256 x 513 beside them: 768 x 516 holds the whole chain (6 MiB).
 
 ```cpp
+// at startup: remixapi_StartupAdapterEXT (remix_external_ext.h) with the game's card
+
 // once
 remixapi_TextureLinkInfoEXT info{sizeof(info), 768, 516, REMIXAPI_TEXTURE_LINK_R32G32B32A32_UINT_EXT,
                                  surfaceHandle, fenceHandle};

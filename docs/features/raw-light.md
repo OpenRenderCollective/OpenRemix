@@ -10,6 +10,14 @@ Windows (Wine and Proton included), Vulkan, path tracing backend. The API is
 `public/include/remix/remix_raw_light_ext.h`; its functions are looked up with
 `GetProcAddress`. Elsewhere they answer `FEATURE_UNAVAILABLE`.
 
+## Versions of the structures
+
+Every structure begins with `structSize`. New fields are only added at the end,
+and zero keeps what was before them, so a host built against an older header
+keeps working: what its structure lacks counts as zero, and an answer is written
+no further than its size. The renderer does this with `api/sized.h`. Of a newer
+host's longer structure it reads the part it knows.
+
 ## Other graphics APIs
 
 Direct3D 11 is the only one so far. Every structure with handles has a
@@ -24,8 +32,10 @@ There OpenRemix makes the image and hands out its handle.
 
 ## How a host uses it
 
-1. **Startup.** Chain `remixapi_RawLightStartupEXT` with the LUID of the game's
-   graphics card (`DXGI_ADAPTER_DESC::AdapterLuid`): both must use the same one.
+1. **Startup.** Chain `remixapi_StartupAdapterEXT` (`remix_external_ext.h`) with the
+   LUID of the game's graphics card (`DXGI_ADAPTER_DESC::AdapterLuid`): both must
+   use the same one. A host that knows its card by Vulkan's `deviceUUID` gives
+   that instead.
 2. **The output.** `remixapi_ConfigureRawLightEXT` takes the NT handles of the
    textures and of the fence, their size and how the game stores depth. Call it
    again after a resize, or with null to switch off.

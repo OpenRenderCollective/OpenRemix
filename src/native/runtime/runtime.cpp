@@ -77,7 +77,8 @@ namespace remix {
       return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
     }
 #endif
-    m_headless = m_disableProfiles = m_disableMods = m_adapterWanted = false;
+    m_headless = m_disableProfiles = m_disableMods = false;
+    m_hostCard = {};
     SDL_Window *hostWindow = nullptr;
     struct Extension {
       remixapi_StructType type;
@@ -88,10 +89,10 @@ namespace remix {
         hostWindow = static_cast<SDL_Window *>(reinterpret_cast<const remixapi_EditorHostWindowEXT *>(p)->sdlWindow);
         continue;
       }
-      if (p->type == REMIXAPI_STRUCT_TYPE_RAW_LIGHT_STARTUP_EXT) {
-        const auto &rawLight = *reinterpret_cast<const remixapi_RawLightStartupEXT *>(p);
-        std::copy_n(rawLight.adapterLuid, 8, m_adapterLuid);
-        m_adapterWanted = true;
+      if (p->type == REMIXAPI_STRUCT_TYPE_STARTUP_ADAPTER_EXT) {
+        const auto &adapter = *reinterpret_cast<const remixapi_StartupAdapterEXT *>(p);
+        std::copy_n(adapter.luid, 8, m_hostCard.luid);
+        std::copy_n(adapter.uuid, 16, m_hostCard.uuid);
         continue;
       }
       if (p->type != REMIXAPI_STRUCT_TYPE_EDITOR_STARTUP_EXT)

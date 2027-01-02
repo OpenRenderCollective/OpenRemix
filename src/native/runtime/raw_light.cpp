@@ -375,9 +375,6 @@ namespace remix {
   remixapi_ErrorCode RemixNativeRuntime::rawLightStatus(remixapi_RawLightStatusEXT &status) {
     if (!m_initialized)
       return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
-    const uint32_t size = status.structSize;
-    status = {};
-    status.structSize = size;
     status.supported = m_externalUnavailable.empty();
     status.active = m_rawLight != nullptr;
     status.windowless = m_headless;

@@ -8,6 +8,8 @@
  * docs/features/raw-light.md has the whole picture and the limits.
  *
  * Setup:
+ *  - chain remixapi_StartupAdapterEXT (remix_external_ext.h) at startup, so
+ *    that OpenRemix runs on the host's card;
  *  - make the textures on the host's device with D3D11_BIND_RENDER_TARGET |
  *    D3D11_BIND_SHADER_RESOURCE, one mip, one sample, and MiscFlags
  *    D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE:
@@ -37,16 +39,6 @@
 extern "C" {
 #endif
 
-// Optional StartupInfo pNext: prefer the graphics card with this LUID
-// (DXGI_ADAPTER_DESC::AdapterLuid), the one the host's Direct3D device uses.
-// Textures can only be shared on one card.
-#define REMIXAPI_STRUCT_TYPE_RAW_LIGHT_STARTUP_EXT ((remixapi_StructType)0x7fff1060)
-typedef struct remixapi_RawLightStartupEXT {
-  remixapi_StructType sType;
-  const void *pNext;
-  uint8_t adapterLuid[8];
-} remixapi_RawLightStartupEXT;
-
 typedef enum remixapi_RawLightDepthTypeEXT {
   // The depth buffer of a perspective projection with these planes, 0 to 1:
   // near 0 and far 1, or with `reversed` near 1 and far 0. farPlane 0: infinite.
@@ -68,7 +60,7 @@ typedef struct remixapi_RawLightDepthEXT {
 } remixapi_RawLightDepthEXT;
 
 typedef struct remixapi_RawLightOutputEXT {
-  uint32_t structSize;    // sizeof(remixapi_RawLightOutputEXT)
+  uint32_t structSize;    // sizeof(remixapi_RawLightOutputEXT); see remix_external_ext.h
   uint32_t width, height; // of both textures
   void *colorTexture;     // HANDLE, R16G16B16A16_FLOAT
   void *depthTexture;     // HANDLE, R32_FLOAT; null: no depth

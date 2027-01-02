@@ -8,6 +8,9 @@
  * when it is made, and block compressed textures cannot be shared at all. So
  * the host copies through a small surface of its own that both sides open:
  *
+ * At startup chain remixapi_StartupAdapterEXT (remix_external_ext.h), so that
+ * OpenRemix runs on the host's card.
+ *
  * Setup, once (a few links let several textures be on their way at a time):
  *  - a texture on the host's device with D3D11_USAGE_DEFAULT,
  *    D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, one mip, one
@@ -57,7 +60,7 @@ typedef enum remixapi_TextureLinkSurfaceFormatEXT {
 } remixapi_TextureLinkSurfaceFormatEXT;
 
 typedef struct remixapi_TextureLinkInfoEXT {
-  uint32_t structSize;
+  uint32_t structSize;    // sizeof(remixapi_TextureLinkInfoEXT); see remix_external_ext.h
   uint32_t width, height; // the surface, in its own texels
   uint32_t surfaceFormat; // remixapi_TextureLinkSurfaceFormatEXT
   void *surface;          // NT handle

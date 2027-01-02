@@ -1,8 +1,10 @@
 // remix_raw_light_ext.h without a device: the calls before startup, and the
-// depth conversions of runtime/raw_light_depth.h and the handle types of
-// runtime/external_handle.h.
+// depth conversions of runtime/raw_light_depth.h, the handle types and cards of
+// runtime/external_handle.h, and structures of another size (api/sized.h).
+#include "api/sized.h"
 #include "runtime/external_handle.h"
 #include "runtime/raw_light_depth.h"
+#include <remix/remix_texture_link_ext.h>
 
 #include <algorithm>
 #include <cmath>
@@ -87,11 +89,60 @@ namespace {
     require(handleProblem(1).find("type 1 ") != std::string::npos && !handleProblem(0xffffffff).empty(),
             "Unknown handles are refused by name");
   }
+
+  void cards() {
+    using namespace remix::external;
+    const Card none, a{{1}, {2}}, luid{{1}, {}}, uuid{{}, {2}}, other{{1}, {3}};
+    require(!given(none) && given(luid) && given(uuid), "A card is given by either id");
+    require(same(a, a) && same(luid, a) && same(a, uuid), "One id is enough");
+    require(!same(none, a) && !same(luid, uuid) && !same(none, none), "Nothing to compare");
+    require(!same(other, a) && !same(Card{{4}, {2}}, a), "Both ids count when both are known");
+  }
+
+  // A host built against an older or newer header.
+  void sizes() {
+    using namespace remix::api;
+    // The first version of the link's structure, which had no handleType.
+    constexpr size_t first = REMIX_FIRST_SIZE(remixapi_TextureLinkInfoEXT, adapterLuid);
+    require(first == 40 && sizeof(remixapi_TextureLinkInfoEXT) == 48, "The first version's size");
+    remixapi_TextureLinkInfoEXT host{}, read;
+    std::memset(&host, 0xff, sizeof(host));
+    host.structSize = first;
+    host.width = 7;
+    require(readSized(&host, first, read) && read.width == 7 && read.adapterLuid[7] == 0xff && read.handleType == 0,
+            "An older structure: what it lacks is zero");
+    host.structSize = first - 1;
+    require(!readSized(&host, first, read) && !readSized<remixapi_TextureLinkInfoEXT>(nullptr, first, read),
+            "Shorter than the first version");
+    struct Newer {
+      remixapi_TextureLinkInfoEXT known;
+      uint64_t unknown[4];
+    } newer{};
+    newer.known.structSize = sizeof(newer);
+    newer.known.handleType = 5;
+    newer.unknown[0] = ~0ull;
+    require(readSized(&newer.known, first, read) && read.handleType == 5 && read.structSize == sizeof(newer),
+            "A newer structure: the known part");
+
+    // An answer: no byte past the host's size, and none of a newer host's end.
+    struct Answer {
+      uint32_t structSize, a, b;
+    } full{0, 1, 2};
+    Answer answer[2] = {{8, 9, 9}, {9, 9, 9}};
+    writeSized(full, answer[0]);
+    require(answer[0].structSize == 8 && answer[0].a == 1 && answer[0].b == 9 && answer[1].structSize == 9,
+            "An answer for an older host");
+    answer[0].structSize = 24;
+    writeSized(full, answer[0]);
+    require(answer[0].structSize == 24 && answer[0].b == 2 && answer[1].structSize == 9, "An answer for a newer host");
+  }
 } // namespace
 
 int main(int argc, char **argv) {
   depths();
   handles();
+  cards();
+  sizes();
   if (argc < 2) // what needs no library
     return 0;
   remixapi_Interface api = {};
@@ -125,6 +176,13 @@ int main(int argc, char **argv) {
     return configure(&changed) == invalid;
   };
   require(rejected([](auto &o) { o.structSize = 8; }), "Output struct size");
+  const auto accepted = [&](uint32_t size) {
+    auto changed = output;
+    changed.structSize = size;
+    return configure(&changed) == early;
+  };
+  require(accepted(offsetof(remixapi_RawLightOutputEXT, handleType)) && accepted(sizeof(output) + 64),
+          "Output of an older and a newer host");
   require(rejected([](auto &o) { o.width = 0; }) && rejected([](auto &o) { o.height = 100000; }), "Output size");
   require(rejected([](auto &o) { o.colorTexture = nullptr; }) && rejected([](auto &o) { o.fence = nullptr; }),
           "Output handles");

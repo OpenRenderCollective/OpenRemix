@@ -127,25 +127,27 @@ namespace remix::external {
     image = {};
   }
 
-  bool cardLuid(VkPhysicalDevice device, uint8_t *luid) {
+  Card card(VkPhysicalDevice device) {
     VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
     VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &identity};
     vkGetPhysicalDeviceProperties2(device, &properties);
-    if (!identity.deviceLUIDValid)
-      return false;
-    std::copy_n(identity.deviceLUID, 8, luid);
-    return true;
+    Card out;
+    if (identity.deviceLUIDValid)
+      std::copy_n(identity.deviceLUID, 8, out.luid);
+    std::copy_n(identity.deviceUUID, 16, out.uuid);
+    return out;
   }
 
   std::string otherCard(VkPhysicalDevice device, const uint8_t *luid) {
-    uint8_t own[8];
-    if (std::all_of(luid, luid + 8, [](uint8_t b) { return b == 0; }) || !cardLuid(device, own) ||
-        std::equal(own, own + 8, luid))
+    Card host;
+    std::copy_n(luid, 8, host.luid);
+    const Card own = card(device);
+    if (!given(host.luid) || !given(own.luid) || same(host, own))
       return {};
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(device, &properties);
     return "the host draws on another graphics card (LUID " + hex(luid, 8) + ") than OpenRemix (" +
-           properties.deviceName + ", " + hex(own, 8) + "): pass remixapi_RawLightStartupEXT at startup";
+           properties.deviceName + ", " + hex(own.luid, 8) + "): pass remixapi_StartupAdapterEXT at startup";
   }
 } // namespace remix::external
 
