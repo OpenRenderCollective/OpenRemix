@@ -79,6 +79,10 @@ does not report use.
 A replacement that stands still can stay with the renderer: `rtx.native.scene.keepStillMods` in
 `gpu-optimizations.md`.
 
+A mesh that the host draws again in a frame where it already drew it (a second pass) is replaced once, also
+when the host names the two draws differently (`remixapi_InstanceIdentityEXT`). Where a skinned draw stands
+is read from its bones too. Named batches (`remixapi_InstanceInfoGpuInstancingEXT`) are each replaced.
+
 ## Reloading
 
 A change to a mod's files loads that mod again. The others are kept as they are, on the graphics card

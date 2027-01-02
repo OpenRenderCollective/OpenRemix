@@ -946,7 +946,7 @@ namespace remix::usd {
   size_t heldInstances() { return state.holds.size(); }
   void wakeHeld() { wakeAll(); }
   bool modInstance(NativeResources &resources, const remixapi_InstanceInfo &info, uint64_t originalHash,
-                   const uint64_t *alternates, uint32_t alternateCount, Offer *offer) {
+                   const uint64_t *alternates, uint32_t alternateCount, Offer *offer, bool distinct) {
     auto it = state.active.meshes.find(originalHash ? originalHash : uint64_t(reinterpret_cast<uintptr_t>(info.mesh)));
     // remixapi_InstanceReplacementKeysEXT: the host's other keys for the draw.
     for (uint32_t i = 0; it == state.active.meshes.end() && i < alternateCount; ++i)
@@ -991,20 +991,22 @@ namespace remix::usd {
       // share their transform. The last bone is one the draw uses.
       const bool given = own && own->instanceId;
       auto placed = info.transform;
-      if (!given)
-        if (const auto *bones = static_cast<const remixapi_InstanceInfoBoneTransformsEXT *>(
-                scene::extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_TRANSFORMS_EXT));
-            bones && bones->boneTransforms_count)
-          placed = transformed(info.transform, bones->boneTransforms_values[bones->boneTransforms_count - 1]);
+      if (const auto *bones = static_cast<const remixapi_InstanceInfoBoneTransformsEXT *>(
+              scene::extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_TRANSFORMS_EXT));
+          bones && bones->boneTransforms_count)
+        placed = transformed(info.transform, bones->boneTransforms_values[bones->boneTransforms_count - 1]);
+      // Named, two batches are two: where each one's copies stand is in its list.
+      distinct =
+          given && (distinct || scene::extension(info.pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_GPU_INSTANCING_EXT));
       // (The host's own mesh in a mod's material, below, draws every frame.)
-      const bool holdable = offer && parts.meshes && !state.rebased &&
+      const bool holdable = offer && !distinct && parts.meshes && !state.rebased &&
                             !(parts.materials && entry.value("preserve", false) && entry.contains("material"));
       // A draw repeated where it already drew (a game's second pass over a
       // mesh) is the same instance: its replacement draws once (dxvk-remix
       // merges them).
       bool again = false;
       const uint64_t place = scene::hashBytes(&placed, sizeof(placed), it->first);
-      if (const auto held = state.heldPlaces.find(place); held != state.heldPlaces.end()) {
+      if (const auto held = state.heldPlaces.find(place); !distinct && held != state.heldPlaces.end()) {
         const auto &leader = state.holds.at(held->second.holder);
         if (leader.mesh == it->first && std::memcmp(&leader.instance.transform, &placed, sizeof(placed)) == 0) {
           if (holdable) {
@@ -1020,14 +1022,14 @@ namespace remix::usd {
       if (!again) {
         auto &now = state.placed[it->first];
         const auto same = [&](const auto &other) {
-          return std::memcmp(&other.transform, &info.transform, sizeof(info.transform)) == 0;
+          return std::memcmp(&other.transform, &placed, sizeof(placed)) == 0;
         };
         uint64_t id = 0;
         if (given) {
           id = own->instanceId;
-          again = std::any_of(now.begin(), now.end(), same);
-          if (!again)
-            now.push_back({info.transform, id});
+          again = !distinct && std::any_of(now.begin(), now.end(), same);
+          if (!again && !distinct)
+            now.push_back({placed, id});
         } else {
           id = instanceIdentity(it->first, placed, again);
           identity.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;

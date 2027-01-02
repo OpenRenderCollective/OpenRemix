@@ -19,8 +19,13 @@ namespace remix::usd {
     uint64_t holder = 0; // in: the instance's handle, not 0
     bool held = false;   // out
   };
+  // A mesh drawn again where it drew in this frame is the same instance (a
+  // game's second pass), whatever the host calls it, and replaced once.
+  // distinct: not so for draws with identities, as a scene the runtime loaded
+  // itself gives each of its instances.
   bool modInstance(NativeResources &, const remixapi_InstanceInfo &, uint64_t originalHash = 0,
-                   const uint64_t *alternates = nullptr, uint32_t alternateCount = 0, Offer *offer = nullptr);
+                   const uint64_t *alternates = nullptr, uint32_t alternateCount = 0, Offer *offer = nullptr,
+                   bool distinct = false);
   // Around a frame's offers, before the scene instances' replay. rebased: the
   // scene is drawn relative to an origin, where nothing is kept or held.
   void beginOffers(NativeResources &, bool rebased);

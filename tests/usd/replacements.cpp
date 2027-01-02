@@ -180,6 +180,46 @@ custom int preserveOriginalDrawCall = 0
     require(lights.size() == 2 && lights[0].id != lights[1].id,
             "GPU-instanced attached lights have distinct identities");
     resources.finishFrame();
+    usd::modBoundary(resources);
+    {
+      // What a host's own names do not decide: a second pass over a mesh is the
+      // same instance, two batches or two skinned draws under one instance
+      // transform are not.
+      const auto replaced = [&](auto &&...draws) {
+        uint64_t id = 5000;
+        const auto one = [&](auto &extension) {
+          remixapi_InstanceIdentityEXT name{};
+          name.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_IDENTITY_EXT;
+          name.instanceId = ++id;
+          name.pNext = &extension;
+          auto instance = scene.instances().front();
+          instance.pNext = &name;
+          usd::modInstance(resources, instance, 0x0123456789ABCDEFull);
+        };
+        (one(draws), ...);
+        // Each also draws the original, which this mod preserves.
+        const size_t lights = resources.sphereLights().size();
+        resources.finishFrame();
+        usd::modBoundary(resources);
+        return lights;
+      };
+      remixapi_InstanceInfoBlendEXT pass{};
+      pass.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT;
+      require(replaced(pass, pass) == 1, "a second pass under another name is replaced once");
+      auto there = batch;
+      remixapi_Transform elsewhere[2] = {transforms[0], transforms[1]};
+      elsewhere[0].matrix[1][3] = elsewhere[1].matrix[1][3] = 9;
+      there.instanceTransforms_values = elsewhere;
+      require(replaced(batch, there) == 4, "two batches under one transform are both replaced");
+      remixapi_InstanceInfoBoneTransformsEXT bones[2]{};
+      for (int i = 0; i < 2; ++i) {
+        bones[i].sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_TRANSFORMS_EXT;
+        bones[i].boneTransforms_count = 1;
+        bones[i].boneTransforms_values = &transforms[i];
+      }
+      require(replaced(bones[0], bones[1]) == 2, "two skinned draws their bones place are both replaced");
+      require(replaced(bones[0], bones[0]) == 1, "a second pass over a skinned mesh is replaced once");
+    }
     {
       usd::Submission first(resources, captured, (1ull << 32) + 1);
       usd::Submission second(resources, captured, (2ull << 32) + 1);

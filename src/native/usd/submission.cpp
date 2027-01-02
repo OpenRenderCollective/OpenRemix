@@ -1476,7 +1476,7 @@ namespace remix::usd {
             base = transformed(parent->transform, given->boneTransforms_values[0]);
         instance.transform = transformed(base, instance.transform);
       }
-      if (!applyMods_ || !modInstance(resources_, instance, instance_hashes_[i]))
+      if (!applyMods_ || !modInstance(resources_, instance, instance_hashes_[i], nullptr, 0, nullptr, true))
         resources_.drawInstance(instance);
     }
     const size_t lightCount = group ? group->lights.size() : lights_.size();
