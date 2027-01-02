@@ -19,6 +19,16 @@ vec2 localEmitterNoise(bool primary) {
   if(!primary||(uint(frame.jitter.w)&2u)==0)return vec2(-1);
   return blueNoiseSample(shadingPixel,frame.config.z,16392u,31u);
 }
+// The light tree's variates, from a part of the tile away from the emitter
+// points'. The table has 256 values: a light whose share of 0..1 lies between
+// two of them was never chosen, one that holds a value too often. A random
+// offset within the step makes every light's chance its probability.
+vec2 lightTreeNoise(bool blue,uint state) {
+  if(!blue)return vec2(-1);
+  uint x=hash(state^0x74726565u);
+  vec2 within=vec2(x>>8,hash(x)>>8)*(1.0/16777216.0)-.5;
+  return blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u)+within/256.0;
+}
 // Only the screen-uniform stream index rotates the pattern. Per-pixel hashes
 // would destroy its spatial error distribution. Separate candidates/samples and
 // light families use different rotations; sun uses an independent table.

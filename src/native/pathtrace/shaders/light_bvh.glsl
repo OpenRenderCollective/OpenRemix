@@ -596,7 +596,7 @@ vec3 resampledLocalLighting(LightNodes nodes,LightEmitters emitters,Hit hit,uint
   }
   LightTop top;
   bool cachedTop=lightTopLevels(nodes,hit.p,hit.n,top);
-  vec2 blueTree=blue.x>=0?blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u):vec2(-1);
+  vec2 blueTree=lightTreeNoise(blue.x>=0,state);
   for(uint sampleIndex=0;sampleIndex<samples;++sampleIndex) {
     LocalCandidate selected;
     selected.physical=selected.specular=vec3(0);selected.endpoint=hit.p;selected.distance=0;selected.carried=false;
@@ -799,7 +799,7 @@ vec3 localLighting(Hit hit,uint state,uint samples,out float lightDistance,bool 
   // emitter-point tile) for primary light-tree selection: adjacent pixels
   // anti-correlate which light they pick and cycle low-discrepancy over time,
   // avoiding spatial clumps and temporal streaks at low sample counts.
-  vec2 blueTree=blue.x>=0?blueNoiseSample(shadingPixel+ivec2(37,73),frame.config.z,16392u,31u):vec2(-1);
+  vec2 blueTree=lightTreeNoise(blue.x>=0,state);
   // The tree (or pool) variates of the samples that are not guided are
   // stratified, (j + xi)/walked: samples no longer pile onto one bright
   // cluster by chance. Each keeps its marginal distribution, so every
