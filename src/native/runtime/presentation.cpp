@@ -1312,9 +1312,11 @@ namespace remix {
       images[i] = m_swapchainImages[generated.index[i]];
     const auto inputs =
         m_pathTracer && !m_loading ? m_pathTracer->frameGeneration() : PathTracer::FrameGenerationInputs{};
+    m_generatedCopied = true;
     if (inputs.valid) {
       try {
         m_frameGeneration->record(command, real, images, generated.count, inputs);
+        m_generatedCopied = false;
         m_generatedFrames += generated.count;
       } catch (const std::exception &e) {
         // The images hold the rendered frame again (record()).
@@ -1351,7 +1353,9 @@ namespace remix {
     // The rendered image's present carries its frame's marker number (Reflex
     // matches the two); generated images carry none. Numbers only ever rise.
     const uint64_t frame = m_lowLatencyActive && m_presentIdSupported ? m_latencyRenderFrame : 0;
-    auto presentOne = [this, realIndex, frame](uint32_t index, const void *next = nullptr) {
+    // For the performance overlay. A loading screen's pictures and copies of a rendered one do not count.
+    const bool rendered = !m_loading, generatedNew = !m_generatedCopied;
+    auto presentOne = [this, realIndex, frame, rendered, generatedNew](uint32_t index, const void *next = nullptr) {
       std::lock_guard lock(m_queueMutex);
       VkPresentIdKHR id = {
           .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .pNext = next, .swapchainCount = 1, .pPresentIds = &frame};
@@ -1368,7 +1372,11 @@ namespace remix {
           .pSwapchains = &m_swapchain,
           .pImageIndices = &index,
       };
-      return vkQueuePresentKHR(m_queue, &present);
+      const VkResult result = vkQueuePresentKHR(m_queue, &present);
+      if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) && (index == realIndex ? rendered : generatedNew))
+        m_frameTimes.picture(index == realIndex ? FrameTimes::Rendered : FrameTimes::Generated,
+                             latency::hostNanoseconds());
+      return result;
     };
     // The pace of rendered frames, for spreading a frame's images over it.
     const auto now = Clock::now();

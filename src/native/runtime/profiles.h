@@ -3,6 +3,7 @@
 #include <remix/remix_c.h>
 #include <filesystem>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -14,6 +15,8 @@ namespace remix::config {
 #else
   inline constexpr uint32_t defaultShortcutModifiers = 1;
 #endif
+  // Whether the performance overlay shows (ui/hud_items.h). Automatic: when rtx.native.hud asks for lines.
+  enum class HudShown : uint8_t { Automatic, Off, On };
   struct PanelState {
     bool right = false;
     float width = 520;
@@ -28,6 +31,14 @@ namespace remix::config {
     uint32_t screenshotKey = REMIXAPI_KEY_F12, screenshotModifiers = defaultShortcutModifiers;
     // The panel's background and accent colors, 0xRRGGBB (ui::theme::setColors).
     uint32_t background = 0x303030, accent = 0x4772b3;
+    // The performance overlay: its shortcut, Alt+H (Cmd+H is macOS's own, and Metal builds have no
+    // overlay), its lines (empty: those of rtx.native.hud, else the standard ones), the size of
+    // its text, and its corner (1: right, 2: bottom, together the lower right).
+    uint32_t hudKey = REMIXAPI_KEY_H, hudModifiers = 1;
+    HudShown hud = HudShown::Automatic;
+    std::string hudItems{};
+    float hudSize = 1;
+    uint32_t hudCorner = 0;
     bool operator==(const PanelState &) const = default;
   };
 

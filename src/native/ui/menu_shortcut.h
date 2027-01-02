@@ -10,4 +10,6 @@ namespace remix::ui {
   // The screenshot shortcut, captured and named the same way: whether it was
   // pressed since the last call.
   bool screenshotShortcut(RemixSdlWindow &window, config::Profiles &profiles, ProfileUi &ui, bool panelOpen);
+  // The performance overlay's, the same way: whether the overlay is to go on or off.
+  bool hudShortcut(RemixSdlWindow &window, config::Profiles &profiles, ProfileUi &ui, bool panelOpen);
 } // namespace remix::ui

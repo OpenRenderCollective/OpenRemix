@@ -243,6 +243,9 @@ namespace remix::config {
     // Diagnostics (and GetGpuPassTimingsEXT). Off by default; off records no
     // additional queries.
     bool gpuPassTimers = false;
+    // The performance overlay's lines where the user chose none (ui/hud_items.h);
+    // not empty also shows it, until the user turns it off.
+    std::string hud;
     // The host's screen-space passes with its own shaders
     // (remixapi_SubmitHostPassesEXT): off, submissions are dropped and the
     // frame is composed as without them. Experimental, so off by default.

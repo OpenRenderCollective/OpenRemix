@@ -60,6 +60,8 @@ namespace remix {
 #endif
     // A request the next record() will capture.
     bool pending() const { return !m_requested.empty() && m_captured.empty(); }
+    // The same of one file asked for by its path (tests, a game), not the player's own set.
+    bool pendingFile() const { return pending() && !m_set; }
     // What the last finished screenshot wrote (or why it failed); empty before one.
     std::string status() const;
 

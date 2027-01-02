@@ -41,6 +41,7 @@
 #include "runtime/screenshot.h"
 #include "runtime/xr_resolve.h"
 #include "runtime/xr_session.h"
+#include "ui/hud.h"
 #include "ui/menu_shortcut.h"
 #include "ui/profiles.h"
 #include "ui/status.h"
@@ -245,6 +246,11 @@ namespace remix {
       if (ui::screenshotShortcut(m_window, m_profiles, m_profileUi, m_uiState != REMIXAPI_UI_STATE_NONE) ||
           std::exchange(m_screenshotButton, false))
         requestScreenshotSet();
+      if (ui::hudShortcut(m_window, m_profiles, m_profileUi, m_uiState != REMIXAPI_UI_STATE_NONE)) {
+        auto panel = m_profiles.panel();
+        panel.hud = ui::hudChoice(panel, m_profiles.current().hud).shown ? config::HudShown::Off : config::HudShown::On;
+        m_profiles.savePanel(panel);
+      }
     }
     scene::FreeCameraState &freeCamera() { return m_freeCamera; }
     const scene::FreeCameraState &freeCamera() const { return m_freeCamera; }
@@ -347,6 +353,8 @@ namespace remix {
     bool initializeUiVulkan();
     void shutdownUiVulkan();
     void drawUi(VkCommandBuffer commandBuffer);
+    // The performance overlay (runtime/hud.cpp), on the thread that builds the developer UI.
+    ui::HudSpace drawHud();
     // The panel's settings tabs (all in ui/settings.cpp, dispatched by ui::Tab).
     void drawSettingsTab(int tab, config::Settings &settings);
     void drawDisplayTab(config::Settings &settings);
@@ -636,6 +644,11 @@ namespace remix {
     bool m_opacityMicromaps = false;   // VK_EXT_opacity_micromap enabled on m_device.
     bool m_deviceFault = false;        // VK_EXT_device_fault enabled.
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.
+    // What this process uses of the GPU's memory and what the driver lets it use.
+    struct VideoMemory {
+      uint64_t used = 0, allowed = 0; // bytes; allowed 0: not known
+    };
+    VideoMemory videoMemory() const;
     uint32_t m_memoryShortFrames = 0;
     bool m_memoryShort = false;
     remixapi_DenoisingCapabilitiesEXT m_denoiseCapabilities{.structSize = sizeof(remixapi_DenoisingCapabilitiesEXT)};
@@ -710,6 +723,7 @@ namespace remix {
     uint64_t m_frameGenerationGeneration = 0;
     std::string m_frameGenerationStatus;
     uint64_t m_generatedFrames = 0, m_duplicatedFrames = 0;
+    bool m_generatedCopied = false; // the last recorded generated images hold the rendered frame again
     // Rendered frames presented with fewer generated frames than asked for (no
     // free swapchain image in time), and the swapchain's present mode: what a
     // report of "no generated frames" needs first.
@@ -918,6 +932,10 @@ namespace remix {
     // times at the low latency markers' points (latencyMarker, latencySleep)
     // and the GPU's start and end of each frame (m_frameStamps, recordFrame).
     latency::Recorder m_latencyRecorder;
+    // The performance overlay: when pictures were shown, noted by the presenting thread while it is on.
+    FrameTimes m_frameTimes;
+    ui::Hud m_hud;
+    std::string m_hudDriver, m_hudSetting;
     latency::FrameStamps m_frameStamps;
     bool m_gpuTimersEnabled = false;
     uint64_t m_recordedFrames = 0;

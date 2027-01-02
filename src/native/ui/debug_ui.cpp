@@ -71,10 +71,12 @@ namespace remix {
     fitUiToXrTarget();
     ImGui::NewFrame();
     m_uiEventsAdjusted = ImGui::GetCurrentContext()->InputEventsQueue.Size;
+    const auto hud = drawHud();
     if (preparationPending() || !m_preparationFailure.empty()) {
       const auto stats = m_pipelines->statistics();
       const auto &io = ImGui::GetIO();
-      ImGui::SetNextWindowPos(m_loading ? ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f) : ImVec2(16, 16),
+      ImGui::SetNextWindowPos(m_loading ? ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f)
+                                        : ImVec2(16, std::max(16.f, hud.top)),
                               ImGuiCond_Always, m_loading ? ImVec2(.5f, .5f) : ImVec2(0, 0));
       ImGui::SetNextWindowBgAlpha(.94f);
       ImGui::Begin("Renderer preparation", nullptr,
@@ -105,7 +107,8 @@ namespace remix {
     // RTX Remix's corner text: a mod's replacements apply once all are ready.
     if (const auto loading = usd::modLoadText(); !loading.empty()) {
       const auto &io = ImGui::GetIO();
-      ImGui::SetNextWindowPos(ImVec2(16, io.DisplaySize.y - 16), ImGuiCond_Always, ImVec2(0, 1));
+      ImGui::SetNextWindowPos(ImVec2(16, io.DisplaySize.y - std::max(16.f, hud.bottom)), ImGuiCond_Always,
+                              ImVec2(0, 1));
       ImGui::SetNextWindowBgAlpha(.6f);
       ImGui::Begin("Mod loading", nullptr,
                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |

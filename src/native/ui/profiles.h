@@ -40,6 +40,9 @@ namespace remix::ui {
     std::string screenshotShortcut = "Alt+F12";
 #endif
     bool capturingScreenshotShortcut = false, captureScreenshotShortcut = false;
+    // The performance overlay's shortcut, the same way (ui::hudShortcut).
+    std::string hudShortcut = "Alt+H";
+    bool capturingHudShortcut = false, captureHudShortcut = false;
   };
   void drawProfiles(config::Profiles &profiles, ProfileUi &ui);
   void drawProfileFooter(config::Profiles &profiles, ProfileUi &ui);

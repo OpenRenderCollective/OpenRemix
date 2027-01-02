@@ -189,6 +189,22 @@ namespace remix {
     return true;
   }
 
+  void RemixSdlWindow::setHudShortcut(remixapi_Key key, uint32_t modifiers) {
+    const auto scancode = toScancode(key);
+    if (scancode == SDL_SCANCODE_UNKNOWN)
+      return;
+    m_hudScancode = scancode;
+    m_hudModifiers = modifiers & (MenuAlt | MenuCtrl | MenuShift | MenuGui);
+  }
+
+  bool RemixSdlWindow::takeCapturedHudShortcut(remixapi_Key &key, uint32_t &modifiers) {
+    if (!std::exchange(m_hudCaptured, false))
+      return false;
+    key = m_capturedKey;
+    modifiers = m_capturedModifiers;
+    return true;
+  }
+
   bool RemixSdlWindow::takeMenuToggle() {
     const bool toggle = (m_menuToggles & 1) != 0;
     m_menuToggles = 0;
@@ -238,14 +254,17 @@ namespace remix {
       return scancode == m_swallowedKey;
     m_swallowText = false; // A key's text follows its press.
     const bool modifier = scancode >= SDL_SCANCODE_LCTRL && scancode <= SDL_SCANCODE_RGUI;
-    if ((m_capturingMenu || m_capturingScreenshot) && !modifier) {
+    if ((m_capturingMenu || m_capturingScreenshot || m_capturingHud) && !modifier) {
       const auto key = fromScancode(scancode);
       if (scancode != SDL_SCANCODE_ESCAPE && key) {
         m_capturedKey = key;
         m_capturedModifiers = menuModifiers(event.key.mod);
-        (m_capturingScreenshot ? m_screenshotCaptured : m_capturingScene ? m_sceneCaptured : m_menuCaptured) = true;
+        (m_capturingHud          ? m_hudCaptured
+         : m_capturingScreenshot ? m_screenshotCaptured
+         : m_capturingScene      ? m_sceneCaptured
+                                 : m_menuCaptured) = true;
       }
-      m_capturingMenu = m_capturingScene = m_capturingScreenshot = false;
+      m_capturingMenu = m_capturingScene = m_capturingScreenshot = m_capturingHud = false;
     } else if (scancode == m_menuScancode && menuModifiers(event.key.mod) == m_menuModifiers) {
       ++m_menuToggles;
     } else if (m_sceneScancode != SDL_SCANCODE_UNKNOWN && scancode == m_sceneScancode &&
@@ -253,6 +272,9 @@ namespace remix {
       ++m_scenePresses;
     } else if (scancode == m_screenshotScancode && menuModifiers(event.key.mod) == m_screenshotModifiers) {
       ++m_screenshotPresses;
+    } else if (m_hudScancode != SDL_SCANCODE_UNKNOWN && scancode == m_hudScancode &&
+               menuModifiers(event.key.mod) == m_hudModifiers) {
+      ++m_hudPresses;
     } else {
       return false;
     }

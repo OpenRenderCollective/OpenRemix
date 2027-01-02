@@ -1,5 +1,6 @@
 #include "ui/profiles.h"
 #include "api/imgui_compat.h"
+#include "ui/hud_items.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 #include <algorithm>
@@ -128,6 +129,49 @@ namespace remix::ui {
       ImGui::Dummy(ImVec2(0, 0));
       return rows;
     }
+#if !REMIX_METAL
+    // The performance overlay's settings, which are the player's and not a profile's.
+    void drawHudSettings(config::PanelState &panel, ProfileUi &profileUi, const std::string &setting) {
+      Panel section{"Performance overlay", ImGuiTreeNodeFlags_DefaultOpen};
+      if (!section)
+        return;
+      auto choice = hudChoice(panel, setting);
+      if (Checkbox("Show it over the game", &choice.shown))
+        panel.hud = choice.shown ? config::HudShown::On : config::HudShown::Off;
+      // Click, then press it (ui/menu_shortcut.cpp).
+      const std::string label =
+          (profileUi.capturingHudShortcut ? std::string("Press a shortcut...") : "Shortcut: " + profileUi.hudShortcut) +
+          "###Overlay shortcut";
+      if (ImGui::SmallButton(label.c_str()))
+        profileUi.captureHudShortcut = true;
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Shortcut that shows and hides the overlay.\nClick, then press a key while holding the "
+                          "modifiers to use (Alt, Ctrl, Shift).\nEscape keeps the current shortcut.");
+      SliderFloat("Text size", &panel.hudSize, .5f, 3, "%.2f");
+      int corner = int(panel.hudCorner);
+      if (Combo("Corner", &corner, "Top left\0Top right\0Bottom left\0Bottom right\0"))
+        panel.hudCorner = uint32_t(corner);
+      const HudItems before = !panel.hudItems.empty() ? hudItemsFrom(panel.hudItems)
+                              : hudItemsFrom(setting) ? hudItemsFrom(setting)
+                                                      : hudStandard();
+      HudItems items = before;
+      for (size_t i = 0; i < hudItems().size(); ++i) {
+        const auto &item = hudItems()[i];
+        bool shown = items >> i & 1;
+        if (Checkbox(item.name, &shown))
+          items ^= HudItems(1) << i;
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", item.about);
+      }
+      if (ImGui::Button("Everything"))
+        items = hudAll;
+      ImGui::SameLine();
+      if (ImGui::Button("Standard lines"))
+        items = hudStandard();
+      if (items != before)
+        panel.hudItems = hudText(items);
+    }
+#endif
   } // namespace
 
   bool drawPanel(config::Profiles &profiles, ProfileUi &profileUi, void *user, DrawSettingsTab drawTab) {
@@ -221,6 +265,13 @@ namespace remix::ui {
     int order[std::size(tabs)];
     for (int at = 0; at < tabCount; ++at)
       order[at] = !hasPlugin ? at : at == 0 ? int(Tab::Plugin) : at - 1;
+    const auto settingsTab = [&](int i) {
+#if !REMIX_METAL
+      if (i == int(Tab::Diagnostics))
+        drawHudSettings(panel, profileUi, draft.hud);
+#endif
+      drawTab(user, i, draft);
+    };
     const auto tabContents = [&](int i) {
       contents("Tab contents", [&] {
         if (i == int(Tab::Profiles)) {
@@ -231,7 +282,7 @@ namespace remix::ui {
           drawTab(user, i, draft);
           remixapi_imgui_InvokeDrawCallback();
         } else
-          drawTab(user, i, draft);
+          settingsTab(i);
       });
     };
     // Shelves may take a fifth of the panel's height; past that the tab bar scrolls instead.
@@ -245,7 +296,7 @@ namespace remix::ui {
             continue;
           ImGui::PushID(i);
           if (Panel tab{tabs[i]})
-            drawTab(user, i, draft);
+            settingsTab(i);
           ImGui::PopID();
         }
         if (hasPlugin) {

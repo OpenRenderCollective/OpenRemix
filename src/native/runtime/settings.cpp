@@ -766,6 +766,14 @@ namespace remix::config {
             choices("rtx.native.frameGenerationBackend", FIELD(frameGenerationBackend), {"auto", "dlss", "fsr31"}));
         result.push_back(scalar("rtx.native.frameGenerationFrames", FIELD(frameGenerationFrames), 1, 3));
         result.push_back(scalar("rtx.native.lowLatency", FIELD(lowLatency), 0, 1));
+        // Not checked here: RemixNativeRuntime::drawHud names what it does not know.
+        result.push_back({"rtx.native.hud", [](const Settings &s) { return s.hud; },
+                          [](Settings &s, std::string_view text) {
+                            if (text.size() > 200 || text.find_first_of("\r\n") != text.npos)
+                              return false;
+                            s.hud = std::string(trim(text));
+                            return true;
+                          }});
         result.push_back(scalar("rtx.native.gpuPassTimers", FIELD(gpuPassTimers), 0, 1));
         result.push_back(scalar("rtx.native.sky.enabled", FIELD(sky.enabled), 0, 1));
         result.push_back(choices("rtx.native.sky.gameSky", FIELD(sky.gameSky), {"hide", "under", "over"}));
