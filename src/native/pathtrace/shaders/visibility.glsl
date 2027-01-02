@@ -63,7 +63,7 @@ void queryVisibility(accelerationStructureEXT scene,vec3 origin,vec3 direction,i
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue; // Paint does not cast a separate sheet shadow.
     if(additiveSurface(s))continue; // Added light casts no shadow.
-    if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(12);continue;}
+    if((s.state.w&4)==0&&passesBacks(rayShadow)&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(12);continue;}
     profileAlpha(s,8);
     if(!acceptCandidate(s,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),rayQueryGetIntersectionBarycentricsEXT(query,false),origin,direction,false)){profileRay(11);continue;}
     if(anyOpaque&&(s.state.w&2)==0) {hit.blocked=true;rayQueryTerminateEXT(query);return;}
@@ -127,7 +127,7 @@ bool firstBlocker(accelerationStructureEXT scene,vec3 origin,vec3 direction,floa
     s.indices=s.traceIndices;
     if(enableDecals&&decalSurface(s))continue; // Paint does not cast a separate sheet shadow.
     if(additiveSurface(s))continue; // Added light casts no shadow.
-    if((s.state.w&4)==0&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(profile+4);continue;}
+    if((s.state.w&4)==0&&passesBacks(rayShadow)&&!rayQueryGetIntersectionFrontFaceEXT(query,false)){profileRay(profile+4);continue;}
     profileAlpha(s,profile);
     uint primitive=rayQueryGetIntersectionPrimitiveIndexEXT(query,false);
     vec2 bary=rayQueryGetIntersectionBarycentricsEXT(query,false);

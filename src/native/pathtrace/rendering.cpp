@@ -1058,6 +1058,8 @@ namespace remix {
         (topCombined ? uint32_t(staticInstances || dynamicInstances)
                      : uint32_t(staticInstances) | uint32_t(dynamicInstances) << 1) |
         uint32_t(faceCulling) << 2 |
+        // What the backs of one-sided surfaces stop (passesBacks, pathtrace.comp).
+        (options.solidBackFaces >= 1 ? 128u : 0u) | (options.solidBackFaces >= 2 ? 256u : 0u) |
         (options.traversalDebug == 1   ? 8u
          : options.traversalDebug == 2 ? 16u
                                        : 0u) |
