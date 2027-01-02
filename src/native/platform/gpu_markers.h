@@ -36,36 +36,20 @@ namespace remix::gpu {
     GpuMarkers &operator=(const GpuMarkers &) = delete;
     ~GpuMarkers() { shutdown(); }
 
-    // write: null without the extension.
+    // write: null without the extension. Nothing is allocated before prepare.
     void initialize(VkPhysicalDevice physical, VkDevice device, PFN_vkCmdWriteBufferMarkerAMD write) {
       shutdown();
-      if (!write)
-        return;
+      m_physical = physical;
       m_device = device;
-      const VkBufferCreateInfo info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                                    .size = gpuFrameCount * sizeof(Position),
-                                    .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-      if (vkCreateBuffer(device, &info, nullptr, &m_buffer) != VK_SUCCESS)
-        return shutdown();
-      VkMemoryRequirements needs;
-      vkGetBufferMemoryRequirements(device, m_buffer, &needs);
-      VkPhysicalDeviceMemoryProperties memory;
-      vkGetPhysicalDeviceMemoryProperties(physical, &memory);
-      constexpr VkMemoryPropertyFlags wanted =
-          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-      uint32_t type = 0;
-      while (type < memory.memoryTypeCount &&
-             (!(needs.memoryTypeBits & (1u << type)) || (memory.memoryTypes[type].propertyFlags & wanted) != wanted))
-        ++type;
-      const VkMemoryAllocateInfo allocation{
-          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = needs.size, .memoryTypeIndex = type};
-      void *mapped = nullptr;
-      if (type == memory.memoryTypeCount || vkAllocateMemory(device, &allocation, nullptr, &m_memory) != VK_SUCCESS ||
-          vkBindBufferMemory(device, m_buffer, m_memory, 0) != VK_SUCCESS ||
-          vkMapMemory(device, m_memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
-        return shutdown();
-      m_positions = static_cast<Position *>(mapped);
       m_write = write;
+    }
+    // Before the first frame with markers, then at once; false: there are none.
+    bool prepare() {
+      if (m_positions || !m_write)
+        return m_positions != nullptr;
+      if (!allocate())
+        shutdown();
+      return m_positions != nullptr;
     }
     // Before vkDestroyDevice, with the device idle.
     void shutdown() {
@@ -99,6 +83,33 @@ namespace remix::gpu {
     struct Position {
       uint32_t started = 0, finished = 0;
     };
+    bool allocate() {
+      const VkBufferCreateInfo info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                    .size = gpuFrameCount * sizeof(Position),
+                                    .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+      if (vkCreateBuffer(m_device, &info, nullptr, &m_buffer) != VK_SUCCESS)
+        return false;
+      VkMemoryRequirements needs;
+      vkGetBufferMemoryRequirements(m_device, m_buffer, &needs);
+      VkPhysicalDeviceMemoryProperties memory;
+      vkGetPhysicalDeviceMemoryProperties(m_physical, &memory);
+      constexpr VkMemoryPropertyFlags wanted =
+          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+      uint32_t type = 0;
+      while (type < memory.memoryTypeCount &&
+             (!(needs.memoryTypeBits & (1u << type)) || (memory.memoryTypes[type].propertyFlags & wanted) != wanted))
+        ++type;
+      const VkMemoryAllocateInfo allocation{
+          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = needs.size, .memoryTypeIndex = type};
+      void *mapped = nullptr;
+      if (type == memory.memoryTypeCount || vkAllocateMemory(m_device, &allocation, nullptr, &m_memory) != VK_SUCCESS ||
+          vkBindBufferMemory(m_device, m_buffer, m_memory, 0) != VK_SUCCESS ||
+          vkMapMemory(m_device, m_memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+        return false;
+      m_positions = static_cast<Position *>(mapped);
+      return true;
+    }
+    VkPhysicalDevice m_physical = VK_NULL_HANDLE;
     VkDevice m_device = VK_NULL_HANDLE;
     VkBuffer m_buffer = VK_NULL_HANDLE;
     VkDeviceMemory m_memory = VK_NULL_HANDLE;

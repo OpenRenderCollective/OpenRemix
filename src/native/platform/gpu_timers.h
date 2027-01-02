@@ -94,7 +94,7 @@ namespace remix::gpu {
     // Recording thread, after the slot's fence and vkBeginCommandBuffer:
     // takes the slot's previous frame (never waits), then starts this one and
     // becomes the thread's current recorder. timed: with timestamps. detailed
-    // (the performance log's level): with markers where there are any, also in
+    // (the performance log wants passes): with markers where there are any, also in
     // frames that are not timed, and latest() stays the newest timed frame.
     // parts: a timed frame's parts between its passes too.
     void beginFrame(VkCommandBuffer command, uint32_t slot, bool timed, uint64_t frame, VkExtent2D render,
@@ -104,7 +104,7 @@ namespace remix::gpu {
       auto &s = m_slots[slot];
       harvest(s);
       timed = timed && supported();
-      s.marked = detailed && m_markers.supported();
+      s.marked = detailed && m_markers.prepare();
       if (!timed && !detailed)
         m_latest = {};
       if (!timed && !s.marked) {
