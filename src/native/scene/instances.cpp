@@ -597,7 +597,14 @@ namespace remix {
               if (p & (ModParts::color | ModParts::transmission)) {
                 if (textured)
                   merged->texture = mod->texture;
-                std::copy(std::begin(mod->tint), std::end(mod->tint), merged->tint);
+                // An opaque colour is that of a surface without a texture:
+                // over the game's texture the game's colour stays.
+                if (textured || mod->transmission || original->transmission ||
+                    original->texture == m_default->texture)
+                  std::copy_n(mod->tint, 3, merged->tint);
+                if ((p & ModParts::color) || mod->transmission || original->transmission ||
+                    original->texture == m_default->texture)
+                  merged->tint[3] = mod->tint[3];
               }
               if (p & ModParts::transmission) {
                 merged->translucent = mod->translucent;

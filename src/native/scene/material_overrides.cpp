@@ -12,7 +12,7 @@ namespace remix::scene {
   } // namespace
 
   std::shared_ptr<Material> applyMaterialOverride(const std::shared_ptr<Material> &base,
-                                                  const MaterialOverride &ov) {
+                                                  const MaterialOverride &ov, bool textured) {
     if (!base || !ov.enabled || ov.isIdentity())
       return base;
 
@@ -92,9 +92,17 @@ namespace remix::scene {
       // --- Opaque / blended albedo, opacity, alpha test & blend mode ---
       const float scale = clampFinite(ov.albedoScale, 0.f, 16.f, 1.f);
       const float bias = clampFinite(ov.albedoBias, -2.f, 2.f, 0.f);
+      bool edited = false;
+      for (int c = 0; c < 3; ++c)
+        edited |= ov.albedoTint[c] * ov.albedoScale != ov.modAlbedo[c];
+      const bool replaces = ov.albedoReplaces && !textured;
+      const bool tints = !ov.albedoReplaces || edited;
       for (int c = 0; c < 3; ++c) {
-        const float tint = clampFinite(ov.albedoTint[c], 0.f, 4.f, 1.f);
-        m->tint[c] = std::max(0.f, m->tint[c] * tint * scale);
+        const float color = clampFinite(ov.albedoTint[c], 0.f, 4.f, 1.f) * scale;
+        if (replaces)
+          m->tint[c] = color;
+        else if (tints)
+          m->tint[c] = std::max(0.f, m->tint[c] * color);
         m->albedoBias[c] = clampFinite(m->albedoBias[c] + bias, -2.f, 2.f, 0.f);
       }
 

@@ -56,6 +56,10 @@ The developer panel's Mods tab turns a mod's off.
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and
 `inputs:displace_out` (default 0) reach the runtime as RTX Remix reads them, and a capture writes them
 back. A partial override that authors any of the three replaces the game material's height and depths.
+An opaque material's `inputs:diffuse_color_constant` is the colour of a surface without a texture, as in
+RTX Remix. Over a texture, the mod's or the game's, it does nothing, and the game material's colour stays
+over the game's texture. The Textures tab's material editor shows it as the albedo tint; once changed
+there it also tints a texture, and saving the mod keeps both.
 The path tracer displaces such surfaces with SCCR when `rtx.displacement.mode` is on
 ([SCCR displacement](sccr-displacement.md)).
 

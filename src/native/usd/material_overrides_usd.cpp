@@ -115,6 +115,7 @@ namespace remix::usd {
         "inputs:diffuse_color_constant",
         "openremix:albedo:tint",
         "openremix:albedo:scale",
+        "openremix:albedo:replaces",
         "openremix:albedo:bias",
         "inputs:reflection_roughness_constant",
         "openremix:roughness:scale",
@@ -271,15 +272,19 @@ namespace remix::usd {
 
       // Albedo
       const bool customTint = ov.albedoTint[0] != 1.f || ov.albedoTint[1] != 1.f || ov.albedoTint[2] != 1.f;
-      if (customTint || ov.albedoScale != 1.f) {
+      if (customTint || ov.albedoScale != 1.f || ov.albedoReplaces) {
         const GfVec3f combined(std::max(0.f, ov.albedoTint[0] * ov.albedoScale),
                                std::max(0.f, ov.albedoTint[1] * ov.albedoScale),
                                std::max(0.f, ov.albedoTint[2] * ov.albedoScale));
         setAttr(shader, "inputs:diffuse_color_constant", SdfValueTypeNames->Color3f, VtValue(combined));
-        if (customTint)
+        // A colour that is still the mod's own stays a plain constant.
+        const bool plain = ov.albedoReplaces && combined == GfVec3f(ov.modAlbedo);
+        if (ov.albedoReplaces && !plain)
+          setAttr(shader, "openremix:albedo:replaces", SdfValueTypeNames->Bool, VtValue(true), true);
+        if (!plain && (customTint || ov.albedoReplaces))
           setAttr(shader, "openremix:albedo:tint", SdfValueTypeNames->Color3f,
                   VtValue(GfVec3f(ov.albedoTint[0], ov.albedoTint[1], ov.albedoTint[2])), true);
-        if (ov.albedoScale != 1.f)
+        if (!plain && ov.albedoScale != 1.f)
           setAttr(shader, "openremix:albedo:scale", SdfValueTypeNames->Float, VtValue(ov.albedoScale), true);
       }
       if (ov.albedoBias != 0.f)
@@ -491,6 +496,7 @@ namespace remix::usd {
       // Albedo
       const bool gotTint = readVec3(shader, "openremix:albedo:tint", ov.albedoTint);
       const bool gotScale = readAttr(shader, "openremix:albedo:scale", ov.albedoScale);
+      readAttr(shader, "openremix:albedo:replaces", ov.albedoReplaces);
       if (!gotTint && !gotScale) {
         float c[3];
         if (readVec3(shader, "inputs:diffuse_color_constant", c)) {
@@ -505,6 +511,10 @@ namespace remix::usd {
             ov.albedoTint[1] = c[1];
             ov.albedoTint[2] = c[2];
           }
+          // (The mod's material already has this colour.)
+          ov.albedoReplaces = true;
+          for (int i = 0; i < 3; ++i)
+            ov.modAlbedo[i] = ov.albedoTint[i] * ov.albedoScale;
         }
       }
       readAttr(shader, "openremix:albedo:bias", ov.albedoBias);

@@ -19,6 +19,12 @@ namespace remix::scene {
     float albedoTint[3] = {1.f, 1.f, 1.f};
     float albedoScale = 1.f;
     float albedoBias = 0.f;
+    // The colour is that of a surface without a texture, as AperturePBR's
+    // diffuse_color_constant: it takes the material's place there instead of
+    // tinting it. modAlbedo is the colour the mod's file gives (-1: none); over
+    // a texture it does nothing, and only a colour edited since tints it.
+    bool albedoReplaces = false;
+    float modAlbedo[3] = {-1.f, -1.f, -1.f};
 
     // Roughness (post-evaluation scale + bias; set scale=0 for constant = bias)
     float roughnessScale = 1.f;
@@ -125,9 +131,10 @@ namespace remix::scene {
 
   using MaterialOverrideMap = std::unordered_map<uint64_t, MaterialOverride>;
 
-  // Applies an active MaterialOverride onto a copy of `base`.
+  // Applies an active MaterialOverride onto a copy of `base`. `textured`: the
+  // base has an albedo texture of its own, not the default one.
   std::shared_ptr<Material> applyMaterialOverride(const std::shared_ptr<Material> &base,
-                                                  const MaterialOverride &ov);
+                                                  const MaterialOverride &ov, bool textured = true);
 
   // Result of a viewport surface pick against the current scene.
   struct PickedSurface {
