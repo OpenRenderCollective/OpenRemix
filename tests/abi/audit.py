@@ -56,6 +56,8 @@ required_exports += ['remixapi_AddSceneInstancesEXT', 'remixapi_SetSceneInstance
              'remixapi_RemoveSceneInstancesEXT', 'remixapi_DrawSceneInstancesEXT']
 required_exports += ['remixapi_UpdateTextureEXT', 'remixapi_GetTextureStatisticsEXT', 'remixapi_UpdateMeshVerticesEXT',
              'remixapi_ReadPresentedImageEXT', 'remixapi_DrawVolumeShaftsEXT']
+required_exports += ['remixapi_OpenTextureLinkEXT', 'remixapi_CloseTextureLinkEXT', 'remixapi_CreateLinkedTextureEXT',
+             'remixapi_UpdateLinkedTextureEXT']
 required_exports += ['remixapi_GetRayPortalCapabilities', 'remixapi_SetTextureReaderEXT']
 required_exports += ['remixapi_XrIsActiveEXT', 'remixapi_XrGetHandlesEXT', 'remixapi_XrClaimSessionEXT', 'remixapi_XrBeginFrameEXT',
              'remixapi_XrSetUnitsPerMeterEXT', 'remixapi_XrRecenterEXT', 'remixapi_XrSetUiLayerEXT']

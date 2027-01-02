@@ -154,6 +154,9 @@ namespace remix::raster::detail {
     VkDeviceSize bytes = 0; // Device allocation size, for VRAM statistics.
     uint32_t width = 0, height = 0;
     VkImageCreateFlags flags = 0;
+    // An image made elsewhere (a linked texture's), kept alive here; `image`
+    // and `view` are then null.
+    std::shared_ptr<const void> keep;
     ~Image() {
       if (view) {
         vkDestroyImageView(device, view, nullptr);

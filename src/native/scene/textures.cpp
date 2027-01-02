@@ -218,6 +218,12 @@ namespace remix {
     linear->pixels.srgb = false; // Data maps store values, not sRGB colors.
     linear->encodedSource = source;
     linear->hash = source->hash;
+    if (source->linked) { // the same image, read as values
+      linear->linked = source->linked;
+      linear->linkedFormat = source->linkedFormat;
+      linear->dynamic = true;
+      linear->updates = source->updates;
+    }
     if (linear->pixels.released)
       linear->contentHash = hashBytes(&linear->pixels.srgb, sizeof(bool), source->fingerprint()) | 1;
     linear->cutoutAlpha = source->cutoutAlpha;
@@ -248,6 +254,26 @@ namespace remix {
   }
 
   namespace {
+    // A dynamic texture's fingerprint: its identity, never its contents
+    // (fingerprint() returns it as it is).
+    uint64_t dynamicIdentity() {
+      static std::atomic<uint64_t> serial{0};
+      const uint64_t identity[] = {0x64796e616d696374ull, serial.fetch_add(1) + 1};
+      return hashBytes(identity, sizeof(identity)) | 1;
+    }
+    // A linked texture as the processor knows it: one texel of its average.
+    void linkedPreview(Pixels &p, const float average[4]) {
+      const float color[4] = {average[0], average[1], average[2], p.hasAlpha ? average[3] : 1.f};
+      p.previewWidth = p.previewHeight = 1;
+      p.preview.resize(4);
+      p.hdrPreview.resize(p.hdr ? 4 : 0);
+      for (unsigned i = 0; i < 4; ++i) {
+        const float value = std::isfinite(color[i]) ? std::max(color[i], 0.f) : 0.f;
+        p.preview[i] = uint8_t(std::min(value, 1.f) * 255 + .5f);
+        if (p.hdr)
+          p.hdrPreview[i] = value;
+      }
+    }
     // remixapi_TextureInfoDynamicEXT, validated. withMips: generated mips were
     // asked for (remixapi_TextureInfoGenerateMipsEXT), made again from every
     // update (small animated maps; a large render target leaves them out).
@@ -285,10 +311,7 @@ namespace remix {
       texture->pixels = std::move(pixels);
       texture->dynamic = true;
       texture->updates = std::make_shared<TextureUpdates>();
-      // Identity, never contents (fingerprint() returns it as it is).
-      static std::atomic<uint64_t> serial{0};
-      const uint64_t identity[] = {0x64796e616d696374ull, serial.fetch_add(1) + 1};
-      texture->contentHash = hashBytes(identity, sizeof(identity)) | 1;
+      texture->contentHash = dynamicIdentity();
       texture->hash = info.hash;
       texture->cpuBytesCached.store(texture->pixels.cpuBytes(), std::memory_order_relaxed);
       m_textures[info.hash] = std::move(texture);
@@ -354,6 +377,49 @@ namespace remix {
     handle = reinterpret_cast<remixapi_TextureHandle>(uintptr_t(hash));
   }
 
+  void NativeResources::createLinkedTexture(const remixapi_LinkedTextureInfoEXT &info, const LinkFormat &format,
+                                            const float average[4], std::shared_ptr<LinkedImage> image,
+                                            remixapi_TextureHandle &handle) {
+    if (!info.hash || !image)
+      throw invalid;
+    auto texture = std::make_shared<Texture>();
+    auto &p = texture->pixels;
+    p.width = info.width;
+    p.height = info.height;
+    p.srgb = format.srgb;
+    p.twoChannel = format.twoChannel;
+    p.mipLevels = info.mipLevels;
+    p.hdr = format.hdr;
+    p.released = true;
+    p.hasAlpha = !format.opaque && !info.opaque;
+    linkedPreview(p, average);
+    texture->linked = std::move(image);
+    texture->linkedFormat = uint32_t(info.format);
+    texture->dynamic = true;
+    texture->updates = std::make_shared<TextureUpdates>();
+    texture->contentHash = dynamicIdentity();
+    texture->hash = info.hash;
+    texture->cpuBytesCached.store(p.cpuBytes(), std::memory_order_relaxed);
+    m_textures[info.hash] = std::move(texture);
+    textureCounters.texturesCreated.fetch_add(1, std::memory_order_relaxed);
+    handle = reinterpret_cast<remixapi_TextureHandle>(uintptr_t(info.hash));
+  }
+
+  std::shared_ptr<Texture> NativeResources::linkedTexture(remixapi_TextureHandle handle) const {
+    const auto it = m_textures.find(key(handle));
+    return it != m_textures.end() && it->second->linked ? it->second : nullptr;
+  }
+
+  void NativeResources::updateLinkedTexture(Texture &texture, const float average[4]) {
+    textureCounters.updateCalls.fetch_add(1, std::memory_order_relaxed);
+    {
+      std::lock_guard lock(texture.updates->lock);
+      linkedPreview(texture.pixels, average);
+      ++texture.updates->revision;
+    }
+    textureCounters.updates.fetch_add(1, std::memory_order_relaxed);
+  }
+
   void NativeResources::updateTexture(remixapi_TextureHandle handle, uint32_t x, uint32_t y, uint32_t width,
                                       uint32_t height, remixapi_Format format, const void *pixels, uint32_t rowPitch) {
     textureCounters.updateCalls.fetch_add(1, std::memory_order_relaxed);
@@ -367,7 +433,8 @@ namespace remix {
         (!bgra && !hdr && format != REMIXAPI_FORMAT_R8G8B8A8_UNORM && format != REMIXAPI_FORMAT_R8G8B8A8_SRGB))
       throw invalid;
     const auto it = m_textures.find(key(handle));
-    if (it == m_textures.end() || !it->second->dynamic || it->second->pixels.hdrMips.empty() != !hdr)
+    if (it == m_textures.end() || !it->second->dynamic || it->second->linked ||
+        it->second->pixels.hdrMips.empty() != !hdr)
       throw invalid;
     auto &texture = *it->second;
     auto &p = texture.pixels;

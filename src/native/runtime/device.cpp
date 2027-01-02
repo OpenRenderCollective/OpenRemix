@@ -462,6 +462,11 @@ namespace remix {
     m_rawLightUnavailable = enableRawLight(selection.physicalDevice, extensions);
     if (m_rawLightUnavailable.empty())
       vulkan12.timelineSemaphore = VK_TRUE;
+    // Texture links (remix_texture_link_ext.h): a host may open one at any
+    // time, so what they need is enabled wherever supported. Alone it changes nothing.
+    m_textureLinkUnavailable = enableTextureLinks(selection.physicalDevice, extensions);
+    if (m_textureLinkUnavailable.empty())
+      vulkan12.timelineSemaphore = VK_TRUE;
     // AMD Anti-Lag (VK_AMD_anti_lag): the same low latency setting as Reflex,
     // on AMD drivers. Needs only its feature; no swapchain or semaphore state.
     VkPhysicalDeviceAntiLagFeaturesAMD antiLag = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD};

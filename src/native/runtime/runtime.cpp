@@ -59,6 +59,8 @@ namespace remix {
     releasePendingRawFrame();
     drainRawLight(true);
     if (m_device && !m_deviceLost) {
+      if (m_textureLinks)
+        m_textureLinks->finish();
       vkDeviceWaitIdle(m_device);
     }
     m_latencySleeper.shutdown(); // before the device and the swapchain it sleeps on go
@@ -217,6 +219,8 @@ namespace remix {
     releasePendingRawFrame();
     drainRawLight(true);
     if (m_device && !m_deviceLost) {
+      if (m_textureLinks)
+        m_textureLinks->finish();
       vkDeviceWaitIdle(m_device);
     }
     m_latencySleeper.shutdown(); // before the device and the swapchain it sleeps on go
@@ -338,6 +342,7 @@ namespace remix {
     m_failedPostKey.clear();
     m_ngx.reset();
     m_raster.shutdownGpu();
+    m_textureLinks.reset();
     m_hostPasses.destroy();
     m_particles.reset();
     m_particleFrame = {};

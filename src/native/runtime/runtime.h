@@ -40,6 +40,7 @@
 #include "runtime/profiles.h"
 #include "runtime/raw_light.h"
 #include "runtime/screenshot.h"
+#include "runtime/texture_link.h"
 #include "runtime/xr_resolve.h"
 #include "runtime/xr_session.h"
 #include "ui/menu_shortcut.h"
@@ -180,6 +181,13 @@ namespace remix {
     bool hasFailed() const { return m_failed; }
     // The API's scene: every resource call, DrawInstance and retained update.
     RasterRenderer &raster() { return m_raster; }
+    // remix_texture_link_ext.h (runtime/texture_link.cpp).
+    remixapi_ErrorCode openTextureLink(const remixapi_TextureLinkInfoEXT &info, remixapi_TextureLinkHandle &out);
+    remixapi_ErrorCode closeTextureLink(remixapi_TextureLinkHandle link);
+    remixapi_ErrorCode createLinkedTexture(remixapi_TextureLinkHandle link, const remixapi_LinkedTextureInfoEXT &info,
+                                           const remixapi_TextureLinkCopyEXT &copy, remixapi_TextureHandle &out);
+    remixapi_ErrorCode updateLinkedTexture(remixapi_TextureLinkHandle link, remixapi_TextureHandle handle,
+                                           const remixapi_TextureLinkCopyEXT &copy);
     // Whether this process is near its share of video memory (USD mods).
     bool videoMemoryShort();
     HostPasses &hostPasses() { return m_hostPasses; }
@@ -358,6 +366,7 @@ namespace remix {
     void destroySwapchain();
     void destroyVulkan();
     bool supportsDeviceExtension(VkPhysicalDevice device, const char *name) const;
+    std::string enableTextureLinks(VkPhysicalDevice device, std::vector<const char *> &extensions) const;
     // Sets m_hdr10Requested and m_hdrStatus.
     VkSurfaceFormatKHR chooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR> &formats);
     // HDR10 output is wanted: the setting is on and Windows has HDR on for the
@@ -651,6 +660,8 @@ namespace remix {
     bool m_forwardRaySupported = false;
     bool m_fragmentAtomics = false;
     bool m_textureCompression = false; // textureCompressionBC enabled on m_device.
+    std::string m_textureLinkUnavailable = "not started"; // empty: supported
+    std::unique_ptr<TextureLinks> m_textureLinks;         // from the first link on
     bool m_opacityMicromaps = false;   // VK_EXT_opacity_micromap enabled on m_device.
     bool m_deviceFault = false;        // VK_EXT_device_fault enabled.
     bool m_memoryBudget = false;       // VK_EXT_memory_budget queries available.
