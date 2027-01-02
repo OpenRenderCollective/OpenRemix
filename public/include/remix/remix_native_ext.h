@@ -651,6 +651,20 @@ typedef struct remixapi_InstanceIdentityEXT {
   remixapi_Bool rasterVisible;
 } remixapi_InstanceIdentityEXT;
 
+// Optional InstanceInfo pNext beside a dynamic InstanceIdentityEXT (DrawInstance
+// only; ignored with GPU instancing and on a scene instance): where the
+// instance's rigid body was in the last frame, for a host that draws a body with
+// other pieces than then (a joined mesh for single parts, another level of
+// detail). Used only where instanceId has no history of its own: the piece then
+// moves as the body did, without what bent in between. Leave it out for an
+// object that was not there.
+#define REMIXAPI_STRUCT_TYPE_INSTANCE_PREVIOUS_TRANSFORM_EXT ((remixapi_StructType)0x7fff1080)
+typedef struct remixapi_InstancePreviousTransformEXT {
+  remixapi_StructType sType;
+  const void *pNext;
+  remixapi_Transform transform;
+} remixapi_InstancePreviousTransformEXT;
+
 // Optional InstanceInfo pNext on a blended instance: where it is rasterized
 // (a raster-only instance always; any instance in the raster backend), its
 // place among the blended draws of its layer is the host's, not its depth. A

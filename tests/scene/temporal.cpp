@@ -46,6 +46,8 @@ int main() {
   replaced.mesh = std::make_shared<Mesh>();
   require(!history.previous(replaced), "Replacement reused incompatible geometry");
   require(!history.previousGeometry(replaced), "Replacement retained motion correspondence");
+  replaced.classification = 0;
+  require(!history.previousPlacement(replaced, replaced.instanceId), "A static replacement took the last one's place");
   auto changed = a;
   changed.material = std::make_shared<Material>(*a.material);
   changed.material->tint[0] = 0;
@@ -93,4 +95,20 @@ int main() {
   history.begin({2, 2}, 8, 1280, 720);
   require(history.reset(), "Resize did not clear");
   require(history.frames() == 7, "Only submitted frames should count");
+  // A moving object whose mesh is another one keeps its place's motion.
+  history.begin({3, 1}, 8, 1280, 720);
+  auto mover = a;
+  mover.classification = 1;
+  mover.model[12] = 5;
+  history.stage(mover);
+  history.commit();
+  history.begin({3, 1}, 8, 1280, 720);
+  mover.model[12] = 6;
+  mover.mesh = std::make_shared<Mesh>();
+  mover.surfaceIndex = 1;
+  require(!history.previousGeometry(mover), "Another mesh has no corresponding vertices");
+  const auto *placed = history.previousPlacement(mover, mover.instanceId);
+  require(placed && placed->draw.model[12] == 5, "A moving object lost its place with its mesh");
+  require(!history.previousPlacement(mover, 99) && !history.previousPlacement(mover, 0),
+          "A new object has no last place");
 }

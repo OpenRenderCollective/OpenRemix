@@ -1282,8 +1282,10 @@ namespace remix::trace {
     // set's own history).
     void temporal(const Inputs &in, const scene::Draw &surface, uint64_t temporalId, TraceSurface &value,
                   const std::array<float, 4> *uv = nullptr) const {
-      value.previousVertices = 0;
-      value.previousModel = {};
+      // Without history of its own, as its body moved (the host's word).
+      const bool carried = surface.previousModel && !in.history.reset();
+      value.previousVertices = carried ? value.vertices : 0;
+      value.previousModel = carried ? *surface.previousModel : scene::Matrix{};
       value.textureState[3] = 0;
       if (const auto *previous = in.history.previousGeometry(surface, temporalId)) {
         if (in.textureMotion && uv)
@@ -1298,6 +1300,11 @@ namespace remix::trace {
             value.previousModel = previous->draw.model;
           }
         }
+      } else if (const auto *placed = in.history.previousPlacement(surface, temporalId)) {
+        // Another mesh than in the last frame: this one's vertices, moved as the
+        // object did. What bent in between is missing from the motion.
+        value.previousVertices = value.vertices;
+        value.previousModel = placed->draw.model;
       }
     }
 

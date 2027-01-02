@@ -58,6 +58,7 @@ namespace remix {
         }
       }
       d.instanceValues = nullptr;
+      d.previousModel = nullptr; // of one frame
     }
 
     // Runtime identity for entries without a caller identity.
