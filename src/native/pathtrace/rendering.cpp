@@ -3143,7 +3143,7 @@ namespace remix {
       vkCmdSetScissor(command, 0, 1, &scissor);
       vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.blitPipeline);
       vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.blitLayout, 0, 1, &g.blitSet, 0, nullptr);
-      const uint32_t push[] = {0u, uint32_t(!g.upscaler || g.debugView)};
+      const uint32_t push[] = {0u, uint32_t(!g.upscaler)};
       vkCmdPushConstants(command, g.blitLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push);
       vkCmdDraw(command, 3, 1, 0, 0);
       g.neuralUpliftRan = false;
@@ -3176,6 +3176,10 @@ namespace remix {
       vkCmdPushConstants(command, g.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
       vkCmdDraw(command, 3, 1, 0, 0);
     }
+    // A debug view draws its render resolution image itself: what is drawn
+    // over it still tests the depth it tests over the finished picture.
+    if (g.upscaler)
+      g.upscaler->composite(command, g.display, g.postProcessing->bindings(), false, true);
   }
 
 } // namespace remix

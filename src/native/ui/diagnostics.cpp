@@ -605,8 +605,11 @@ namespace remix {
         ImGui::TextWrapped("Purple checkerboard means the selected signal is unavailable. Normal subpixel "
                            "jitter remains visible at edges.");
         ImGui::TextWrapped("With the Rasterized G-buffer, mirrors and smooth glass are replaced by the surface "
-                           "they show: \"first visible surface\" is then that surface. Overlays drawn by the "
-                           "game test depth at render resolution while a view is on, so their edges differ.");
+                           "they show: \"first visible surface\" is then that surface.");
+#if defined(REMIX_METAL)
+        ImGui::TextWrapped("Overlays drawn by the game test depth at render resolution while a view is on, so their "
+                           "edges differ.");
+#endif
       }
     }
     int shadowView = int(options.shadowDebug);

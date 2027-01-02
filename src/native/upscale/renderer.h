@@ -88,8 +88,9 @@ namespace remix::upscale {
                             VkImageView viewEffects);
     void selectFrame(uint32_t slot);
     // display: displayColor's (pathtrace/shaders/display.glsl).
+    // depthOnly: the display's depth alone, over a diagnostic view's picture.
     void composite(VkCommandBuffer command, const scene::DisplayOutput &display, VkDescriptorSet post,
-                   bool viewEffects = false);
+                   bool viewEffects = false, bool depthOnly = false);
     Input output() const;
     FrameGenerationInputs frameGenerationInputs() const;
     Input preparedDepth() const;

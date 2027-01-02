@@ -97,6 +97,7 @@ namespace remix::upscale {
     float timestampPeriod{};
     Statistics stats;
     VkPipeline tonemapCompositePipeline = VK_NULL_HANDLE;
+    VkPipeline depthPipeline = VK_NULL_HANDLE; // compositeDepth
     ~Gpu() {
       ngx.reset();
       fsr.reset();
@@ -111,6 +112,8 @@ namespace remix::upscale {
         vkDestroyDescriptorPool(device, lightingPool, nullptr);
       if (lightingSetLayout)
         pipeline::destroyDescriptorSetLayout(device, lightingSetLayout, nullptr);
+      if (depthPipeline)
+        pipeline::destroyPipeline(device, depthPipeline, nullptr);
       if (tonemapCompositePipeline)
         pipeline::destroyPipeline(device, tonemapCompositePipeline, nullptr);
       if (compositePipeline)
@@ -726,7 +729,10 @@ namespace remix::upscale {
         ci.renderPass = tonemapPass;
         check(
             pipeline::createGraphicsPipelines(g.device, VK_NULL_HANDLE, 1, &ci, nullptr, &g.tonemapCompositePipeline));
+        ci.renderPass = pass;
       }
+      attachment.colorWriteMask = 0;
+      check(pipeline::createGraphicsPipelines(g.device, VK_NULL_HANDLE, 1, &ci, nullptr, &g.depthPipeline));
     } catch (...) {
       for (auto module : modules)
         if (module)
@@ -737,13 +743,13 @@ namespace remix::upscale {
       pipeline::destroyShaderModule(g.device, module, nullptr);
   }
   void Renderer::composite(VkCommandBuffer command, const scene::DisplayOutput &display, VkDescriptorSet post,
-                           bool viewEffects) {
+                           bool viewEffects, bool depthOnly) {
     const auto &g = *m_gpu;
     VkViewport viewport{0, 0, float(g.display.width), float(g.display.height), 0, 1};
     VkRect2D scissor{{0, 0}, g.display};
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
-    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.compositePipeline);
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, depthOnly ? g.depthPipeline : g.compositePipeline);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.compositeLayout, 0, 1, &g.compositeSet, 0,
                             nullptr);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.compositeLayout, 1, 1, &post, 0, nullptr);
