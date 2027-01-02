@@ -2721,7 +2721,9 @@ PathState pathStart(Hit primary,inout int lobe,inout float probability,bool ligh
       directionSample=vec2(-1);
       if(lobe==0)skySpecular=vec3(0);else if(lobe==1)skySpecular=skyWeight;
     }
-    if((primary.pbr||(guided&&k!=0u))&&!any(greaterThan(skyWeight,vec3(0)))) {
+    // The relief's own shadow, as on the path (one march, whatever drew the direction).
+    const float skyRelief=reliefShadow(primary,skyDirection,reliefFlagIndirectShadows,true);
+    if(skyRelief<=.001||((primary.pbr||(guided&&k!=0u))&&!any(greaterThan(skyWeight,vec3(0))))) {
 #if WAVEFRONT_PASS==1
       wavefrontSkyRay(k,skyDirection,vec3(0),vec3(0));
 #endif
@@ -2731,7 +2733,7 @@ PathState pathStart(Hit primary,inout int lobe,inout float probability,bool ligh
     {
       // The sky kernel traces the shadow ray (and adds k 0's light to the
       // path's radiance before its first bounce).
-      vec3 environment=environmentRadiance(skyDirection);
+      vec3 environment=skyRelief*environmentRadiance(skyDirection);
       vec3 light=(primary.pbr?skyWeight/max(materialFactor(primary),vec3(1e-6)):guided&&k!=0u?skyWeight:vec3(1))
                  *environment/float(skyRays);
       wavefrontSkyTraining=training;wavefrontSkyFace=skyFace;
@@ -2741,7 +2743,7 @@ PathState pathStart(Hit primary,inout int lobe,inout float probability,bool ligh
       continue;
     }
 #endif
-    vec3 skyLight=environmentRadiance(skyDirection)*shadow(origin,skyDirection);
+    vec3 skyLight=skyRelief*environmentRadiance(skyDirection)*shadow(origin,skyDirection);
     if(training&&skyPdf>0)trainSkyGuide(primary,skyDirection,dot(skyLight,vec3(.2126,.7152,.0722))/skyPdf);
     vec3 sky=(primary.pbr?skyWeight/max(materialFactor(primary),vec3(1e-6)):guided&&k!=0u?skyWeight:vec3(1))
              *skyLight/float(skyRays);
@@ -3063,8 +3065,10 @@ void pathSkyRays(Hit primary,int lobe,float probability,vec3 firstDirection,inou
       directionSample=vec2(-1);
       if(lobe==0)skySpecular=vec3(0);else if(lobe==1)skySpecular=skyWeight;
     }
-    if((primary.pbr||(guided&&k!=0u))&&!any(greaterThan(skyWeight,vec3(0))))continue;
-    vec3 skyLight=environmentRadiance(skyDirection)*shadow(origin,skyDirection);
+    // The relief's own shadow, as on the path and in direct().
+    const float skyRelief=reliefShadow(primary,skyDirection,reliefFlagIndirectShadows,true);
+    if(skyRelief<=.001||((primary.pbr||(guided&&k!=0u))&&!any(greaterThan(skyWeight,vec3(0)))))continue;
+    vec3 skyLight=skyRelief*environmentRadiance(skyDirection)*shadow(origin,skyDirection);
     if(training&&skyPdf>0)trainSkyGuide(primary,skyDirection,dot(skyLight,vec3(.2126,.7152,.0722))/skyPdf);
     vec3 sky=(primary.pbr?skyWeight/max(materialFactor(primary),vec3(1e-6)):guided&&k!=0u?skyWeight:vec3(1))
              *skyLight/float(skyRays);
