@@ -11,7 +11,7 @@ and `particles.enabled` (default 1).
 | Setting (`rtx.native.`) | Default | |
 |---|---|---|
 | `particles.systems` | 0 | Draws the systems attached to instances. |
-| `particles.systemLightScale` | 2 | Scale of the scene's light on a particle. Glow is not scaled. |
+| `particles.systemLightScale` | 2 | Scale of the scene's light on a particle (see "Light"). Glow is not scaled. |
 | `particles.systemLightInterval` | 4 | Frames in which each cell of that light is traced once (1-64). Fog, where there is some, uses its own `volumetricUpdateInterval`. |
 | `particles.systemLightSparse` | 1 | Keeps that light fresh only around particles. 0: everywhere alike. |
 | `particles.reflections` | 0 | Shows the particles in shiny surfaces. |
@@ -60,6 +60,21 @@ Without fog the cells are 32 a side in four levels from half a metre; they are
 kept while a system lives and for two seconds after. A particle's light follows
 its place over about a seventh of a second and a new one starts with the light
 of its place.
+
+`systemLightScale` is how much of that mean light a white particle sends to the
+camera. The mean does not say where the light comes from, so one number has to
+stand for all cases. For a white, matt surface:
+
+| The light comes | It sends back |
+|---|---|
+| evenly from all around (fog, an overcast sky) | 1 x the mean |
+| from one side (sun, a lamp), and the surface faces it | 4 x |
+| from one side, averaged over every way the surface can lie | 2 x |
+
+The default is the last: smoke and dust are many small pieces that lie every
+way. It is exact for none of them and right within a factor of two for all
+three. For a game whose smoke looks too bright under an even sky, set it
+towards 1.
 
 With `systemLightSparse` each particle asks for the cells it reads, where it is
 and where it will be in a quarter of a second. Those are lit once in

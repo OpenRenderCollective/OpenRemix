@@ -43,7 +43,10 @@ namespace remix::config {
     // Particle systems attached to instances (remixapi_InstanceInfoParticleSystemEXT,
     // particles/systems.h): off, their emitters draw as plain instances.
     bool systems = false;
-    float systemLightScale = 2;       // of the light around a particle; RTX Remix's particles take 4
+    // A particle's picture in the mean light around it (docs/features/particles.md,
+    // "Light"). 1: in light from everywhere. Lit from one side: 4 facing it, 2 on
+    // the average of all directions.
+    float systemLightScale = 2;
     uint32_t systemLightInterval = 4; // frames in which each cell of that light is traced once
     bool systemLightSparse = true;    // that light kept fresh around particles alone; off: everywhere
     bool reflections = false;         // systems' particles in shiny surfaces
