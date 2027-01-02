@@ -87,7 +87,7 @@ typedef struct remixapi_SkyLensEXT {
 // Where the camera is, for the haze (rtx.atmosphere.hazeMode 1): a room has
 // air of its own instead of the open air's height fog. Say only what the game
 // knows. structSize is sizeof(remixapi_SkyPlaceEXT); version is 1.
-// The camera is inside a room or a cell without a sky of its own.
+// The camera is inside a room, or in a place that has no sky.
 #define REMIXAPI_SKY_PLACE_INTERIOR_EXT 0x1u
 // With INTERIOR: no daylight gets in anywhere (no window, open door or hole).
 // The room's air then takes no sun or sky light at all. Leave it out when
