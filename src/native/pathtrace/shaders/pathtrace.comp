@@ -2343,9 +2343,11 @@ vec3 sunVisibility(Hit receiver,ivec2 pixel,out float blockerDistance) {
 #endif
 #include "pbr_reuse.glsl"
 bool skipSheetLocal=false; // set around direct() for PBR sheets (see sheetLocalLights)
-// Set around direct() for a front sheet whose path is added to its light:
-// the path's sky rays (pathStart) are the sheet's sky light already, and
-// direct()'s own sky ray on top of them counted a dome's sky twice in water.
+// Set around direct() for a translucent layer whose path is added to its light
+// (traced there, or its water patch's): the path's sky rays (pathStart,
+// pathSkyRays) are the layer's sky light already, and direct()'s own sky ray on
+// top of them counted a dome's sky twice. Set around continuation() with
+// lightPrimary, it holds for the path's first vertex alone (pathSteps).
 bool skyFromPath=false;
 #if defined(WAVEFRONT_DEFER_SHADOWS) && WAVEFRONT_PASS==3
 // The local light queue (wavefrontLocalQueue): set once the vertex's local
@@ -2935,7 +2937,7 @@ void pathSteps(Hit primary,inout PathState s,uint maxBounces,uint untilBounce,
     emissiveSpecularFromPaths=savedFromPaths;
     if(s.atPrimary) {
       primaryLight=vertexLight;primarySpecular=vertexSpecular;primaryDistance=vertexDistance;
-      s.atPrimary=false;
+      s.atPrimary=false;skyFromPath=false;
       if(s.dead){profilePath(6u);break;}
       continue;
     }
@@ -3124,6 +3126,7 @@ vec3 measuredSheetLighting(Hit hit) {
   uint samples=max(frame.config.x,1u);
   for(uint i=0u;i<samples;++i) {
     vec3 direction,specular,directLight,directSpecular;float distance,directDistance;
+    skyFromPath=i==0u;
     vec3 value=continuation(hit,-1,1.,direction,distance,specular,i==0u,frame.config.y,
                             directLight,directSpecular,directDistance);
     if(i==0u)light+=directLight;
@@ -6829,7 +6832,8 @@ void main() {
     if(!other) {
     emissiveSpecularFromPaths=bounces>0u;
     // (Also where the roulette left the path out: the kept ones carry its share.)
-    skyFromPath=bounces>0u&&!patchTrace;
+    // (And over a water patch, whose shared light holds the sky: waterShare.)
+    skyFromPath=bounces>0u||patched;
     {
       // (An OpenPBR glass: its scattering body's and its subsurface's light, glassLitPoint.)
       Hit point=hit;vec3 pointTint;float pointSpecular;
@@ -7900,6 +7904,7 @@ void main() {
         vec3 d,s,pd,ps;float t,pdist;
         Hit shaded=hit;
         if(i==0)shaded=point;
+        skyFromPath=!reuse&&i==0&&samples!=0;
         vec3 r=continuation(shaded,-1,1.,d,t,s,!reuse&&i==0,samples==0?0u:frame.config.y,pd,ps,pdist);
         if(!reuse&&i==0){directLight=pointTint*max(pd-ps,vec3(0))+pointSpecular*ps;surfaceSpecular=pointSpecular*ps;}
         if(samples!=0){surfaceLight+=materialFactor(shaded)*r/float(samples);surfaceSpecular+=materialFactor(shaded)*s/float(samples);}
