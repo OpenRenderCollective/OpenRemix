@@ -486,15 +486,22 @@ namespace remix {
         features.pNext = &deviceFault;
       }
     }
-    // AMD: subgroups of 32 for the ray tracing stages. Mesa compiles ray query
-    // shaders so by itself (rays diverge less in small groups), but one with
-    // subgroup operations in groups of 64 for 64. The path queues' ballots are
-    // such, and work with either. REMIX_RAY_SUBGROUP=0: the driver's choice.
+    // Mesa's AMD driver (RADV): subgroups of 32 for the ray tracing stages. It
+    // compiles ray query shaders so by itself (rays diverge less in small
+    // groups), but one with subgroup operations in groups of 64 for 64. The
+    // path queues' ballots are such, and hung there. They work with either
+    // size. AMD's own driver keeps its choice: nothing was seen there.
+    // REMIX_RAY_SUBGROUP=0: the driver's choice here too.
     VkPhysicalDeviceSubgroupSizeControlFeatures subgroupSize = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES};
     uint32_t raySubgroupSize = 0;
     const char *raySubgroupSwitch = std::getenv("REMIX_RAY_SUBGROUP");
-    if (properties.vendorID == 0x1002 && m_traceSupported && !m_softwareRayQuery &&
+    VkPhysicalDeviceDriverProperties driver = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    if (m_instanceApiVersion >= VK_API_VERSION_1_1 && properties.apiVersion >= VK_API_VERSION_1_2) {
+      VkPhysicalDeviceProperties2 query = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver};
+      vkGetPhysicalDeviceProperties2(selection.physicalDevice, &query);
+    }
+    if (driver.driverID == VK_DRIVER_ID_MESA_RADV && m_traceSupported && !m_softwareRayQuery &&
         !(raySubgroupSwitch && *raySubgroupSwitch == '0') &&
         supportsDeviceExtension(selection.physicalDevice, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)) {
       VkPhysicalDeviceFeatures2 available = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,

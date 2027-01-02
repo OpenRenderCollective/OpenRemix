@@ -189,18 +189,19 @@ kernels take about 0.1 ms for the second bounce and leave the tail 0.015 ms.
 Past the second bounce almost no paths are left (Russian roulette), so more
 split bounces add dispatches without work.
 
-## Subgroups of 32 on AMD
+## Subgroups of 32 on AMD with Mesa
 
 The stages that both trace rays and use subgroup operations (the path queues'
 and pixel lists' ballots: the wavefront start, trace and shade kernels, the
 SHARC fast path, the opaque lighting pass) ask for a subgroup size of 32 on
-AMD GPUs whose driver offers it (`VK_EXT_subgroup_size_control`,
-`runtime/pipelines.cpp`). Mesa gives ray query compute shaders 32 by itself,
-because fewer rays wait for the longest one, but 64 to one with subgroup
-operations in groups of 64. No stage depends on the size, except ReSTIR's
-boiling filter, which averages over a subgroup.
-`REMIX_RAY_SUBGROUP=0` in the environment leaves the size to the driver. Other
-vendors' pipelines are unchanged.
+Mesa's AMD driver, RADV (`VK_EXT_subgroup_size_control`,
+`runtime/pipelines.cpp`). On one built-in AMD chip they hung there within
+seconds without it; the cause is not known. Mesa gives ray query compute shaders
+32 by itself, because fewer rays wait for the longest one, but 64 to one with
+subgroup operations in groups of 64. No stage depends on the size, except
+ReSTIR's boiling filter, which averages over a subgroup.
+`REMIX_RAY_SUBGROUP=0` in the environment leaves the size to the driver. Every
+other driver, AMD's own among them, is left alone.
 
 ## Split primary surface
 
