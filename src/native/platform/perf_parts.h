@@ -53,7 +53,7 @@ namespace remix::perf {
       "the host's calls into OpenRemix",
       "the host itself",
       "scene preparation",
-      "waiting for the card to finish an earlier frame",
+      "waiting for the card to finish a frame",
       "the render thread between its steps",
       "waiting for a screen image",
       "waiting for the queue",

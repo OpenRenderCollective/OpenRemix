@@ -1253,7 +1253,10 @@ namespace remix {
       if (m_headless) {
         // Do not acknowledge until ready is actually signaled. A worker crash
         // after the response cannot leave Godot waiting for an unsubmitted frame.
-        result = vkWaitForFences(m_device, 1, &m_frames[m_frameIndex].fence, VK_TRUE, 30000000000ull);
+        result = measured(p.fenceMilliseconds, [&] {
+          const watch::Wait wait("the card to finish the frame");
+          return vkWaitForFences(m_device, 1, &m_frames[m_frameIndex].fence, VK_TRUE, 30000000000ull);
+        });
         if (result != VK_SUCCESS)
           return fail(result);
         m_sharedPresented = true;

@@ -146,7 +146,7 @@ int main() {
   t.fence = 60;
   t.run();
   t.settle();
-  require(has(t.cause(), "cause=\"waiting for the card to finish an earlier frame\""), "The card");
+  require(has(t.cause(), "cause=\"waiting for the card to finish a frame\""), "The card");
 
   // A picture without a record of its frame: said to be unknown, not guessed.
   Spikes blind;
