@@ -456,7 +456,7 @@ namespace remix::usd {
         setAttr(shader, "openremix:subsurface:weight", SdfValueTypeNames->Float, VtValue(ov.sssWeight), true);
       }
 
-      // Height-map displacement (the height map itself stays the material's)
+      // SCCR (the height map itself stays the material's)
       if (ov.overrideDisplacement) {
         setAttr(shader, "inputs:displace_in", SdfValueTypeNames->Float, VtValue(ov.displaceIn));
         setAttr(shader, "inputs:displace_out", SdfValueTypeNames->Float, VtValue(ov.displaceOut));
