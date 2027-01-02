@@ -376,6 +376,14 @@ vec3 emitterCookie(LightEmitter light,vec3 outgoing) {
 vec3 emitterRadiance(LightEmitter light,vec3 outgoing) {
   return light.radiance.rgb*emitterShaping(light,outgoing)*emitterCookie(light,outgoing);
 }
+// Whether the surface leaves this light's specular share to its sampled path
+// (pathEmissiveSpecular): an emissive surface's alone. A host's rect, disk or
+// cylinder light is triangles too, but not in the scene: no ray finds it, and
+// its highlight was missing from every smooth surface. (corners[1].w: below 0
+// for emissive surfaces, scene/light_bvh.cpp emitterOf.)
+bool pathFindsLight(LightEmitter light,Hit hit) {
+  return light.radiance.w!=0&&light.corners[1].w<0&&pathEmissiveSpecular(hit);
+}
 LocalCandidate triangleCandidate(LightEmitter light,Hit hit,inout uint state,bool angular,vec2 blue,uint stream) {
   LocalCandidate result;result.physical=result.specular=vec3(0);result.endpoint=hit.p;result.distance=0;result.carried=false;
   vec3 a=light.corners[0].xyz,b=light.corners[1].xyz,c=light.corners[2].xyz;
@@ -401,7 +409,7 @@ LocalCandidate triangleCandidate(LightEmitter light,Hit hit,inout uint state,boo
   vec3 scale=emitterRadiance(light,-direction)*integral
       *localFalloff(dot(light.positionRadius.xyz-hit.p,light.positionRadius.xyz-hit.p))*frame.localScale.x;
   result.physical=materialResponse(hit,direction,result.specular);
-  if(pathEmissiveSpecular(hit)){result.physical-=result.specular;result.specular=vec3(0);}
+  if(pathFindsLight(light,hit)){result.physical-=result.specular;result.specular=vec3(0);}
   result.physical*=scale;
   result.specular*=scale;
   result.endpoint=offsetRay(endpoint,dot(normal,-direction)>0?normal:-normal);

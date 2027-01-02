@@ -190,7 +190,7 @@ float terminatorSoften(Hit hit,vec3 wi) {
   float shadowing=clamp(dot(hit.horizon,wi)/threshold,0.,1.);
   return shadowing*shadowing*(3-2*shadowing);
 }
-// Emissive surfaces in the specular lobe of a smooth PBR surface (roughness
+// Emissive surfaces in the specular lobe of a smooth PBR surface (its roughness or its coat's
 // below rtx.native.pathtrace.emissiveSpecularRoughness, frame.localProbeParams.z;
 // 0 off) are found by its sampled path directions instead of light sampling:
 // a uniform point on an emitter rarely lands in a narrow GGX lobe, a
@@ -201,7 +201,11 @@ float terminatorSoften(Hit hit,vec3 wi) {
 // path, and cache training, keep full light sampling).
 bool emissiveSpecularFromPaths=false;
 bool pathEmissiveSpecular(Hit hit) {
-  return emissiveSpecularFromPaths&&hit.pbr&&hit.rm.x<frame.localProbeParams.z;
+  if(!emissiveSpecularFromPaths||!hit.pbr)return false;
+  // A smooth coat reflects emitters sharply however rough the base under it is. (Compared in the 8 bits the
+  // local light queue keeps of it: light sampling and the path must decide alike.)
+  return hit.rm.x<frame.localProbeParams.z||
+         (hit.layers!=0u&&hit.coat.x>0&&round(hit.coat.y*255)<frame.localProbeParams.z*255);
 }
 // All NEE estimators previously include cos/pi. Replace that Lambert factor
 // with the same BRDF used by continuation; keep the existing light PDFs.
