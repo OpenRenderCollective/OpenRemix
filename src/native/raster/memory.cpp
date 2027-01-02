@@ -227,40 +227,51 @@ namespace remix {
     return out;
   }
 
+  Buffer &RasterRenderer::Gpu::stage(size_t size, const std::function<void(uint8_t *)> &write) {
+    // Each upload had a buffer of its own, mapped and unmapped again, and a
+    // new object can bring a hundred small textures and as many meshes in one frame. Small
+    // ones are parts of a buffer that stays mapped.
+    if (!size || size > stagedPart)
+      return *uploads.emplace_back(buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, write));
+    const auto begin = std::chrono::steady_clock::now();
+    auto staged = part(stagingArenas[frameIndex], size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, arenaBytes);
+    const auto &arena = *staged->arena;
+    const auto placed = std::chrono::steady_clock::now();
+    write(arena.mapped + staged->offset);
+    stagingAllocateMs += std::chrono::duration<double, std::milli>(placed - begin).count();
+    stagingWriteMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - placed).count();
+    if (!arena.coherent) {
+      const VkDeviceSize atom = std::max<VkDeviceSize>(properties.limits.nonCoherentAtomSize, 1);
+      const VkDeviceSize from = staged->offset / atom * atom;
+      const VkMappedMemoryRange flush = {
+          .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+          .memory = arena.memory,
+          .offset = from,
+          .size = std::min((staged->offset + size - from + atom - 1) / atom * atom, arena.size - from)};
+      check(vkFlushMappedMemoryRanges(device, 1, &flush));
+    }
+    uploadBytes += size;
+    ++stagingBuffers;
+    return *uploads.emplace_back(std::move(staged));
+  }
+
   std::unique_ptr<Buffer> RasterRenderer::Gpu::geometryBuffer(const void *data, size_t size, VkBufferUsageFlags usage,
                                                               VkCommandBuffer command) {
     // Geometry stays on the GPU, including devices without CPU-visible local memory.
     // Small geometry (a frame's effects and skinned vertices, most meshes) is
     // a part of an arena, and so is its staging copy; large geometry keeps a
     // buffer of its own.
-    constexpr VkDeviceSize smallGeometry = 512u * 1024u, arenaSize = 8u * 1024u * 1024u;
+    constexpr VkDeviceSize smallGeometry = 512u * 1024u;
     constexpr VkBufferUsageFlags geometryUsage =
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     const bool shared = size && size <= smallGeometry && !(usage & ~geometryUsage);
     auto out =
-        shared ? part(geometryArenas, size, geometryUsage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arenaSize)
+        shared ? part(geometryArenas, size, geometryUsage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arenaBytes)
                : allocateBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (shared) {
-      auto staged = part(stagingArenas[frameIndex], size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, arenaSize);
-      std::memcpy(staged->arena->mapped + staged->offset, data, size);
-      if (!staged->arena->coherent) {
-        const VkDeviceSize atom = std::max<VkDeviceSize>(properties.limits.nonCoherentAtomSize, 1);
-        const VkDeviceSize begin = staged->offset / atom * atom;
-        const VkMappedMemoryRange flush = {
-            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-            .memory = staged->arena->memory,
-            .offset = begin,
-            .size = std::min((staged->offset + size - begin + atom - 1) / atom * atom, staged->arena->size - begin)};
-        check(vkFlushMappedMemoryRanges(device, 1, &flush));
-      }
-      uploadBytes += size;
-      ++stagingBuffers;
-      uploads.push_back(std::move(staged));
-    } else
-      uploads.push_back(buffer(data, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
-    const VkBufferCopy copy = {.srcOffset = uploads.back()->offset, .dstOffset = out->offset, .size = size};
-    vkCmdCopyBuffer(command, uploads.back()->buffer, out->buffer, 1, &copy);
+    const auto &staged = stage(size, [&](uint8_t *mapped) { std::memcpy(mapped, data, size); });
+    const VkBufferCopy copy = {.srcOffset = staged.offset, .dstOffset = out->offset, .size = size};
+    vkCmdCopyBuffer(command, staged.buffer, out->buffer, 1, &copy);
     VkAccessFlags reads = 0;
     if (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) {
       reads |= VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;

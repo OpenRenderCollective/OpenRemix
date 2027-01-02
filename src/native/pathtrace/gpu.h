@@ -1198,7 +1198,9 @@ namespace remix {
       std::unique_ptr<Buffer> buffer;
       VkDeviceSize used = 0;
     } staging;
-    VkDeviceSize stage(const void *data, size_t size);
+    VkDeviceSize stage(const void *data, size_t size) { return stage({{data, size}}); }
+    // Several parts one behind the other, in the same buffer.
+    VkDeviceSize stage(const std::vector<std::pair<const void *, size_t>> &parts);
     std::vector<std::shared_ptr<Accel>> retired;
     struct GeometryGroup {
       uint32_t surface = 0, count = 0;
