@@ -413,6 +413,7 @@ namespace remix::config {
         TRACE(shadowTerminatorMaxArea, 0, 10);
         TRACE(shadowTerminatorMaxLength, 0, 1);
         TRACE(emissiveSpecularRoughness, 0, .45);
+        TRACE(diffuseUnderReflection, 0, 1);
         TRACE(adaptiveLocalSampling, 0, 1);
         TRACE(stabilizeEmissiveLighting, 0, 1);
         TRACE(emissiveSolidAngleSampling, 0, 1);

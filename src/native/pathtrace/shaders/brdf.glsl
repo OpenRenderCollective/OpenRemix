@@ -81,6 +81,18 @@ vec3 ggxMultiScatter(vec3 f0,float roughness,float no) {
   float e=max(ggxAlbedo(roughness,no),.05);
   return 1+f0*(1-e)/e;
 }
+// The share of the light a specular lobe over it leaves to the diffuse lobe: one
+// less what that lobe reflects altogether, by the view alone
+// (rtx.native.pathtrace.diffuseUnderReflection). 1-F at the half vector, used
+// without the setting, lets a smooth surface at a flat angle give back up to 1.7
+// times the light it gets. The lobe's mean Schlick weight is a fit (.035 off at
+// most, .008 rms; the table's single scattering, by sampling the lobe).
+vec3 diffuseShare(Hit hit,vec3 f0,float no) {
+  float a=hit.rm.x*hit.rm.x,single=ggxAlbedo(hit.rm.x,no);
+  float s=pow(max(1-no,0),5/(1+4.73*a-.9*a*a))/(1+7.84*a+34.29*a*a);
+  vec3 f=hit.film.x>0?surfaceFresnel(hit,f0,no):f0+(1-f0)*s;
+  return clamp(1-f*(single+f0*(1-single)),vec3(0),vec3(1));
+}
 // The diffuse lobe ends at the lighting horizon (terminatorLift: the smooth
 // surface's on lifted triangles, else the triangle's), the specular one at
 // the triangle's.
@@ -161,7 +173,7 @@ void materialLobes(Hit hit,vec3 wi,out vec3 diffuse,out vec3 specular) {
     }
   }
   // (A measured sheet has no diffuse lobe, but an OpenPBR glass's share that does not transmit.)
-  diffuse*=hit.sheetIndex!=0u?vec3(hit.layers!=0u?1-hit.glass.a:0.)*(1-f):(1-hit.rm.y)*(1-f);
+  diffuse*=hit.sheetIndex!=0u?vec3(hit.layers!=0u?1-hit.glass.a:0.)*(1-f):(1-hit.rm.y)*((frame.pathConfig.w&0x20000u)!=0u?diffuseShare(hit,f0,no):1-f);
   if(stack&&dot(hit.sheen,vec3(1))>0) {
     // The fuzz's lobe, about the view's tangent.
     vec3 x=hit.wo-hit.n*no;float lengthSquared=dot(x,x);
