@@ -361,7 +361,7 @@ int main() {
     require(replaced != previous && replaced->fingerprint() != previous->fingerprint(),
             "Edited compressed texture kept the old snapshot");
     // Prepared outside the API mutex, stored inside it.
-    r.createTexture(info, compressTexture(info), handle);
+    r.createTexture(preparedTexture(info.hash, compressTexture(info)), handle);
     require(draw(5)->texture->pixels.compressed->hash == previous->pixels.compressed->hash,
             "Prepared texture not stored");
     r.setKeepCompressedTextures(false);

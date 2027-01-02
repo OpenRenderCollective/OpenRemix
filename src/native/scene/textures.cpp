@@ -81,6 +81,19 @@ namespace remix {
         const uint8_t *alpha = pixels.mips[0].data() + 3;
         for (uint32_t by = 0; by < tall; ++by)
           for (uint32_t bx = 0; bx < wide; ++bx) {
+            // Most blocks are opaque throughout, or show nothing at all.
+            if (by * 4 + 4 <= pixels.height && bx * 4 + 4 <= pixels.width) {
+              uint8_t all = 255, any = 0;
+              for (uint32_t y = 0; y < 4; ++y) {
+                const uint8_t *a = alpha + (size_t(by * 4 + y) * pixels.width + bx * 4) * 4;
+                all &= a[0] & a[4] & a[8] & a[12];
+                any |= a[0] | a[4] | a[8] | a[12];
+              }
+              if (all == 255)
+                covering += 16;
+              if (all == 255 || any == 0)
+                continue;
+            }
             uint32_t minimum = 255, maximum = 0, full = 0, between = 0;
             for (uint32_t y = by * 4; y < std::min(by * 4 + 4, pixels.height); ++y)
               for (uint32_t x = bx * 4; x < std::min(bx * 4 + 4, pixels.width); ++x) {
@@ -111,6 +124,17 @@ namespace remix {
       }
       cutoutAlpha = yes ? 2 : 1;
       return yes;
+    }
+    std::shared_ptr<Texture> preparedTexture(uint64_t hash, Pixels &&pixels) {
+      auto texture = std::make_shared<Texture>();
+      texture->pixels = std::move(pixels);
+      texture->hash = hash;
+      // Immutable, and found before publishing: later resubmissions never
+      // touch mips that the render thread may have released.
+      (void)texture->fingerprint();
+      (void)texture->cutout();
+      texture->cpuBytesCached.store(texture->pixels.cpuBytes(), std::memory_order_relaxed);
+      return texture;
     }
     uint64_t Texture::fingerprint() const {
       if (!contentHash) {
@@ -296,37 +320,11 @@ namespace remix {
       handle = reinterpret_cast<remixapi_TextureHandle>(uintptr_t(info.hash));
       return;
     }
-    const auto *mips = static_cast<const remixapi_TextureInfoGenerateMipsEXT *>(
-        extension(info.pNext, REMIXAPI_STRUCT_TYPE_TEXTURE_GENERATE_MIPS_EXT));
-    const bool generate = mips && mips->generate && info.mipLevels <= 1;
-    // A requested chain is built from decoded texels, so such BC data is not kept compressed.
-    if (!generate && keepCompressedTextures() && isBlockCompressed(info.format)) {
-      storeTexture(info.hash, compressTexture(info), handle);
-      return;
-    }
-    auto pixels = decodeTexture(info);
-    if (generate)
-      generateMips(pixels);
-    storeTexture(info.hash, std::move(pixels), handle);
+    createTexture(preparedTexture(info.hash, submittedPixels(info, keepCompressedTextures())), handle);
   }
 
-  void NativeResources::createTexture(const remixapi_TextureInfo &info, scene::Pixels &&pixels,
-                                      remixapi_TextureHandle &handle) {
-    if (!info.hash) {
-      throw invalid;
-    }
-    storeTexture(info.hash, std::move(pixels), handle);
-  }
-
-  void NativeResources::storeTexture(uint64_t hash, scene::Pixels &&pixels, remixapi_TextureHandle &handle) {
-    auto texture = std::make_shared<Texture>();
-    texture->pixels = std::move(pixels);
-    texture->hash = hash;
-    // Precompute immutable fingerprint & cutout before publishing so later
-    // resubmissions never touch mips that the render thread may have released.
-    const uint64_t fp = texture->fingerprint();
-    (void)texture->cutout();
-    texture->cpuBytesCached.store(texture->pixels.cpuBytes(), std::memory_order_relaxed);
+  void NativeResources::createTexture(std::shared_ptr<Texture> &&texture, remixapi_TextureHandle &handle) {
+    const uint64_t hash = texture->hash, fp = texture->fingerprint();
     // Identical compressed resubmissions keep their uploaded image. The block
     // hash stands in for the released payload.
     auto sameCompressed = [](const Pixels &a, const Pixels &b) {

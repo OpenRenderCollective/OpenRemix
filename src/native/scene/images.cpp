@@ -107,11 +107,12 @@ namespace remix::scene {
         if (offset > size || bytes > size - offset || total > 512u * 1024 * 1024) {
           throw invalid;
         }
-        auto &pixels = out.mips.emplace_back(decodedSize);
+        // (Texels that are only copied are not cleared first.)
+        auto &pixels =
+            block ? out.mips.emplace_back(decodedSize) : out.mips.emplace_back(data + offset, data + offset + bytes);
         if (block == 6 || block == 16)
           out.hdrMips.emplace_back(decodedSize);
         if (!block) {
-          std::memcpy(pixels.data(), data + offset, bytes);
           if (bgra) {
             for (size_t i = 0; i < pixels.size(); i += 4) {
               std::swap(pixels[i], pixels[i + 2]);
@@ -1170,6 +1171,19 @@ namespace remix::scene {
       width = w;
       height = h;
     }
+  }
+
+  Pixels submittedPixels(const remixapi_TextureInfo &info, bool keepCompressed) {
+    const auto *mips = static_cast<const remixapi_TextureInfoGenerateMipsEXT *>(
+        extension(info.pNext, REMIXAPI_STRUCT_TYPE_TEXTURE_GENERATE_MIPS_EXT));
+    // A requested chain is built from decoded texels, so such BC data is not kept compressed.
+    const bool generate = mips && mips->generate && info.mipLevels <= 1;
+    if (!generate && keepCompressed && isBlockCompressed(info.format))
+      return compressTexture(info);
+    auto pixels = decodeTexture(info);
+    if (generate)
+      generateMips(pixels);
+    return pixels;
   }
 
   void updateMips(Pixels &pixels, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
