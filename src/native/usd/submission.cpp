@@ -161,6 +161,7 @@ namespace remix::usd {
       for (int c = 0; c < 4; ++c)
         mesh.transform.matrix[r][c] = float(composed.transform[c * 4 + r]);
     mesh.doubleSided = composed.doubleSided;
+    mesh.drawDistance = composed.drawDistance;
     mesh.alphaState = std::move(composed.alphaState);
     // Colours painted on the points tint the texture unless the file names an
     // argument of its own: RTX Remix takes the replaced draw's, which multiplies
@@ -419,6 +420,7 @@ namespace remix::usd {
         instances_.push_back(instance);
         instance_hashes_.push_back(0);
         instance_bones_.push_back(mesh.bones);
+        instance_distances_.push_back(mesh.drawDistance);
         instance_unbound_.push_back(std::all_of(part.materials.begin(), part.materials.end(),
                                                 [](const std::string &id) { return id == "default"; }));
         blend_states_.push_back(blend_state(mesh.alphaState));
@@ -675,12 +677,25 @@ namespace remix::usd {
         return;
       group = &it->second;
     }
+    // The camera as the host set it, for ComposedMesh::drawDistance.
+    const auto &view = resources_.authoredView();
+    float eye[3];
+    for (int c = 0; c < 3; ++c)
+      eye[c] = -(view[c * 4] * view[12] + view[c * 4 + 1] * view[13] + view[c * 4 + 2] * view[14]);
     const size_t instanceCount = group ? group->instances.size() : instances_.size();
     for (size_t n = 0; meshes && n < instanceCount; ++n) {
       const size_t i = group ? group->instances[n] : n;
       if (!group && !root.empty() && instance_origins_[i].first != root &&
           !instance_origins_[i].first.starts_with(root + "/"))
         continue;
+      if (const float reach = instance_distances_[i]; reach > 0) {
+        const auto placed = parent ? transformed(parent->transform, instances_[i].transform) : instances_[i].transform;
+        float squared = 0;
+        for (int c = 0; c < 3; ++c)
+          squared += (placed.matrix[c][3] - eye[c]) * (placed.matrix[c][3] - eye[c]);
+        if (squared > reach * reach)
+          continue;
+      }
       auto instance = instances_[i];
       instance.pNext = &blend_states_[i];
       // A replacement mesh that binds no material keeps the material of the
@@ -1304,6 +1319,7 @@ namespace remix::usd {
       for (const auto &joint : surface.value("joint_indices", Json::array()))
         bones = std::max(bones, joint.get<uint32_t>() + 1);
     instance_bones_.push_back(bones);
+    instance_distances_.push_back(0);
     bool unbound = true;
     for (const auto &surface : data.at("surfaces"))
       unbound &= surface.value("material", std::string()) == "default";

@@ -57,6 +57,17 @@ A mesh's `displayColor` is linear. It is encoded for display once as it is packe
 renderers read a vertex colour as display encoded. A mesh with painted colours has its texture
 multiplied by them, unless its file sets a `textureColorArg2Source` other than none.
 
+## Distance of PointInstancer copies
+
+A PointInstancer prim can say how far its copies draw, with two attributes that Remix Plus reads too:
+
+- `float remix:cullingRadius`: copies farther than this from the camera are not drawn. 0, or no such
+  attribute, draws all of them.
+- `float remix:fadeStartRadius`: from this distance on they thin out towards `remix:cullingRadius`, each
+  copy leaving at a distance of its own. 0, or no such attribute, ends them all at the radius.
+
+Both are in the host's world units. A copy that is not drawn is missing from reflections and shadows too.
+
 ## Height maps
 
 An opaque AperturePBR material's `inputs:height_texture`, `inputs:displace_in` (default 0.05) and
