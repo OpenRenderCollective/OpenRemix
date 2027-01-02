@@ -6471,6 +6471,11 @@ void main() {
   return;
 #elif defined(FRONT_GUIDES_PASS)
   if(any(greaterThanEqual(pixel,ivec2(frame.target.xy))))return;
+  // Without the foreground denoiser's guides the pass only resolves tinted
+  // sheets: nothing to do at a pixel of the sky, a solid surface or an
+  // untinted sheet (the G-buffer's kinds 0 to 2, below their flags of 8, 16
+  // and 32), most of the screen.
+  if(temporal.translucency.x==0&&frame.target.w!=0&&(uint(imageLoad(primaryNormal,pixel).w)&7u)<3u)return;
   vec3 origin,direction;
   ray((vec2(pixel)+.5+frame.jitter.xy)/vec2(frame.target.xy)*2-1,frame.inverseCameraRelative,frame.eye.xyz,origin,direction);
   // The front layer alone.
@@ -6901,6 +6906,13 @@ void main() {
     primary.wo=-direction;
     startSkipped=startSkipped||!sheetPathKept(pixel,sheetPathChance(primary,pixel));
   } else if(primaryRole!=0u) {
+    // A plain solid surface or the sky (the G-buffer's kinds 0 and 1, no
+    // retraced material) is the lean launch's: one read tells, for most of
+    // the screen, before the rest of the G-buffer's.
+    if(primaryRole==1u&&frame.target.w!=0) {
+      const uint kind=uint(imageLoad(primaryNormal,pixel).w);
+      if((kind&7u)<2u&&(kind&16u)==0u)return;
+    }
     primary=rasterSurface(pixel,origin,false);
     // (Behind its sheets: no longer one, nor a measured sheet's traced pixel.)
     if(loadBehind(pixel,primary,passed)&&!primary.blended)primaryTraced=false;
